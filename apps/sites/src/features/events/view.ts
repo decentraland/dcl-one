@@ -261,8 +261,8 @@ export function relativeStart(iso: string, now: number, timeZone: Zone, locale: 
 export type Occurrence = { event: Event; start: string; finish: string | undefined; live: boolean };
 
 /**
- * The event's occurrences inside the visible days: every listed date of a recurring event, else its
- * next start. Occurrences that already ended are left out, as source drops them from Today.
+ * The event's occurrences inside the visible days, and one still running from before them: every listed date of a
+ * recurring event, else its next start. Occurrences that already ended are left out, as source drops them from Today.
  */
 export function occurrences(event: Event, now: number, within?: { from: number; to: number }): Occurrence[] {
   const { start, finish } = eventOccurrence(event);
@@ -271,10 +271,12 @@ export function occurrences(event: Event, now: number, within?: { from: number; 
   const out: Occurrence[] = [];
   for (const date of dates) {
     const at = Date.parse(date);
-    if (Number.isNaN(at) || (within && (at < within.from || at >= within.to))) continue;
+    if (Number.isNaN(at)) continue;
     const end = duration !== undefined && duration > 0 ? at + duration : undefined;
     if (end !== undefined && end < now) continue;
-    const live = date === start ? event.live : end !== undefined && at <= now && now <= end;
+    // The clock too: the list may have been read before it began.
+    const live = (date === start && event.live) || (end !== undefined && at <= now);
+    if (within && ((at < within.from && !live) || at >= within.to)) continue;
     out.push({
       event,
       start: new Date(at).toISOString(),
@@ -285,7 +287,7 @@ export function occurrences(event: Event, now: number, within?: { from: number; 
   return out;
 }
 
-/** Occurrences grouped by the given day keys, each day in start order. */
+/** Occurrences grouped by the given day keys, each day in start order; one running since a day not shown is under today. */
 export function bucketByDay(
   events: readonly Event[],
   days: readonly string[],
@@ -302,9 +304,10 @@ export function bucketByDay(
     from: Date.parse(`${keys[0]}T00:00:00Z`) - DAY_MS,
     to: Date.parse(`${keys[keys.length - 1]}T00:00:00Z`) + 2 * DAY_MS,
   };
+  const today = index.get(dayKey(now, timeZone));
   for (const event of events) {
     for (const occurrence of occurrences(event, now, within)) {
-      const i = index.get(dayKey(Date.parse(occurrence.start), timeZone));
+      const i = index.get(dayKey(Date.parse(occurrence.start), timeZone)) ?? (occurrence.live ? today : undefined);
       if (i !== undefined) buckets[i]!.push(occurrence);
     }
   }
