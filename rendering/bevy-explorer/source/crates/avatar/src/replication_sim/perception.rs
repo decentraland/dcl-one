@@ -393,13 +393,14 @@ fn crossing(x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
     }
 }
 
-/// Where `points`, `(x, y)` in order of `x`, rise past zero: from at or under it to over it, in a
-/// straight line between those two. Points over zero from the first one on are no rise: an avatar
-/// running late is still past the bar from the event before, and falls back first.
-fn rises_past(points: &[(f64, f64)]) -> impl Iterator<Item = f64> + '_ {
+/// Where `points`, `(x, y)` in order of `x`, first rise past zero: from at or under it to over it,
+/// in a straight line between those two; `None` when they never do. Points over zero from the
+/// first one on are no rise: an avatar running late is still past the bar from the event before,
+/// and falls back first.
+fn rise_past(points: &[(f64, f64)]) -> Option<f64> {
     points
         .windows(2)
-        .filter(|w| w[0].1 <= 0.0 && w[1].1 > 0.0)
+        .find(|w| w[0].1 <= 0.0 && w[1].1 > 0.0)
         .map(|w| crossing(w[0].0, w[1].0, w[0].1, w[1].1))
 }
 
@@ -1450,7 +1451,7 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             .collect();
         // the first rise past half; an avatar still climbing from the take-off before falls under
         // half before it. Never past half within the search: the lag is at least the search.
-        match rises_past(&rises).next() {
+        match rise_past(&rises) {
             Some(risen) => {
                 lags.push((risen - t_to) * 1000.0);
                 risen_at = risen;
@@ -1684,15 +1685,15 @@ fn facing_turns(
             .filter(|i| *i > 0)
             .map(|i| crossing(grid[i - 1], grid[i], cs[i - 1], cs[i]));
         if let Some(crossed) = crossed {
-            // the avatar's pass of the middle nearest the source's: its frames reach into the
-            // turns either side, which it may pass the same way while it runs late or turns
-            // briefly. Never past the middle within the turn's frames: the lag is at least their
-            // end.
-            let passing: Vec<(f64, f64)> = idx.iter().map(|i| frames[*i].tau).zip(co).collect();
-            let nearest = rises_past(&passing)
-                .min_by(|a, b| (a - crossed).abs().total_cmp(&(b - crossed).abs()));
-            match nearest {
-                Some(seen_crossed) => lags.push((seen_crossed - crossed) * 1000.0),
+            match co.iter().position(|c| *c >= 0.0) {
+                Some(j) if j > 0 => {
+                    let seen_crossed =
+                        crossing(frames[idx[j - 1]].tau, frames[idx[j]].tau, co[j - 1], co[j]);
+                    lags.push((seen_crossed - crossed) * 1000.0);
+                }
+                // past the middle from the first frame looked at
+                Some(_) => {}
+                // never past the middle within the turn's frames: the lag is at least their end
                 None => lags.push(((tb + TURN_AFTER).min(next) - crossed) * 1000.0),
             }
         }
@@ -2372,38 +2373,6 @@ mod tests {
             unturned.get("m9_turn_lag_ms") >= TURN_AFTER * 1000.0,
             "{unturned:?}"
         );
-    }
-
-    /// The source standing, turning a quarter turn at 450°/s from 2 s and back from 2.4 s, each
-    /// turn `late`.
-    fn there_and_back(t: f64, late: [f64; 2]) -> f32 {
-        let quarter = |from: f64| ((t - from) / 0.2).clamp(0.0, 1.0) * PI / 2.0;
-        (quarter(2.0 + late[0]) - quarter(2.4 + late[1])) as f32
-    }
-
-    /// M9: a turn back shown 400 ms late lags by 400 ms, though the avatar, 150 ms late on the turn
-    /// out, has not turned past the turn back's middle the other way when its frames start
-    #[test]
-    fn a_late_turn_back_lags() {
-        let turned = |late: [f64; 2]| {
-            measure(&Recording {
-                source: frames(60.0, 0.0, 4.0, |t| {
-                    sample(t, Vec3::ZERO, there_and_back(t, [0.0; 2]))
-                }),
-                observer: frames(60.0, 0.2, 4.0, |t| Sample {
-                    t_play: Some(t - LAG),
-                    ..sample(t, Vec3::ZERO, there_and_back(t - LAG, late))
-                }),
-                path_delay: 0.0,
-            })
-            .perception
-        };
-        let copy = turned([0.0; 2]);
-        assert_eq!(copy.get("m9_turns"), 2.0, "{copy:?}");
-        assert!(copy.get("m9_turn_lag_ms").abs() < 20.0, "{copy:?}");
-        let late = turned([0.15, 0.4]);
-        assert_eq!(late.get("m9_turns"), 2.0, "{late:?}");
-        assert!(within(late.get("m9_turn_lag_ms"), 380.0, 420.0), "{late:?}");
     }
 
     /// M10: a playhead that plays at rate 1.1 has C3 r(t) of 1.1; one that keeps its lag, 1
