@@ -266,12 +266,20 @@ account's own address.
   there.
 - An Estate is rented with the parcels its page shows, read again with its
   fingerprint. The gas sent for the rent stops at a cap that grows with the
-  Estate's size. One that needs more than that cap is refused (`too-large`).
+  Estate's size. One that needs more than that cap is refused (`too-large`), and
+  so is, before its approval, one whose cap would pass what one transaction may
+  carry (16,777,216 gas, EIP-7825): an Estate of more than 6,490 parcels.
 - What the rent relies on is read before it is sent: the listing still open and
   as it was signed, and the LAND not rented already, by the account
   (`already-rented`) or by somebody else (`sold`).
+- The page rents only a listing of the LAND or Estate it shows.
 - The records keep one rent per LAND or Estate, whatever its listing or period.
-  After a reload, the rent page opens on one that this browser hasn't seen end.
+  Another rent of it (another listing, period, number of days, operator or
+  Estate fingerprint) drops a new fee still waiting for the first.
+- After a reload, the rent page opens on a rent that this browser hasn't seen
+  end, follows it to its end and shows the LAND rented, until the days its rent
+  step was sent for. One the network lost, with no new try to take its place,
+  can be dismissed.
 
 ## Where its state lives
 
