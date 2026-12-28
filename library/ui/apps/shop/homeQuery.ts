@@ -56,18 +56,18 @@ export async function fetchOutfits(signal?: AbortSignal): Promise<OutfitSummary[
 export const homeQueries = {
   outfits: () => queryOptions({ queryKey: ['shop', 'home', 'outfits'] as const, queryFn: ({ signal }) => fetchOutfits(signal), staleTime: 60_000 }),
   /**
-   * An outfit's items, to dress the avatar in it and to price and buy it: each reference's own item, once
-   * (resolveOutfitItems). One that names no item, or a network's twin it can't tell apart, has none, so fewer items than
-   * references means the outfit isn't complete.
+   * Each of these outfits' items, in one read, to dress the avatar in an outfit and to price and buy it: each reference's
+   * own item, once (resolveOutfitItems). One that names no item, or a network's twin it can't tell apart, has none, so
+   * fewer items than references means the outfit isn't complete.
    */
-  outfitItems: (outfit: OutfitSummary) =>
+  outfitItems: (outfits: OutfitSummary[]) =>
     queryOptions({
       // The references are inputs too, networks included: an outfit republished under the same id names others.
-      queryKey: ['shop', 'home', 'outfit-items', outfit.id, outfit.items.map(outfitRefKey)] as const,
+      queryKey: ['shop', 'home', 'outfit-items', ...outfits.map((o) => [o.id, o.items.map(outfitRefKey)])],
       queryFn: async ({ signal }) => {
         // Every network's row of each contract and ID: the reference picks its own.
-        const rows = await fetchCatalogRowsByIds([...new Set(outfit.items.map(outfitItemKey))], shopReads(signal))
-        return resolveOutfitItems(outfit.items, rows)
+        const rows = await fetchCatalogRowsByIds([...new Set(outfits.flatMap((o) => o.items.map(outfitItemKey)))], shopReads(signal))
+        return outfits.map((o) => resolveOutfitItems(o.items, rows))
       },
       staleTime: 60_000
     }),

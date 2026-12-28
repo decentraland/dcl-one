@@ -14,7 +14,7 @@
 // CLAIM NAME opens that rehearsal instead, and its PREVIEW ON AVATAR shows the NAME over the avatar here,
 // saving nothing to the profile.
 
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { defaultWorn, wornUrns } from '@shop/discovery/lib/outfit'
@@ -513,8 +513,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [resaleTotal, resalePage, filters.search, nameFilters, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
-  // Each outfit's items, for its tile's price (wearing it reads the same query).
-  const outfitReads = useQueries({ queries: (onHome ? (outfits.data ?? []) : []).map((o) => homeQueries.outfitItems(o)) })
+  // Every outfit's items, for the tiles' prices and to wear one.
+  const outfitItems = useQuery({ ...homeQueries.outfitItems(outfits.data ?? []), enabled: onHome && outfits.data != null && outfits.data.length > 0 })
+  const itemsOf = (outfit: OutfitSummary): CatalogItem[] | undefined => outfitItems.data?.[outfits.data?.indexOf(outfit) ?? -1]
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const campaignRail = useCampaignRail(campaign, creatorSales, onHome && flagsKnown)
@@ -836,7 +837,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const ticket = ++previewTicket.current
     let items: CatalogItem[]
     try {
-      items = await queryClient.fetchQuery(homeQueries.outfitItems(outfit))
+      items = itemsOf(outfit) ?? (await queryClient.fetchQuery(homeQueries.outfitItems([outfit])))[0]!
     } catch {
       // The outfit's items didn't load: the avatar keeps what it wears.
       return
@@ -915,8 +916,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // that names no item or a network's twin it can't tell apart), each one a Polygon sale in credits.
   const outfitOffer = (outfit: OutfitSummary): ShopHomeOutfitOffer => {
     if (outfit.items.length === 0) return { items: 0 }
-    const read = outfitReads[outfits.data?.indexOf(outfit) ?? -1]
-    const items = read?.data
+    const items = itemsOf(outfit)
     const inputs = (items ?? []).map((item) => inWorldCartInputFor(item))
     const lines = inputs.flatMap((i) => (i == null ? [] : [{ contract: i.contract, itemId: i.itemId, quantity: 1 }]))
     const priced = items != null && items.length === outfit.items.length && lines.length === items.length
@@ -931,7 +931,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         ? () => onWeb()
         : priced
           ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb(false) : undefined))
-          : read?.isPending === false
+          : !outfitItems.isPending
             ? () => onWeb()
             : undefined
     }

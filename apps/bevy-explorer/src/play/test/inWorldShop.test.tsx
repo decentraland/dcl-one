@@ -813,6 +813,36 @@ describe('in-world shop', () => {
     expect(within(tile).queryByText('500')).toBeNull()
   })
 
+  const outfitNamed = (id: string, name: string, itemIds: string[]): Record<string, unknown> => ({ ...TWO_PIECE, id, name, items: itemIds.map((itemId) => ({ contractAddress: CONTRACT, itemId })) })
+  const tileOf = async (name: string): Promise<HTMLElement> => (await screen.findByRole('button', { name: `Try on ${name}` }, { timeout: 5000 })).parentElement!
+  const itemReads = (f: ReturnType<typeof vi.fn>): string[][] => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).map((u) => u.searchParams.getAll('id'))
+
+  it('reads the items of all the outfits in one request, an item they share once, and wears one without asking again', async () => {
+    const f = serve({ outfits: [TWO_PIECE, outfitNamed('o2', 'Barefoot', ['1']), outfitNamed('o3', 'Half Known', ['2', '9'])], byIds: [catalogueRow(), boots()] })
+    const { props } = renderShop()
+    await openTab('All')
+    expect(await within(await outfitTile()).findByText('750')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).getByText('500')).toBeInTheDocument()
+    // the catalogue has no item 9: the outfit that names it is the only one with no price
+    expect(within(await tileOf('Half Known')).queryByText('250')).toBeNull()
+    expect(itemReads(f)).toEqual([[`${CONTRACT}-1`, `${CONTRACT}-2`, `${CONTRACT}-9`]])
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Barefoot' }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
+    expect(itemReads(f)).toHaveLength(1)
+  })
+
+  it('dresses the avatar in an outfit by a read of its own when the one for all of them failed', async () => {
+    const f = serve({ outfits: [TWO_PIECE, outfitNamed('o2', 'Barefoot', ['1'])], byIds: [catalogueRow()] })
+    withOutage(f, (url) => url.searchParams.getAll('id').length > 1)
+    const { props } = renderShop()
+    await openTab('All')
+    await tileOf('Barefoot')
+    expect(itemReads(f)).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Barefoot' }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
+    expect(itemReads(f)).toEqual([[`${CONTRACT}-1`]])
+  })
+
   it('dresses the avatar in an outfit, keeping the body shape', async () => {
     serve({
       outfits: [{ id: 'o1', name: 'Neon Night', thumbnailHash: '', items: [{ contractAddress: CONTRACT, itemId: '1' }], gradientFrom: '#ff0000', gradientTo: '#0000ff' }],
