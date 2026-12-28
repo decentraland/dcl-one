@@ -18,6 +18,7 @@ import { createShopClient, type ShopClient } from "@play/shop/api";
 import { BOOK } from "@shop/payment/fixtures";
 import { fixtureOfferSource, type OfferScenario } from "./fixtures";
 import { ItemDetailRoute } from "./ItemDetail";
+import { resetBuyNowCarts } from "./components/BuyModal";
 import { serverOffer } from "@shop/payment/fixtures";
 import { tokenAsset } from "@shop/model/asset";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
@@ -37,13 +38,14 @@ import { itemAsset, type AssetId } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
-import { createFakeChain, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeChain, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo } from "../checkout/demo";
 import { ShopServicesProvider } from "../checkout/services";
 // The purchase's network (the item and token routes at an address Ethereum and Polygon share).
 import { formatMana, type ManaWei } from "@shop/model/money";
 import * as catalogFixtures from "../discovery/fixtures";
 import { storeMint, wearableResale, web3 } from "@shop/payment/fixtures";
+import { setSplitPaymentForTests } from "@shop/payment/present";
 import { purchaseKey } from "../market/ethereum/venue";
 import TokenBid from "../market/pages/TokenBid";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -646,6 +648,99 @@ describe("the item route (a collection item, sold by its creator)", () => {
       expect(screen.queryByTestId("buy-modal")).toBeNull();
       view.unmount();
     }
+  });
+
+  describe("once the buyer pays for the item over its page", () => {
+    // Each buyer starts with no purchase of their own left in this tab.
+    beforeEach(() => {
+      sessionStorage.clear();
+      resetBuyNowCarts();
+    });
+
+    /** The page for a buyer with Credits; once they press, the node lists the copy as sold and as theirs. */
+    function itemForSale({ search, state, mana = 0n, ...scenario }: Partial<Parameters<typeof createDemo>[0]> & { search?: string; state?: unknown; mana?: bigint } = {}) {
+      const demo = createDemo({ ...scenario, session: "web3", lines: [{ offer: (x) => storeMint(x), listing: { tradeId: PRIMARY_WEARABLE.tradeId! }, name: "Nacho Hat" }] });
+      demo.cart.clear();
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, mana);
+      const mine = () => demo.relay.posts.length > 0;
+      const client = catalogClient("ok", {
+        "/v3/catalog/unified": () => ({ data: [{ ...PRIMARY_WEARABLE, available: mine() ? 9 : 10 }], total: 1 }),
+        "/v1/nfts": (url: URL) => ({ data: [], total: mine() && url.searchParams.get("owner")?.toLowerCase() === BOOK.buyer.toLowerCase() ? 1 : 0 }),
+      });
+      const offerSource = fixtureOfferSource({ kind: "storeMint" });
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ShopHarness path="/shop/item/:contractAddress/:itemId" entry={{ pathname: `/shop/item/${COLLECTION}/${ITEM_ID}`, search: search ?? "", state }} host={demo.host} client={client} offers={offerSource}>
+            <ShopServicesProvider value={{ ...demo.services, offerSource }}>
+              <ItemDetailRoute />
+            </ShopServicesProvider>
+          </ShopHarness>
+        </QueryClientProvider>,
+      );
+      const reads = () => client.calls.filter((c) => /\/(unified|nfts)\b/.test(c.url)).length;
+      return reads;
+    }
+    /** The buyer left the page's dialog to buy Credits for it, at the price of `credits`, and comes `BACK` from it. */
+    const leaveForTopUp = (credits: number) => {
+      const line = cartLineId(itemAsset(137, COLLECTION as EvmAddress, ITEM_ID), { tradeId: PRIMARY_WEARABLE.tradeId! });
+      bindBuyNowTopUp(stashBuyNowTopUp({ path: `/shop/item/${COLLECTION}/${ITEM_ID}`, account: BOOK.buyer, lineId: line, credits }), "order-1");
+    };
+    const BACK = { search: "?buy=resume", state: { resumeCheckout: true, topUpOrder: "order-1" } };
+    const press = async (button: HTMLElement) => {
+      await waitFor(() => expect(button).toBeEnabled());
+      await act(async () => fireEvent.click(button));
+    };
+    /** The success stays up with nothing read under it; closed, the page shows the stock left and the buyer's copy. */
+    async function closesOnTheNewPage(reads: () => number) {
+      const done = await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 });
+      const before = reads();
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(reads()).toBe(before);
+      expect(screen.getByTestId("buy-modal")).toContainElement(done);
+      fireEvent.click(within(screen.getByTestId("buy-modal")).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 9/1,000"));
+      expect(await screen.findByText(/You own 1/)).toBeInTheDocument();
+      expect(screen.queryByTestId("buy-modal")).toBeNull();
+    }
+
+    it("with Credits: keeps the success up, then shows the stock left and the copy they own", async () => {
+      const reads = itemForSale();
+      expect(await screen.findByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
+      await openBuyNow();
+      await press(screen.getByTestId("buy-modal-buy"));
+      await closesOnTheNewPage(reads);
+    }, 20_000);
+
+    it("back from a top-up: keeps the success up, then shows the stock left and the copy they own", async () => {
+      leaveForTopUp(12);
+      const reads = itemForSale(BACK);
+      await closesOnTheNewPage(reads);
+    }, 20_000);
+
+    it.each([
+      ["with Credits and MANA together", false],
+      ["with Credits and MANA together, back from a top-up at a price that rose meanwhile", true],
+    ])("%s: keeps the success up, then shows the stock left and the copy they own", async (_way, resumed) => {
+      onTestFinished(setSplitPaymentForTests(true));
+      if (resumed) leaveForTopUp(10);
+      const reads = itemForSale({
+        ...(resumed ? BACK : {}),
+        balanceCents: 30,
+        mana: 2n * 10n ** 18n,
+        handlers: {
+          authorizeCredit: ({ body }) => {
+            const { usdPriceCents, creditsCents } = body as { usdPriceCents: number; creditsCents: number };
+            const amount = ((2_300n * 10n ** 15n * BigInt(creditsCents)) / BigInt(usdPriceCents)).toString();
+            const one = batchAuthorization([{ usdPriceCents: creditsCents }]);
+            return { ...one, credit: { ...one.credit, amount, availableAmount: amount }, maxCreditedValue: amount, usdCents: creditsCents };
+          },
+        },
+      });
+      if (!resumed) fireEvent.click(await screen.findByTestId("cta-buy-now"));
+      await press(within(await screen.findByTestId("payment-method-step")).getByRole("button", { name: "Buy" }));
+      await press(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+      await closesOnTheNewPage(reads);
+    }, 20_000);
   });
 
   it("adding to the cart keeps the listing and the offer the buyer saw, and no chosen method", async () => {

@@ -744,7 +744,8 @@ export default function ItemDetail() {
   // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
   // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
-  // A token bought here is no longer for sale: the page reads it again once the dialog is gone.
+  // A purchase changes the item's stock and the copies the buyer owns, and a token bought is no longer for sale: the page
+  // reads them again once the dialog is gone.
   const closeBuyNow = () => {
     setBuyNow(null);
     readIfOrdered();
@@ -1413,7 +1414,7 @@ export default function ItemDetail() {
               resume={buyNow.resume}
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={closeBuyNow}
-              onSent={buyNow.line?.asset.token.kind === "token" ? readOrderAgainOnClose : undefined}
+              onSent={readOrderAgainOnClose}
               changed={
                 buyNow.line
                   ? buyNow.reviewed !== reviewKey
