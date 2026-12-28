@@ -248,7 +248,12 @@ export function createDocuments(options: Options) {
   const open = async (id: string, top?: Entity) => {
     const { sceneRun } = scene.renderer;
     if (sceneRun?.isRunning()) await sceneRun.reset({ paused: true });
-    if (!entries.has(id)) await openTab(id, top);
+    if (!entries.has(id)) {
+      await openTab(id, top);
+      // One that came with a project, such as from git, was never pictured here.
+      const { document } = getEntry(id);
+      if (!pictures.getAll().has(id) && !document.isDirty()) await updatePicture(document);
+    }
     await activate(id);
   };
 
@@ -297,12 +302,13 @@ export function createDocuments(options: Options) {
   };
 
   const updatePicture = async (document: OpenDocument) => {
+    const shown = active === null ? null : getEntry(active).document;
     // A blueprint without a picture is as good as any other.
     try {
       const picture = await motion?.takePicture(
         document,
         () => showStage(document, true),
-        () => showStage(document),
+        () => showStage(shown),
       );
       if (picture) await pictures.write(document.id, picture);
     } catch (error) {

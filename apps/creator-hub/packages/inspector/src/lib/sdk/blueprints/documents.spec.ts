@@ -294,6 +294,31 @@ describe('the open blueprints', () => {
     vi.unstubAllGlobals();
   });
 
+  it('should take a missing picture the first time a blueprint opens, before it is shown', async () => {
+    const steps: string[] = [];
+    vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:1', revokeObjectURL: () => {} });
+    const editor = await openEditor(createStorage(), {
+      present: async ({ to }, swap) => {
+        steps.push(to ? 'in' : 'out');
+        await swap();
+      },
+      takePicture: async () => {
+        steps.push('picture');
+        return new Uint8Array([1, 2, 3]);
+      },
+      forget: () => {},
+      showChanged: () => {},
+    });
+    const { id, first } = await addGates(editor);
+
+    await editor.documents.open(id, first);
+    await editor.documents.close(id);
+    await editor.documents.open(id, first);
+
+    expect(steps).toEqual(['picture', 'in', 'out', 'in']);
+    vi.unstubAllGlobals();
+  });
+
   it('should take an edit from outside, but never over its own', async () => {
     const editor = await openEditor();
     const { id, first } = await addGates(editor);
