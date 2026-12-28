@@ -14046,7 +14046,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "f01555c79e31a8e8eadb106ceb0257b0485406ab7c2cba672e67ed350a2329ae"
+      "sha256": "55c8e17df1f279b49c14f3848ab50fcc85a1196c490843c2baa785af4af8ca56"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14055,10 +14055,6 @@
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
       "sha256": "fb8ca9f7f361a6aab0b15a2ab7e56847c6ae6290c508fa91438894ee205f3e59"
-    },
-    {
-      "path": "rendering/bevy-explorer/source/deploy/web/engine/gpu_cache.js",
-      "sha256": "97ed833c194f140de57b403d623a33e90211df5f64e29ba3ec2a6e50106f516d"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -14462,7 +14458,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "879e827c0196ef82c55435f244cfe0e5eb561cc35907e3ab8bbbb2cab4995be6"
+      "sha256": "242ce935452c472e27a25eeb24e41ad33f497e9a5cec18b3f120a00bc8d2c89a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",

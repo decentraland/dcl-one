@@ -225,7 +225,7 @@ publish()
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
   function crash(err, source, latch, endsRun) {
     // told only once, so kept even while another crash is on screen
-    if (source === 'gpu') lostDevice ??= { text: errMessage(err), at: nowMs() }
+    if (source === 'gpu') lostDevice ??= { text: errMessage(err), source, at: nowMs() }
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
     if (shown || window.__engineExited) return
     shown = true
@@ -234,7 +234,7 @@ publish()
     let ranOut = null
     // when the engine stopped, or its picture did
     let stoppedAt = lastBeat
-    const cause = stopCause()
+    let cause = stopCause()
     // a buffer the browser refused may be the lost device's own doing, told before the loss is
     const diedFirst = cause?.at < lostDevice?.at && cause.ranOut?.domain !== 'page'
     if (source === 'runtime' || (lostDevice && !diedFirst)) {
@@ -242,14 +242,15 @@ publish()
       stoppedAt = at
       if (MEMORY_ERROR.test(text) || GPU_REFUSAL.test(text)) ranOut = graphicsRanOut(text, at)
       else if (gpuRefusedAt != null) ranOut = graphicsRanOut(null, gpuRefusedAt)
+      cause = ranOut && lostDevice
     } else {
       if (cause) stoppedAt = cause.at
       // a panic that came first tells its own cause
       ranOut = cause ? cause.ranOut : engineRanOut(false)
-      if (cause) {
-        if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
-        source = cause.source
-      }
+    }
+    if (cause) {
+      if (!msg.includes(cause.text)) msg = `${cause.text}\n\nthen (${source || 'error'}): ${msg}`
+      source = cause.source
     }
     if (ranOut) msg = `${ranOut.says}\n\n${msg}`
     if (endsRun) endRun(endsRun)
@@ -358,7 +359,10 @@ publish()
         crash(first, 'gpu', true, 'gpu')
       } else if (typeof first === 'string') {
         const [, worker, text] = WORKER_REJECTION.exec(first) ?? []
-        if (worker && (TRAP.test(text) || MEMORY_ERROR.test(text))) recordError(text, worker)
+        if (worker && (TRAP.test(text) || MEMORY_ERROR.test(text))) {
+          // its stack says no more than the panic it follows
+          recordError(lastError?.source === 'panic' ? text.split('\n', 1)[0] : text, worker)
+        }
       }
     } catch (_) {}
     return origConsoleError.apply(console, arguments)

@@ -209,7 +209,7 @@ function describeBuffer(descriptor) {
 // implementation" for no memory, a gone channel and a size over the device's limit alike, so memory is
 // named (boot.js MEMORY_ERROR) only where the other two are ruled out. A channel that goes before
 // `lost` settles is told by armDeviceLost, whose crash comes before the panic's.
-export function patchCreateBuffer(device) {
+function patchCreateBuffer(device) {
   const originalCreateBuffer = device.createBuffer;
   device.createBuffer = (descriptor) => {
     try {

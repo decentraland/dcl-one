@@ -9,8 +9,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import '../lib/baseDomain'
 // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
 import { createPerfStream, crashBlock } from '../../../deploy/web/engine/perf_stream.js'
-// @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
-import { patchCreateBuffer } from '../../../deploy/web/engine/gpu_cache.js'
 
 const engine = vi.hoisted(() => ({
   /** what the engine still held when it was asked, as the wasm export answers */
@@ -357,24 +355,6 @@ describe('a death from memory', () => {
   // the page remembers a refusal, or a lost device, for good
   beforeEach(loadPage)
 
-  /** What gpu_cache.js makes of Chrome's error for a buffer of `size` it could not map. */
-  function mappedBuffer(size: number, state: object = {}): string {
-    const device = {
-      limits: { maxBufferSize: 1 << 28 },
-      createBuffer: () => {
-        throw new RangeError(`createBuffer failed, size (${size}) is too large for the implementation when mappedAtCreation == true`)
-      },
-      ...state
-    }
-    patchCreateBuffer(device)
-    try {
-      ;(device.createBuffer as (descriptor: object) => void)({ size, usage: 12, mappedAtCreation: true })
-    } catch (e) {
-      return String(e)
-    }
-    throw new Error('the buffer was made')
-  }
-
   /** The engine beats once, `error` is recorded, and the frames stop until the host hears of it. */
   function stopsAfter(error?: () => void) {
     const host = vi.fn()
@@ -581,7 +561,12 @@ describe('a death from memory', () => {
     const host = stopsAfter(() => console.error('[gpu fatal] WebGPU device lost (unknown): out of memory'))
     page.__rearmCrashWatchdog?.()
     ticksUntil(() => host.mock.calls.length > 1)
-    expect(host).toHaveBeenLastCalledWith(expect.stringMatching(/^The graphics card ran out of memory\./), 'watchdog', 'memory')
+    // still by the line that said so
+    expect(host).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^The graphics card ran out of memory\.\n\n\[gpu fatal\][^]*then \(watchdog\): The engine stopped responding/),
+      'gpu',
+      'memory'
+    )
   })
 
   it('is named by the error at the stop after more errors than are kept', () => {
@@ -616,18 +601,12 @@ describe('a death from memory', () => {
   })
 
   it('is named by a panic over a buffer the browser had no memory to map', () => {
-    const refused = mappedBuffer(65536)
+    // as gpu_cache.js marks it (deploy/web/scripts/gpu_cache.test.mjs)
+    const refused =
+      'RangeError: createBuffer(label="" size=65536 usage=0xc mappedAtCreation=true) threw RangeError: createBuffer failed, size (65536) is too large for the implementation when mappedAtCreation == true (out of memory)'
     const panic = `panicked at wgpu/src/backend/webgpu.rs:1:1:\ncalled \`Result::unwrap()\` on an \`Err\` value: ${refused}`
     const host = stopsAfter(() => console.error(panic))
     expect(host).toHaveBeenCalledExactlyOnceWith(`The page ran out of memory.\n\n${panic}`, 'panic', 'memory')
-  })
-
-  it.each([
-    ['whose size is no multiple of 4', 65537, {}],
-    ['larger than the device allows', 1 << 29, {}],
-    ['of a lost device', 65536, { __gpu_lost: true }]
-  ])('is not claimed for a buffer %s, which the browser refuses alike', (_, size, device) => {
-    expect(mappedBuffer(size, device)).not.toMatch(/memory/i)
   })
 
   it('is not claimed for a trap no refusal came before', () => {
@@ -893,6 +872,14 @@ describe('a death from memory', () => {
       expect(ticksUntil(() => host.mock.calls.length > 0)).toBeLessThan(4)
       expect(host).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason), 'render worker', 'memory')
       expect(reported()).toEqual([domain, 'confirmed', 0])
+    })
+
+    it("adds only the first line of the trap to a panic in the render loop", () => {
+      const host = stopsAfter(() => {
+        console.error('panicked at src/lib.rs:5:9:\nboom')
+        reject('RuntimeError: unreachable\n    at webgpu_build.wasm.abort')
+      })
+      expect(host).toHaveBeenCalledExactlyOnceWith('panicked at src/lib.rs:5:9:\nboom\n\nthen (render worker): RuntimeError: unreachable', 'panic')
     })
 
     it("does not take a worker's other rejections for what stopped the engine", () => {
