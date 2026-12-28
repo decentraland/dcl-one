@@ -993,6 +993,8 @@ export interface Emote {
 export interface EmotesMessage {
   kind: 'emotes'
   emotes: Emote[]
+  /** The owned emotes could not be read, so `emotes` has the base ones only. */
+  failed?: boolean
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -2856,6 +2858,8 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** The saved outfits could not be read, so `metadata` is empty but not known to be. */
+  failed?: boolean
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
   /** The selected outfit is intact because deleting it would also clear the second row. */

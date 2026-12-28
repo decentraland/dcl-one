@@ -752,13 +752,14 @@ async fn sale_page(
                     public_id,sale_category AS category,block_time,price FROM classified_categories) k ",
                 include_str!("category_filters.sql"), include_str!("category_page.sql"), include_str!("sale_page_json.sql")))
     } else if f.seller.is_some() {
-        sales_query!(nets, wallet "$9"; "v1_resale_items.sql","list.sql","sale_page_json.sql")
+        sales_query!(nets, wallet "$9"; "v1_resale_items.sql","candidates_once.sql","list.sql","sale_page_json.sql")
     } else if recent_lane {
-        sales_query!(@query nets, include_str!("recent_assets.sql"); "v1_resale_items.sql","list.sql","sale_page_json.sql")
+        sales_query!(@query nets, include_str!("recent_assets.sql"); "v1_resale_items.sql","candidates_inline.sql","list.sql","sale_page_json.sql")
     } else {
         sales_query!(
             nets,
             "v1_resale_items.sql",
+            "candidates_inline.sql",
             "list.sql",
             "sale_page_json.sql"
         )

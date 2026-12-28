@@ -156,6 +156,13 @@ export function registerEmotes(ctx: Ctx): void {
     const player = getPlayer()
     const base = await catalystBase()
 
+    // Owned custom emotes from the catalog (cached per address).
+    const owned = player != null ? await getOwned(base, player.userId).catch((e: unknown) => {
+      console.error('[emotes] read failed', e)
+      return null
+    }) : null
+
+    // After the read, so a slot changed meanwhile is the one shown.
     // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
     // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
     const slotByItem = new Map<string, number>()
@@ -172,9 +179,7 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    // + owned custom emotes from the catalog (cached per address)
-    const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
-    const customEmotes: Emote[] = owned.map((el) => ({
+    const customEmotes: Emote[] = (owned ?? []).map((el) => ({
       urn: el.urn,
       name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
       // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
@@ -194,6 +199,6 @@ export function registerEmotes(ctx: Ctx): void {
       seen.add(k)
       return true
     })
-    ctx.send({ kind: 'emotes', emotes })
+    ctx.send({ kind: 'emotes', emotes, ...(owned == null ? { failed: true } : {}) })
   })
 }
