@@ -84,7 +84,18 @@ entity inside it, and an **override** is a value changed on one copy.
     Edits that are not saved are kept as a draft in `.editor/blueprints/<id>.json`, and the picture
     of its card in `<id>.jpg` beside it. The editor page may write files with exactly these names;
     the rest of `.editor` stays Creator Hub's.
-13. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
+13. **The picture is taken by the viewport itself,** when a blueprint is created or saved and when
+    a change is applied to it. The blueprint is shown alone for some frames, as in its tab but
+    without grid, gizmo and selection, while the last picture of the scene covers the viewport.
+14. **Renaming changes the name in the file only.** The folder, the id and the names of placed
+    copies stay. A duplicate gets an id and a folder of its own. Deleting turns the copies into
+    ordinary entities, in the same undo step as the file, and is refused while another blueprint
+    contains this one.
+15. **A field is marked where all inspectors build theirs,** in the shared input hook, `Block` and
+    `Container`. A field is changed when it would show another value without the copy's override.
+    No inspector knows about blueprints. A component whose fields can't be told apart is marked on
+    its header.
+16. **The feature is experimental.** `dcl.blueprints` in the `experimentalTools` config parameter
     turns it on; Creator Hub passes it from a switch that is off by default. With it off, copies
     behave as ordinary entities and the Bevy scene server saves the scene.
 
