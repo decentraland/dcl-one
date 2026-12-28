@@ -1211,9 +1211,9 @@ impl Drop for PublicationsDir {
 
 /// A converted result is published into the asset-bundle publications: each
 /// platform's manifest with the files it lists, read from the results CDN. A
-/// manifest listing no files is left unpublished, and so is the result of an
-/// entity no longer held when its publication runs (denylisted, or overwritten
-/// since its send); the row is `converted` either way.
+/// manifest listing no files is stored as well. The result of an entity no
+/// longer held when its publication runs (denylisted, or overwritten
+/// since its send) is left unpublished; the row is `converted` either way.
 #[tokio::test]
 async fn a_converted_result_is_published_with_its_files() {
     let Some(pool) = scratch_pool(4).await else {
@@ -1266,13 +1266,15 @@ async fn a_converted_result_is_published_with_its_files() {
     for _ in 0..500 {
         if stored(&pool, &format!("manifest/{listed}_mac.json")).await
             && stored(&pool, &manifest).await
+            && stored(&pool, &format!("manifest/{empty}_mac.json")).await
+            && stored(&pool, &format!("manifest/{empty}_windows.json")).await
         {
             published_all = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(published_all, "both manifests stored");
+    assert!(published_all, "both entities' manifests stored");
     assert!(!published.contains(&manifest), "a manifest is no file");
     assert_eq!(
         published.read("v49/assets/a_mac").await.unwrap().as_deref(),
@@ -1293,7 +1295,6 @@ async fn a_converted_result_is_published_with_its_files() {
             .unwrap()
             .is_some()
     );
-    assert!(!stored(&pool, &format!("manifest/{empty}_mac.json")).await);
     // The skipped entities' tasks run one at a time beside the listed one's.
     tokio::time::sleep(Duration::from_millis(300)).await;
     for entity in [&denied, &overwritten] {

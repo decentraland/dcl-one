@@ -1726,10 +1726,8 @@ mod tests {
         server.abort();
         let _ = server.await;
         // A fresh source has no pooled connection to the earlier mock server.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = closed.local_addr().unwrap();
-        drop(closed);
-        let (unreachable, unreachable_state) = denylist_app(format!("http://{closed_addr}")).await;
+        let closed = crate::shared::test_http::ClosedPort::take().await;
+        let (unreachable, unreachable_state) = denylist_app(closed.url()).await;
         cached_rows(&unreachable_state, vec![]).await;
         assert_eq!(
             denylist_request(&unreachable, "GET", "/denylist", false)

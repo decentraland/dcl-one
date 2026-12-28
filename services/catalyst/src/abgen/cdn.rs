@@ -211,9 +211,9 @@ impl Cdn {
     /// longer holds, or whose holding cannot be read, is skipped. Each
     /// manifest is read again after its row's generation, and `denied` is
     /// asked around each file's publication and right before the manifest's
-    /// write. A manifest that lists
-    /// no files, or whose files cannot all be had, is left unstored; each
-    /// outcome is logged, and nothing is retried. The work after the turn is
+    /// write. A manifest whose files cannot all be had is left unstored; one
+    /// that lists none is stored as it is. Each outcome is logged, and
+    /// nothing is retried. The work after the turn is
     /// cut at [`PUBLICATION_DEADLINE`]; a ledger write already started
     /// finishes in its own task.
     pub async fn publish<H, HFut>(

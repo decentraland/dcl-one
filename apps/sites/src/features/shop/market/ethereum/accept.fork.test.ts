@@ -75,7 +75,7 @@ describe.skipIf(!FORK)("an email account that sells to an offer, on a fork", () 
     expect(most * 2n).toBeLessThan(actionGasCeiling({ name: "allowSales" } as never));
   });
 
-  // What the permission's screen warns of (`OLDER_LISTINGS_TEXT`).
+  // What the permission's screen says of the listings the account still has.
   it("should let a listing signed before it be bought, once given", { timeout: 600_000 }, async () => {
     const market = deployedOffChainMarketplaces(1)[0]!;
     const seller = privateKeyToAccount(generatePrivateKey());

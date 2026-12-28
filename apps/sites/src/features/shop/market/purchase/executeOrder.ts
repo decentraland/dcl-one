@@ -9,16 +9,23 @@
 
 import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
+import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { chainLabel, chainName, type ChainId } from "@shop/model/chain";
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensureManaAllowance } from "../lib/mana";
+import { refuseReported, ReportedTokenError } from "../lib/reported";
 import { acceptTrade, ListingMismatchError, plainListing, TRADE_ASSET, type Trade } from "../lib/trades";
-import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
+import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
 
-/** `clearing`: an earlier MANA allowance that falls short goes to zero first, on Ethereum alone. */
-export type OrderPhase = "clearing" | "approving" | "confirming" | "pending";
+/**
+ * `checking`: whether the marketplace may already take the MANA, with nothing asked of the wallet yet. `approving` comes only
+ * when it may not. `clearing`: an earlier allowance that falls short goes to zero first, on Ethereum alone. `confirming`: the
+ * wallet is asked for the purchase, once every check before it passed.
+ */
+export type OrderPhase = "checking" | "clearing" | "approving" | "confirming" | "pending";
 
 /** The phase of each thing an approval asks of the wallet. */
 const APPROVAL_PHASE = { clear: "clearing", approve: "approving" } as const;
@@ -39,26 +46,43 @@ export function manaAllowanceFor(trade: Trade, quote: ManaWei | null, headroomPc
 }
 
 /**
- * The account a purchase starts on, read within the read bound. The approval and the sale are both bound to it: a
- * wallet that moves to another account between them sends no sale.
+ * `account`, the one that confirmed the purchase, once the wallet is on it (read within the read bound): on another one
+ * nothing is asked. The approval and the sale are both bound to it, so a wallet that moves between them sends no sale.
  */
-function buyerOf(provider: Eip1193Provider, wait: WaitOptions | undefined): Promise<string> {
-  return bounded(walletAccount(provider), wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
+async function buyerOf({ provider, account, wait }: { provider: Eip1193Provider; account: string; wait?: WaitOptions }): Promise<string> {
+  const buyer = await bounded(walletAccount(provider), wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
+  if (buyer !== account.toLowerCase()) throw new WalletAccountChangedError();
+  return buyer;
 }
 
-/** A sale stopped because the wallet left the buyer's account says whether this purchase's approval had gone out. */
+/**
+ * A sale that stopped before the wallet was asked for it, or that the buyer declined there, once this purchase's own approval
+ * had gone out: it says so, as that approval stands. Anything else is as it was: the wallet may have had the sale.
+ */
 function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
-  if (e instanceof WalletAccountChangedError && approval !== null) return new WalletAccountChangedError({ approvalSent: true });
-  // The review ended while the approval waited on the wallet: that approval stands, and no sale went.
-  if (e instanceof ReviewEndedError && approval !== null) {
-    return Object.assign(new ReviewEndedError("Your MANA approval went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."), { approvalSent: true });
+  if (approval === null) return e;
+  if (e instanceof WalletAccountChangedError) return new WalletAccountChangedError({ approvalSent: true });
+  if (e instanceof ReportedTokenError) return new ReportedTokenError({ approvalSent: true });
+  if (e instanceof ListingEndedError) return new ListingEndedError({ approvalSent: true });
+  if (declined(e)) {
+    return Object.assign(new Error("Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings.", { cause: e }), { approvalSent: true });
   }
+  if (e instanceof ReviewEndedError) {
+    return Object.assign(new ReviewEndedError("Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."), { approvalSent: true });
+  }
+  const stopped = (what: string, next: string) =>
+    Object.assign(new Error(`Your MANA authorization went out, but your wallet then ${what}, so the purchase stopped before it was sent and nothing was bought. ${next}`, { cause: e }), { approvalSent: true });
+  // This page's own class, by identity: a wallet's error with that name may come after it sent the sale.
+  if (e instanceof WrongNetworkError) return stopped(`switched to ${chainName(e.current) ?? "another network"}`, `Switch back to ${chainLabel(e.required)} and buy again.`);
+  if (walletSilent(e)) return stopped("stopped answering", "Check that your wallet is unlocked, then buy again.");
   return e;
 }
 
 /** EXECUTE_ORDER for a signed trade listing: MANA allowance, then `accept([trade])`. */
 export async function buyTradeWithMana(opts: {
   provider: Eip1193Provider;
+  /** The account that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+  account: string;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   trade: Trade;
@@ -74,8 +98,10 @@ export async function buyTradeWithMana(opts: {
   if (!marketplace) throw new Error("This listing names a contract that is not a marketplace.");
   // Before the allowance: the marketplace takes every leg the trade names, and only one MANA price was shown.
   if (!plainListing(opts.trade, opts.token)) throw new ListingMismatchError();
-  const buyer = await buyerOf(opts.provider, opts.wait);
-  opts.onPhase?.("approving");
+  const { token, trade } = opts;
+  opts.onPhase?.("checking");
+  const buyer = await buyerOf(opts);
+  const refuseEnded = () => refuseEndedTrade(trade, buyer, opts.wait?.readTimeoutMs);
   const approval = await ensureManaAllowance({
     provider: opts.provider,
     review: opts.review,
@@ -84,16 +110,19 @@ export async function buyTradeWithMana(opts: {
     amount: manaAllowanceFor(opts.trade, opts.manaQuote ?? null),
     wait: opts.wait,
     owner: buyer,
+    beforeAsk: async () => void (await Promise.all([refuseEnded(), token && refuseReported({ ...token, chainId: trade.chainId })])),
     onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
   });
-  opts.onPhase?.("confirming");
   try {
+    await refuseEnded();
     return await acceptTrade({
       provider: opts.provider,
       review: opts.review,
       trade: opts.trade,
       wait: opts.wait,
       buyer,
+      tellsUnread: approval !== null,
+      onAsk: () => opts.onPhase?.("confirming"),
       onSubmitted: (hash) => {
         opts.onPhase?.("pending");
         opts.onSubmitted?.(hash);
@@ -112,6 +141,8 @@ export async function buyTradeWithMana(opts: {
  */
 export async function executeLegacyOrder(opts: {
   provider: Eip1193Provider;
+  /** The account that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+  account: string;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "contractAddress" | "tokenId" | "price" | "chainId" | "marketplaceAddress">;
@@ -125,18 +156,30 @@ export async function executeLegacyOrder(opts: {
   const legacy = LEGACY_MARKETPLACE[chainId];
   const named = opts.order.marketplaceAddress?.toLowerCase();
   if (!legacy || (named && named !== legacy.address.toLowerCase()) || !opts.order.tokenId) throw new Error("This order cannot be executed from the Shop.");
+  const { contractAddress, tokenId } = opts.order;
   const venue = legacy.address;
   const price = BigInt(opts.order.price);
-  const buyer = await buyerOf(opts.provider, opts.wait);
-  opts.onPhase?.("approving");
-  const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer, onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]) });
-  opts.onPhase?.("confirming");
+  opts.onPhase?.("checking");
+  const buyer = await buyerOf(opts);
+  const refuseEnded = () => refuseEndedOrder({ chainId, marketplace: venue, contractAddress, tokenId, price, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);
+  const approval = await ensureManaAllowance({
+    provider: opts.provider,
+    review: opts.review,
+    chainId,
+    spender: venue,
+    amount: price,
+    wait: opts.wait,
+    owner: buyer,
+    beforeAsk: async () => void (await Promise.all([refuseEnded(), refuseReported({ chainId, contractAddress, tokenId })])),
+    onStep: (step) => opts.onPhase?.(APPROVAL_PHASE[step]),
+  });
   const assetId = BigInt(opts.order.tokenId);
   // The sale goes from the buyer the approval was made for, or not at all.
   // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
-  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review };
+  const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review, tellsUnread: approval !== null, onAsk: () => opts.onPhase?.("confirming") };
   let hash: string;
   try {
+    await refuseEnded();
     hash = await sendCall(
       opts.provider,
       opts.fingerprint

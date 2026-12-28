@@ -16,7 +16,9 @@
 //! sent with another `Content-Encoding` is a failure too: stored bytes are
 //! served under the node's own headers. With `ABGEN_RESULT_CDN` set, a key the upstream answers gone
 //! for, or any key with no upstream, is asked there next (`first_source`):
-//! an entity converted only on this node is on no upstream. Those reads take
+//! an entity converted only on this node is on no upstream. So is a manifest
+//! the upstream has only as a failed conversion ([`failed_manifest`]): a
+//! successful one there is served instead. Those reads take
 //! [`RESULT_IN_FLIGHT`] slots of their own and wait a bounded time for an
 //! answer, so a results CDN that does not answer holds none of the
 //! upstream's; a key gone upstream whose results read fails is a 404 this
@@ -65,7 +67,8 @@
 //! results), so a replica with the upstream disabled serves both. One pod
 //! runs at most [`MANIFEST_REFRESHES`] such refreshes at once; past that a
 //! manifest is served without one. A failure
-//! or malformed manifest is served, never stored. A manifest's row is
+//! or malformed manifest is never stored, and is served only when no source
+//! and no row has a successful one. A manifest's row is
 //! written with the generation read before its fetch, so a refresh that
 //! started before the row was retired or rewritten changes nothing. A
 //! manifest is served from the pod's memory copy, then from the sources, and
@@ -1352,7 +1355,9 @@ impl Cache {
 
     /// One turn of a cold rewritten key: the sources first. Found is served
     /// (and a held manifest's completion runs on in the background, with its
-    /// row's generation read before the fetch). When no source has the key
+    /// row's generation read before the fetch), except a failed manifest
+    /// ([`failed_manifest`]), which gives way to the stored row and is not
+    /// kept in memory when the row could not be read. When no source has the key
     /// (gone, none configured, a failure), a manifest's stored row is
     /// served; a source's gone retires nothing. With no row, a failure or no
     /// source serves this pod's copy whatever its age, and gone is a miss
@@ -1392,13 +1397,16 @@ impl Cache {
             }
             _ => None,
         };
+        let mut failed = None;
         let gone = match fetch(key.to_string()).await {
+            Ok(Upstream::Found(bytes)) if failed_manifest(key, &bytes) => {
+                failed = Some(Bytes::from(bytes));
+                Ok(false)
+            }
             Ok(Upstream::Found(bytes)) => {
                 let bytes = Bytes::from(bytes);
                 self.rewritten.insert(key, bytes.clone());
-                if let (Some((published, manifests, _)), Some(read)) = (stored, read)
-                    && manifest_success(key, &bytes).is_ok()
-                {
+                if let (Some((published, manifests, _)), Some(read)) = (stored, read) {
                     self.spawn_refresh(
                         published.clone(),
                         manifests.clone(),
@@ -1431,6 +1439,12 @@ impl Cache {
                 Ok(None) => {}
                 Err(Unread) => absent = false,
             }
+        }
+        if let Some(bytes) = failed {
+            if absent {
+                self.rewritten.insert(key, bytes.clone());
+            }
+            return Ok(Served::Hit(bytes, Source::Upstream));
         }
         if let Some(bytes) = self.rewritten.within(key, Duration::MAX) {
             return Ok(Served::Hit(bytes, Source::Store));
@@ -2069,10 +2083,17 @@ fn manifest_entity(key: &str) -> Option<&str> {
     (PLATFORMS.contains(&platform) && content_id(entity)).then_some(entity)
 }
 
+/// Whether `bytes`, found at the manifest key `key`, are a failed
+/// conversion's or malformed: what [`manifest_success`] refuses.
+fn failed_manifest(key: &str, bytes: &[u8]) -> bool {
+    manifest_entity(key).is_some() && manifest_success(key, bytes).is_err()
+}
+
 /// The manifest at `key` (`manifest/<entityId>_<platform>.json`) when it
 /// reports explicit success (an `exitCode` in [`SUCCESS_EXIT_CODES`]) and
-/// names a version lane and a non-empty list of plain file names; the
-/// reason when not. [`LISTED_DIRECTORY`] is left out of the files.
+/// names a version lane and a list of plain file names; the reason when not.
+/// The list is empty for an entity with nothing to convert, such as a scene
+/// without models. [`LISTED_DIRECTORY`] is left out of the files.
 pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'static str> {
     let entity = manifest_entity(key).ok_or("not a manifest key")?;
     let json: serde_json::Value =
@@ -2095,7 +2116,6 @@ pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'stat
     let files = json
         .get("files")
         .and_then(|f| f.as_array())
-        .filter(|f| !f.is_empty())
         .ok_or("no file list")?
         .iter()
         .filter(|file| file.as_str() != Some(LISTED_DIRECTORY))
@@ -2494,12 +2514,15 @@ fn cache_control_for(key: &str) -> &'static str {
 
 /// The upstream's answer for `key`, else, when it answers gone or none is
 /// configured, the node's own conversion results' (`ABGEN_RESULT_CDN`, when
-/// set): an entity converted only here is on no upstream. Gone from both is
+/// set): an entity converted only here is on no upstream. The results are
+/// also asked about a failed manifest of the upstream ([`failed_manifest`]),
+/// and any answer of theirs but a successful one leaves it. Gone from both is
 /// gone; the results' gone with no upstream is no answer. An upstream
 /// failure is returned without asking the results. Gone upstream with the
 /// results failing is [`ResultsUnavailable`], a miss not remembered as one;
 /// with no upstream, the results' failure is the answer.
 async fn first_source<R, Fut>(
+    key: &str,
     upstream: impl std::future::Future<Output = anyhow::Result<Upstream>>,
     results: Option<R>,
 ) -> anyhow::Result<Upstream>
@@ -2508,9 +2531,20 @@ where
     Fut: std::future::Future<Output = anyhow::Result<Upstream>>,
 {
     let first = upstream.await?;
-    let Some(results) = results.filter(|_| !matches!(first, Upstream::Found(_))) else {
+    let failed = matches!(&first, Upstream::Found(bytes) if failed_manifest(key, bytes));
+    let Some(results) = results.filter(|_| failed || !matches!(first, Upstream::Found(_))) else {
         return Ok(first);
     };
+    if failed {
+        return Ok(match results().await {
+            Ok(Upstream::Found(bytes)) if !failed_manifest(key, &bytes) => Upstream::Found(bytes),
+            Ok(_) => first,
+            Err(e) => {
+                tracing::debug!(key, error = %format!("{e:#}"), "the conversion results could not be asked about a failed manifest");
+                first
+            }
+        });
+    }
     Ok(match results().await {
         Ok(Upstream::Gone) if first == Upstream::Unconfigured => Upstream::Unconfigured,
         Ok(Upstream::Unconfigured) => first,
@@ -2527,6 +2561,7 @@ async fn fetch_upstream(state: &Shared, key: &str) -> anyhow::Result<Upstream> {
         return Err(ResultsUnavailable.into());
     }
     let answer = first_source(
+        key,
         fetch_from(state, &state.settings.sources.ab_cdn, key, Lane::Upstream),
         (!results.is_empty()).then_some(|| fetch_from(state, results, key, Lane::Results)),
     )
@@ -3379,8 +3414,8 @@ mod tests {
     /// A stored manifest is no frozen answer: past its lifetime the
     /// upstream's newer successful manifest replaces it once its files are
     /// published, a failure tombstone or a manifest without an exit code is
-    /// served but never stored, and one whose file cannot be had replaces
-    /// nothing.
+    /// neither stored nor served in its place, and one whose file cannot be
+    /// had replaces nothing.
     #[tokio::test]
     async fn a_stored_manifest_is_refreshed_only_by_a_verified_successor() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-refresh");
@@ -3425,7 +3460,7 @@ mod tests {
             origin.lock().insert(key.to_string(), downgrade.clone());
             expire(&cache, key);
             let (got, source) = bytes_of(cache.serve(key, origin_fetch(&origin)).await.unwrap());
-            assert_eq!((got, source), (downgrade.clone(), Source::Upstream));
+            assert_eq!((got, source), (second.clone(), Source::Published));
             assert_eq!(
                 refresh_manifest(
                     &published,
@@ -3617,10 +3652,15 @@ mod tests {
         let results = Arc::new(origin_fetch(results));
         move |key| {
             let results = results.clone();
-            Box::pin(first_source(
-                std::future::ready(upstream()),
-                Some(move || results(key)),
-            ))
+            Box::pin(async move {
+                let asked = key.clone();
+                first_source(
+                    &key,
+                    std::future::ready(upstream()),
+                    Some(move || results(asked)),
+                )
+                .await
+            })
         }
     }
 
@@ -3675,6 +3715,7 @@ mod tests {
         expire(&cache, key);
         let failing_results = |_| {
             Box::pin(first_source(
+                "",
                 std::future::ready(gone()),
                 Some(|| std::future::ready(failing())),
             )) as FoundOrGone
@@ -3935,17 +3976,25 @@ mod tests {
     #[tokio::test]
     async fn a_failed_results_read_after_gone_is_a_miss_and_without_upstream_a_failure() {
         let failed = || async { anyhow::Result::<Upstream>::Err(anyhow::anyhow!("results down")) };
-        let after_gone = first_source(async { Ok(Upstream::Gone) }, Some(failed))
-            .await
-            .unwrap_err();
+        let after_gone = first_source(
+            "v49/assets/a_mac",
+            async { Ok(Upstream::Gone) },
+            Some(failed),
+        )
+        .await
+        .unwrap_err();
         assert!(after_gone.is::<ResultsUnavailable>(), "{after_gone:#}");
         assert_eq!(
             answer("v49/assets/a_mac", Err(after_gone)).status(),
             StatusCode::NOT_FOUND
         );
-        let alone = first_source(async { Ok(Upstream::Unconfigured) }, Some(failed))
-            .await
-            .unwrap_err();
+        let alone = first_source(
+            "v49/assets/a_mac",
+            async { Ok(Upstream::Unconfigured) },
+            Some(failed),
+        )
+        .await
+        .unwrap_err();
         assert!(!alone.is::<ResultsUnavailable>());
         assert_eq!(
             answer("v49/assets/a_mac", Err(alone)).status(),
@@ -6512,7 +6561,9 @@ mod tests {
             br#"{"version":"v49","files":["a_windows"],"exitCode":"0"}"#,
             br#"{"files":["a_windows"],"exitCode":0}"#,
             br#"{"version":"49","files":["a_windows"],"exitCode":0}"#,
-            br#"{"version":"v49","files":[],"exitCode":0}"#,
+            br#"{"version":"v49","files":[],"exitCode":1}"#,
+            br#"{"version":"v49","files":null,"exitCode":0}"#,
+            br#"{"version":"v49","exitCode":0}"#,
             br#"{"version":"v49","files":["../a_windows"],"exitCode":0}"#,
             br#"{"version":"v49","files":[".hidden"],"exitCode":0}"#,
             br#"{"version":"v49","files":{"bafk":["bevy/t2/x"]},"exitCode":0}"#,
@@ -6526,6 +6577,8 @@ mod tests {
         }
         let ok = br#"{"version":"v49","files":["a_windows"],"exitCode":0}"#;
         assert!(manifest_success("v49/assets/a_windows", ok).is_err());
+        let nothing = br#"{"version":"v49","files":[],"exitCode":0}"#;
+        assert!(manifest_success(key, nothing).unwrap().files.is_empty());
     }
 
     /// The converter lists its `dcl` directory, which is no object, and the

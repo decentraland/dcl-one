@@ -12,6 +12,7 @@ import type { ChainId } from "@shop/model/chain";
 import type { Bid } from "@shop/market/lib/api";
 import { LEGACY_BID, LEGACY_BID_ABI } from "@shop/market/lib/contracts";
 import { setRpcTransport } from "./lib/rpc";
+import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 
 export const TEST_KEY: Hex = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
 
@@ -76,10 +77,27 @@ export function fakeWallet(opts: { key?: Hex; chainId?: number } = {}): FakeWall
   return wallet;
 }
 
+/** A token's listing priced in dollars, signed as a MANA one is: the Shop signs none, and still shows, sells and removes them. */
+export async function createDollarListing({ usdCents, ...terms }: Omit<Parameters<typeof createManaListing>[0], "priceWei"> & { usdCents: number }, deps?: TradeDeps): Promise<TradeCreation> {
+  const amount = usdCentsToUsdWei(usdCents);
+  const provider: Eip1193Provider = {
+    request: ({ method, params }) => {
+      if (method !== "eth_signTypedData_v4") return terms.provider.request({ method, params });
+      const [signer, json] = params as [string, string];
+      const typed = JSON.parse(json) as { message: { received: { assetType: string; value: string }[] } };
+      Object.assign(typed.message.received[0]!, { assetType: String(TRADE_ASSET.USD_PEGGED_MANA), value: amount });
+      return terms.provider.request({ method, params: [signer, JSON.stringify(typed)] });
+    },
+  };
+  const made = await createManaListing({ ...terms, provider, priceWei: 1n }, deps);
+  return { ...made, received: [{ ...made.received[0]!, assetType: TRADE_ASSET.USD_PEGGED_MANA, amount } as TradeCreation["received"][number]] };
+}
+
 /** A stub's answer that never comes: the read stalls (an RPC that does not respond). */
 export const STALL = Symbol("stall");
 
-export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[]) => unknown };
+/** `block`: the one the call is asked as of, or null for the newest. */
+export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[], block: number | null) => unknown };
 
 /**
  * The Bid contract holding a legacy `bid` as its row says, or as `held` changes it: at index 3 of the token's `count` bids (4 by
@@ -123,6 +141,11 @@ export function fakeChain(opts: {
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
   /** The token's chain, when `code` is only that chain's. */
   chainId?: ChainId;
+  /** The newest block of the node that answers each time (100 by default), and the block its receipts say they mined in; without it they name none. */
+  head?: () => number;
+  minedIn?: number;
+  /** The newest block's time, in seconds; without it nobody answers what time it is. */
+  time?: number;
 }): () => void {
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
@@ -134,7 +157,8 @@ export function fakeChain(opts: {
       const stub = contracts[to.toLowerCase()];
       if (!stub) throw new Error(`no stub for ${to}`);
       const decoded = decodeFunctionData({ abi: stub.abi, data });
-      const result = stub.answer(decoded.functionName, decoded.args ?? []);
+      const asOf = (params as [unknown, string?])[1];
+      const result = stub.answer(decoded.functionName, decoded.args ?? [], asOf?.startsWith("0x") ? Number(asOf) : null);
       if (result === STALL) return new Promise(() => {});
       return encodeFunctionResult({ abi: stub.abi, functionName: decoded.functionName, result } as never);
     }
@@ -150,14 +174,15 @@ export function fakeChain(opts: {
       const [hash] = params as [string];
       if (opts.stalled?.has(hash)) return new Promise(() => {});
       if (opts.pending?.has(hash)) return null;
-      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash };
+      return { status: opts.reverted?.has(hash) ? "0x0" : "0x1", transactionHash: hash, ...(opts.minedIn === undefined ? {} : { blockNumber: `0x${opts.minedIn.toString(16)}` }) };
     }
     if (method === "eth_getTransactionByHash" && opts.nonces) {
       const [hash] = params as [string];
       const nonce = opts.nonces.get(hash);
       return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
     }
-    if (method === "eth_blockNumber") return "0x64";
+    if (method === "eth_blockNumber") return `0x${(opts.head?.() ?? 100).toString(16)}`;
+    if (method === "eth_getBlockByNumber" && opts.time !== undefined) return { timestamp: `0x${opts.time.toString(16)}` };
     const tag = (params as [string, string])[1];
     if (method === "eth_getTransactionCount" && opts.counts && (tag === "latest" || tag === "pending")) return `0x${opts.counts[tag].toString(16)}`;
     if (method === "eth_getTransactionCount" && opts.mined) return `0x${opts.mined(Number((params as [string, string])[1])).toString(16)}`;
@@ -178,6 +203,28 @@ export type FakeRoute = {
   path: RegExp;
   reply: (req: { url: URL; body: unknown; headers: Record<string, string> }) => FakeReply | Promise<FakeReply>;
 };
+
+/** An account's open listings, as the node lists them: none unless a test says. */
+export const openListings = (rows: () => unknown[] | Promise<unknown[]> = () => []): FakeRoute => ({
+  method: "GET",
+  path: /^\/v1\/orders$/,
+  reply: async () => {
+    const data = await rows();
+    return { body: { data, total: data.length } };
+  },
+});
+
+/** What the node says of `seller`'s open listing of a token: signed, or on the older marketplace's contract with no `tradeId`. */
+export const listingRow = (token: { contractAddress: string; tokenId: string; chainId: number }, seller: string, over: { tradeId?: string | null; marketplaceAddress: string }) => ({
+  id: "own-1",
+  tradeId: "own-1",
+  ...token,
+  owner: seller,
+  status: "open",
+  price: "9000000000000000000",
+  expiresAt: Date.now() + 86_400_000,
+  ...over,
+});
 
 export type FakeShop = { client: ShopClient; requests: { method: string; url: URL; body: unknown; signed: boolean }[] };
 

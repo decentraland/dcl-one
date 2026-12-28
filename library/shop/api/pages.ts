@@ -14,8 +14,8 @@ export type PagesOptions = { signal?: AbortSignal; sleep?: (ms: number, signal?:
 
 /**
  * The first `cap` rows of a list, and whether there are more than the ones read. One page at a time: the server answers
- * few sales reads at once, for everyone, and refuses the next one (503) instead of making it wait. A page refused so is
- * asked for again, so one doesn't lose the pages already read.
+ * few sales reads at once, for everyone, and refuses one (503) that found no place within a short wait. A page refused
+ * so is asked for again, so one doesn't lose the pages already read.
  */
 export async function readPages<T>(
   read: (page: { first: number; skip: number }) => Promise<Page<T>>,

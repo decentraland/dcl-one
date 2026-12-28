@@ -9,7 +9,7 @@
 import { cancellationAttempt, type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, inProgress, RemovalCheckFailed, removeOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified } from "@dcl/one-ui";
+import { GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -18,6 +18,7 @@ import { useNavigate } from "react-router";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { isMyLand } from "@shop/land/my-land";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -284,6 +285,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       } else {
         if (!order) throw new ListingGoneError();
         txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
+        markListingCancelled(qc, listing.id);
       }
 
       // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.
@@ -293,6 +295,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
       }
       void qc.invalidateQueries({ queryKey: ["my-assets", account] });
+      void qc.invalidateQueries({ predicate: isMyLand });
       void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });
       void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
       if (order) {
@@ -373,7 +376,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       if (phase.kind === "inactive" || recovered) setPhase({ kind: "review" });
     }} />
   ) : null;
-  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null;
+  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd"><ShopManaLine network={manaNetworkOf(token.chainId)}>{USD_PRICE_TEXT}</ShopManaLine></DialogHint> : null;
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
   const canReselect = (phase.kind === "review" || phase.kind === "inactive") && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked: Block | null = recovered

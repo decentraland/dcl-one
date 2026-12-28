@@ -104,6 +104,17 @@ describe('Friends dialog language', () => {
 })
 
 describe('Friends and invite buttons language', () => {
+  it.each(Object.keys(profileCopy) as SitesLocale[])(
+    'emphasizes only the count in the %s mutual label',
+    (locale) => {
+      inLocale(locale, <ProfileFriendsButton count={16} mutual onOpen={NO_OP} />)
+      const copy = profileCopy[locale].friends
+      const button = screen.getByRole('button', { name: copy.mutualButtonName(16) })
+      expect(button.textContent).toBe(copy.button(16, true))
+      expect(button.querySelector('strong')?.textContent).toBe('16')
+    }
+  )
+
   it("names the counts and the invite in the site's language", () => {
     inLocale(
       'es',

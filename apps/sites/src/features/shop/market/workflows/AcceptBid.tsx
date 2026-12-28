@@ -151,20 +151,22 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = bids;
   // The bid a link names can be on any page: the next ones are read until it shows, or there are no more.
   useEffect(() => {
-    if (opened.current || !accepts || !linkedId || !bids.data) return;
+    // One whose acceptance is on its way opens whatever stops the others: a report, or its own lock.
+    if (opened.current || !linkedId || !bids.data || !(accepts || (seller && accepting !== null))) return;
     const bid = rows.find((b) => b.id === linkedId);
     if (!bid && hasNextPage) {
       if (!isFetching && !isFetchNextPageError) void fetchNextPage();
       return;
     }
-    // While an acceptance on this token may go out, the link waits, found or not: it opens once that lock is released, and
-    // never while it lasts.
-    if (accepted) return;
+    const resumes = bid !== undefined && seller && accepting === offerKey(bid);
+    // While another acceptance on this token may go out, the link waits, found or not: it opens once that lock is released,
+    // and never while it lasts.
+    if (!resumes && (accepted || !accepts)) return;
     // A bid the list doesn't show yet may come with the read on its way.
     if (!bid && isFetching) return;
     opened.current = true;
-    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null && takes(bid) && !(relaysOnly && isMine(bid))) setReviewing(bid);
-  }, [accepts, relaysOnly, sends, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+    if (bid && (resumes || (!isBidExpired(bid) && acceptablePrice(bid) !== null && takes(bid) && !(relaysOnly && isMine(bid))))) setReviewing(bid);
+  }, [accepts, seller, accepting, relaysOnly, sends, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
     opened.current = true;
@@ -256,8 +258,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing?.sends ? <AcceptEthereumOffer key={reviewing.bid.id} token={token} bid={reviewing.bid} onClose={() => open(null)} /> : null}
-        {reviewing && !reviewing.sends ? <AcceptOfferDialog key={reviewing.bid.id} token={token} bid={reviewing.bid} onClose={() => open(null)} /> : null}
+        {reviewing?.sends ? <AcceptEthereumOffer key={reviewing.bid.id} token={token} bid={reviewing.bid} reported={reported} onClose={() => open(null)} /> : null}
+        {reviewing && !reviewing.sends ? <AcceptOfferDialog key={reviewing.bid.id} token={token} bid={reviewing.bid} reported={reported} onClose={() => open(null)} /> : null}
         {cancelling && pays(cancelling) ? <CancelEthereumOffer key={cancelling.id} bid={cancelling} item={{ name: tokenName(token), kind: tokenKind(token) }} onClose={() => setCancelling(null)} /> : null}
         {cancelling && !pays(cancelling) ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={relaysOnly && cancelsByRelay(cancelling)} onClose={() => setCancelling(null)} /> : null}
       </div>

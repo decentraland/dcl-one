@@ -189,7 +189,7 @@ collection and database lock waits during moderation. Clients may stop
 retrying even when the response includes `Retry-After`.
 
 Pause the rollout and inspect upload errors. Check storage failures, ranking
-writes and Credits trial receipt errors. A 500 alone cannot identify the
+writes and photo event errors. A 500 alone cannot identify the
 failing dependency. Confirm both routes accept a new photo and its event
 commits before resuming.
 

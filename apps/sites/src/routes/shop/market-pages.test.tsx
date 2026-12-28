@@ -2,6 +2,7 @@
 import "@/features/shop/test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
+import { onlineManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -9,6 +10,8 @@ import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
+import { formatDate } from "@/features/shop/market/components/kit";
+import { dateInputMs } from "@/features/shop/market/pages/tokenActionUi";
 import { bidPrice } from "@/features/shop/market/purchase/bids";
 import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "@/features/shop/market/store/cancelledOffers";
 import { BOOK, RATE } from "@shop/payment/fixtures";
@@ -17,9 +20,10 @@ import { resetArchivedBidsForTests } from "@/features/shop/market/store/archived
 import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import type { Bid } from "@shop/market/lib/api";
-import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { PENDING, STALL, fakeChain, fakeWallet, legacyBidStub, openListings, type FakeRoute } from "@/features/shop/market/testing";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { mountShop, testIdentity } from "./market-test-harness";
+import { resetUnconfirmedApprovalsForTests } from "@/features/shop/market/lib/mana";
 import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { reviewAttempt } from "@shop/model/review";
@@ -42,6 +46,7 @@ let relayed: Hex[] = [];
 // A permission kept in page memory by one test is not the next one's.
 beforeEach(() => {
   resetPendingPermissionsForTests();
+  resetUnconfirmedApprovalsForTests();
   resetApprovalQueueForTests();
 });
 beforeEach(() => void Object.defineProperty(navigator, "locks", { value: createFakeLocks(), configurable: true }));
@@ -65,26 +70,38 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A timer still waiting under a fake clock would never fire: the one that sends the next batch of names is shared, and
+  // no later test would get a name.
+  cleanup();
+  vi.runOnlyPendingTimers();
   vi.useRealTimers();
   restoreChain?.();
   restoreChain = null;
   globalThis.fetch = originalFetch;
 });
 
-function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint; pending?: boolean } = {}) {
+function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint | (() => bigint); pending?: boolean | (() => boolean) } = {}) {
   restoreChain = fakeChain({
-    ...(overrides.pending ? { pending: { has: () => true } as unknown as Set<string> } : {}),
+    ...(overrides.pending ? { pending: { has: typeof overrides.pending === "function" ? overrides.pending : () => true } as unknown as Set<string> } : {}),
     contracts: {
       ...legacyBidStub(overrides.legacy ?? LEGACY_BID_ROW),
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" || fn === "globalMinters" ? (overrides.approved ?? true) : 0n) },
       [MANA_POLYGON]: {
         abi: [...ERC20_ABI, ...COLLECTION_V2_ABI.filter((f) => f.name === "getNonce")],
-        answer: (fn) => (fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (overrides.allowance ?? 0n) : 0n),
+        answer: (fn) => (fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
       },
     },
   });
 }
+
+/** What the newest relayed approval allows, as the chain reads it once it is in. */
+const granted = (): bigint => {
+  const last = relayed.at(-1);
+  if (!last) return 0n;
+  const call = decodeFunctionData({ abi: ERC20_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: last }).args![1] as Hex });
+  return call.functionName === "approve" ? call.args[1] : 0n;
+};
 
 const nfts = (rows = OWNED_WEARABLES): FakeRoute => ({
   method: "GET",
@@ -121,8 +138,7 @@ function profilesNamed(names: Record<string, string>) {
   });
 }
 
-/** Send offer, which says the amount once there is one. */
-const SEND = /^(Send offer|Offer [\d.,]+ MANA)$/;
+const SEND = "Send offer";
 /** One token as the API reads it: an owner's own lookup finds it only for that owner. */
 const tokenOf = (row: ReturnType<typeof nftRow>): FakeRoute => ({
   method: "GET",
@@ -288,6 +304,146 @@ describe("My items", () => {
     await waitFor(() => expect(last().get("isOnSale")).toBeNull());
     expect(last().get("search")).toBe("hat");
     expect(screen.getByRole("searchbox", { name: "Search your items" })).toHaveValue("hat");
+  });
+
+  it.each([
+    ["as they start to be read again", 0],
+    ["while they are read again", 30],
+  ])("keeps the next page asked for %s with its list: the one shown meanwhile asks for nothing, and it is asked for once its own is back", async (_, ms) => {
+    let answer = () => {};
+    let held: Promise<void> | null = null;
+    const pages: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: async ({ url }) => (url.searchParams.get("isOnSale") === null && (await held), { body: { data: url.searchParams.get("skip") === "0" ? OWNED_WEARABLES : [nftRow({ tokenId: "900", name: "Next page hat" })], total: 100 } }),
+    };
+    const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [pages, importable(0)] });
+    const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => `${r.url.searchParams.get("isOnSale") ?? "all"} ${r.url.searchParams.get("skip")}`);
+    const pause = (time: number) => act(() => new Promise((resolve) => setTimeout(resolve, time)));
+    await screen.findAllByTestId("shop-asset-tile");
+    held = new Promise((resolve) => (answer = resolve));
+    act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"] }));
+    if (ms) await pause(ms);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
+    // Time enough for a page nobody asked for here.
+    await pause(100);
+    answer();
+    await pause(100);
+    expect(asked()).toEqual(["all 0", "all 0", "false 0"]);
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    expect(await screen.findByText("Next page hat")).toBeInTheDocument();
+    await pause(100);
+    expect(asked()).toEqual(["all 0", "all 0", "false 0", "all 0", `all ${OWNED_WEARABLES.length}`]);
+    // Asked for once: shown again, the list asks for no other.
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await pause(100);
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    await pause(100);
+    expect(asked().filter((page) => page.startsWith("all") && page !== "all 0")).toEqual([`all ${OWNED_WEARABLES.length}`, `all ${OWNED_WEARABLES.length}`]);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["offline", false, ["wearable 48"]],
+    ["while they are read again offline", true, ["wearable 0", "wearable 48"]],
+  ])("keeps the next page asked for %s on its way when another list is shown meanwhile, and asks for it once", async (_, reread, then) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const pages: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: ({ url }) => {
+        const [skip, category] = [Number(url.searchParams.get("skip")), url.searchParams.get("category") as "wearable" | "emote"];
+        return { body: { data: Array.from({ length: 48 }, (_, i) => nftRow({ tokenId: `${skip + i}`, name: `${category} ${skip + i}`, category })), total: 200 } };
+      },
+    };
+    const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [pages, importable(0)] });
+    const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => `${r.url.searchParams.get("category")} ${r.url.searchParams.get("skip")}`);
+    const show = async (section: "Wearables" | "Emotes", first: string) => {
+      fireEvent.click(screen.getByRole("button", { name: section }));
+      await screen.findByText(first);
+    };
+    await screen.findByText("wearable 0");
+    await show("Emotes", "emote 0");
+    await show("Wearables", "wearable 0");
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    onlineManager.setOnline(false);
+    if (reread) act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"], predicate: (query) => query.queryKey[2] === "wearables" }));
+    const before = asked().filter((page) => page.startsWith("wearable")).length;
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    // The other list asked for nothing, and can.
+    await show("Emotes", "emote 0");
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    await show("Wearables", "wearable 0");
+    fireEvent.click(screen.getByRole("button", { name: "Loading…" }));
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    expect(asked().filter((page) => page.startsWith("wearable")).slice(before)).toEqual(then);
+    expect(asked()).not.toContain("emote 48");
+    expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(96);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  it("asks once for the next page asked for offline when the list is filtered otherwise meanwhile", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const pages: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: ({ url }) => {
+        const skip = Number(url.searchParams.get("skip"));
+        const name = url.searchParams.get("isOnSale") === null ? "any" : "kept";
+        return { body: { data: Array.from({ length: 48 }, (_, i) => nftRow({ tokenId: `${skip + i}`, name: `${name} ${skip + i}` })), total: 200 } };
+      },
+    };
+    const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [pages, importable(0)] });
+    const asked = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts") && r.url.searchParams.get("isOnSale") === null).map((r) => r.url.searchParams.get("skip"));
+    const pause = () => act(() => new Promise((done) => setTimeout(done, 100)));
+    const filter = async (status: string, first: string) => {
+      fireEvent.click(screen.getByRole("radio", { name: status }));
+      await screen.findByText(first);
+      await pause();
+    };
+    await screen.findByText("any 0");
+    await filter("Not for Sale", "kept 0");
+    await filter("All", "any 0");
+    const before = asked().length;
+    onlineManager.setOnline(false);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    await filter("Not for Sale", "kept 0");
+    await filter("All", "any 0");
+    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText("any 48")).toBeInTheDocument();
+    await pause();
+    expect(asked().slice(before)).toEqual(["48"]);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
+  it("keeps the items it shows when the next page can't be read, and asks for that page again", async () => {
+    let down = true;
+    const more: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/nfts$/,
+      reply: ({ url }) => (url.searchParams.get("skip") === "0" ? { body: { data: OWNED_WEARABLES, total: 100 } } : down ? { status: 500, body: { ok: false, message: "boom" } } : { body: { data: [nftRow({ tokenId: "900", name: "Next page hat" })], total: OWNED_WEARABLES.length + 1 } }),
+    };
+    mountShop({ path: "/shop/my-items", who: "web3", routes: [more, importable(0)] });
+    const shown = (await screen.findAllByTestId("shop-asset-tile")).length;
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("We couldn't load more of your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(shown);
+    expect(screen.getByTestId("browse-count")).toHaveTextContent("100");
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(shown + 1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByTestId("shop-asset-tile").at(-1)).toContainElement(document.activeElement as HTMLElement);
   });
 
   it("on a phone, Wearables opened from LAND keeps the filters drawer open to choose a sub-category", async () => {
@@ -682,7 +838,7 @@ describe("Place a bid: MANA only", () => {
         { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { posted.push(body); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-2", contract: MARKET } } }; } },
       ],
     });
-    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2.5" } });
+    fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "2.5" } });
     await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: SEND }));
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
@@ -805,7 +961,7 @@ describe("Place a bid: MANA only", () => {
 
   it("web3: places a bid (MANA approval relayed, trade signed and posted) with the phases shown", async () => {
     const wallet = fakeWallet();
-    chain();
+    chain({ allowance: granted });
     const posted: unknown[] = [];
     let finishPosting!: () => void;
     const pending = new Promise<void>((resolve) => { finishPosting = resolve; });
@@ -827,28 +983,32 @@ describe("Place a bid: MANA only", () => {
         },
       ],
     });
-    const price = await screen.findByLabelText("Price");
+    const price = await screen.findByLabelText("Offer amount");
     const dialog = screen.getByRole("dialog", { name: "Make an offer" });
     expect(within(dialog).getByRole("button", { name: SEND })).toBeDisabled();
     fireEvent.change(price, { target: { value: "2.5" } });
     await waitFor(() => expect(within(dialog).getByRole("button", { name: SEND })).toBeEnabled());
     expect(posted).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
+    // The wallet is asked for each of the two on its own press.
+    expect(dialog).toHaveAccessibleName("Complete your offer");
+    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
+    expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
+    expect(within(dialog).getByText(/^Up to 2.5 MANA\. You can change it anytime/)).toBeInTheDocument();
+    expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Authorize" }));
+    expect(await within(dialog).findByText("MANA authorized. Sign to place your offer of 2.5 MANA for Glow Visor.")).toBeInTheDocument();
+    expect([wallet.signed.length, relayed.length, posted.length]).toEqual([1, 1, 0]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign offer" }));
     await waitFor(() => expect(posted).toHaveLength(1));
-    // While the offer is published the dialog holds: no Send offer, no close, and Escape leaves it open.
-    expect(dialog).toHaveAccessibleName("Sending your offer");
-    expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual(["Sending…"]);
-    expect(within(dialog).getByRole("button")).toBeDisabled();
-    expect(within(dialog).getByText("Publishing your offer…")).toHaveRole("status");
-    expect(within(dialog).getAllByRole("listitem").map((row) => [row.textContent, row.dataset.state])).toEqual([
-      ["MANA authorizedFor Decentraland Marketplace V3 on Polygon", "done"],
-      ["Offer signed", "done"],
-      ["Publish the offer", "current"],
-    ]);
+    // While the offer is published the dialog holds: its button is off, no close, and Escape leaves it open.
+    expect(within(dialog).getAllByRole("button").map((button) => [button.textContent, button.getAttribute("aria-disabled")])).toEqual([["Sign offer", "true"]]);
+    expect(within(dialog).getByText("Publishing your offer…")).toBeInTheDocument();
+    expect([wallet.signed.length, relayed.length]).toEqual([2, 1]);
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(dialog).toBeVisible();
     finishPosting();
-    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toHaveTextContent("Your offer has been sent successfully!");
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toHaveTextContent("You can track your offer in My offers.");
     expect(posted[0]).toMatchObject({ type: "bid", sent: [{ assetType: 1, amount: MANA("2.5") }] });
     expect(decodeFunctionData({ abi: ERC20_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex }).functionName).toBe("approve");
   });
@@ -864,7 +1024,7 @@ describe("Place a bid: MANA only", () => {
     });
     fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
     fireEvent.click(await screen.findByTestId("activity-make-offer"));
-    await screen.findByLabelText("Price");
+    await screen.findByLabelText("Offer amount");
     const dialog = screen.getByRole("dialog", { name: "Make an offer" });
     expect(dialog).toHaveTextContent("Glow Visor");
     expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`);
@@ -883,7 +1043,7 @@ describe("Place a bid: MANA only", () => {
       wallet,
       routes: [nfts([forSale]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) }],
     });
-    await screen.findByLabelText("Price");
+    await screen.findByLabelText("Offer amount");
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toHaveTextContent("12.5");
   });
 
@@ -896,7 +1056,7 @@ describe("Place a bid: MANA only", () => {
       wallet,
       routes: [nfts([listed]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) }],
     });
-    await screen.findByLabelText("Price");
+    await screen.findByLabelText("Offer amount");
     const dialog = screen.getByRole("dialog", { name: "Make an offer" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/77`));
@@ -907,7 +1067,7 @@ describe("Place a bid: MANA only", () => {
     const wallet = fakeWallet();
     chain({ balance: 10n ** 18n });
     const m = mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, routes: [nfts([listed]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
-    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
+    fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "2" } });
     expect(await screen.findByText("You don't have enough MANA.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
     m.unmount();
@@ -919,14 +1079,14 @@ describe("Place a bid: MANA only", () => {
 describe("An offer on Ethereum over an earlier approval, which is cleared first", () => {
   const CLEARED = "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent. If you have open offers on Ethereum, they can't be accepted until you authorize MANA again.";
   const OTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
-  /** `moves`: how many calls the wallet sends before it goes to another account. `declines`: it refuses the one after `sent`. */
-  async function offer({ moves = Infinity, declines = Infinity, pending = [] as string[] } = {}) {
+  /** `moves`: how many calls the wallet sends before it goes to another account. `declines`: it refuses the one after `sent`. `authorized`: what is allowed once both are in. `allowance`: what is allowed, whatever it sent. */
+  async function offer({ moves = Infinity, declines = Infinity, pending = [] as string[], authorized = () => 2n * 10n ** 18n, allowance = undefined as undefined | (() => bigint) } = {}) {
     vi.mocked(reportShopFailure).mockClear();
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     restoreChain = fakeChain({
       pending: new Set(pending),
       contracts: {
-        [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? 10n ** 18n : 0n) },
+        [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: (fn) => (fn === "balanceOf" ? 10n ** 20n : fn === "allowance" ? (allowance ?? (() => [10n ** 18n, 0n][wallet.sent.length] ?? authorized()))() : 0n) },
         [latestOffChainMarketplace(CHAIN.ETHEREUM).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       },
     });
@@ -937,12 +1097,16 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
       return answer(args);
     });
     const token = nftRow({ tokenId: "77", name: "Glow Visor", owner: BOOK.reseller, chainId: CHAIN.ETHEREUM });
-    mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, host: { provider: () => wallet }, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }] });
-    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "2" } });
+    const trades: FakeRoute = { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "bid-1", contract: latestOffChainMarketplace(CHAIN.ETHEREUM).address } } }) };
+    mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web3", wallet, host: { provider: () => wallet }, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0 } } }) }, trades] });
+    fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value: "2" } });
     await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    if (allowance) return wallet;
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
+    expect(screen.getByRole("dialog", { name: "Complete your offer" })).toHaveTextContent("No MANA is charged now: you only pay the network fee.");
     return wallet;
   }
-  const send = () => fireEvent.click(screen.getByRole("button", { name: SEND }));
+  const send = () => fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
   const said = (text: string) => screen.findByText((_, node) => node?.getAttribute("role") === "alert" && node.textContent === text);
 
   it("says both when the wallet moves to another account right after, and approves nothing for that one", async () => {
@@ -961,13 +1125,61 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     expect(wallet.sent).toHaveLength(1);
   });
 
+  it("goes on to the signature once the new one is in, and sends the offer with nothing more to approve", async () => {
+    const wallet = await offer();
+    send();
+    const sign = await screen.findByRole("button", { name: "Sign offer" });
+    // Held while it says its account, which is asked for right before the allowance is read again: nothing is announced yet.
+    let say = () => {};
+    const answer = vi.mocked(wallet.request).getMockImplementation()!;
+    vi.mocked(wallet.request).mockImplementation(async (args) => {
+      if (args.method === "eth_accounts") await new Promise<void>((resolve) => { say = resolve; });
+      return answer(args);
+    });
+    vi.mocked(wallet.request).mockClear();
+    fireEvent.click(sign);
+    await waitFor(() => expect(wallet.request).toHaveBeenCalledWith(expect.objectContaining({ method: "eth_accounts" })));
+    expect(screen.getByRole("dialog", { name: "Complete your offer" })).toHaveTextContent("Checking your MANA balance…");
+    vi.mocked(wallet.request).mockImplementation(answer);
+    say();
+    expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 1]);
+  });
+
+  it("asks for no second approval when the first was taken back before the signature: the form comes back", async () => {
+    let allowed = 2n * 10n ** 18n;
+    const wallet = await offer({ authorized: () => allowed });
+    send();
+    const sign = await screen.findByRole("button", { name: "Sign offer" });
+    allowed = 0n;
+    fireEvent.click(sign);
+    expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
+  });
+
+  it("asks for no approval that wasn't announced when the one it had was taken back before the press", async () => {
+    let allowed = 2n * 10n ** 18n;
+    const wallet = await offer({ allowance: () => allowed });
+    allowed = 0n;
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
+    expect(await screen.findByText("Your open offers or your MANA authorization changed, so nothing was sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+    // What it takes now is announced on the next press.
+    await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: SEND }));
+    expect(screen.getByRole("dialog", { name: "Complete your offer" })).toHaveTextContent("Up to 2 MANA");
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("says that the new one is still pending, and nothing of a clearing, when it went out before the wallet moved", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
-    const wallet = await offer({ moves: 2, pending: [`0x${"2".padStart(64, "0")}`] });
+    // Until it confirms, nothing is allowed.
+    const wallet = await offer({ moves: 2, pending: [`0x${"2".padStart(64, "0")}`], authorized: () => 0n });
     send();
     await waitFor(() => expect(wallet.sent).toHaveLength(2));
     await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
-    const alert = await screen.findByText(/still pending/);
+    const alert = await screen.findByText("Your MANA authorization is still confirming on Ethereum. Press Authorize again in a moment to check it.");
     expect(alert).not.toHaveTextContent(/was cleared|another account/);
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
@@ -979,15 +1191,15 @@ describe("An offer goes out only as typed, funded and allowed", () => {
   const ITEM = `/shop/item/${BOOK.collection}/7`;
   const catalogued = { id: "c7", itemId: "7", contractAddress: BOOK.collection, name: "Glow Visor", thumbnail: "", category: "wearable", rarity: "rare", network: "MATIC", chainId: 137, isOnSale: false, price: "0", available: 0, creator: BOOK.creator };
 
-  /** A web2 account, whose in-app signer asks nothing: what the dialog lets through is what is signed. */
-  function mount(opts: { path?: string; tokens?: FakeRoute; items?: FakeRoute; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint; marketplace?: null; bids?: FakeRoute } = {}) {
+  /** A web2 account, whose in-app signer asks nothing: what the dialog lets through is what is signed. Or `who` else. */
+  function mount(opts: { who?: "web3"; path?: string; tokens?: FakeRoute; items?: FakeRoute; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint | (() => bigint); pending?: () => boolean; marketplace?: null; bids?: FakeRoute; refuses?: string } = {}) {
     const wallet = fakeWallet();
-    chain({ balance: opts.balance, allowance: opts.allowance });
+    chain({ balance: opts.balance, allowance: opts.allowance, pending: opts.pending });
     const posted: Array<{ sent: Array<{ amount: string }> }> = [];
     const mounted = mountShop({
       path: opts.path ?? `${TOKEN}/bid`,
       marketplace: opts.marketplace,
-      who: "web2",
+      who: opts.who ?? "web2",
       wallet,
       manaHeld: true,
       host: { provider: () => wallet },
@@ -995,7 +1207,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         opts.tokens ?? tokenOf(listed),
         opts.items ?? { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [catalogued], total: 1 } }) },
         opts.bids ?? { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) },
-        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { posted.push(body as never); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-9", contract: MARKET } } }; } },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { if (opts.refuses) return { status: 400, body: { ok: false, message: opts.refuses } }; posted.push(body as never); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-9", contract: MARKET } } }; } },
       ],
     });
     const untouched = () => {
@@ -1005,7 +1217,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     return { ...mounted, wallet, posted, untouched };
   }
   const send = () => screen.getByRole("button", { name: SEND });
-  const type = async (value: string) => fireEvent.change(await screen.findByLabelText("Price"), { target: { value } });
+  const type = async (value: string) => fireEvent.change(await screen.findByLabelText("Offer amount"), { target: { value } });
   const form = () => screen.getByRole("form", { name: "Offer on Glow Visor" });
   const openFromPage = async () => {
     fireEvent.click(await screen.findByRole("tab", { name: /Offers/ }));
@@ -1025,7 +1237,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
   ])("keeps %s as typed, says it isn't an amount, and never sends it", async (value, problem) => {
     const m = mount();
     await type(value);
-    expect(screen.getByLabelText("Price")).toHaveValue(value);
+    expect(screen.getByLabelText("Offer amount")).toHaveValue(value);
     expect(await screen.findByText(problem)).toBeInTheDocument();
     expect(send()).toBeDisabled();
     fireEvent.submit(form());
@@ -1049,10 +1261,10 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
   it("shows no error on the way to an amount, and sends nothing while it is zero", async () => {
     const m = mount();
-    await screen.findByText(/My MANA Balance/);
+    await screen.findByText(/MANA balance/);
     for (const value of ["0", "0.", "0.0", ".", "0.05", "2", "2.", "2.5"]) {
       await type(value);
-      expect(screen.getByLabelText("Price")).not.toBeInvalid();
+      expect(screen.getByLabelText("Offer amount")).not.toBeInvalid();
       if (!/[1-9]/.test(value)) {
         expect(send()).toBeDisabled();
         fireEvent.submit(form());
@@ -1061,15 +1273,16 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     m.untouched();
   });
 
-  it("says what it sends on the button, or whole over it when it is too long to fit", async () => {
-    mount();
+  it("says over the button the whole amount the offer may take, once there is one", async () => {
+    mount({ balance: 10_000n * 10n ** 18n });
     await type("2500");
-    expect(screen.getByRole("button", { name: "Offer 2,500 MANA" })).toBeInTheDocument();
+    expect(send()).toHaveAccessibleDescription(/^Up to 2,500 MANA will leave your account only if the seller accepts your offer\./);
     await type("2,5");
-    expect(screen.getByRole("button", { name: "Send offer" })).toBeDisabled();
+    expect(send()).toBeDisabled();
+    expect(send()).not.toHaveAccessibleDescription(/Up to/);
     await type("1234.123456789");
-    expect(screen.getByRole("button", { name: "Send offer" })).toHaveAccessibleDescription("You're offering 1,234.123456789 MANA");
-    expect(screen.getByLabelText("Price")).toHaveValue("1234.123456789");
+    expect(send()).toHaveAccessibleDescription(/^Up to 1,234\.123456789 MANA will leave your account/);
+    expect(screen.getByLabelText("Offer amount")).toHaveValue("1234.123456789");
   });
 
   it("says it is sent as soon as it is, however slow the lists under it are", async () => {
@@ -1130,10 +1343,10 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     });
     const retry = () => within(screen.getByRole("dialog", { name: "Make an offer" })).getByRole("button", { name: "Try again" });
     await waitFor(() => expect(retry()).toBeInTheDocument());
-    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(screen.queryByLabelText("Offer amount")).toBeNull();
     fails = false;
     fireEvent.click(retry());
-    expect(await screen.findByLabelText("Price")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Offer amount")).toBeInTheDocument();
   });
 
   it("opens no dialog on an offer link until the account's access is known", async () => {
@@ -1156,7 +1369,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(await screen.findByText("Loading the item…")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: SEND })).toBeNull();
     act(() => m.setHost({ resolving: false }));
-    expect(await screen.findByLabelText("Price")).toHaveValue("");
+    expect(await screen.findByLabelText("Offer amount")).toHaveValue("");
     m.untouched();
   });
 
@@ -1223,13 +1436,21 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(m.posted).toHaveLength(1);
   });
 
-  it("refuses an expiry that passed while the dialog was open", async () => {
-    const m = mount();
+  it.each([
+    ["whose day came while the dialog was open", 30, false, "Choose a date after today."],
+    ["that passed while the dialog was open", 400, false, "Choose a date after today."],
+    ["that passed while the balance was read for it", 400, true, "The expiration date has already passed. Nothing was sent."],
+  ])("refuses an expiry %s", async (_, days, reading, says) => {
+    let late = false;
+    const pass = () => void vi.setSystemTime(FIXTURE_NOW + days * 86_400_000);
+    const m = mount({ balance: () => (late && pass(), 10n ** 20n) });
     await type("2.5");
     await waitFor(() => expect(send()).toBeEnabled());
-    vi.setSystemTime(FIXTURE_NOW + 400 * 86_400_000);
+    if (reading) late = true;
+    else pass();
     fireEvent.click(send());
-    expect(await screen.findByText(/expiration date has already passed|date has already passed/)).toBeInTheDocument();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(send()).toBeDisabled();
     m.untouched();
   });
 
@@ -1309,13 +1530,13 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     fireEvent.click(send());
     await waitFor(() => expect(check).toHaveBeenCalledOnce());
     act(() => m.setHost({ identity: testIdentity(other.address), provider: () => other }));
-    await waitFor(() => expect(screen.getByLabelText("Price")).toHaveValue(""));
+    await waitFor(() => expect(screen.getByLabelText("Offer amount")).toHaveValue(""));
     await act(async () => {
       answer(10n ** 20n);
       await new Promise((resolve) => setTimeout(resolve, 100));
     });
     expect(screen.queryByRole("dialog", { name: "Offer sent!" })).toBeNull();
-    expect(screen.getByLabelText("Price")).toHaveValue("");
+    expect(screen.getByLabelText("Offer amount")).toHaveValue("");
     m.untouched();
     expect([...m.wallet.signed, ...other.signed]).toHaveLength(0);
   });
@@ -1331,7 +1552,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
     it("shows an item priced in Credits in Credits, never its dollars as MANA", async () => {
       mount({ path: `${ITEM}/bid`, items: creditsItem });
-      await screen.findByLabelText("Price");
+      await screen.findByLabelText("Offer amount");
       expect(dialog()).toHaveTextContent(/50\s*Credits/);
       expect(dialog()).not.toHaveTextContent(/\b5\s*MANA/);
       expect(dialog()).not.toHaveTextContent("$");
@@ -1339,7 +1560,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
     it("says what the typed MANA is worth at the marketplace's rate, as it is typed", async () => {
       const m = mount({ path: `${ITEM}/bid`, items: creditsItem });
-      const field = await screen.findByLabelText("Price");
+      const field = await screen.findByLabelText("Offer amount");
       act(() => void m.client.setQueryData(manaRateQueryOptions().queryKey, RATE));
       expect(field).not.toHaveAccessibleDescription(/\$/);
       await type("10");
@@ -1354,7 +1575,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       const m = mount();
       await type("2.5");
       await waitFor(() => expect(send()).toBeEnabled());
-      expect(screen.getByLabelText("Price")).not.toHaveAccessibleDescription(/\$/);
+      expect(screen.getByLabelText("Offer amount")).not.toHaveAccessibleDescription(/\$/);
       fireEvent.click(send());
       expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
       expect(m.posted).toHaveLength(1);
@@ -1363,7 +1584,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
   it("keeps a cleared date empty, asks for one, and takes the first day that is still ahead", async () => {
     const m = mount();
-    const date = () => screen.getByLabelText("Expiration Date");
+    const date = () => screen.getByLabelText("Expiration date");
     const local = (days: number) => {
       const day = new Date(FIXTURE_NOW);
       day.setDate(day.getDate() + days);
@@ -1381,6 +1602,15 @@ describe("An offer goes out only as typed, funded and allowed", () => {
     expect(send()).toBeDisabled();
     m.untouched();
     expect(date()).toHaveAttribute("min", local(1));
+    const last = date().getAttribute("max")!;
+    expect([local(728), local(729)]).toContain(last);
+    fireEvent.change(date(), { target: { value: local(731) } });
+    expect(screen.getByText(`Choose a date up to ${formatDate(dateInputMs(last))}.`)).toBeInTheDocument();
+    expect(send()).toBeDisabled();
+    fireEvent.submit(form());
+    m.untouched();
+    fireEvent.change(date(), { target: { value: last } });
+    expect(send()).toBeEnabled();
     fireEvent.change(date(), { target: { value: local(1) } });
     expect(send()).toBeEnabled();
     fireEvent.click(send());
@@ -1495,7 +1725,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await waitFor(() => expect(send()).toBeEnabled());
         open = [100, 20];
         fireEvent.click(send());
-        expect(await screen.findByText(/Your open offers or your MANA approval changed, so nothing was sent/)).toBeInTheDocument();
+        expect(await screen.findByText(/Your open offers or your MANA authorization changed, so nothing was sent/)).toBeInTheDocument();
         expect(screen.getByText(APPROVES)).toHaveTextContent("200 MANA on Polygon: 80 for this offer and 120");
         m.untouched();
         fireEvent.click(send());
@@ -1511,7 +1741,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const before = reads;
         const request = vi.spyOn(navigator.locks, "request").mockImplementation((async (_name: string, _options: LockOptions, run: LockGrantedCallback<unknown>) => run(null)) as never);
         fireEvent.click(send());
-        expect(await screen.findByText(/Another of your offers is still being sent, so nothing was sent here/)).toHaveTextContent("waiting for you in your wallet");
+        expect(await screen.findByText(/Another of your offers is still being sent, so this one wasn't sent/)).toHaveTextContent("waiting for you in your wallet");
         expect(reads).toBe(before);
         m.untouched();
         request.mockRestore();
@@ -1533,18 +1763,21 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await waitFor(() => expect(send()).toBeEnabled());
       });
 
-      it.each<[string, "web3" | "managed", string]>([
+      it.each<[string, "web3" | undefined, string]>([
         ["says that the wallet is on another account", "web3", "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."],
-        ["asks an email account for no switch of wallet", "managed", "Your sign-in changed before the offer was sent, so it wasn't. Try again."],
-      ])("%s when it moves after the approval, and signs no offer", async (_, walletKind, says) => {
+        ["asks an email account for no switch of wallet", undefined, "Your sign-in changed before the offer was sent, so it wasn't. Try again."],
+      ])("%s when it moves after the approval, and signs no offer", async (_, who, says) => {
         vi.mocked(reportShopFailure).mockClear();
-        const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
-        act(() => m.setHost({ walletKind }));
+        const m = mount({ who, balance: 1000n * 10n ** 18n, allowance: granted, bids: others(100) });
         const request = m.wallet.request.bind(m.wallet);
         vi.spyOn(m.wallet, "request").mockImplementation(async (args) => (relayed.length > 0 && /^eth_(requestA|a)ccounts$/.test(args.method) ? [BOOK.reseller] : request(args)));
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
+        if (who) {
+          fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+          fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));
+        }
         expect(await screen.findByText(says)).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.wallet.signed.map((data) => (data as { primaryType: string }).primaryType)).toEqual(["MetaTransaction"]);
@@ -1580,12 +1813,588 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The approval for 180 MANA stays.")).toBeInTheDocument();
+        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
         // Reported as the user's own decline, not as an unknown failure.
         await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
         expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "user_rejected", error_code: "4001" });
+      });
+    });
+
+    describe("and a wallet, which authorizes them and signs on a press for each", () => {
+      const others = (...whole: number[]) => bids((url) => (url.searchParams.get("bidder") && !url.searchParams.get("tokenId") ? page(whole.map((n, i) => ({ ...bidOf(url.searchParams.get("bidder")!, `other-${i}`), tokenId: `${78 + i}`, price: MANA(n), tradeContractAddress: MARKET }))) : page([])));
+      const WHOLE = 10n ** 18n;
+      const press = (name: "Authorize" | "Sign offer") => fireEvent.click(screen.getByRole("button", { name }));
+      const complete = () => screen.getByRole("dialog", { name: "Complete your offer" });
+      const signedKinds = (m: ReturnType<typeof mount>) => m.wallet.signed.map((data) => (data as { primaryType: string }).primaryType);
+      /** 80 MANA beside an open offer of 100, sent from the form. */
+      const start = async (opts: Parameters<typeof mount>[0] = {}) => {
+        const m = mount({ who: "web3", balance: 1000n * WHOLE, allowance: granted, bids: others(100), ...opts });
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        return m;
+      };
+      const authorized = async (opts?: Parameters<typeof mount>[0]) => {
+        const m = await start(opts);
+        press("Authorize");
+        await screen.findByRole("button", { name: "Sign offer" });
+        return m;
+      };
+
+      it("says what it authorizes for all of them, approves exactly that, and then signs the offer alone", async () => {
+        const m = await start();
+        expect(complete()).toHaveTextContent("Only what your offers needUp to 180 MANA: 80 for this offer and 100 for your other open offers. You can change it anytime in Settings.");
+        expect(within(complete()).getByRole("link", { name: /^Settings/ })).toHaveAttribute("href", "/shop/settings");
+        m.untouched();
+        press("Authorize");
+        expect(await within(complete()).findByText(/It stays authorized even if you don't sign this offer/)).toBeInTheDocument();
+        expect(granted()).toBe(180n * WHOLE);
+        expect(m.posted).toHaveLength(0);
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction", "Trade"]);
+        expect(relayed).toHaveLength(1);
+        expect(m.posted.map((trade) => trade.sent[0]!.amount)).toEqual([(80n * WHOLE).toString()]);
+      });
+
+      it("stays in the form when the day chosen came before Send offer", async () => {
+        const m = mount({ who: "web3", balance: 1000n * WHOLE, allowance: granted, bids: others(100) });
+        await type("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+        fireEvent.click(send());
+        expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+        m.untouched();
+      });
+
+      it("goes straight to the signature when they are authorized already", async () => {
+        const m = await start({ allowance: 180n * WHOLE });
+        expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["Trade"]);
+        expect(relayed).toHaveLength(0);
+      });
+
+      it("authorizes once for two clicks at once", async () => {
+        const m = await start();
+        const button = screen.getByRole("button", { name: "Authorize" });
+        act(() => {
+          button.click();
+          button.click();
+        });
+        expect(await screen.findByRole("button", { name: "Sign offer" })).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+      });
+
+      it.each([
+        ["Authorize", "MetaTransaction", /declined|cancelled|rejected/i, 0],
+        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. The authorization stays.", 1],
+      ] as const)("stays on its step when the wallet declines %s, and goes on with the next press", async (step, primaryType, says, out) => {
+        const m = await start();
+        const request = m.wallet.request.bind(m.wallet);
+        let declines = true;
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (declines && args.method === "eth_signTypedData_v4" && String((args.params as unknown[])[1]).includes(`"primaryType":"${primaryType}"`)) throw Object.assign(new Error("declined"), { code: 4001 });
+          return request(args);
+        });
+        press("Authorize");
+        if (step === "Sign offer") fireEvent.click(await screen.findByRole("button", { name: step }));
+        expect(await within(complete()).findByText(says)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: step })).toBeEnabled();
+        expect([relayed.length, m.posted.length]).toEqual([out, 0]);
+        declines = false;
+        press(step);
+        if (step === "Authorize") fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect([relayed.length, m.posted.length]).toEqual([1, 1]);
+      });
+
+      it("asks for nothing twice while the first one is still confirming, and goes on once it is in", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        let mined = false;
+        const m = await start({ pending: () => !mined, allowance: () => (mined ? granted() : 0n) });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        expect(await within(complete()).findByText("Your MANA authorization is still confirming on Polygon. Press Authorize again in a moment to check it.")).toBeInTheDocument();
+        press("Authorize");
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        expect(await within(complete()).findByText(/still confirming on Polygon/)).toBeInTheDocument();
+        mined = true;
+        press("Authorize");
+        expect(await screen.findByRole("button", { name: "Sign offer" })).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+      });
+
+      it("stays on its step when what it covers can't be read while it confirms, and Authorize reads it again", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        let [mined, down] = [false, false];
+        /** The reads on their way, until each is let go. */
+        let held: (() => void)[] | null = null;
+        const answer = others(100);
+        const m = await start({
+          pending: () => !mined,
+          allowance: () => (mined ? granted() : 0n),
+          bids: {
+            ...answer,
+            reply: async (request) => {
+              if (held) await new Promise<void>((go) => held!.push(go));
+              return down ? { status: 503, body: { ok: false } } : answer.reply(request);
+            },
+          },
+        });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        down = true;
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        const says = "Your MANA authorization is still confirming on Polygon. Press Authorize again in a moment to check it.";
+        expect(await within(complete()).findByText(says)).toBeInTheDocument();
+        await waitFor(() => expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        // What it asked for stays on screen, with the way to check it.
+        expect(complete()).toHaveTextContent("Up to 180 MANA: 80 for this offer and 100 for your other open offers.");
+        expect(within(complete()).getByText(says)).toBeInTheDocument();
+        const again = async () => {
+          held = [];
+          press("Authorize");
+          expect(await within(complete()).findByText("Checking your MANA authorization…")).toBeInTheDocument();
+          expect(within(complete()).queryByText(says)).toBeNull();
+          await waitFor(() => expect(held).toHaveLength(1));
+          const [go] = held;
+          held = null;
+          go!();
+        };
+        await again();
+        expect(await within(complete()).findByText(says)).toBeInTheDocument();
+        // Read again once it is in, it goes on to the signature.
+        [mined, down] = [true, false];
+        await again();
+        expect(await screen.findByRole("button", { name: "Sign offer" })).toBeEnabled();
+        expect(relayed).toHaveLength(1);
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+      });
+
+      const CONFIRMING = "Your MANA authorization is still confirming on Polygon. Press Authorize again in a moment to check it.";
+      /** An offer whose authorization went out and was still confirming when its wait ran out. */
+      const confirming = async (opts: Parameters<typeof mount>[0] = {}) => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        const m = await start({ pending: () => true, allowance: 0n, ...opts });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        await within(complete()).findByText(CONFIRMING);
+        return m;
+      };
+      const failTerms = (state: { down: boolean }) => {
+        const answer = others(100);
+        return { ...answer, reply: (request: Parameters<typeof answer.reply>[0]) => (state.down ? { status: 503, body: { ok: false } } : answer.reply(request)) };
+      };
+
+      /** What the offer covers read again, without an answer, as the dialog then shows it. */
+      const unreadTerms = async (m: Awaited<ReturnType<typeof confirming>>, state: { down: boolean }) => {
+        state.down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]);
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+      };
+
+      it("stays on its step, for the new amounts, when the open offers changed while it confirms", async () => {
+        let open: number[] = [100];
+        const m = await confirming({ bids: { ...others(100), reply: (request) => others(...open).reply(request) } });
+        open = [100, 50];
+        press("Authorize");
+        expect(await within(complete()).findByText(`${CONFIRMING} The offer wasn't sent.`)).toBeInTheDocument();
+        expect(complete()).toHaveTextContent("Up to 230 MANA: 80 for this offer and 150 for your other open offers.");
+        expect(screen.queryByText(/nothing was sent/i)).toBeNull();
+        expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
+        expect([relayed.length, m.posted.length]).toEqual([1, 0]);
+      });
+
+      it("stays on its step when the press that checks it can't read the balance, and never says that nothing was sent", async () => {
+        let down = false;
+        const m = await confirming({
+          balance: () => {
+            if (down) throw new Error("no answer");
+            return 1000n * WHOLE;
+          },
+        });
+        down = true;
+        press("Authorize");
+        await waitFor(() => expect(m.client.getQueryCache().findAll({ queryKey: ["mana-balance"] }).map((q) => q.state.status)).toContain("error"));
+        expect(await within(complete()).findByText(CONFIRMING)).toBeInTheDocument();
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+        expect(screen.queryByText(/Nothing was sent/)).toBeNull();
+        expect(screen.queryByLabelText("Offer amount")).toBeNull();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it.each([
+        ["this offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
+        ["all of them", 100n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+      ])("says that the offer wasn't sent, not that nothing was, when the press that checks it finds too little MANA for %s", async (_, left, says) => {
+        let held = 1000n;
+        await confirming({ balance: () => held * WHOLE });
+        held = left;
+        press("Authorize");
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText(says)).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("goes back to the form when the balance is known to be short, whatever other read failed", async () => {
+        const state = { down: false };
+        let held = 1000n;
+        const m = await confirming({ balance: () => held * WHOLE, bids: failTerms(state) });
+        await unreadTerms(m, state);
+        held = 50n;
+        await act(() => m.client.refetchQueries({ queryKey: ["mana-balance"] }));
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText("You don't have enough MANA.")).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("asks for another date, and reads nothing, when the day chosen came before the press that reads it again", async () => {
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        const reads = () => m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.errorUpdateCount);
+        const before = reads();
+        vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+        press("Authorize");
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(reads()).toEqual(before);
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("shows that it waits when it is read again offline, and goes on with the connection", async () => {
+        onTestFinished(() => onlineManager.setOnline(true));
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        state.down = false;
+        onlineManager.setOnline(false);
+        press("Authorize");
+        expect(await within(complete()).findByText("Checking your MANA authorization…")).toBeInTheDocument();
+        expect(within(complete()).queryByText(CONFIRMING)).toBeNull();
+        act(() => onlineManager.setOnline(true));
+        await waitFor(() => expect(within(complete()).queryByText("Checking your MANA authorization…")).toBeNull());
+        expect(screen.getByRole("button", { name: "Authorize" })).toBeEnabled();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("stays on its step when the press that checks it can't read the open offers", async () => {
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        state.down = true;
+        press("Authorize");
+        await waitFor(() => expect(m.client.getQueryCache().findAll({ queryKey: ["offer-terms"] }).map((q) => q.state.status)).toEqual(["error"]));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(within(complete()).getByText(CONFIRMING)).toBeInTheDocument();
+        expect(screen.queryByText(/couldn't check your other offers/)).toBeNull();
+        expect(screen.queryByLabelText("Offer amount")).toBeNull();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("keeps the form once it is back, whatever a later read says", async () => {
+        let held: bigint | null = 1000n;
+        const m = await confirming({
+          balance: () => {
+            if (held === null) throw new Error("no answer");
+            return held * WHOLE;
+          },
+        });
+        const reads = async (next: bigint | null) => {
+          held = next;
+          await act(() => m.client.refetchQueries({ queryKey: ["mana-balance"] }));
+          await act(() => vi.advanceTimersByTimeAsync(20));
+        };
+        await reads(50n);
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        for (const next of [null, 1000n]) {
+          await reads(next);
+          expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+          expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        }
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("counts one found confirmed by a read as authorized: Sign offer keeps its step when it can't read the balance", async () => {
+        let [mined, down] = [false, false];
+        const m = await confirming({
+          pending: () => !mined,
+          allowance: () => (mined ? granted() : 0n),
+          balance: () => {
+            if (down) throw new Error("no answer");
+            return 1000n * WHOLE;
+          },
+        });
+        mined = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await screen.findByRole("button", { name: "Sign offer" });
+        down = true;
+        for (const _ of [1, 2]) {
+          press("Sign offer");
+          expect(await within(complete()).findByText("We couldn't check your MANA balance. The offer wasn't sent.")).toBeInTheDocument();
+          await act(() => vi.advanceTimersByTimeAsync(20));
+          expect(screen.getByRole("button", { name: "Sign offer" })).toBeEnabled();
+        }
+        down = false;
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction", "Trade"]);
+      });
+
+      it("is over once another one is asked for: the form comes back when that one is declined and what it covers can't be read", async () => {
+        let mined = false;
+        const state = { down: false };
+        // It got in, and what it allowed was taken back.
+        const m = await confirming({ pending: () => !mined, bids: failTerms(state) });
+        mined = true;
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw Object.assign(new Error("declined"), { code: 4001 });
+          return request(args);
+        });
+        press("Authorize");
+        expect(await within(complete()).findByText(/declined|cancelled|rejected/i)).toBeInTheDocument();
+        state.down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(relayed).toHaveLength(1);
+      });
+
+      const close = () => within(complete()).queryByRole("button", { name: "Close" });
+
+      it("can't be closed once Authorize may ask the wallet", async () => {
+        let stalls = false;
+        await confirming({ balance: () => (stalls ? STALL : 1000n * WHOLE) });
+        expect(close()).toBeEnabled();
+        stalls = true;
+        press("Authorize");
+        expect(await within(complete()).findByText("Checking your MANA balance…")).toBeInTheDocument();
+        expect(close()).toBeNull();
+      });
+
+      it("can be closed while it is only read again, as offline that may take long", async () => {
+        onTestFinished(() => onlineManager.setOnline(true));
+        const state = { down: false };
+        const m = await confirming({ bids: failTerms(state) });
+        await unreadTerms(m, state);
+        onlineManager.setOnline(false);
+        press("Authorize");
+        await within(complete()).findByText("Checking your MANA authorization…");
+        fireEvent.click(close()!);
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull());
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("points to no Authorize in the form when the balance fell short while it confirms", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        let held = 1000n;
+        const m = await start({ pending: () => true, allowance: 0n, balance: () => held * WHOLE });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        await within(complete()).findByText(/still confirming on Polygon/);
+        held = 50n;
+        await act(() => m.client.refetchQueries({ queryKey: ["mana-balance"] }));
+        expect(await screen.findByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText("Your MANA authorization is still confirming on Polygon.")).toBeInTheDocument();
+        expect(screen.queryByText(/Press Authorize/)).toBeNull();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("goes back to the form, with the new total, when another offer went out after it was authorized", async () => {
+        let open = [100];
+        const m = await authorized({ bids: bids((url) => others(...open).reply({ url, body: null, headers: {} })) });
+        open = [100, 20];
+        press("Sign offer");
+        expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        await waitFor(() => expect(send()).toBeEnabled());
+        fireEvent.click(send());
+        expect(complete()).toHaveTextContent("Up to 200 MANA: 80 for this offer and 120 for your other open offers.");
+        expect(screen.queryByText(/so the offer wasn't sent/)).toBeNull();
+        press("Authorize");
+        fireEvent.click(await screen.findByRole("button", { name: "Sign offer" }));
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(granted()).toBe(200n * WHOLE);
+        expect(m.posted).toHaveLength(1);
+      });
+
+      it.each([
+        ["still shows what was allowed before", () => 0n],
+        ["fails", () => { throw new Error("no answer"); }],
+      ])("signs on the terms it was authorized for when their read right after it %s", async (_, answer) => {
+        // Once the approval is in, the dialog reads the terms again: that read alone gets `answer`, and the offer's own the truth.
+        let reads = 0;
+        const m = await start({ allowance: () => (relayed.length > 0 && reads++ === 0 ? answer() : granted()) });
+        press("Authorize");
+        await screen.findByRole("button", { name: "Sign offer" });
+        await waitFor(() => expect(reads).toBe(1));
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction", "Trade"]);
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("never authorizes again on Sign offer: one taken back since goes back to the form", async () => {
+        let taken = false;
+        const m = await authorized({ allowance: () => (taken ? 0n : granted()) });
+        taken = true;
+        press("Sign offer");
+        expect(await screen.findByText(/MANA authorization changed, so the offer wasn't sent/)).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+      });
+
+      it.each([
+        ["no longer covers the offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
+        ["no longer covers them all", 150n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+      ])("goes back to the form when the balance %s once it was authorized", async (_, left, says) => {
+        let held = 1000n;
+        const m = await authorized({ balance: () => held * WHOLE });
+        held = left;
+        press("Sign offer");
+        expect(await screen.findByText(says)).toBeInTheDocument();
+        expect(screen.getByLabelText("Offer amount")).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it("signs with the warning it already gave, that they add up to more than the balance", async () => {
+        const m = await authorized({ balance: 150n * WHOLE });
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(m.posted).toHaveLength(1);
+      });
+
+      it("goes back to the form, with its date, when the Shop refuses it for ending too late", async () => {
+        const m = await authorized({ refuses: "the trade must expire within 730 days" });
+        press("Sign offer");
+        expect(await screen.findByText(/^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/)).toBeInTheDocument();
+        expect(screen.getByLabelText("Expiration date")).toBeInTheDocument();
+        expect(screen.queryByText(/must expire within/)).toBeNull();
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it("goes back to the form when its date passes while the balance is read to sign it", async () => {
+        let late = false;
+        const m = await authorized({ balance: () => (late && void vi.setSystemTime(FIXTURE_NOW + 400 * 86_400_000), 1000n * WHOLE) });
+        late = true;
+        press("Sign offer");
+        expect(await screen.findByText("The expiration date has already passed. The offer wasn't sent.")).toBeInTheDocument();
+        expect(screen.getByText("Choose a date after today.")).toBeInTheDocument();
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it.each([
+        ["Authorize", false],
+        ["Sign offer", false],
+        ["Authorize", true],
+      ] as const)("goes back to the form from %s, and asks the wallet for nothing, when the day chosen comes while the balance is read (one still confirming: %s)", async (step, sent) => {
+        let comes = false;
+        const balance = () => {
+          // Its end is still ahead.
+          if (comes) vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+          return 1000n * WHOLE;
+        };
+        const m = sent ? await confirming({ balance }) : step === "Authorize" ? await start({ balance }) : await authorized({ balance });
+        const before = [signedKinds(m), relayed.length];
+        comes = true;
+        press(step);
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        expect(screen.getByText(sent || step === "Sign offer" ? "The offer wasn't sent." : "Nothing was sent.")).toBeInTheDocument();
+        expect(send()).toBeDisabled();
+        expect([signedKinds(m), relayed.length]).toEqual(before);
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it.each([
+        ["Authorize", "was drawn again since", true],
+        ["Authorize", "was not drawn since", false],
+        ["Sign offer", "was drawn again since", true],
+        ["Sign offer", "was not drawn since", false],
+      ] as const)("goes back to the form from %s when the day chosen came and the dialog %s", async (step, _, redrawn) => {
+        const m = step === "Authorize" ? await start() : await authorized();
+        // The day an offer lasts to unless another is picked: its end is still ahead.
+        vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+        if (redrawn) m.setHost({});
+        press(step);
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        expect(screen.getByLabelText("Offer amount")).toHaveValue("80");
+        expect(send()).toBeDisabled();
+        expect(signedKinds(m)).toEqual(step === "Authorize" ? [] : ["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it.each(["Authorize", "Sign offer"] as const)("leaves the failure of %s behind when it goes back to the form for another date", async (step) => {
+        const m = step === "Authorize" ? await start() : await authorized();
+        const request = m.wallet.request.bind(m.wallet);
+        vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
+          if (args.method === "eth_signTypedData_v4") throw Object.assign(new Error("declined"), { code: 4001 });
+          return request(args);
+        });
+        press(step);
+        expect(await within(complete()).findByRole("alert")).toBeInTheDocument();
+        vi.setSystemTime(FIXTURE_NOW + 30 * 86_400_000);
+        press(step);
+        expect(await screen.findByText("Choose a date after today.")).toBeInTheDocument();
+        expect(screen.queryByText(/declined|cancelled|rejected/i)).toBeNull();
+        expect(m.posted).toHaveLength(0);
+      });
+
+      it("waits for Send offer again once the amount is changed, after a failed read brought the form back", async () => {
+        let down = false;
+        const m = await start({ bids: bids((url) => (down ? { status: 503, body: { ok: false } } : others(100).reply({ url, body: null, headers: {} }))) });
+        down = true;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await type("");
+        down = false;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await type("2");
+        await waitFor(() => expect(send()).toBeEnabled());
+        expect(screen.queryByRole("dialog", { name: "Complete your offer" })).toBeNull();
+        fireEvent.click(send());
+        expect(complete()).toHaveTextContent("Up to 102 MANA: 2 for this offer and 100 for your other open offers.");
+        m.untouched();
+      });
+
+      it("keeps saying what it authorizes while it waits, and drops a wait that ran out once the MANA is authorized", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+        let seen = 0n;
+        const m = await start({ pending: () => true, allowance: () => seen });
+        press("Authorize");
+        await waitFor(() => expect(relayed).toHaveLength(1));
+        // A read sees it confirmed before the wait does.
+        seen = 180n * WHOLE;
+        await act(() => m.client.refetchQueries({ queryKey: ["offer-terms"] }));
+        await act(() => vi.advanceTimersByTimeAsync(20));
+        expect(complete()).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA");
+        await act(() => vi.advanceTimersByTimeAsync(15 * 60_000));
+        expect(await screen.findByRole("button", { name: "Sign offer" })).toBeEnabled();
+        expect(screen.queryByText(/still confirming on Polygon/)).toBeNull();
+        press("Sign offer");
+        expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
+        expect(relayed).toHaveLength(1);
+      });
+
+      it("closes between the two, signing no offer", async () => {
+        const m = await authorized();
+        fireEvent.click(within(complete()).getByRole("button", { name: "Close" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(signedKinds(m)).toEqual(["MetaTransaction"]);
+        expect(m.posted).toHaveLength(0);
       });
     });
 
@@ -1630,7 +2439,7 @@ describe("Accept a bid", () => {
       path: `/shop/token/${BOOK.collection}/105312/bids`,
       who: "web3",
       wallet,
-      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
+      routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
     });
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
@@ -1656,7 +2465,7 @@ describe("Accept a bid", () => {
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
     const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
-      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     open();
     if (ended === "shop-accept-unknown") wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
     // The network's answer is waited for minutes: the clock moves past that wait at once.
@@ -1690,7 +2499,7 @@ describe("Accept a bid", () => {
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
     const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
-      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
     open();
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
@@ -1718,7 +2527,7 @@ describe("Accept a bid", () => {
     chain();
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
-    const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
     open();
     wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
@@ -1744,7 +2553,7 @@ describe("Accept a bid", () => {
       path: `/shop/token/${BOOK.collection}/105312/bids${linked ? `?bid=${bid.id}` : ""}`,
       who: "web3",
       wallet,
-      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => (read++, { body: { ok: true, data: { results: [bid], total: 1 } } }) },
+      routes: [nfts([token]), openListings(), { method: "GET", path: /^\/v1\/bids$/, reply: () => (read++, { body: { ok: true, data: { results: [bid], total: 1 } } }) },
         { method: "GET", path: /^\/v1\/trades\/t-gone$/, reply: () => ({ status: 404, body: { ok: false, message: "Trade not found" } }) }],
     });
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
@@ -1771,19 +2580,19 @@ describe("Accept a bid", () => {
   });
 
   it.each([
-    ["V3", CHAIN.POLYGON, "0xe38ef22abe871513555cba89adfe45ab4f548ada", "Polygon", "https://polygonscan.com"],
-    ["V2", CHAIN.POLYGON, "0xA40b1d129B8906888720686f3a01921ddF37716f", "Polygon", "https://polygonscan.com"],
-    ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "Polygon", "https://polygonscan.com"],
-    ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "Ethereum", "https://etherscan.io"],
-  ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (version, chainId, contract, network, explorer) => {
+    ["V3", CHAIN.POLYGON, "0xe38ef22abe871513555cba89adfe45ab4f548ada", "https://polygonscan.com"],
+    ["V2", CHAIN.POLYGON, "0xA40b1d129B8906888720686f3a01921ddF37716f", "https://polygonscan.com"],
+    ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "https://polygonscan.com"],
+    ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "https://etherscan.io"],
+  ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (_version, chainId, contract, explorer) => {
     // While the permission is still being read, the wallet may ask for it.
     const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId }, false, STALL);
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(await within(confirm).findByTestId("shop-accept-approval")).toHaveTextContent(
-      `This offer uses Decentraland Marketplace ${version} on ${network}. If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.`,
+      "If you haven't approved it, your wallet will ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.",
     );
-    expect(within(confirm).getByRole("link", { name: `Decentraland Marketplace ${version} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
+    expect(within(confirm).getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
     expect(wallet.sent).toEqual([]);
   });
 
@@ -2052,6 +2861,7 @@ describe("Accept a bid", () => {
       wallet,
       routes: [
         { ...tokens, reply: (req) => (down ? (failed++, { status: 500, body: { ok: false, message: "down" } }) : tokens.reply(req)) },
+        openListings(),
         { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) },
       ],
     });

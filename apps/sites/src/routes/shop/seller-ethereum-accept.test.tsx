@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -30,6 +31,7 @@ const PAGE = `/shop/token/${LAND}/${ID}/bids`;
 const ON = { "dapps-shop-ethereum-by-email": true, "dapps-shop-email-trading": true };
 const OTHER = `0x${"b2".repeat(20)}`;
 
+let stolen = false;
 function mount(owner: (wallet: FakeWallet) => string, bidder: (wallet: FakeWallet) => string, path = PAGE, over: object = {}) {
   const wallet = fakeWallet({ chainId: 1 });
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
@@ -37,12 +39,17 @@ function mount(owner: (wallet: FakeWallet) => string, bidder: (wallet: FakeWalle
   const routes: FakeRoute[] = [
     { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [nftRow({ tokenId: ID, name: "Parcel 12,-4", category: "parcel", contract: LAND, chainId: 1, owner: owner(wallet) })], total: 1 } }) },
     { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [bid], total: 1, page: 0, pages: 1, limit: 100 } } }) },
+    { method: "GET", path: /^\/v1\/reported-tokens\//, reply: () => ({ body: { ok: true, data: { reported: stolen } } }) },
   ];
   return mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes });
 }
 
 describe("when an email account opens the offers of a token on Ethereum", () => {
-  beforeEach(() => primeRemoteFlags(ON));
+  beforeEach(() => {
+    stolen = false;
+    resetShopQueries();
+    primeRemoteFlags(ON);
+  });
   afterEach(() => {
     primeRemoteFlags(null);
     setThirdwebSession(null);
@@ -95,6 +102,23 @@ describe("when an email account opens the offers of a token on Ethereum", () => 
     expect(status).toHaveLength(buttons);
     if (status[0]) fireEvent.click(status[0]);
     expect(screen.queryAllByText("accepting b-1")).toHaveLength(buttons);
+  });
+
+  it.each<[string, string, boolean, number]>([
+    ["open the one being accepted from its link, to see how it ends", "t-1", false, 1],
+    ["open it from its link once its token was reported as stolen too", "t-1", true, 1],
+    ["open no other one from its link meanwhile", "t-2", false, 0],
+    ["open no other one from its link on a reported token either", "t-2", true, 0],
+  ])("should %s", async (_, offer, reported, opened) => {
+    stolen = reported;
+    reserveOfferAccept(tokenKey({ chainId: 1, contractAddress: LAND, tokenId: ID }), { offer });
+    onTestFinished(resetCancelledOffersForTests);
+    mount((wallet) => wallet.address, () => OTHER, `${PAGE}?bid=b-1`);
+    await screen.findByTestId("shop-token-bid");
+    if (reported) await screen.findByTestId("token-reported");
+    if (opened) await screen.findByText("accepting b-1");
+    await act(async () => {});
+    expect(screen.queryAllByText("accepting b-1")).toHaveLength(opened);
   });
 
   it.each<[string, SendRecord["outcome"], number, "Accept" | "View status" | null]>([

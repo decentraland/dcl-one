@@ -17,7 +17,7 @@ export type ShopCancelOfferProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly' |
   /** What was offered, such as a MANA amount. */
   offered: ReactNode
   /** What `offered` means, when it isn't plain MANA, such as a price set in dollars. */
-  offeredNote?: string
+  offeredNote?: ReactNode
   /** The day it expires by itself, such as "December 23". */
   expires: string
   onConfirm(): void

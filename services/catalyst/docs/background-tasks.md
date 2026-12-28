@@ -104,7 +104,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `scene-supervisor/src/telemetry/mod.rs#start` | process | Log flush, metric flush and limiter sweep run on three timers while telemetry is enabled. | Combine scheduling and add explicit stop as described above. |
 | `scene-supervisor/src/supervisor.rs#run` | process | The heartbeat advances inside the supervisor loop until termination or shutdown. | Keep it independent of exporter stalls. |
 | `cast-bot/src/main.rs#publish_video` | bot | A detached 500 ms heartbeat recaptures the current frame. The closure holds the source and frame until runtime exit. | Preserve the one-publication guard. Cancel on teardown if a bot ever hosts multiple tracks. |
-| `comms/src/cast_presenter/session.rs#expire_when_idle` | connection | An empty presentation arms a five-minute deadline in the session task. | Preserve intervening visits when notifications coalesce. |
+| `comms/src/cast_presenter/session.rs#expire_when_idle` | connection | An empty scene room arms a five-minute deadline in the session task, which asks LiveKit once a minute for Cast link viewers; they restart it. Checks without an answer hold it for five more minutes. | Preserve intervening visits when notifications coalesce. |
 | `comms/src/pulse/flags.rs#start` | process | Fetch IP limiter options at startup and every 60 seconds. Retain last good values and stop on receiver closure. | Share published values only after verifying the same source and fallback rules across Pulse deployments. |
 | `comms/src/pulse/bans.rs#spawn` | process | Poll moderation snapshots with ETags every 30 seconds by default while receivers exist. | Keep authenticated inputs and stale-state handling separate from public flags. Preserve local enforcement. |
 | `src/pulse_generation.rs#keepalive` | lease | Keep the generation lease alive until loss. | Preserve fencing and the configured cadence during handoff. |
@@ -138,7 +138,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `comms/src/gatekeeper/bus/broker.rs#activate` | subscription | Subscriber tasks forward messages for one active link. | Check task counts return to baseline after repeated reconnects. |
 | `comms/src/stats/mod.rs#subscribe` | subscription | One deadline watcher expires incomplete transfers and exits when the owner disappears. | Keep the event deadline independent of scrape frequency. |
 | `scene-insights/src/tail.rs#tail` | connection | A follower sends updates to one open tail. | Verify cancellation on disconnect and enforce admission limits. |
-| `shared/src/rpc/ws.rs#spawn_configured` | connection | WebSocket transport work belongs to an individual socket. | Bound queues and close both sides on disconnect. |
+| `shared/src/rpc/ws.rs#spawn_with_ordinary_queue` | connection | WebSocket transport work belongs to an individual socket. | Bound queues and close both sides on disconnect. |
 | `worlds/src/scene_state/jsruntime/handle.rs#spawn` | scene | A dedicated thread runs scene code. | Preserve isolation and join on teardown. |
 | `worlds/src/scene_state/jsruntime/scene_thread.rs#run_scene_thread` | scene | A watchdog monitors script execution. | Keep it independent so blocked scripts can still be interrupted. |
 | `content/src/sync/orchestrator.rs#start_steady_state_sync` | peer | Sync starts per-peer work under the orchestrator. | Stop removed peers and drain on lease handoff. |

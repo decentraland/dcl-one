@@ -4,7 +4,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, ShopOfferCancelled, type ShopEthereumItem } from "@dcl/one-ui";
+import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, ShopManaLine, ShopOfferCancelled, type ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
@@ -72,7 +72,7 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
     <ShopCancelOffer
       item={item}
       offered={usd !== null ? <UsdOfferPrice usdWei={usd} /> : mana !== null ? <ShopManaAmount wei={mana} chainId={bid.chainId} /> : "Price unavailable"}
-      offeredNote={usd !== null ? USD_OFFER_TEXT : undefined}
+      offeredNote={usd !== null ? <ShopManaLine network="ethereum">{USD_OFFER_TEXT}</ShopManaLine> : undefined}
       expires={formatDate(bid.expiresAt)}
       funds={view.funds}
       address={account ?? undefined}

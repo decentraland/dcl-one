@@ -34,7 +34,7 @@ mod tests {
         CommsState, Moderation, Settings, SharedState, admission, moderation,
     };
     use catalyst::http::Outbound;
-    use catalyst::shared::test_keys::{KEY, address_of, signed};
+    use catalyst::shared::test_keys::{KEY, OUTSIDER_KEY, address_of, signed};
     use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
     use catalyst::worlds::rooms::SceneResolver;
 
@@ -451,51 +451,45 @@ mod tests {
                 .unwrap(),
             None
         );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, &world, &world)
-                .await
-                .unwrap(),
-            "bafkreinewest12"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, &world, "bafkreiolder")
-                .await
-                .unwrap(),
-            "bafkreiolder",
-            "an explicit deployed scene keeps its own room"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, &world, "bafkreiexplicit")
-                .await
-                .unwrap_err()
-                .code,
-            404,
-            "a scene not deployed in the world has no room"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, "main", "bafkreiexplicit")
-                .await
-                .unwrap(),
-            "bafkreiexplicit",
-            "a shared realm's id is taken as given"
-        );
-        assert_eq!(
-            scene::resolve_world_scene_id(&state, "nobody.dcl.eth", "nobody.dcl.eth")
-                .await
-                .unwrap_err()
-                .code,
-            400
-        );
-        assert_eq!(
-            scene::resolve_listing_place_id(
-                &state,
-                None,
-                &serde_json::json!({ "realmName": world })
+        // The older scene keeps its own room, and a scene that is not in the world has none.
+        // Another wallet asks: one wallet waits for one room of a world at a time.
+        for (realm, scene_id, code) in [
+            (world.as_str(), "bafkreiolder", None),
+            (world.as_str(), "bafkreiexplicit", Some(404)),
+            ("nobody.dcl.eth", "nobody.dcl.eth", Some(400)),
+        ] {
+            let answer = admission::handlers::get_scene_adapter(
+                State(state.clone()),
+                at("/get-scene-adapter"),
+                signed(
+                    OUTSIDER_KEY,
+                    "post",
+                    "/get-scene-adapter",
+                    &meta(realm, scene_id, None),
+                )
+                .await,
+                writes_on(),
+                axum::body::Bytes::new(),
             )
-            .await
-            .unwrap(),
-            "bafkreinewest12"
-        );
+            .await;
+            assert_eq!(
+                answer.as_ref().err().map(|error| error.code),
+                code,
+                "{realm} {scene_id}"
+            );
+            if let Ok(Json(resp)) = answer {
+                let claims = catalyst::shared::livekit::decode_jwt_payload(
+                    resp.adapter.split("access_token=").nth(1).unwrap(),
+                );
+                assert_eq!(
+                    claims["video"]["room"],
+                    catalyst::comms::rooms::worlds_service_scene_room(
+                        &catalyst::comms::world_identity::WorldName::parse(realm).unwrap(),
+                        &catalyst::comms::world_identity::SceneId::parse(scene_id).unwrap()
+                    )
+                );
+            }
+        }
 
         // World access is the permission core's answer (the old HTTP hop to the
         // worlds service is gone): an unrestricted world admits, an allow-list

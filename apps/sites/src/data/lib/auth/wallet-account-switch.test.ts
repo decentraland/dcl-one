@@ -32,7 +32,7 @@ let session: typeof import("./session");
 let signIn: typeof import("./signin-kind");
 let wallet: ReturnType<typeof provider>;
 let watch: typeof import("./wallet-account-switch").watchBrowserWalletAccount;
-let note: typeof import("./wallet-account-switch").noteWalletAccounts;
+let asking: typeof import("./wallet-account-switch").askingAccounts;
 let onChange: ReturnType<typeof vi.fn<Parameters<typeof watch>[1]>>;
 let stop: (() => void) | undefined;
 
@@ -44,7 +44,7 @@ beforeEach(async () => {
   vi.stubGlobal("ethereum", wallet);
   session = await import("./session");
   signIn = await import("./signin-kind");
-  ({ watchBrowserWalletAccount: watch, noteWalletAccounts: note } = await import("./wallet-account-switch"));
+  ({ watchBrowserWalletAccount: watch, askingAccounts: asking } = await import("./wallet-account-switch"));
   onChange = vi.fn();
 });
 
@@ -154,16 +154,16 @@ describe("when the Sites session belongs to a browser wallet", () => {
   });
 
   describe("and it answers a page with another account, with no event before", () => {
-    it("should request sign-in once, however many times it answers so", () => {
-      note(wallet, [B]);
-      note(wallet, [B]);
+    it("should request sign-in once, however many times it answers so", async () => {
+      await asking(wallet, async () => [B]);
+      await asking(wallet, async () => [B]);
       expect(session.getIdentity()).toBeNull();
       expect(onChange).toHaveBeenCalledExactlyOnceWith("sign-in");
     });
 
-    it("should activate that account when it has a cached session", () => {
+    it("should activate that account when it has a cached session", async () => {
       localStorage.setItem(`single-sign-on-${B}`, JSON.stringify(toShared(identity(B, 3 * 86_400_000), PUBLIC_KEY)));
-      note(wallet, [B]);
+      await asking(wallet, async () => [B]);
       expect(session.getIdentity()?.signer).toBe(B);
       expect(onChange).toHaveBeenCalledExactlyOnceWith("activated");
     });
@@ -173,24 +173,53 @@ describe("when the Sites session belongs to a browser wallet", () => {
     ["the signed-in account", [A]],
     ["no account, being locked", []],
     ["nothing it can read", null],
-  ])("should leave the session alone when it answers a page with %s", (_what, answer) => {
-    note(wallet, answer);
+  ])("should leave the session alone when it answers a page with %s", async (_what, answer) => {
+    await asking(wallet, async () => answer);
     expect(session.getIdentity()?.signer).toBe(A);
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("should leave the page alone when it answers with the signed-in account after its session expired", () => {
+  it("should leave the page alone when it answers with the signed-in account after its session expired", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 30 * 86_400_000 });
     try {
-      note(wallet, [A]);
+      await asking(wallet, async () => [A]);
     } finally {
       vi.useRealTimers();
     }
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("should leave the session alone when it is another wallet that answers", () => {
-    note(provider(), [B]);
+  describe("and it answers late, after saying that it changed account", () => {
+    /** Asks for the accounts, which the wallet answers only once `meanwhile` ran. */
+    const late = async (answer: unknown, meanwhile: () => void) => {
+      let say!: (accounts: unknown) => void;
+      const asked = asking(wallet, () => new Promise((resolve) => { say = resolve; }));
+      meanwhile();
+      say(answer);
+      expect(await asked).toEqual(answer);
+    };
+
+    it("should leave the session alone when the event said the signed-in account", async () => {
+      await late([B], () => wallet.emit([A]));
+      expect(session.getIdentity()?.signer).toBe(A);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("should stay with the account that the event said", async () => {
+      localStorage.setItem(`single-sign-on-${B}`, JSON.stringify(toShared(identity(B, 3 * 86_400_000), PUBLIC_KEY)));
+      await late([A], () => wallet.emit([B]));
+      expect(session.getIdentity()?.signer).toBe(B);
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("activated");
+    });
+
+    it("should follow what it answers when the event could not be read", async () => {
+      await late([B], () => wallet.emit(null));
+      expect(onChange).toHaveBeenCalledExactlyOnceWith("sign-in");
+    });
+  });
+
+  it("should leave the session alone when it is another wallet that answers", async () => {
+    await asking(provider(), async () => [B]);
     expect(session.getIdentity()?.signer).toBe(A);
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -201,8 +230,8 @@ describe("when the Sites session belongs to a browser wallet", () => {
       stop = undefined;
     });
 
-    it("should ignore what it answers a page", () => {
-      note(wallet, [B]);
+    it("should ignore what it answers a page", async () => {
+      await asking(wallet, async () => [B]);
       expect(session.getIdentity()?.signer).toBe(A);
       expect(onChange).not.toHaveBeenCalled();
     });
@@ -234,7 +263,7 @@ describe("when the wallet has no events to listen to", () => {
     stop = watch(window, onChange);
     await vi.waitFor(() => expect(mute.request).toHaveBeenCalledWith({ method: "eth_accounts" }));
     expect(onChange).not.toHaveBeenCalled();
-    note(mute, [B]);
+    await asking(mute, async () => [B]);
     expect(onChange).toHaveBeenCalledExactlyOnceWith("sign-in");
     stop();
     stop = undefined;
@@ -248,9 +277,9 @@ describe("when a WalletConnect session is active", () => {
     stop = watch(window, onChange);
   });
 
-  it("should ignore the injected wallet", () => {
+  it("should ignore the injected wallet", async () => {
     wallet.emit([B]);
-    note(wallet, [B]);
+    await asking(wallet, async () => [B]);
     expect(session.getIdentity()?.signer).toBe(A);
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -302,9 +331,9 @@ describe("when the sign-in predates browser wallet tracking", () => {
       await vi.waitFor(() => expect(wallet.request).toHaveBeenCalledWith({ method: "eth_accounts" }));
     });
 
-    it("should leave the active session alone", () => {
+    it("should leave the active session alone", async () => {
       wallet.emit([B]);
-      note(wallet, [B]);
+      await asking(wallet, async () => [B]);
       expect(session.getIdentity()?.signer).toBe(A);
       expect(onChange).not.toHaveBeenCalled();
     });

@@ -265,7 +265,7 @@ describe("the web2 MANA guidance", () => {
     expect(screen.getByText("Your wallet is on Polygon. This purchase runs on Ethereum.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch to Ethereum" }));
     expect(onSwitchNetwork).toHaveBeenCalledWith(CHAIN.ETHEREUM);
-    expect(screen.getByText(/holds 10 MANA on Ethereum; this purchase needs 4,000 MANA/)).toBeTruthy();
+    expect(screen.getByText(/^Your wallet holds/)).toHaveTextContent("holds 10 MANA on Ethereum; this purchase needs 4,000 MANA");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalled();
   });

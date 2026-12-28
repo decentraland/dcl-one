@@ -24,6 +24,7 @@ import type { PaymentMethod } from "@shop/model/settlement";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
 import FavoriteButton from "../market/components/FavoriteButton";
+import { tokenKey, useAcceptingOffer } from "../market/store/cancelledOffers";
 import { fetchCatalogItems, fetchCollection, fetchCollectionItems, fetchRelatedItems, type UnifiedListing } from "@shop/discovery/api";
 import { cardEligibility } from "@shop/discovery/cardPrice";
 import { cartInputFor } from "../discovery/components/AssetCard";
@@ -37,7 +38,7 @@ import { indexUnavailable } from "@shop/discovery/freshness";
 import { useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../discovery/catalogue-document";
 import { t } from "@shop/discovery/intl";
-import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { catalogNetwork, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import type { IconName } from "@shop/discovery/lib/iconName";
 import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
@@ -58,6 +59,7 @@ import {
   fetchClassicItemOrders,
   fetchItemMeta,
   fetchItemResales,
+  fetchUnlistedTokenResale,
   fetchOwnedItemCount,
   fetchOwnedToken,
   fetchTokenById,
@@ -330,7 +332,7 @@ export default function ItemDetail() {
   const launch = usePurchaseLauncher();
   const buysInPlace = useBuysInPlace();
   // Resales, bids, owner actions, LAND, owners and sales are the Marketplace (market/access.tsx), by audience
-  // (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may see (owners, sales, LAND) is
+  // (access-rule.ts): seeing resales and offers is "resales" (who can spend Polygon MANA, or isn't signed in yet), what anyone may see (owners, sales, LAND) is
   // "everyone", and selling or anything on Ethereum is "web3". Off, the page is the old shop's: the item and its sale.
   const publicAccess = useMarketplaceAccess("everyone");
   const marketplacePublic = publicAccess === "on";
@@ -370,7 +372,7 @@ export default function ItemDetail() {
   const itemQ = useShopQuery(!isTokenRoute && validContract && routeItemId ? ["item-meta", contractAddress, routeItemId] : null, (signal) => fetchItemMeta(contractAddress, routeItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
   const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
-  const marketplaceAccess = useMarketplaceAccess("mana", { sendsOnEthereum });
+  const marketplaceAccess = useMarketplaceAccess("resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
@@ -378,7 +380,7 @@ export default function ItemDetail() {
   const listingQ = useShopQuery(
     !isTokenRoute && validContract && pageItemId ? itemListingKey(contractAddress, pageItemId, listingScope) : null,
     (signal) => (marketplace ? fetchUnifiedListingForItem : fetchPrimaryListingForItem)(contractAddress, pageItemId!, shopReads(signal)),
-    // Pending to on (every web3 visitor with the rollout on): the primary answer stays on screen until the wider one
+    // Pending to on (web3 and signed-out visitors with the rollout on): the primary answer stays on screen until the wider one
     // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
@@ -407,10 +409,22 @@ export default function ItemDetail() {
         ? pageItemId
         : null
     : routeItemId;
-  const resalesQ = useShopQuery(marketplace && validContract && saleItemId ? ["item-resales", contractAddress, saleItemId] : null, (signal) => fetchItemResales(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
-  const classicQ = useShopQuery(marketplace && validContract && saleItemId ? ["classic-orders", contractAddress, saleItemId] : null, (signal) => fetchClassicItemOrders(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
-  const tokenResale: UnifiedListing | null =
+  // And the network they are read on: the one the page shows. An item's is its listing's, else its own row's, which the
+  // card it was opened from stands in for until they are read.
+  const itemRow = listing ?? (listingQ.isLoading ? passedItem : (itemQ.data ?? passedItem));
+  const saleNetwork = isTokenRoute
+    ? ((token && catalogNetwork(token)) ?? "MATIC")
+    : itemRow || !(listingQ.isLoading || itemQ.isLoading)
+      ? ((itemRow && catalogNetwork(itemRow)) ?? "MATIC")
+      : null;
+  const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
+  const resalesQ = useShopQuery(salesKey && ["item-resales", ...salesKey], (signal) => fetchItemResales(...salesKey!, shopReads(signal)), { staleMs: 0 });
+  const classicQ = useShopQuery(salesKey && ["classic-orders", ...salesKey], (signal) => fetchClassicItemOrders(...salesKey!, shopReads(signal)), { staleMs: 0 });
+  const listedResale =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
+  // With no token row only its resale names the token, and the item's list stops at its cheapest ones: past them, it is looked for alone.
+  const unlistedQ = useShopQuery(salesKey && tokenSettledEmpty && resalesQ.data && !listedResale ? ["token-resale", ...salesKey, routeTokenId!] : null, (signal) => fetchUnlistedTokenResale(...salesKey!, routeTokenId!, shopReads(signal)), { staleMs: 0 });
+  const tokenResale: UnifiedListing | null = listedResale ?? (tokenSettledEmpty ? (unlistedQ.data ?? null) : null);
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
   // asset on its chain: both are passed or read by contract and ID alone.
   const shownRow = token ?? tokenResale ?? listing;
@@ -505,7 +519,7 @@ export default function ItemDetail() {
   const asset: AssetId | null = purchase.kind === "ready" ? purchase.asset : null;
   // While no row names the purchase, the reads that would: still out (the panel waits), settled with no row (nothing to
   // sell), or failed (the panel's failed state, whose retry reads them again).
-  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ] : [])] : [listingQ];
+  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ, unlistedQ] : [])] : [listingQ];
   // A token read out again over a cached empty answer is still reading.
   const identityReading = identityReads.some((q) => q.isLoading) || (isTokenRoute && !token && tokenQ.isFetching);
   const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
@@ -606,7 +620,7 @@ export default function ItemDetail() {
     [rail.items],
   );
   // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
-  // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
+  // the cheapest resale, MANA only; it reaches whoever sees resales, signed-out visitors included.
   const openResales = () => openActivity("listings");
   const openActivity = (tab: ActivityTab) => {
     setActivityTab(tab);
@@ -679,7 +693,10 @@ export default function ItemDetail() {
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
   // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
   const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
+  // An offer its owner already accepted, and may still go through: it is followed on the offers' page, whatever stops the others.
+  const accepting = useAcceptingOffer(tokenKey({ chainId: current.chainId, contractAddress, tokenId: routeTokenId ?? "" }));
   const onEthereum = useEthereumPay({
+    reported,
     // LAND's own page (LandBranch) follows its purchases.
     token: isTokenRoute && !tokenIsLand && tokenQ.data && routeTokenId ? { chainId: tokenQ.data.chainId, contractAddress, tokenId: routeTokenId } : null,
     listing:
@@ -754,10 +771,12 @@ export default function ItemDetail() {
   }, [current]);
 
   // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
-  // item is gone while the listing couldn't be read.
-  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? null);
+  // item is gone while the listing couldn't be read. Nor can an empty listing while the metadata, which alone would name
+  // the item then, couldn't. A token with no row of its own may still be named by its resale.
+  const identityError = isTokenRoute ? (tokenQ.error ?? (current.name || identityReading ? null : identityReads.find((q) => q.error)?.error) ?? null) : (listingQ.error ?? (current.name || listingQ.isLoading ? null : metaQ.error) ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
-  const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
+  const stillResolving = (isTokenRoute ? identityReading : listingQ.isLoading || metaQ.isLoading) && !current.name;
+  const retryIdentity = () => (isTokenRoute ? identityReads.filter((q) => q.error).forEach((q) => q.refetch()) : (listingQ.refetch(), metaQ.refetch()));
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);
   useSeo({ title: notFound ? t("itemDetail.notAvailableTitle") : current.name || null });
 
@@ -779,11 +798,11 @@ export default function ItemDetail() {
     return (
       <div className="shop-page" data-testid="item-error">
         {unavailable ? (
-          <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={() => (isTokenRoute ? tokenQ.refetch() : (listingQ.refetch(), metaQ.refetch()))} />
+          <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={retryIdentity} />
         ) : (
           <div className="shop-page__error" role="alert">
             <p>{t("itemDetail.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={() => (isTokenRoute ? tokenQ.refetch() : (listingQ.refetch(), metaQ.refetch()))}>
+            <Button variant="secondary" size="sm" onClick={retryIdentity}>
               {t("loadMore.retry")}
             </Button>
           </div>
@@ -868,7 +887,7 @@ export default function ItemDetail() {
   // never the token ID's collections-v2 decoding, which names another item for an Ethereum collections-v1 token. A token
   // page whose item can't be named (no item on its row, or a token read that failed) has no item activity to read.
   const activityItemId = saleItemId;
-  // The activity is anyone's (its Owners tab); its Listings and Offers only for who can trade (`marketplace`).
+  // The activity is anyone's (its Owners tab); its Listings and Offers only for who sees resales (`marketplace`).
   const showActivity = marketplacePublic && validContract && !isLand && !!activityItemId;
   // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
   // resales too.
@@ -893,10 +912,12 @@ export default function ItemDetail() {
   // Figma pdp-buy-section, type=type8. An item on Ethereum takes no offers of its own: the button leads to its owners, each
   // the way to a copy's page, where its offer is made.
   const picksCopy = !offerOn && network === "ethereum";
+  // Signed out, an offer asks to sign in first: what the account can offer with isn't known until then.
+  const openOffer = offerOn && marketplace && !reported ? (session.kind === "signedOut" ? wallet.host?.onSignIn : () => setOffering(true)) : undefined;
   const makeOffer =
-    showActivity && marketplace && !owns && !reported && (offerOn || picksCopy) ? (
+    showActivity && marketplace && !owns && !reported && (openOffer || picksCopy) ? (
       <div className="shop-pdp__make-offer">
-        <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : setOffering(true))} data-testid="cta-make-offer">
+        <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
         </Button>
         {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
@@ -1175,7 +1196,6 @@ export default function ItemDetail() {
                   creditsBalance={creditsBalance}
                   cardPurchases={creditsQ.data ? decodeCardPurchases(creditsQ.data.cardPurchases) : undefined}
                   manaBalance={manaBalance}
-                  inCart={!!cartLine && isTokenRoute}
                   atStockCap={atStockCap}
                   canAdd={!!cartInput}
                   stock={resaleOffer ? null : stock}
@@ -1186,7 +1206,7 @@ export default function ItemDetail() {
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onEthereum={onEthereum.offered ? onEthereum : null}
-                  onAddToCart={onAddToCart}
+                  onAddToCart={isTokenRoute || isResale(current) ? undefined : onAddToCart}
                   onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
                 {isTokenRoute ? makeOffer : null}
@@ -1310,8 +1330,9 @@ export default function ItemDetail() {
           network={network}
           viewer={account}
           bidHref={reported ? undefined : bidHref}
-          reviewHref={owns && canSell ? shopPath("tokenBids", params2) : undefined}
-          onMakeOffer={offerOn && marketplace && !reported ? () => setOffering(true) : undefined}
+          reviewHref={owns && (canSell || accepting !== null) ? shopPath("tokenBids", params2) : undefined}
+          // Signed out, an Ethereum item's offer route would only lead back here.
+          onMakeOffer={picksCopy && session.kind === "signedOut" ? () => openActivity("owners") : openOffer}
           tab={activityTab}
           onTab={setActivityTab}
           trades={marketplace}
@@ -1363,11 +1384,11 @@ export default function ItemDetail() {
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={() => setBuyNow(null)}
               changed={
-                reported ||
-                (buyNow.line
+                buyNow.line
                   ? buyNow.reviewed !== reviewKey
-                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId))
+                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId)
               }
+              reported={reported}
             />
           ) : null}
           {buyingOrder && routeTokenId ? (
@@ -1378,7 +1399,8 @@ export default function ItemDetail() {
               tokenId={routeTokenId}
               order={buyingOrder.order}
               quoted={buyingOrder.quoted}
-              changed={reported || buyingOrder.reviewed !== reviewKey}
+              changed={buyingOrder.reviewed !== reviewKey}
+              reported={reported}
               onClose={closeOrderBuy}
               onDone={readOrderAgainOnClose}
               onPending={readOrderAgainOnClose}
