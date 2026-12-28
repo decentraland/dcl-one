@@ -194,6 +194,14 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
   const qc = useQueryClient();
   const [state, setState] = useState<"idle" | "busy" | string>("idle");
   const pill = creditOrderPill(order.status);
+  // Back from Stripe through the browser's page cache, the page comes back as it was left: Continue pressed.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setState("idle");
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
   async function resume() {
     setState("busy");
     // An older order finishes nothing a later purchase left behind, only what its own top-up left: Buy now's at the price

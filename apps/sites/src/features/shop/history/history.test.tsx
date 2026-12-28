@@ -415,6 +415,18 @@ describe("the activity page", () => {
     }
     afterEach(() => sessionStorage.clear());
 
+    it("the browser's Back from Stripe finds it ready to press again", async () => {
+      await continueOrder();
+      const button = () => within(screen.getByTestId("credit-order")).getByRole("button");
+      // The page is still there while the checkout opens.
+      await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })));
+      expect(button()).toBeDisabled();
+      expect(button()).toHaveTextContent("Opening…");
+      await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      expect(button()).toBeEnabled();
+      expect(button()).toHaveTextContent("Continue");
+    });
+
     it("finishes nothing another top-up left: crediting it doesn't send the buyer to pay the cart", async () => {
       stashTopUpReturn("/shop/cart");
       await continueOrder();
