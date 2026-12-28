@@ -43,7 +43,7 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure, type WaitOptions } from "../../market/lib/tx";
 import { executeLegacyOrder, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
@@ -109,7 +109,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const blocked = !provider
     ? "Connect a web3 wallet with MANA to buy this."
     : wallet.accountMismatch
-      ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
+      ? WALLET_ON_ANOTHER_ACCOUNT
       : estate.blocked;
   const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";

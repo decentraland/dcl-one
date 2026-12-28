@@ -192,8 +192,8 @@ type CarrouselControlsProps = {
 }
 
 /**
- * Figma's `pagination-carrousel` of type `controls`: the NavArrows either side of the page dots in one pill. The
- * rail's `controls` pager, and Sites' looping carousel on phones, draw it.
+ * The rail's `controls` and `reveal` modes use Figma's `pagination-carrousel` controls variant,
+ * with a NavArrow on each side of the page dots in one pill.
  */
 export function CarrouselControls({
   count,

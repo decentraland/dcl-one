@@ -35,7 +35,7 @@ import {
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, type PurchaseFailure } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, endedText, purchaseFailure, stillPending, WALLET_ON_ANOTHER_ACCOUNT, type PurchaseFailure } from "../../market/lib/tx";
 import { fetchTrade, plainListing, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -130,7 +130,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           : !provider
             ? "Connect a web3 wallet with MANA to buy this."
             : wallet.accountMismatch
-              ? "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it."
+              ? WALLET_ON_ANOTHER_ACCOUNT
               : estate.blocked;
   const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";

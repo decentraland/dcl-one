@@ -103,7 +103,7 @@ impl SocialServiceImpl {
             loop {
                 let Ok(Ok(page)) = tokio::time::timeout(
                     crate::comms::topology::STATUS_DELIVERY_DEADLINE,
-                    ctx.db().connectivity_friends_page(&me, &after, true),
+                    ctx.db().connectivity_friends_page(&me, &after, true, None),
                 )
                 .await
                 else {

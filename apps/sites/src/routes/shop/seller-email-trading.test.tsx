@@ -709,6 +709,19 @@ describe("when an email account takes its listing down on the web Shop", () => {
     expect(m.router.state.location.pathname).toBe(page);
   });
 
+  it("should not ask for a switch of wallet when its in-app wallet answers as another account", async () => {
+    const { wallet, host } = emailAccount();
+    const inApp = host.provider();
+    let moved = false;
+    const provider = { ...inApp, request: (request: Parameters<typeof inApp.request>[0]) => (moved && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : inApp.request(request)) };
+    mountShop({ path: page, who: "web2", wallet, host: { provider: () => provider }, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
+    await screen.findByTestId("shop-remove-confirm");
+    moved = true;
+    await remove();
+    expect((await dialog().findByRole("alert")).textContent).toBe("The listing wasn't removed. Try again in a moment. Neon Jacket is still for sale.");
+    expect([relayed.length, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
+  });
+
   it("should offer no fee to pay when the relay sends nothing", async () => {
     const { wallet, host } = emailAccount();
     relayOk = false;
