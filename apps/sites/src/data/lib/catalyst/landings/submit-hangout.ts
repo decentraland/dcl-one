@@ -96,16 +96,11 @@ function movedMask(mask: number, from: number, to: number): number {
 
 const daysInMonth = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
 
-/** The days a position is counted in, as the service's rule does: those of the date's year, month or week, else its own. */
+/** The days a position is counted in, as the service's rule does: those of the date's year for a yearly event, else of its month. */
 function positionDays(frequency: string | null, date: Date): Date[] {
-  const y = date.getUTCFullYear(), m = date.getUTCMonth(), d = date.getUTCDate();
-  const monday = d - ((date.getUTCDay() + 6) % 7);
-  const [first, length] =
-    frequency === "YEARLY" ? [Date.UTC(y, 0, 1), (Date.UTC(y + 1, 0, 1) - Date.UTC(y, 0, 1)) / DAY_MS]
-    : frequency === "MONTHLY" ? [Date.UTC(y, m, 1), daysInMonth(date)]
-    : frequency === "WEEKLY" ? [Date.UTC(y, m, monday), 7]
-    : [Date.UTC(y, m, d), 1];
-  return Array.from({ length }, (_, i) => new Date(first + i * DAY_MS));
+  const y = date.getUTCFullYear(), m = date.getUTCMonth();
+  const [first, end] = frequency === "YEARLY" ? [Date.UTC(y, 0), Date.UTC(y + 1, 0)] : [Date.UTC(y, m), Date.UTC(y, m + 1)];
+  return Array.from({ length: (end - first) / DAY_MS }, (_, i) => new Date(first + i * DAY_MS));
 }
 
 /**
@@ -125,7 +120,9 @@ function movedSelectors(selectors: Selectors, frequency: string | null, from: Da
     (!monthday || monthday === d.getUTCDate() || monthday === d.getUTCDate() - daysInMonth(d) - 1),
   );
   const at = chosen.findIndex((d) => d.getUTCMonth() === to.getUTCMonth() && d.getUTCDate() === day);
-  const inPosition = !position || ((weekdays || monthday) && (position === at + 1 || position === at - chosen.length));
+  // One in a week isn't kept: the service counts the first week from the start's day.
+  const counted = (frequency === "MONTHLY" || frequency === "YEARLY") && (weekdays || monthday);
+  const inPosition = !position || (counted && (position === at + 1 || position === at - chosen.length));
   if (at >= 0 && inPosition) return { ...selectors, recurrent_month_mask: months };
 
   const moved = { ...NO_SELECTORS, recurrent_month_mask: months };

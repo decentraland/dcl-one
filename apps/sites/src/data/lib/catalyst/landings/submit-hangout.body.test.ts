@@ -104,7 +104,6 @@ describe("when the start of a repeating event is moved", () => {
     ["the same day of the next month", "MONTHLY", "2099-06-23", "2099-07-23", { monthday: 23 }],
     ["the next year's fourth Thursday of November", "YEARLY", "2099-11-26", "2100-11-25", { weekdays: THU, months: NOVEMBER, position: 4 }],
     ["the next year's last Monday", "YEARLY", "2099-12-28", "2100-12-27", { weekdays: MON, position: -1 }],
-    ["the next week's first day", "WEEKLY", "2099-06-01", "2099-06-08", { weekdays: MON | FRI, position: 1 }],
   ])("should keep the plan for %s, which it already has", (_what, frequency, from, to, selectors) => {
     expect(moved(frequency, from, to, selectors)).toEqual({ ...none, ...selectors });
   });
