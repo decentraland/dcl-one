@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
-import { act, stillChecked, whenChecked } from './act'
+import { act, hover, type Point, stillChecked, whenChecked } from './act'
 import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from './flow'
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
@@ -613,6 +613,8 @@ export async function capture(
           return [...held.takeHandoffs(), ...fresh]
         }
         const left: string[] = []
+        // Where the flow left the mouse: a phone has none.
+        let mouse: Point | null = null
         let where = ''
         for (const [index, step] of flow.steps.entries()) {
           where = flow.view
@@ -628,11 +630,12 @@ export async function capture(
                   await evaluate(opened, `window.captureMount(${JSON.stringify(id)})`)
                 doing = 'acting'
                 if (step.act)
-                  await act(opened, step.act, {
-                    touch,
-                    timeout: SHOWS_TIMEOUT,
-                    viewport: viewport.name
-                  })
+                  mouse =
+                    (await act(opened, step.act, {
+                      touch,
+                      timeout: SHOWS_TIMEOUT,
+                      viewport: viewport.name
+                    })) ?? mouse
                 doing = 'waiting for the handoff'
                 if (step.handoff) {
                   const end = Date.now() + SHOWS_TIMEOUT
@@ -653,6 +656,12 @@ export async function capture(
                   })
                 doing = 'settling'
                 await evaluate(opened, SETTLE)
+                // What the page drew or took away under the still mouse is hovered only once the browser looks again, which
+                // it may do as it takes the image, at another point. Told where the mouse is, it looks now.
+                if (mouse) {
+                  await hover(opened, mouse)
+                  await evaluate(opened, SETTLE)
+                }
               })(),
               VIEW_TIMEOUT,
               () => `drawing and settling (${doing})`

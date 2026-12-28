@@ -110,6 +110,17 @@ describe('when the lookup or the input fails otherwise', () => {
   })
 })
 
+describe('where an action leaves the mouse', () => {
+  it('should answer the middle of what it clicked', async () => {
+    expect(await act(page().session, BUY, at)).toEqual({ x: 5, y: 5 })
+  })
+
+  it('should answer none after a tap or a key, which move no mouse', async () => {
+    expect(await act(page().session, BUY, { ...at, touch: true, viewport: 'mobile' })).toBeNull()
+    expect(await act(page().session, { press: 'Escape' }, at)).toBeNull()
+  })
+})
+
 describe('when a tap leaves its target drawn pressed for a moment', () => {
   const tap = { ...at, touch: true, viewport: 'mobile' }
 
