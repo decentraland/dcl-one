@@ -309,7 +309,8 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
 /// Due series with an untouched or oldest check first. The finish time and ID
 /// order ties so a full page rotates through currently eligible series. A
 /// series checked in the last [`RECHECK_HOURS`] is not due: whether a short one
-/// is complete shows only when its rule is expanded.
+/// is complete shows only when its rule is expanded. `until` bounds the starts
+/// of a series, so it is compared with the stored starts, not with their end.
 fn due_series_sql() -> String {
     let until = format!(
         "{}(raw->>'recurrent_until')",
@@ -325,7 +326,7 @@ fn due_series_sql() -> String {
         "SELECT id FROM explore.event \
          WHERE origin = 'local' AND recurrent AND NOT rejected AND NOT deleted \
            AND finish_at < $1::timestamptz AT TIME ZONE 'UTC' \
-           AND (({until} > $3::timestamptz AT TIME ZONE 'UTC' AND {until} >= finish_at) \
+           AND (({until} > $3::timestamptz AT TIME ZONE 'UTC' AND {until} > ALL (recurrence_dates)) \
              OR ({until} IS NULL AND {count} IS NOT NULL AND finish_at > $4::timestamptz AT TIME ZONE 'UTC')) \
            AND ({count} IS NULL OR cardinality(recurrence_dates) < {count}) \
            AND (recurrence_checked_at IS NULL OR recurrence_checked_at < $5::timestamptz AT TIME ZONE 'UTC') \
@@ -1027,6 +1028,37 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    /// Occurrences longer than the interval overlap, so the last stored one ends
+    /// after `until` while later ones can still start by it.
+    #[tokio::test]
+    async fn a_series_of_overlapping_occurrences_is_extended_up_to_its_until() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let raw = imported(
+            json!({"start_at":"2099-06-29T08:00:00.000Z", "duration":10800000, "recurrent_frequency":"HOURLY", "recurrent_until":"2099-06-29T19:00:00.000Z",
+            "recurrent_dates": (8..18).map(|hour| format!("2099-06-29T{hour:02}:00:00.000Z")).collect::<Vec<_>>(),
+            "finish_at":"2099-06-29T20:00:00.000Z", "next_start_at":"2099-06-29T08:00:00.000Z", "next_finish_at":"2099-06-29T11:00:00.000Z"}),
+        );
+        insert(&pool, "hourly", "local", &raw).await;
+        let now = parse_rfc3339("2099-06-29T16:30:00Z").unwrap();
+        assert_eq!(run_once(&pool, now).await.unwrap(), 1);
+        let raw = stored_raw(&pool, "hourly").await;
+        let dates = raw["recurrent_dates"].as_array().unwrap();
+        assert_eq!(dates.len(), 12);
+        assert_eq!(
+            dates[10..],
+            ["2099-06-29T18:00:00.000Z", "2099-06-29T19:00:00.000Z"]
+        );
+        assert_eq!(raw["finish_at"], "2099-06-29T22:00:00.000Z");
+        // The last start is `until` itself: the series is whole, checked or not.
+        sqlx::query("UPDATE explore.event SET recurrence_checked_at = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(due_series(&pool, now).await.unwrap().is_empty());
     }
 
     /// The stored dates ran out while the rule goes on: the series is listed
