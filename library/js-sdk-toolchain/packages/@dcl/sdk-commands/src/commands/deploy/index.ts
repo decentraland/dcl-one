@@ -10,6 +10,7 @@ import { declareArgs } from '../../logic/args'
 import { CliError } from '../../logic/error'
 import { printProgressInfo, printSuccess } from '../../logic/beautiful-logs'
 import { getPackageJson, b64HashingFunction } from '../../logic/project-files'
+import { nameGltfResourcesByHash } from '../../logic/gltf-resources'
 import type { Events } from '../../components/analytics'
 import type { Result } from 'arg'
 import {
@@ -216,7 +217,9 @@ export async function main(options: Options): Promise<ProgrammaticDeployResult |
   const files = await getFiles(options.components, projectRoot)
   validateFilesSizes(files)
 
-  const contentFiles = new Map(files.map((file) => [file.path, new Uint8Array(file.content)]))
+  const contentFiles = new Map(
+    (await nameGltfResourcesByHash(files)).map((file) => [file.path, new Uint8Array(file.content)])
+  )
   const trackFeatures = await analyticsFeatures(options.components, resolve(projectRoot, sceneJson.main))
 
   const { entityId, files: entityFiles } = await DeploymentBuilder.buildEntity({
