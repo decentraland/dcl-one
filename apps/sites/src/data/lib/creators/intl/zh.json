@@ -917,6 +917,7 @@
       "invalid_description": "描述最多 64 个字符，且不能包含“:”。",
       "utility": "用途",
       "utility_hint": "简要说明此物品在世界中的作用，将向收藏者展示。",
+      "invalid_utility": "用途最多 64 个字符，且不能包含“:”。",
       "category": "类别",
       "rarity": "稀有度"
     },

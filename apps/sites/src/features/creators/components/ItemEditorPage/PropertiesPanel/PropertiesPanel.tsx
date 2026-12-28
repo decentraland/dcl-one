@@ -167,6 +167,7 @@ export function PropertiesPanel({
   )
   const nameInvalid = draft.name.length > 0 && !isValidItemName(draft.name)
   const descriptionInvalid = !isValidItemDescription(draft.description)
+  const utilityInvalid = utilityFlag.enabled && !isValidItemDescription(draft.utility)
   const hasData = item.unsentChanges !== 'withheld'
   const thumbnailHash = item.contents[item.thumbnail]
   const videoHash = item.contents[VIDEO_PATH]
@@ -499,9 +500,15 @@ export function PropertiesPanel({
               value={draft.utility}
               maxLength={ITEM_UTILITY_MAX_LENGTH}
               disabled={disabled}
+              data-invalid={utilityInvalid || undefined}
               data-testid={`${testId}-utility`}
               onChange={event => dispatch({ type: 'setText', field: 'utility', value: event.target.value })}
             />
+            {utilityInvalid && (
+              <span className={styles.errorText} data-testid={`${testId}-utility-error`}>
+                {t('item_editor.basics.invalid_utility')}
+              </span>
+            )}
           </label>
         )}
         {hasData && (
@@ -721,7 +728,14 @@ export function PropertiesPanel({
             type="button"
             variant="primary"
             size="sm"
-            disabled={!isDirty || nameInvalid || descriptionInvalid || mappingInvalid || draft.name.trim() === ''}
+            disabled={
+              !isDirty ||
+              nameInvalid ||
+              descriptionInvalid ||
+              utilityInvalid ||
+              mappingInvalid ||
+              draft.name.trim() === ''
+            }
             loading={isSaving}
             data-testid={`${testId}-save`}
             onClick={onSave}

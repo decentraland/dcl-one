@@ -70,6 +70,7 @@ describe('processDraftFile', () => {
     replaces?: string[]
     useVertexColor?: boolean | null
     utility?: string
+    description?: string
     id?: string
     mapping?: unknown
   } = {}): Promise<File> {
@@ -137,6 +138,17 @@ describe('processDraftFile', () => {
 
   it("prefills the manifest's utility", async () => {
     expect((await processDraftFile(await manifestZip({ utility: ' Keeps you warm ' }))).utility).toBe('Keeps you warm')
+  })
+
+  it('drops the colons of a utility, as it does for a description', async () => {
+    const wearable = await manifestZip({ utility: 'Glow: red', description: 'Hat: red' })
+    expect(await processDraftFile(wearable)).toMatchObject({ utility: 'Glow red', description: 'Hat red' })
+
+    const zip = new JSZip()
+    zip.file('emote.json', JSON.stringify({ name: 'Wave', utility: 'Greets: all' }))
+    zip.file('model.glb', 'glb')
+    const emote = new File([await zip.generateAsync({ type: 'arraybuffer' })], 'wave.zip')
+    expect((await processDraftFile(emote)).utility).toBe('Greets all')
   })
 
   describe('when editing a linked collection in bulk', () => {

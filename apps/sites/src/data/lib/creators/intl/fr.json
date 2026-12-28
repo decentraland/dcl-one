@@ -917,6 +917,7 @@
       "invalid_description": "La description peut comporter 64 caractères au maximum et ne peut pas contenir « : ».",
       "utility": "Utilité",
       "utility_hint": "Une courte description de ce que fait cet objet en jeu, visible par les collectionneurs.",
+      "invalid_utility": "L’utilité peut comporter 64 caractères au maximum et ne peut pas contenir « : ».",
       "category": "Catégorie",
       "rarity": "Rareté"
     },

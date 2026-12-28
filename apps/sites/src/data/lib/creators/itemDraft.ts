@@ -11,13 +11,14 @@ export { tracksVideoOnSave }
 export const ITEM_DESCRIPTION_MAX_LENGTH = 64
 export const ITEM_UTILITY_MAX_LENGTH = 64
 
-// The description is part of the on-chain metadata string, where ':' is the field separator.
+// The description is part of the on-chain metadata string, where ':' is the field separator. The builder service takes
+// the utility by the same rule.
 export function isValidItemDescription(description: string): boolean {
   const trimmed = description.trim()
   return trimmed.length <= ITEM_DESCRIPTION_MAX_LENGTH && !trimmed.includes(':')
 }
 
-/** A manifest description made valid: separators dropped, trimmed, cut at the cap. */
+/** A manifest description or utility made valid: separators dropped, trimmed, cut at the cap. */
 export function sanitizeItemDescription(description: string): string {
   return description.replace(/:/g, '').trim().slice(0, ITEM_DESCRIPTION_MAX_LENGTH).trim()
 }

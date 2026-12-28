@@ -279,6 +279,20 @@ describe('PropertiesPanel', () => {
     expect(screen.getByTestId('properties-panel-save')).toBeDisabled()
   })
 
+  it('keeps a utility with a colon from being saved', async () => {
+    render(<Harness />, { wrapper: Providers })
+    await userEvent.type(await screen.findByTestId('properties-panel-utility'), 'Glow: red')
+    expect(screen.getByTestId('properties-panel-utility-error')).toBeInTheDocument()
+    expect(screen.getByTestId('properties-panel-save')).toBeDisabled()
+  })
+
+  it('does not hold a save for a utility it does not show', async () => {
+    setFeatureFlags(FeatureFlag.VRM_OPTOUT)
+    render(<Harness subject={{ ...item, utility: 'Glow: red' }} />, { wrapper: Providers })
+    await userEvent.type(screen.getByTestId('properties-panel-name'), ' 2')
+    expect(screen.getByTestId('properties-panel-save')).toBeEnabled()
+  })
+
   it('locks every control and hides the footer when not editable', () => {
     render(<Harness editable={false} />, { wrapper: Providers })
     expect(screen.getByTestId('properties-panel-readonly')).toBeInTheDocument()
