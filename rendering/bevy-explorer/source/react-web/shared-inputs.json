@@ -16001,7 +16001,7 @@
     },
     {
       "path": "library/shop/payment/presentation.ts",
-      "sha256": "c03a5aa0302924b474497e9623365fa255666a5b4dcded375d3dfe9a39daa5ea"
+      "sha256": "61213992fc861a38a91aa2af1fb926dd9a884f6bc15ddd55a1e32a17be9368a8"
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
@@ -20733,7 +20733,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "bf3f522f33d75a89e94b7d1066eaab608c6de08f71c315311be3624b7e602a63"
+      "sha256": "53bfb65d5979584e2afd6f2686a13327495ccdc89449c2afe91bc8c3b144d1dc"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -75674,6 +75674,21 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/shop/model/money.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/payment/presentation.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/payment/presentation.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/payment/presentation.ts",
       "kind": "test:runtime"
     },
     {
