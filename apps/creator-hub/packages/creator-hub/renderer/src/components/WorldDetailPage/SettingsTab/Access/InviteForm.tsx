@@ -26,7 +26,8 @@ type Props = {
   disabled: boolean;
   onAddWallet: (address: string) => void;
   onAddCommunity: (id: string) => void;
-  onAddCsv: (data: { addresses: string[]; communityIds: string[] }) => void;
+  /** `false` when not every line was stored. */
+  onAddCsv: (data: { addresses: string[]; communityIds: string[] }) => Promise<boolean>;
 };
 
 function AddButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
@@ -226,8 +227,9 @@ function CsvPanel({ onAdd }: { onAdd: Props['onAddCsv'] }) {
               <AddButton
                 disabled={!result.addresses.length && !result.communityIds.length}
                 onClick={() => {
-                  onAdd(result);
-                  setResult(null);
+                  void onAdd(result).then(done => {
+                    if (done) setResult(null);
+                  });
                 }}
               />
             )}

@@ -28,6 +28,7 @@ import {
   unpublishEntireWorld,
   updateWorldPermissions,
   removeAddressPermission,
+  addToAccessList,
   addParcelsPermission,
   removeParcelsPermission,
   fetchWorlds,
@@ -68,6 +69,8 @@ const createMockWorldsAPI = () => ({
   postPermissionType: vi.fn(),
   putPermissionType: vi.fn(),
   deletePermissionType: vi.fn(),
+  putAccessCommunity: vi.fn(),
+  deleteAccessCommunity: vi.fn(),
   fetchParcelsPermission: vi.fn(),
   postParcelsPermission: vi.fn(),
   deleteParcelsPermission: vi.fn(),
@@ -1747,6 +1750,57 @@ describe('management slice', () => {
           )
           .unwrap(),
       ).rejects.toThrow('Failed to remove address permission');
+    });
+  });
+
+  describe('addToAccessList', () => {
+    const wallets = Array.from({ length: 12 }, (_, i) => `0x${String(i).padStart(40, '0')}`);
+
+    beforeEach(() => {
+      vi.mocked(AuthServerProvider.getAccount).mockReturnValueOnce(TEST_ADDRESS);
+      mockWorldsAPI.getPermissions.mockResolvedValue({
+        permissions: { access: { type: WorldPermissionType.AllowList, wallets: [] } },
+        summary: {},
+        owner: TEST_ADDRESS,
+      });
+    });
+
+    it('should write every invite, five at a time and 25 a second, and read the list once', async () => {
+      let running = 0;
+      let most = 0;
+      const start = Date.now();
+      mockWorldsAPI.putPermissionType.mockImplementation(async () => {
+        most = Math.max(most, ++running);
+        await Promise.resolve();
+        running--;
+        return true;
+      });
+
+      await store
+        .dispatch(addToAccessList({ worldName: TEST_WORLD_NAME, wallets, communities: [] }))
+        .unwrap();
+
+      expect(mockWorldsAPI.putPermissionType.mock.calls.map(call => call[3])).toEqual(wallets);
+      expect(most).toBe(5);
+      // Three turns of 200 ms, less a timer's rounding.
+      expect(Date.now() - start).toBeGreaterThanOrEqual(590);
+      expect(mockWorldsAPI.getPermissions).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['refused', () => Promise.resolve(false)],
+      ['not answered', () => Promise.reject(new Error('offline'))],
+    ])('should start no more after one is %s, and read the list again', async (_, answer) => {
+      mockWorldsAPI.putPermissionType.mockResolvedValue(true).mockImplementationOnce(answer);
+
+      await expect(
+        store
+          .dispatch(addToAccessList({ worldName: TEST_WORLD_NAME, wallets, communities: [] }))
+          .unwrap(),
+      ).rejects.toThrow('Failed to update the access list');
+
+      expect(mockWorldsAPI.putPermissionType.mock.calls.length).toBeLessThan(wallets.length);
+      expect(mockWorldsAPI.getPermissions).toHaveBeenCalledTimes(1);
     });
   });
 

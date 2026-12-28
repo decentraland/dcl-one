@@ -675,6 +675,29 @@ export class Worlds {
     return result.status === 204;
   };
 
+  /** Adds one community to the World's invites; the rest of the list stays as the server has it. */
+  public putAccessCommunity = (address: string, worldName: string, communityId: string) =>
+    this.writeAccessCommunity('PUT', address, worldName, communityId);
+
+  /** Removes one community from the World's invites; the rest of the list stays as the server has it. */
+  public deleteAccessCommunity = (address: string, worldName: string, communityId: string) =>
+    this.writeAccessCommunity('DELETE', address, worldName, communityId);
+
+  private async writeAccessCommunity(
+    method: 'PUT' | 'DELETE',
+    address: string,
+    worldName: string,
+    communityId: string,
+  ) {
+    const encodedWorldName = encodeURIComponent(worldName);
+    const encodedCommunityId = encodeURIComponent(communityId);
+    const result = await fetch(
+      `${this.url}/world/${encodedWorldName}/permissions/access/communities/${encodedCommunityId}`,
+      { method, identity: this.withIdentity(address) },
+    );
+    return result.status === 204;
+  }
+
   public fetchParcelsPermission = async (
     worldName: string,
     worldPermissionName: WorldPermissionName,

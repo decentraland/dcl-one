@@ -4,6 +4,7 @@ import type { Async } from '/shared/types/async';
 import type { ManagedProject, ManageTab } from '/shared/types/manage';
 import { FilterBy } from '/shared/types/manage';
 import { ManagedProjectType, SortBy } from '/shared/types/manage';
+import { delay } from '/shared/utils';
 import { AuthServerProvider } from '/@/lib/auth';
 import type { LandDeployment } from '/@/lib/land';
 import { Lands, ownedCoords } from '/@/lib/land';
@@ -15,7 +16,7 @@ import type {
   WorldPermissionsResponse,
   WorldPermissions,
 } from '/@/lib/worlds';
-import { WorldRoleType, Worlds } from '/@/lib/worlds';
+import { WorldPermissionName, WorldRoleType, Worlds } from '/@/lib/worlds';
 import { createAsyncThunk } from '/@/modules/store/thunk';
 import type { AppState } from '/@/modules/store';
 import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
@@ -40,6 +41,7 @@ import {
   toStreamOnlyProject,
 } from './utils';
 import type {
+  AccessListPayload,
   AddressPermissionPayload,
   ParcelsPermissionPayload,
   WorldPermissionsPayload,
@@ -437,6 +439,52 @@ export const removeAddressPermission = createAsyncThunk(
     }
   },
 );
+
+// A CSV can hold a thousand invites, and the server takes 30 writes a second. This is 25: five at once, 200 ms each or more.
+const ACCESS_WRITES_AT_ONCE = 5;
+const ACCESS_WRITE_MS = 200;
+
+/** One write for each invite. After a refused one no other starts, and the list is read again. */
+const accessListThunk = (type: string, change: 'add' | 'remove') =>
+  createAsyncThunk(
+    `management/${type}`,
+    async ({ worldName, wallets, communities }: AccessListPayload, { dispatch }) => {
+      const connectedAccount = AuthServerProvider.getAccount();
+      if (!connectedAccount) throw new Error('No connected account found');
+
+      const WorldsAPI = new Worlds();
+      const [writeWallet, writeCommunity] =
+        change === 'add'
+          ? [WorldsAPI.putPermissionType, WorldsAPI.putAccessCommunity]
+          : [WorldsAPI.deletePermissionType, WorldsAPI.deleteAccessCommunity];
+      const writes = [
+        ...wallets.map(
+          wallet => () =>
+            writeWallet(connectedAccount, worldName, WorldPermissionName.Access, wallet),
+        ),
+        ...communities.map(id => () => writeCommunity(connectedAccount, worldName, id)),
+      ];
+
+      const atMost = createLimit(ACCESS_WRITES_AT_ONCE);
+      let stored = true;
+      await Promise.all(
+        writes.map(write =>
+          atMost(async () => {
+            if (!stored) return;
+            const pause =
+              writes.length > ACCESS_WRITES_AT_ONCE ? delay(ACCESS_WRITE_MS) : undefined;
+            if (!(await write().catch(() => false))) stored = false;
+            await pause;
+          }),
+        ),
+      );
+      await dispatch(fetchWorldPermissions({ worldName })).unwrap();
+      if (!stored) throw new Error('Failed to update the access list');
+    },
+  );
+
+export const addToAccessList = accessListThunk('addToAccessList', 'add');
+export const removeFromAccessList = accessListThunk('removeFromAccessList', 'remove');
 
 export const fetchParcelsPermission = createAsyncThunk(
   'management/fetchParcelsPermission',
@@ -876,6 +924,8 @@ export const actions = {
   updateWorldPermissions,
   addAddressPermission,
   removeAddressPermission,
+  addToAccessList,
+  removeFromAccessList,
   fetchParcelsPermission,
   addParcelsPermission,
   removeParcelsPermission,

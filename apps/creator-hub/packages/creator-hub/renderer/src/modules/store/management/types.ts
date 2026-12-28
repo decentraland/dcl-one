@@ -23,3 +23,9 @@ export type ParcelsPermissionPayload = {
   walletAddress: string;
   parcels: string[];
 };
+
+export type AccessListPayload = {
+  worldName: string;
+  wallets: string[];
+  communities: string[];
+};

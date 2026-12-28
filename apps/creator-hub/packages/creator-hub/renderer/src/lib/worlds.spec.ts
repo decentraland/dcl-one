@@ -15,6 +15,10 @@ vi.mock('@sentry/electron/renderer', () => ({
   captureException: (...args: unknown[]) => captureExceptionMock(...args),
 }));
 
+vi.mock('@dcl/single-sign-on-client', () => ({
+  localStorageGetIdentity: () => 'identity',
+}));
+
 vi.mock('./signedFetch', () => ({
   signedFetch: (...args: unknown[]) => fetchMock(...args),
 }));
@@ -521,5 +525,35 @@ describe('Worlds.fetchWorldSettings', () => {
 
       await expect(new Worlds().fetchWorldSettings('plaza.dcl.eth')).rejects.toThrow('503');
     });
+  });
+});
+
+describe.each([
+  { method: 'putAccessCommunity' as const, verb: 'PUT' },
+  { method: 'deleteAccessCommunity' as const, verb: 'DELETE' },
+])('Worlds.$method', ({ method, verb }) => {
+  const COMMUNITY = '6f9619ff-8b86-d011-b42d-00c04fc964ff';
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
+  it(`should send a signed ${verb} for that community alone`, async () => {
+    fetchMock.mockResolvedValueOnce({ status: 204 });
+
+    await expect(new Worlds()[method]('0xa1', 'my name.dcl.eth', COMMUNITY)).resolves.toBe(true);
+
+    expect(fetchMock.mock.calls).toEqual([
+      [
+        `${WORLDS_SERVER}/world/my%20name.dcl.eth/permissions/access/communities/${COMMUNITY}`,
+        { method: verb, identity: 'identity' },
+      ],
+    ]);
+  });
+
+  it('should answer false when the server refuses it', async () => {
+    fetchMock.mockResolvedValueOnce({ status: 400 });
+
+    await expect(new Worlds()[method]('0xa1', 'plaza.dcl.eth', COMMUNITY)).resolves.toBe(false);
   });
 });

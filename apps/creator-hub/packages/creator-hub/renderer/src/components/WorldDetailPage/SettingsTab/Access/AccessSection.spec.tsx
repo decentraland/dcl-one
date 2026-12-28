@@ -43,6 +43,8 @@ const api = {
   postPermissionType: vi.fn(),
   putPermissionType: vi.fn(),
   deletePermissionType: vi.fn(),
+  putAccessCommunity: vi.fn(),
+  deleteAccessCommunity: vi.fn(),
 };
 
 vi.mock('/@/lib/worlds', async importOriginal => {
@@ -54,6 +56,8 @@ vi.mock('/@/lib/worlds', async importOriginal => {
       postPermissionType = (...args: unknown[]) => api.postPermissionType(...args);
       putPermissionType = (...args: unknown[]) => api.putPermissionType(...args);
       deletePermissionType = (...args: unknown[]) => api.deletePermissionType(...args);
+      putAccessCommunity = (...args: unknown[]) => api.putAccessCommunity(...args);
+      deleteAccessCommunity = (...args: unknown[]) => api.deleteAccessCommunity(...args);
     },
   };
 });
@@ -101,6 +105,8 @@ async function renderSection(access: Access) {
   api.postPermissionType.mockResolvedValue(true);
   api.putPermissionType.mockResolvedValue(true);
   api.deletePermissionType.mockResolvedValue(true);
+  api.putAccessCommunity.mockResolvedValue(true);
+  api.deleteAccessCommunity.mockResolvedValue(true);
   render(
     <Provider store={createTestStore() as never}>
       <TestProviders>
@@ -243,7 +249,21 @@ describe('AccessSection', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 
-    it('should remove every selected invite in one write', async () => {
+    it('should remove one community, leaving the rest as the server has it', async () => {
+      await renderSection(invited);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove Fixture Club' }));
+      await act(async () =>
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' })),
+      );
+
+      expect(api.deleteAccessCommunity.mock.calls).toEqual([[OWNER, 'plaza.dcl.eth', CLUB]]);
+      expect(api.deletePermissionType).not.toHaveBeenCalled();
+      expect(api.postPermissionType).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('should remove every selected invite with one write each, then read the list once', async () => {
       await renderSection(invited);
 
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select all invited' }));
@@ -252,20 +272,16 @@ describe('AccessSection', () => {
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' })),
       );
 
-      expect(api.deletePermissionType).not.toHaveBeenCalled();
-      expect(api.postPermissionType).toHaveBeenCalledTimes(1);
-      expect(api.postPermissionType).toHaveBeenCalledWith(
-        OWNER,
-        'plaza.dcl.eth',
-        'access',
-        'allow-list',
-        { wallets: [OWNER, COLLABORATOR], communities: [] },
-      );
+      expect(api.deletePermissionType.mock.calls).toEqual([
+        [OWNER, 'plaza.dcl.eth', 'access', GUEST],
+      ]);
+      expect(api.deleteAccessCommunity.mock.calls).toEqual([[OWNER, 'plaza.dcl.eth', CLUB]]);
+      expect(api.postPermissionType).not.toHaveBeenCalled();
+      expect(api.getPermissions).toHaveBeenCalledTimes(2);
     });
 
     it('should keep the selection when the removal fails', async () => {
       await renderSection(invited);
-      api.postPermissionType.mockResolvedValue(false);
       api.deletePermissionType.mockResolvedValue(false);
       const selectAll = () =>
         screen.getByRole<HTMLInputElement>('checkbox', {
@@ -294,21 +310,13 @@ describe('AccessSection', () => {
       );
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add' })));
 
-      expect(api.postPermissionType).toHaveBeenCalledWith(
-        OWNER,
-        'plaza.dcl.eth',
-        'access',
-        'allow-list',
-        {
-          wallets: [GUEST],
-          communities: [CLUB],
-        },
-      );
+      expect(api.putAccessCommunity.mock.calls).toEqual([[OWNER, 'plaza.dcl.eth', CLUB]]);
+      expect(api.postPermissionType).not.toHaveBeenCalled();
     });
 
     it('should block another invitation until the access list refreshes', async () => {
       let complete!: (value: boolean) => void;
-      api.postPermissionType.mockReturnValueOnce(new Promise<boolean>(done => (complete = done)));
+      api.putAccessCommunity.mockReturnValueOnce(new Promise<boolean>(done => (complete = done)));
       await renderSection({ type: 'allow-list', wallets: [GUEST] });
       fireEvent.click(screen.getByRole('tab', { name: 'Add Community' }));
       fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), {
@@ -323,7 +331,7 @@ describe('AccessSection', () => {
         ).toBe(true),
       );
       fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-      expect(api.postPermissionType).toHaveBeenCalledTimes(1);
+      expect(api.putAccessCommunity).toHaveBeenCalledTimes(1);
       expect(screen.getByRole('button', { name: 'Remove 0x0000…00c3' })).toHaveProperty(
         'disabled',
         true,
@@ -332,27 +340,39 @@ describe('AccessSection', () => {
       await act(async () => complete(true));
     });
 
-    it('should add every wallet of a clean CSV, by its file name', async () => {
-      await renderSection({ type: 'allow-list', wallets: [GUEST] });
-      fireEvent.click(screen.getByRole('tab', { name: 'Import CSV' }));
+    describe('and a clean CSV is imported', () => {
+      const importCsv = async (lines: string[]) => {
+        fireEvent.click(screen.getByRole('tab', { name: 'Import CSV' }));
+        const file = new File([lines.join('\n')], 'invites.csv', { type: 'text/csv' });
+        await act(async () => {
+          fireEvent.change(screen.getByTestId('csv-input'), { target: { files: [file] } });
+        });
+        await screen.findByText('invites.csv');
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add' })));
+      };
 
-      const file = new File([`${NEWCOMER}\n`], 'invites.csv', { type: 'text/csv' });
-      await act(async () => {
-        fireEvent.change(screen.getByTestId('csv-input'), { target: { files: [file] } });
+      it('should add each new line with one write, leaving the rest as the server has it', async () => {
+        await renderSection({ type: 'allow-list', wallets: [GUEST] });
+
+        await importCsv([GUEST, NEWCOMER, CLUB]);
+
+        expect(api.putPermissionType.mock.calls).toEqual([
+          [OWNER, 'plaza.dcl.eth', 'access', NEWCOMER],
+        ]);
+        expect(api.putAccessCommunity.mock.calls).toEqual([[OWNER, 'plaza.dcl.eth', CLUB]]);
+        expect(api.postPermissionType).not.toHaveBeenCalled();
+        expect(screen.queryByText('invites.csv')).toBeNull();
       });
-      await screen.findByText('invites.csv');
-      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add' })));
 
-      expect(api.postPermissionType).toHaveBeenCalledWith(
-        OWNER,
-        'plaza.dcl.eth',
-        'access',
-        'allow-list',
-        {
-          wallets: [GUEST, NEWCOMER],
-          communities: [],
-        },
-      );
+      it('should keep the file when a line is refused, to add what is missing', async () => {
+        await renderSection({ type: 'allow-list', wallets: [GUEST] });
+        api.putAccessCommunity.mockResolvedValue(false);
+
+        await importCsv([NEWCOMER, CLUB]);
+
+        expect(api.putPermissionType).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('invites.csv')).toBeTruthy();
+      });
     });
 
     it('should hold a CSV with invalid lines, offering only REPLACE', async () => {
