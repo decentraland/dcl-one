@@ -10,9 +10,12 @@ use kira::{
     sound::streaming::StreamingSoundData,
     tween::Tween,
 };
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
+use tokio::sync::mpsc::{
+    UnboundedReceiver, UnboundedSender, WeakUnboundedSender, error::TryRecvError,
+};
 
 use super::AudioHandle;
+use crate::AVCommand;
 
 /// A stream's sound, waiting for its data. Dropping it closes the stream's audio, so the thread
 /// never blocks on frames nothing plays.
@@ -20,6 +23,8 @@ pub(crate) struct PendingSound {
     pub(super) sound_data: tokio::sync::mpsc::Receiver<StreamingSoundData<AudioDecoderError>>,
     /// The thread's end of the handle; closed once the thread is gone.
     pub(super) handle_sender: tokio::sync::oneshot::Sender<AudioHandle>,
+    /// The player's end of the commands; no strong sender is left once the player is dropped.
+    pub(super) player: WeakUnboundedSender<AVCommand>,
 }
 
 /// The app's sounds that have not started.
@@ -60,7 +65,7 @@ pub(super) fn start_media_sounds_system(
     match audio_output.and_then(|output| output.into_inner().manager.as_mut()) {
         Some(manager) => start_ready_sounds(waiting, manager),
         None => {
-            warn!("no audio output: {} media sounds dropped", waiting.len());
+            warn_once!("no audio output: media plays without sound");
             waiting.clear();
         }
     }
@@ -68,10 +73,13 @@ pub(super) fn start_media_sounds_system(
 
 /// Plays the sounds whose data arrived and hands each handle to its thread, which drives the
 /// sound from then on; a handle whose thread is gone is stopped at once. Drops the sounds whose
-/// thread ended before sending data.
+/// player is gone and those whose thread ended before sending data.
 fn start_ready_sounds<B: Backend>(pending: &mut Vec<PendingSound>, manager: &mut AudioManager<B>) {
     let mut waiting = Vec::with_capacity(pending.len());
     for mut sound in pending.drain(..) {
+        if sound.player.strong_count() == 0 {
+            continue;
+        }
         match sound.sound_data.try_recv() {
             Ok(sound_data) => match manager.play(sound_data) {
                 Ok(handle) => {
@@ -126,19 +134,23 @@ mod tests {
     struct Thread {
         sound_data: tokio::sync::mpsc::Sender<StreamingSoundData<AudioDecoderError>>,
         handle: tokio::sync::oneshot::Receiver<AudioHandle>,
+        player: UnboundedSender<AVCommand>,
     }
 
     fn pending_sound() -> (PendingSound, Thread) {
         let (sound_sender, sound_receiver) = tokio::sync::mpsc::channel(1);
         let (handle_sender, handle_receiver) = tokio::sync::oneshot::channel();
+        let (player, _) = tokio::sync::mpsc::unbounded_channel();
         (
             PendingSound {
                 sound_data: sound_receiver,
                 handle_sender,
+                player: player.downgrade(),
             },
             Thread {
                 sound_data: sound_sender,
                 handle: handle_receiver,
+                player,
             },
         )
     }
@@ -262,7 +274,21 @@ mod tests {
         let mut manager = manager();
         let (sound, thread) = pending_sound();
         let mut pending = vec![sound];
-        drop(thread);
+        drop(thread.sound_data);
+
+        start_ready_sounds(&mut pending, &mut manager);
+
+        assert!(pending.is_empty());
+        assert_eq!(manager.num_sounds(), 0);
+    }
+
+    #[test]
+    fn a_sound_whose_player_is_gone_is_not_played() {
+        let mut manager = manager();
+        let (sound, thread) = pending_sound();
+        let mut pending = vec![sound];
+        send_data(&thread);
+        drop(thread.player);
 
         start_ready_sounds(&mut pending, &mut manager);
 

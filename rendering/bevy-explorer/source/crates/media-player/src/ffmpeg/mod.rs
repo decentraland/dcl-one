@@ -77,6 +77,7 @@ pub(crate) fn spawn_av_thread(
         .send(PendingSound {
             sound_data: audio_receiver,
             handle_sender,
+            player: disposed.clone(),
         })
         .is_err()
     {
