@@ -3,6 +3,7 @@ import * as hudDesign from '@hud/design'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { homeQueries } from '@dcl/one-ui/apps/shop/homeQuery'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { useShownPrice } from '@dcl/one-ui/apps/shop/ShopItems'
@@ -811,6 +812,63 @@ describe('in-world shop', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(within(tile).getByText('2 Items')).toBeInTheDocument()
     expect(within(tile).queryByText('500')).toBeNull()
+  })
+
+  const outfitNamed = (id: string, name: string, itemIds: string[]): Record<string, unknown> => ({ ...TWO_PIECE, id, name, items: itemIds.map((itemId) => ({ contractAddress: CONTRACT, itemId })) })
+  const tileOf = async (name: string): Promise<HTMLElement> => (await screen.findByRole('button', { name: `Try on ${name}` }, { timeout: 5000 })).parentElement!
+  const itemReads = (f: ReturnType<typeof vi.fn>): string[][] => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).map((u) => u.searchParams.getAll('id'))
+
+  it('reads the items of all the outfits in one request, an item they share once, and wears one without asking again', async () => {
+    const f = serve({ outfits: [TWO_PIECE, outfitNamed('o2', 'Barefoot', ['1']), outfitNamed('o3', 'Half Known', ['2', '9'])], byIds: [catalogueRow(), boots()] })
+    const { props } = renderShop()
+    await openTab('All')
+    expect(await within(await outfitTile()).findByText('750')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).getByText('500')).toBeInTheDocument()
+    // the catalogue has no item 9: the outfit that names it is the only one with no price
+    expect(within(await tileOf('Half Known')).queryByText('250')).toBeNull()
+    expect(itemReads(f)).toEqual([[`${CONTRACT}-1`, `${CONTRACT}-2`, `${CONTRACT}-9`]])
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Barefoot' }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
+    expect(itemReads(f)).toHaveLength(1)
+  })
+
+  it('keeps the prices of the outfits still listed while a changed list is read again, each its own', async () => {
+    const barefoot = outfitNamed('o2', 'Barefoot', ['1'])
+    const routes: Routes = { outfits: [barefoot, TWO_PIECE], byIds: [catalogueRow(), boots()] }
+    const f = serve(routes)
+    const { client } = renderShop()
+    await openTab('All')
+    expect(await within(await outfitTile()).findByText('750')).toBeInTheDocument()
+    routes.outfits = [TWO_PIECE, outfitNamed('o3', 'Boots Only', ['2']), { ...barefoot, items: [{ contractAddress: CONTRACT, itemId: '2' }] }]
+    let answerItems!: () => void
+    const read = new Promise<void>((resolve) => { answerItems = resolve })
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input instanceof Request ? input.url : input).includes('/v3/catalog/items')) await read
+      return (f as unknown as typeof fetch)(input, init)
+    })
+    await act(() => client.refetchQueries({ queryKey: homeQueries.outfits().queryKey }))
+    expect(within(await tileOf('Boots Only')).queryByText('250')).toBeNull()
+    expect(within(await outfitTile()).getByText('750')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).queryByText('500')).toBeNull()
+    answerItems()
+    expect(await within(await tileOf('Boots Only')).findByText('250')).toBeInTheDocument()
+    expect(within(await tileOf('Barefoot')).getByText('250')).toBeInTheDocument()
+  })
+
+  it('dresses the avatar in an outfit by a read of its own when the one for all of them failed, and prices them once it answers', async () => {
+    const f = serve({ outfits: [TWO_PIECE, outfitNamed('o2', 'Barefoot', ['1'])], byIds: [catalogueRow()] })
+    const outage = withOutage(f, (url) => url.searchParams.getAll('id').length > 1)
+    const { props } = renderShop()
+    await openTab('All')
+    await tileOf('Barefoot')
+    expect(itemReads(f)).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Barefoot' }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
+    expect(itemReads(f)).toEqual([[`${CONTRACT}-1`]])
+    expect(within(await tileOf('Barefoot')).queryByText('500')).toBeNull()
+    outage.on = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try on Neon Night' }))
+    expect(await within(await tileOf('Barefoot')).findByText('500')).toBeInTheDocument()
   })
 
   it('dresses the avatar in an outfit, keeping the body shape', async () => {

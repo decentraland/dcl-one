@@ -642,6 +642,21 @@ describe("the LAND page", () => {
     expect([...asked].sort()).toEqual([...bidders].sort());
   });
 
+  it("lists every open offer, past the hundred of one answer", async () => {
+    const bids = Array.from({ length: 101 }, (_, i) => bidRow({ id: `b${i}`, contractAddress: BOOK.land, tokenId: "77", chainId: 1 }));
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/bids": (url: URL) => {
+          const offset = Number(url.searchParams.get("offset"));
+          return { results: bids.slice(offset, offset + 100), total: bids.length };
+        },
+      },
+    });
+    const list = await screen.findByTestId("land-bids");
+    expect(within(list).getAllByText("Time Left")).toHaveLength(101);
+  });
+
   it("names the tenant to the owner", async () => {
     const tenant = `0x${"d4".repeat(20)}`;
     vi.stubGlobal(
