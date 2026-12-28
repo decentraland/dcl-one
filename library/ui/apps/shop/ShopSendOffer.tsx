@@ -125,6 +125,8 @@ export type ShopSendOfferStep =
   | ({
       /** The offer's MANA isn't authorized yet: Authorize, then Sign, each its own press. */
       kind: 'complete'
+      /** The network the offer is made on, whose mark its MANA takes. */
+      network: 'ethereum' | 'polygon'
       /** Where the account changes what its MANA is authorized for. */
       settingsHref: string
       /** The step is under way: what the wallet waits for, or what is being done. The dialog can't be closed meanwhile. */
@@ -152,6 +154,8 @@ export type ShopSendOfferStep =
       /** Why this buyer can't offer, or what they need first, in place of the fields. */
       kind: 'message'
       message: ReactNode
+      /** What gets them there, such as connecting a wallet; left out when nothing here does. */
+      action?: { label: string; onClick: () => void }
     }
   | {
       /** The offer is out. My offers is a link; Continue shopping closes. */
@@ -214,13 +218,17 @@ function Sending({ lead, steps }: ShopSendOfferSending) {
 function CompleteOffer({ item, step }: { item: ShopSendOfferItem; step: Extract<ShopSendOfferStep, { kind: 'complete' }> }) {
   const shared = { label: "Your offer's steps", action: 'Sign', settingsHref: step.settingsHref, busy: step.busy, status: step.status }
   return step.at === 'authorize' ? (
-    <ShopAuthorizeSteps {...shared} at="authorize" permission={{ ...step.approval, of: 'mana', for: 'offer', networkFee: step.networkFee }} />
+    <ShopAuthorizeSteps {...shared} at="authorize" permission={{ ...step.approval, of: 'mana', network: step.network, for: 'offer', networkFee: step.networkFee }} />
   ) : (
     <ShopAuthorizeSteps
       {...shared}
       at="action"
       title="Sign your offer"
-      lead={`MANA authorized. Sign to place your offer of ${step.amount} MANA for ${item.name}.`}
+      lead={
+        <>
+          MANA authorized. Sign to place your offer of <ShopManaText network={step.network} amount={step.amount} /> for {item.name}.
+        </>
+      }
       unless="sign this offer"
     />
   )
@@ -317,7 +325,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
   const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance, network: step.network } : null
   const body = (
     <div className={styles.body}>
-      {sending ? null : <p className={styles.lead}>Set your offer amount and expiration date for {item.whole ?? item.name}.</p>}
+      {sending || step.kind === 'message' ? null : <p className={styles.lead}>Set your offer amount and expiration date for {item.whole ?? item.name}.</p>}
       {notice}
       <CartItem
         art={<ItemThumb image={item.image} rarity={item.rarity} size={137} />}
@@ -450,7 +458,21 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
       )}
     </div>
   )
-  if (step.kind === 'message') return <Modal {...dialog}>{body}</Modal>
+  if (step.kind === 'message')
+    return (
+      <Modal
+        {...dialog}
+        actions={
+          step.action ? (
+            <Button key="action" size="xl" viewport="responsive" onClick={step.action.onClick}>
+              {step.action.label}
+            </Button>
+          ) : undefined
+        }
+      >
+        {body}
+      </Modal>
+    )
   return (
     <Modal
       {...dialog}

@@ -2,11 +2,12 @@
 import "../../test-setup";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { catalogClient, catalogRow, catalogTransport, COLLECTION, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../fixtures";
+import { catalogClient, catalogRow, catalogTransport, COLLECTION, defaultAnswers, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type CatalogAnswers, type CatalogScenario } from "../fixtures";
+import { marketplaceOn } from "../../market/testing-flags";
 import OutfitDetail, { readEmoteDefinition } from "./OutfitDetail";
 
 const OUTFIT = {
@@ -104,29 +105,42 @@ describe("an outfit", () => {
   });
 
   it("an item that names its network adds that very item, read again on its network; gone from it, it is declined", async () => {
-    const named = { ...OUTFIT, items: [{ contractAddress: COLLECTION, itemId: "7", network: "ETHEREUM" }] };
+    const named = { ...OUTFIT, items: [{ contractAddress: COLLECTION, itemId: "7", network: "MATIC" }] };
     const answers = defaultAnswers();
-    let feed: unknown[] = [PRIMARY_WEARABLE, ETHEREUM_TWIN];
+    let feed: unknown[] = [ETHEREUM_TWIN, PRIMARY_WEARABLE];
     outfit({
       [`/v1/outfits/${OUTFIT.id}`]: { outfit: named },
       "/v3/catalog/items": catalogWithTwin(),
-      // The item's read lists the Polygon item first, then the Ethereum one the outfit names.
+      // The item's read lists the Ethereum item first, then the Polygon one the outfit names.
       "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") === "7" ? { data: feed, total: feed.length } : answers["/v3/catalog/unified"]!(url)),
     });
-    const list = await screen.findByTestId("outfit-items");
-    expect(await within(list).findByText("Ethereum Twin")).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
-    expect(shopCart.getSnapshot().lines[0]!.asset).toEqual({ chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "item", itemId: "7" } });
+    expect(shopCart.getSnapshot().lines[0]!.asset).toEqual({ chainId: 137, contract: COLLECTION.toLowerCase(), token: { kind: "item", itemId: "7" } });
 
     shopCart.clear();
-    feed = [PRIMARY_WEARABLE];
+    feed = [ETHEREUM_TWIN];
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).not.toBeDisabled());
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).not.toHaveTextContent("Adding"));
     await new Promise((r) => setTimeout(r, 50));
     expect(shopCart.getSnapshot().lines).toEqual([]);
+  });
+
+  it("an item on Ethereum is unavailable: only the outfit's others are added", async () => {
+    const mixed = { ...OUTFIT, items: [{ contractAddress: COLLECTION, itemId: "7", network: "ETHEREUM" }, { contractAddress: COLLECTION, itemId: "8" }] };
+    outfit({ [`/v1/outfits/${OUTFIT.id}`]: { outfit: mixed }, "/v3/catalog/items": catalogWithTwin() });
+    const list = await screen.findByTestId("outfit-items");
+    const twin = (await within(list).findByText("Ethereum Twin")).closest('[data-testid="outfit-detail-item"]');
+    expect(twin).toHaveAttribute("data-state", "unavailable");
+    await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
+    // The button says what the one it adds costs. The outfit has no price: not all of it is sold.
+    expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(new RegExp(`to cart\\D*${STORE_EMOTE.priceCredits}Credits$`));
+    expect(screen.queryByTestId("outfit-total")).toBeNull();
+    fireEvent.click(screen.getByTestId("outfit-detail-cta"));
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
+    expect(shopCart.getSnapshot().lines[0]!.asset.token).toEqual({ kind: "item", itemId: "8" });
   });
 
   it("adds an item once that two of its references name, one saved without a network and one with it", async () => {
@@ -143,7 +157,8 @@ describe("an outfit", () => {
     expect(shopCart.getSnapshot().lines.map((l) => l.quantity)).toEqual([1]);
   });
 
-  it("adds creators' primary sales only without the Marketplace, never a resale in their place", async () => {
+  it("adds creators' primary sales only, never a resale in their place", async () => {
+    onTestFinished(marketplaceOn());
     const asked: (string | null)[] = [];
     const answers = defaultAnswers();
     outfit({

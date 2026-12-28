@@ -45,7 +45,9 @@ import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { shopInWorld } from '../shop/whereShopOpens'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
+import { offerPerformanceIssueReport, PERFORMANCE_ISSUE_TOAST_KEY } from '../performance/performanceIssueToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
+import { openBugReport } from '../../lib/openBugReport'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
@@ -2326,6 +2328,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const skyboxSentAt = useRef(0)
   // Catalog fetches done once per session (cache; relays re-emit on change).
   const fetchedRef = useRef<Set<string>>(new Set())
+  // `nav` for the engine message handler, which is set up once, before `nav` is declared.
+  const navRef = useRef<(action: NavAction, options?: { preAuth?: true }) => void>(() => undefined)
 
   useEffect(() => {
     const driver = createDriver()
@@ -2457,6 +2461,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'textureOptimization':
           // a scene preview's texture import; Reload drops the scene as a preview file save does
           showTextureOptimization(msg, (scene) => driver.send({ kind: 'reloadScene', scene }))
+          break
+        case 'performanceIssue':
+          // an unattended run has nobody to ask
+          if (unattendedRun() != null) break
+          offerPerformanceIssueReport(msg.issue, { popupOpen: hasOpenPopup(), report: () => openBugReport(navRef.current) })
           break
         case 'hover': {
           const next = msg.actions
@@ -5652,6 +5661,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (action === 'support') track('open_support', {}, options)
     driverRef.current?.send({ kind: 'navAction', action })
   }, [closeAllPanels])
+  navRef.current = nav
 
   const setEditorMode = useCallback((mode: EditorHudMode) => {
     if (mode !== 'off') panelSetters.forEach((set) => set(false))
@@ -5790,6 +5800,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearNotificationToasts()
     clearRewardPopups()
     clearGiftPopups()
+    // the offer reports the session that is ending
+    dismissToast(PERFORMANCE_ISSUE_TOAST_KEY)
     // the hosts the signed-out account chose to always allow
     resetTrustedLinks()
     // the engine sends its state again after an account change

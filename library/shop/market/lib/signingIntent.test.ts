@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { MARKETPLACE_ABI as COUPON_MARKETPLACE_ABI } from "../../checkout/chain/abi";
-import { COUPON_MANAGER_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { COUPON_MANAGER_ABI, deployedOffChainMarketplaces, latestOffChainMarketplace, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import type { OnChainTrade } from "./sendIntent";
-import { boundKind, checkSigningIntent, IntentMismatchError, type BidIntent, type ListingIntent, type OfferAcceptIntent, type OperatorGrantIntent, type TradeCancelIntent, type TransferIntent } from "./signingIntent";
+import { boundKind, checkSigningIntent, IntentMismatchError, type BidIntent, type ListingIntent, type OfferAcceptIntent, type OperatorGrantIntent, type OrderCancelIntent, type TradeCancelIntent, type TransferIntent } from "./signingIntent";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const ATTACKER = "0x00000000000000000000000000000000000000ee";
@@ -617,6 +617,78 @@ describe("a trade's cancellation", () => {
       expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: call([]) } })).toBe("cancel");
       expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: "0x6f773280" } })).toBe("cancel");
       expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: encodeFunctionData({ abi: COUPON_MANAGER_ABI, functionName: "cancelSignature", args: [[]] }) } })).toBeNull();
+    }
+  });
+});
+
+describe("an on-chain order's cancellation", () => {
+  const BOOKS = [
+    { address: "0x480a0f4e360e8964e68858dd231c2922f1df45ef", name: "Decentraland Marketplace", version: "2" },
+    { address: "0x02080031b45a3c67d338dd4a2cc309d28756a160", name: "Decentraland Marketplace", version: "1" },
+  ] as const;
+  const [BOOK, FIRST] = BOOKS;
+  const cancel: OrderCancelIntent = { kind: "orderCancel", account: ACCOUNT, chainId: CHAIN_ID, venue: BOOK.address, contract: COLLECTION, tokenId: 42n };
+  const call = (tokenId = 42n, contract: string = COLLECTION) => encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [contract as `0x${string}`, tokenId] });
+  const cancelled = (data: string = call(), o: { book?: { address: string; name: string; version: string }; domain?: Json; from?: string; field?: string; extra?: Json; types?: Json } = {}): Json => {
+    const field = o.field ?? "functionSignature";
+    const book = o.book ?? BOOK;
+    return {
+      types: o.types ?? {
+        EIP712Domain: TYPES.EIP712Domain,
+        MetaTransaction: [
+          { name: "nonce", type: "uint256" },
+          { name: "from", type: "address" },
+          { name: field, type: "bytes" },
+        ],
+      },
+      domain: { name: book.name, version: book.version, verifyingContract: book.address, salt: SALT, ...o.domain },
+      primaryType: "MetaTransaction",
+      message: { nonce: "3", from: o.from ?? ACCOUNT, [field]: data, ...o.extra },
+    };
+  };
+
+  it("is signed only for the confirmed token, on the confirmed book, under that book's own domain", () => {
+    for (const book of BOOKS) ok({ ...cancel, venue: book.address }, cancelled(call(), { book }));
+    ok({ ...cancel, contract: COLLECTION.toUpperCase().replace("0X", "0x") }, cancelled());
+  });
+
+  it("is refused for another token, another collection, another call, or anything after the call", () => {
+    expect(reason(cancel, cancelled(call(43n)))).toBe("call");
+    expect(reason(cancel, cancelled(call(42n, ATTACKER)))).toBe("call");
+    expect(reason(cancel, cancelled(`${call()}00`))).toBe("call");
+    expect(reason(cancel, cancelled(call().slice(0, -2)))).toBe("call");
+    const create = encodeFunctionData({ abi: parseAbi(["function createOrder(address nftAddress, uint256 assetId, uint256 priceInWei, uint256 expiresAt)"]), args: [COLLECTION, 42n, 1n, 1n] });
+    expect(reason(cancel, cancelled(create))).toBe("kind");
+  });
+
+  it("is refused anywhere but on the confirmed book, as its meta-transaction", () => {
+    expect(reason(cancel, cancelled(call(), { book: FIRST }))).toBe("domain");
+    expect(reason({ ...cancel, venue: FIRST.address }, cancelled(call(), { book: { ...FIRST, version: "2" } }))).toBe("domain");
+    expect(reason(cancel, cancelled(call(), { domain: { name: "Decentraland Bid" } }))).toBe("domain");
+    expect(reason(cancel, cancelled(call(), { domain: { verifyingContract: ATTACKER } }))).toBe("domain");
+    expect(reason(cancel, cancelled(call(), { domain: { salt: `0x${CHAIN.AMOY.toString(16).padStart(64, "0")}` } }))).toBe("domain");
+    expect(reason(cancel, cancelled(call(), { from: ATTACKER }))).toBe("from");
+    expect(reason(cancel, cancelled(call(), { field: "functionData" }))).toBe("types");
+    expect(reason(cancel, cancelled(call(), { extra: { functionData: call() } }))).toBe("message");
+    const { EIP712Domain: _declared, ...undeclared } = cancelled().types;
+    expect(reason(cancel, cancelled(call(), { types: undeclared }))).toBe("types");
+  });
+
+  it("is refused when the intent itself names no order book of a Polygon chain, or no collection", () => {
+    expect(reason({ ...cancel, venue: MARKET.address }, cancelled())).toBe("venue");
+    expect(reason({ ...cancel, venue: ATTACKER }, cancelled())).toBe("venue");
+    expect(reason({ ...cancel, chainId: CHAIN.ETHEREUM, venue: "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539" }, cancelled())).toBe("venue");
+    expect(reason({ ...cancel, contract: "0x1234" }, cancelled())).toBe("intent");
+  });
+
+  it("is no other intent's, and is bound by its selector in either call field, whatever the contract", () => {
+    const grant: OperatorGrantIntent = { kind: "operatorGrant", account: ACCOUNT, chainId: CHAIN_ID, registry: COLLECTION, operator: MARKET.address };
+    expect(reason(grant, cancelled())).toBe("kind");
+    expect(reason(cancel, listed())).toBe("kind");
+    expect(call().slice(0, 10)).toBe("0x6a206137");
+    for (const field of ["functionSignature", "functionData"]) {
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: call() } })).toBe("orderCancel");
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: "0x6a206137" } })).toBe("orderCancel");
     }
   });
 });
