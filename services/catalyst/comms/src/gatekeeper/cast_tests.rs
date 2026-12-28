@@ -3323,6 +3323,37 @@ async fn a_visitor_joining_a_casting_room_is_not_a_presenter() {
     assert_eq!(h.livekit.metadata(&scene.room), json!({}));
 }
 
+/// Runs `join` on a held clock: however slow the machine, the capture keeps its time.
+async fn on_held_clock<T>(join: impl Future<Output = T>) -> T {
+    tokio::time::pause();
+    let clock = crate::shared::test_wait::hold_paused_clock();
+    let out = join.await;
+    drop(clock);
+    tokio::time::resume();
+    out
+}
+
+/// Joins `scene` as the wallet of `KEY` through `/get-scene-adapter`.
+async fn join_scene(h: &Harness, scene: &Scene) {
+    let metadata = json!({
+        "signer": "dcl:explorer",
+        "realmName": "main",
+        "sceneId": scene.id,
+        "parcel": scene.parcel,
+        "realm": { "serverName": "main", "hostname": "peer.example", "protocol": "v3" },
+    });
+    let body = Some(json!({}));
+    let (status, body) =
+        on_held_clock(h.signed(KEY, "POST", "/get-scene-adapter", &metadata, body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["adapter"].as_str().unwrap().starts_with("livekit:"));
+}
+
+async fn shown_as_presenter(h: &Harness, room: &str, wallet: &str) -> bool {
+    let wanted = json!([wallet]);
+    crate::shared::test_wait::until(async || h.livekit.metadata(room)["presenters"] == wanted).await
+}
+
 /// Through `/get-scene-adapter`: the join answers at once and the admin
 /// shows up in the room's presenters right after.
 #[tokio::test]
@@ -3332,41 +3363,98 @@ async fn the_scene_adapter_adds_a_joining_admin_to_the_presenters() {
     seed_genesis_place(&pool, &scene, None).await;
     let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
     let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
-    seed_access(
-        &pool,
-        &scene.place_id,
-        Some(&scene.room),
-        chrono::Duration::days(1),
-    )
-    .await;
-    let metadata = json!({
-        "signer": "dcl:explorer",
-        "realmName": "main",
-        "sceneId": scene.id,
-        "parcel": scene.parcel,
-        "realm": { "serverName": "main", "hostname": "peer.example", "protocol": "v3" },
-    });
-    let (status, body) = h
-        .signed(
-            KEY,
-            "POST",
-            "/get-scene-adapter",
-            &metadata,
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body["adapter"].as_str().unwrap().starts_with("livekit:"));
-    let admin = address_of(KEY);
-    let mut presenters = Value::Null;
-    for _ in 0..100 {
-        presenters = h.livekit.metadata(&scene.room)["presenters"].clone();
-        if presenters != Value::Null {
-            break;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(&scene.room), expires).await;
+    join_scene(&h, &scene).await;
+    assert!(shown_as_presenter(&h, &scene.room, &address_of(KEY)).await);
+}
+
+#[tokio::test]
+async fn an_admin_who_joined_before_the_stream_key_presents_on_the_next_join() {
+    let Some(pool) = scratch().await else { return };
+    let scene = genesis_scene();
+    seed_genesis_place(&pool, &scene, None).await;
+    let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    join_scene(&h, &scene).await;
+    let expires = chrono::Duration::days(1);
+    seed_access(&pool, &scene.place_id, Some(&scene.room), expires).await;
+    assert_eq!(h.livekit.metadata(&scene.room), Value::Null);
+    join_scene(&h, &scene).await;
+    assert!(shown_as_presenter(&h, &scene.room, &address_of(KEY)).await);
+}
+
+#[tokio::test]
+async fn a_join_whose_admin_lookup_had_no_answer_is_looked_at_again() {
+    use crate::gatekeeper::streaming::cast::spawn_admin_presenter_on_join as join;
+    let Some(pool) = scratch().await else { return };
+    let undetermined = PermissionDecision::undetermined("test", &sqlx::Error::PoolClosed);
+    let [h, unsure] = [PermissionDecision::Allowed, undetermined]
+        .map(|admin| harness(pool.clone(), None, admin, None));
+    let (h, unsure) = (h.await, unsure.await);
+    let admin = Address::parse(&address_of(KEY)).unwrap();
+    for case in ["failed", "late", "undetermined"] {
+        let room = format!("scene:preview:{}", tag());
+        seed_presenter_credential(&pool, &room, Uuid::new_v4()).await;
+        match case {
+            "failed" => {
+                h.livekit.fail_rooms.store(true, Ordering::SeqCst);
+                on_held_clock(join(h.state.clone(), room.clone(), admin.clone())).await;
+                h.livekit.fail_rooms.store(false, Ordering::SeqCst);
+            }
+            "late" => {
+                let gate = Arc::new(tokio::sync::Notify::new());
+                *h.livekit.create_gate.lock() = Some(gate.clone());
+                join(h.state.clone(), room.clone(), admin.clone()).await;
+                // The join can give up before the request reaches the gate.
+                *h.livekit.create_gate.lock() = None;
+                gate.notify_one();
+            }
+            _ => on_held_clock(join(unsure.state.clone(), room.clone(), admin.clone())).await,
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        // The decision comes after the join, so ask until the pair is free again.
+        let wanted = json!([admin.as_str()]);
+        let presents = crate::shared::test_wait::until(async || {
+            join(h.state.clone(), room.clone(), admin.clone()).await;
+            h.livekit.metadata(&room)["presenters"] == wanted
+        });
+        assert!(presents.await, "{case}");
     }
-    assert_eq!(presenters, json!([admin]));
+}
+
+#[tokio::test]
+async fn an_admin_lookup_under_way_or_answered_is_not_repeated() {
+    use crate::gatekeeper::streaming::cast::spawn_admin_presenter_on_join as join;
+    let Some(pool) = scratch().await else { return };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    seed_presenter_credential(&pool, &room, Uuid::new_v4()).await;
+    let admin = Address::parse(&address_of(KEY)).unwrap();
+    let next = || join(h.state.clone(), room.clone(), admin.clone());
+    // LiveKit's stub takes the gate of each room it is asked for.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    on_held_clock(async {
+        *h.livekit.create_gate.lock() = Some(gate.clone());
+        let under_way = next();
+        tokio::pin!(under_way);
+        tokio::select! {
+            () = &mut under_way => panic!("the capture waits for its room"),
+            () = h.livekit.create_started.notified() => {}
+        }
+        *h.livekit.create_gate.lock() = Some(gate.clone());
+        next().await;
+        assert!(
+            h.livekit.create_gate.lock().take().is_some(),
+            "looked at twice"
+        );
+        gate.notify_one();
+        under_way.await;
+    })
+    .await;
+    assert!(shown_as_presenter(&h, &room, admin.as_str()).await);
+    *h.livekit.create_gate.lock() = Some(gate);
+    next().await;
+    assert!(h.livekit.create_gate.lock().is_some(), "looked at again");
 }
 
 #[test]
