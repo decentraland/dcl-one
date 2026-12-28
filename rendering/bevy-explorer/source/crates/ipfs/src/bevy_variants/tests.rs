@@ -1606,7 +1606,7 @@ async fn gateway_sessions_settle_independently_and_keep_the_prefix_for_lods() {
 
 #[tokio::test]
 async fn gateway_discovery_rejects_missing_malformed_oversized_and_stalled_responses() {
-    let client = reqwest::Client::new();
+    let client = platform::http_client_builder().build().unwrap();
     let route = "/realm-provider-ea/about";
     let valid = r#"{"configurations":{"abgenCdn":"https://abgen-cdn.decentraland.org"}}"#;
     for body in [
