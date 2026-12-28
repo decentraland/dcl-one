@@ -740,7 +740,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
   with RETRY. Only private communities are read for join requests, a
   community's first 100 (the service's page cap); one whose read fails is left out, and the list

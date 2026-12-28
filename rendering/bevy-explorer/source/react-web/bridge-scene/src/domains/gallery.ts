@@ -8,7 +8,7 @@
 //     DELETE /api/images/:id                                        remove a photo (own only)
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
-import { serviceBase, signed } from '../http'
+import { HttpError, serviceBase, signed } from '../http'
 import { resolveWearables } from './wearables'
 import type { GalleryPhoto, GalleryPhotoMeta } from '@explorer-core/engine/protocol'
 import type { Ctx } from '../bridge'
@@ -125,6 +125,11 @@ export function registerGallery(ctx: Ctx): void {
       const r = await signed<{ currentImages?: number; maxImages?: number }>(`${await base()}/images/${encodeURIComponent(msg.id)}`, 'DELETE')
       ctx.send({ kind: 'galleryWrite', requestId: msg.requestId, ok: true, current: r?.currentImages, max: r?.maxImages })
     } catch (e) {
+      // a photo the service no longer has is deleted already
+      if (e instanceof HttpError && e.status === 404) {
+        ctx.send({ kind: 'galleryWrite', requestId: msg.requestId, ok: true })
+        return
+      }
       console.error('[gallery] delete failed', e)
       ctx.send({ kind: 'galleryWrite', requestId: msg.requestId, ok: false })
     }

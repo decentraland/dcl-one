@@ -814,21 +814,62 @@ describe('bridge community invites and requests', () => {
     expect(last(h.sent, 'communityMemberSection')).toMatchObject({ section: 'banned', members: [{ address: '0xbad' }] })
   })
 
-  it('says which answer failed, and reads nothing after it', async () => {
+  it("after a failed answer to the user's own invite, reads the invites, the community and the lists again", async () => {
+    // the invite was accepted on another device: the service no longer has it
     serve({
-      [`PATCH ${s}/v1/communities/c3/requests/inv1`]: new Error('HTTP 500'),
+      [`GET ${v2}/c3`]: raw('c3'),
+      [invitesRead]: { results: [{ id: 'inv-elsewhere', communityId: 'c3' }] },
+      [requestsRead]: { results: [] },
+      [memberOf]: { results: [], total: 0 }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunity', id: 'c3' })
+    await h.req({ kind: 'getCommunityInvites' })
+    expect(last(h.sent, 'community')?.community.pendingInviteId).toBe('inv-elsewhere')
+    expect(last(h.sent, 'communityInvites')?.invites.map((c) => c.id)).toEqual(['c3'])
+    h.sent.length = 0
+    serve({
+      [`PATCH ${s}/v1/communities/c3/requests/inv-elsewhere`]: new Error('HTTP 404'),
+      [`GET ${v2}/c3`]: raw('c3', { role: 'member' }),
+      [invitesRead]: { results: [] },
+      [requestsRead]: { results: [] },
+      [memberOf]: { results: [raw('c3', { role: 'member' })], total: 1 }
+    })
+    await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv-elsewhere', intention: 'accepted' })
+    expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'community', 'communities', 'communityChannels', 'communityInvites', 'communityRequestSettled'])
+    expect(h.sent[0]).toMatchObject({ id: 'c3', action: 'acceptInvite' })
+    expect(last(h.sent, 'community')?.community).toMatchObject({ role: 'member' })
+    expect(last(h.sent, 'community')?.community.pendingInviteId).toBeUndefined()
+    expect(last(h.sent, 'communityInvites')?.invites).toEqual([])
+    expect(logged()).toEqual(['[communities] acceptInvite failed'])
+  })
+
+  it('keeps an invite whose answer failed and that is still pending', async () => {
+    serve({
+      [`PATCH ${s}/v1/communities/c3/requests/inv-kept`]: new Error('HTTP 500'),
+      [`GET ${v2}/c3`]: raw('c3'),
+      [invitesRead]: { results: [{ id: 'inv-kept', communityId: 'c3' }] },
+      [requestsRead]: { results: [] },
+      [memberOf]: { results: [], total: 0 }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv-kept', intention: 'rejected' })
+    expect(h.sent[0]).toMatchObject({ kind: 'communityActionFailed', id: 'c3', action: 'rejectInvite' })
+    expect(last(h.sent, 'community')?.community.pendingInviteId).toBe('inv-kept')
+    expect(h.sent.at(-1)).toEqual({ kind: 'communityRequestSettled', id: 'c3', requestId: 'inv-kept' })
+    expect(logged()).toEqual(['[communities] rejectInvite failed'])
+  })
+
+  it("after a failed answer to a member's request, reads the card's rows again", async () => {
+    serve({
       [`PATCH ${s}/v1/communities/c8/requests/r`]: new Error('HTTP 500'),
       [`GET ${v2}/c8/requests?type=request_to_join&limit=20&offset=0`]: none,
       [`GET ${v2}/c8/requests?type=invite&limit=20&offset=0`]: none
     })
     const h = fakeCtx()
-    await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv1', intention: 'rejected' })
-    expect(h.sent).toEqual([expect.objectContaining({ kind: 'communityActionFailed', id: 'c3', action: 'rejectInvite' }), { kind: 'communityRequestSettled', id: 'c3', requestId: 'inv1' }])
-    expect(logged()).toEqual(['[communities] rejectInvite failed'])
     await h.req({ kind: 'manageCommunityRequest', id: 'c8', requestId: 'r', intention: 'cancelled', address: '0xa' })
-    // a member's row is read again, which releases it
-    expect(h.sent.slice(2).map((m) => m.kind)).toEqual(['communityActionFailed', 'communityMemberSection', 'communityMemberSection', 'communityInvitesCount', 'communityRequestSettled'])
-    expect(h.sent[2]).toMatchObject({ kind: 'communityActionFailed', action: 'manageRequest' })
+    expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'communityMemberSection', 'communityMemberSection', 'communityInvitesCount', 'communityRequestSettled'])
+    expect(h.sent[0]).toMatchObject({ kind: 'communityActionFailed', action: 'manageRequest' })
     expect(logged()).toEqual(['[communities] manageRequest failed'])
   })
 

@@ -976,22 +976,16 @@ export function registerCommunities(ctx: Ctx): void {
           return false
         }
       )
-    // a failed answer on a member's row: the rows are read again, which releases them
-    if (!done) {
-      if (msg.address != null) {
-        await Promise.all([sendSection(msg.id, 'requests'), sendSection(msg.id, 'invites')])
-        await sendInvitesOrCount()
-      }
-      return
-    }
-    markAnswered(msg.requestId)
+    // Lists are read again after a failed answer too: the invite or the request may be settled already.
+    if (done) markAnswered(msg.requestId)
     if (msg.address == null) {
-      setPending('invite', msg.id, undefined)
+      if (done) setPending('invite', msg.id, undefined)
+      else await tryLoadPending('invite')
       await sendOne(msg.id)
       await refreshLists()
     } else {
       await Promise.all([sendSection(msg.id, 'requests'), sendSection(msg.id, 'invites')])
-      if (msg.intention === 'accepted') {
+      if (done && msg.intention === 'accepted') {
         await sendMembers(msg.id)
         await sendOne(msg.id)
       }
