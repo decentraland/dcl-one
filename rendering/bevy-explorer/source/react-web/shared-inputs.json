@@ -14223,7 +14223,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
-      "sha256": "e81a443e406a44d911b3c93d31ffaf8d5a0ab5c990fc7f7960fd9578b7cf8e2a"
+      "sha256": "d48cb8e4e28822dcc6cebf4e201aa099a033c4b5d1c689fe75655417493f3cf5"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/friends.ts",
@@ -14567,7 +14567,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeEvents.test.ts",
-      "sha256": "62c5fc963441e6e322734086aa9bd10bfd1f1097f2e0d7c10dacd39ec02ef665"
+      "sha256": "e229efd11db3bce4c835836fdab0979d77054c3cc7ebab8f27cbd194fb052b0b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeFriends.test.ts",
@@ -15137,7 +15137,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "c49e78a4e97eab20f2cb6126a641a5a318aa1f2f2e67aba71288a432457ee5b0"
+      "sha256": "fa514d397e91f32d577d3e9e479c5e9883f2e168c40b8ee3506e97a2494fbdd0"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -18157,7 +18157,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "sha256": "a49fe16a749a18a0f530f6d25c4bf76629566b978a785fcf07f277d19da841ea"
+      "sha256": "fa94e2400dca790b87dbdd1b3c9b6ebc6ad6fa3bcd89b47f0de8ed92d6a08e66"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsByDay.module.css",
@@ -18165,7 +18165,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "sha256": "121dcbfe547f36c7537eadd12bce5ffc86db12084869027d9e54dbb0787ab692"
+      "sha256": "46a7f3b0aba5ed4aab47a272579fec3dca186484d2eb0ddf4757f036e3311b86"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
@@ -18173,7 +18173,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "sha256": "8d3d495e24ae63128cbdae716ecfee9b87f242c9b23c6c64a2183d9c09ebb17e"
+      "sha256": "f552bbd6f716a285b38635dcc06dd4f1420cd1bd582627801ae11f82b515cfe7"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.module.css",
@@ -18181,19 +18181,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "sha256": "706c8a5947cd106f2a4e2ec1292bf36699c008f2fdedd406202a3753e6124708"
+      "sha256": "669652e85c649eda7967d9b8743fcf47784961241ed65dbcfa81eb25ef6b9012"
     },
     {
       "path": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
-      "sha256": "10040d58f98b32b7ba8c1e06def457452de9f25184bac733fee8e91bb9bb0fab"
+      "sha256": "aa38beb542ec3f8ae9a23b8f45437fef1a4b06c9dc1deea22d5a4e68eb5e07a5"
     },
     {
       "path": "library/ui/apps/hud/features/events/eventFormat.ts",
-      "sha256": "d419d9fcfc4c7ba3d7bb795908a8702c1e6336b2a0b7ae460029ee517107a172"
+      "sha256": "bc29ab31d6a4e9d2eb53a7d548cba6f6190efaf5cd11c71269ca70b196f94bfd"
     },
     {
       "path": "library/ui/apps/hud/features/events/eventsStore.ts",
-      "sha256": "e0291a3760b0379faace518e2d38a9382b1a20b1430a7e3a607d7707043173ea"
+      "sha256": "12105d0c11b0bbb4e60ba6cb8e4a2511dd759eb14417979d7d59b387293e1cf2"
     },
     {
       "path": "library/ui/apps/hud/features/events/useEventActions.ts",
@@ -19717,15 +19717,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventFormat.test.ts",
-      "sha256": "b23d4a1f673a3c6be53831d2459f9e652ada0bdeb1ae2ca0f076ee9885e48cfa"
+      "sha256": "a821d54f05581aadaff7dafb50eff3ee6a6ba2bd056603cbbfd34eb4fdc267ec"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "92df26fb5e107096200308d25b9b2597dd3b02c6ac2df52f9ec483d91b61f677"
+      "sha256": "644aa1b8abe9beb24b8f8f862977f85fbbce1e3e10ffc5b7e3c914dbd4859cf6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
-      "sha256": "b18b143bdba8eec9a9cd502d29c2830e1e04559a004fcc93dcf305cbb6d711fa"
+      "sha256": "7481fbb490ddd5f9c2770e74864e891871db4496abda57a2221c6c74ca509813"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/friendCount.session.test.tsx",
