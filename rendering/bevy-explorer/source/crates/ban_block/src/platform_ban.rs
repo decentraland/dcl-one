@@ -412,21 +412,13 @@ async fn fetch_ban_status(
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(retry_after_secs);
+        .and_then(platform::http::capped_retry_after)
+        .map(|wait| wait.as_secs_f64());
     response.discard();
     Err(CheckFailure {
         error: format!("status {status}"),
         retry_after_secs,
     })
-}
-
-/// A `Retry-After` value as seconds from now, capped at the platform's longest honoured delay.
-fn retry_after_secs(value: &str) -> Option<f64> {
-    let since_epoch = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .ok()?;
-    platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + since_epoch)
-        .map(|wait| wait.min(platform::http::MAX_RETRY_AFTER).as_secs_f64())
 }
 
 #[cfg(test)]
@@ -844,9 +836,6 @@ mod tests {
         assert!(due(RECHECK_SECS, Some(0.0), None));
         assert!(!due(4.0, Some(0.0), Some(5.0)));
         assert!(due(5.0, Some(0.0), Some(5.0)));
-        assert_eq!(retry_after_secs("7"), Some(7.0));
-        assert_eq!(retry_after_secs("3600"), Some(60.0));
-        assert_eq!(retry_after_secs("soon"), None);
     }
 
     #[test]

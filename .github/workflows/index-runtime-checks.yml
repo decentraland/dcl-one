@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       baseline:
-        description: Full SHA of the trusted previous writer in this branch's history
+        description: "Full SHA of a trusted ancestor after #5224 with the same schema as HEAD"
         required: true
         type: string
 
@@ -49,6 +49,8 @@ jobs:
           exit 1
       - name: Compare writers and exercise upgrade and rollback
         run: python3 tooling/index-runtime-versions.py --baseline-ref "$BASELINE" --bin-dir "$PAIR"
+      - name: Check Polygon seller repair across rollback
+        run: python3 tooling/index-runtime-versions.py --bin-dir "$PAIR" --seller-rollback
       - name: Check recovery against clean replay
         shell: bash
         run: |

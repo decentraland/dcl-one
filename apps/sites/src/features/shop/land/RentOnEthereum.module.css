@@ -1,0 +1,5 @@
+/* The question over the rental periods, apart from the first of them. */
+.legend {
+  padding: 0;
+  margin-bottom: var(--dcl-space-8);
+}

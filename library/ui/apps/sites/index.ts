@@ -117,6 +117,7 @@ export {
 } from './events/types'
 export { default as ExFlowMapPage } from './flow-map/ExFlowMapPage'
 export { HelpAccordion } from './help/HelpAccordion'
+export { DiscordInvitePage } from './help/DiscordInvitePage'
 export { HelpChatBanner } from './help/HelpChatBanner'
 export { HelpPage } from './help/HelpPage'
 export { HelpSection } from './help/HelpSection'
@@ -168,6 +169,18 @@ export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
 export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile/ProfileFrame'
+export {
+  profileCopy,
+  useProfileCopy,
+  type CollectiblesCopy,
+  type FriendsCopy,
+  type PhotosCopy,
+  type PhotoViewerCopy,
+  type ProfileCopy,
+  type ProfileTabCopy,
+  type ReferralsCopy,
+  type ScreensCopy
+} from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,

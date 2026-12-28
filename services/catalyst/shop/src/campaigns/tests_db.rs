@@ -165,12 +165,146 @@ async fn a_campaigns_items_are_items_of_approved_collections() {
         "a refused write keeps the stored set"
     );
 
-    assert!(delete_campaign(&state.pool, "jollydays").await.unwrap());
+    assert!(
+        delete_campaign(&state.pool, "jollydays", "test")
+            .await
+            .unwrap()
+    );
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.campaign_items")
         .fetch_one(&state.pool)
         .await
         .unwrap();
     assert_eq!(left, 0, "the items go with their campaign");
+}
+
+/// Each write keeps, with it, who made it and what it replaced; a refused one
+/// keeps nothing.
+#[tokio::test]
+async fn a_campaign_write_records_its_writer_and_what_it_replaced() {
+    let Some(state) = market().await else {
+        return;
+    };
+    let app = admin_router().with_state(state.clone());
+    let call = async |method: &str, path: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/admin/campaigns/{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send(&app, request).await.0
+    };
+    let campaign = |name: &str| json!({ "name": name, "mainTag": "jollydays", "enabled": true, "label": { "en": "JollyDays" } });
+    let items = |ids: &[&str]| json!({ "items": ids.iter().map(|id| format!("{APPROVED}-{id}")).collect::<Vec<_>>() });
+
+    for (method, path, body) in [
+        ("PUT", "jollydays", campaign("First")),
+        ("PUT", "jollydays", campaign("Second")),
+        ("PUT", "jollydays/items", items(&["0"])),
+        ("PUT", "jollydays/items", items(&["1"])),
+        (
+            "PUT",
+            "jollydays/collections",
+            json!({ "contracts": [APPROVED] }),
+        ),
+        ("PUT", "jollydays/collections", json!({ "contracts": [] })),
+    ] {
+        assert_eq!(call(method, path, body).await, StatusCode::OK, "{path}");
+    }
+    for (method, path, body, status) in [
+        (
+            "PUT",
+            "jollydays",
+            json!({ "name": "" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "PUT",
+            "jollydays/items",
+            items(&["9"]),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("PUT", "nobody/items", items(&["0"]), StatusCode::NOT_FOUND),
+        (
+            "PUT",
+            "jollydays/collections",
+            json!({ "contracts": [UNAPPROVED] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("DELETE", "nobody", Value::Null, StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(call(method, path, body).await, status, "{path}");
+    }
+    assert_eq!(
+        call("DELETE", "jollydays", Value::Null).await,
+        StatusCode::OK
+    );
+
+    let rows: Vec<(String, String, String, Value)> = sqlx::query_as(
+        "SELECT action, target, actor, detail FROM ops.admin_audit WHERE domain = 'market' ORDER BY id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    let written: Vec<_> = rows
+        .iter()
+        .map(|(action, target, _, _)| (action.as_str(), target.as_str()))
+        .collect();
+    assert_eq!(
+        written,
+        [
+            ("campaign.save", "jollydays"),
+            ("campaign.save", "jollydays"),
+            ("campaign.items", "jollydays"),
+            ("campaign.items", "jollydays"),
+            ("campaign.collections", "jollydays"),
+            ("campaign.collections", "jollydays"),
+            ("campaign.delete", "jollydays"),
+        ]
+    );
+    assert!(rows.iter().all(|(_, _, actor, _)| actor == "admin-token"));
+    let previous: Vec<&Value> = rows
+        .iter()
+        .map(|(.., detail)| &detail["previous"])
+        .collect();
+    assert_eq!(*previous[0], Value::Null, "a new campaign replaces nothing");
+    assert_eq!(previous[1]["name"], "First");
+    assert_eq!(previous[1]["main_tag"], "jollydays");
+    assert_eq!(*previous[2], json!([]));
+    assert_eq!(*previous[3], json!([format!("{APPROVED}-0")]));
+    assert_eq!(*previous[4], json!([]));
+    assert_eq!(*previous[5], json!([APPROVED]));
+    assert_eq!(previous[6]["name"], "Second");
+    assert_eq!(rows[6].3["items"], json!([format!("{APPROVED}-1")]));
+}
+
+/// Two first saves of one campaign: the later one records what the other stored.
+#[tokio::test]
+async fn first_saves_of_a_campaign_at_once_record_each_other() {
+    let Some(state) = market().await else {
+        return;
+    };
+    let campaign = |name: &str| -> CampaignUpsert {
+        serde_json::from_value(json!({ "name": name, "mainTag": "jollydays", "enabled": true }))
+            .unwrap()
+    };
+    let saves = (0..8).map(|i| {
+        let (pool, body) = (state.pool.clone(), campaign(&format!("Save {i}")));
+        async move { upsert_campaign(&pool, "jollydays", &body, "test").await }
+    });
+    for saved in futures::future::join_all(saves).await {
+        saved.unwrap();
+    }
+    let previous: Vec<Value> = sqlx::query_scalar(
+        "SELECT detail->'previous' FROM ops.admin_audit WHERE action = 'campaign.save'",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(previous.len(), 8);
+    let new = previous.iter().filter(|p| p.is_null()).count();
+    assert_eq!(new, 1, "one save found no campaign");
 }
 
 fn upload(bytes: Vec<u8>, bearer: Option<&str>) -> Request<Body> {

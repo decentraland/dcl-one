@@ -30,7 +30,7 @@ export default function NotifyMe({ contractAddress, itemId, chainId }: { contrac
     return wallet.host?.onSignIn ? (
       <div className="shop-notify">
         <p className="shop-notify__lead">{pdpText("notifyMe.lead")}</p>
-        <Button variant="primary" size="lg" className="shop-notify__signin" onClick={wallet.host.onSignIn} data-testid="notify-signin">
+        <Button variant="primary" size="lg" className="shop-notify__signin" onClick={() => wallet.host?.onSignIn?.()} data-testid="notify-signin">
           {pdpText("notifyMe.signInCta")}
         </Button>
       </div>

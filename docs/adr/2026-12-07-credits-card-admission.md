@@ -27,6 +27,14 @@ reports it expired and unpaid. An inconclusive expiry response is followed by a
 session read; absent provider configuration or an unknown state retains the
 reservation, including a completed session awaiting delayed settlement.
 
+The reservation, the provider call and the attachment run in a task of their own,
+so a client that disconnects does not stop them. When Stripe's answer is lost, the
+first Checkout Session event attaches the session instead: the order id in its
+metadata names the reservation, and the event's wallet, amount and currency must be
+the reservation's, which holds no other session or payment. The event then settles
+or retires the order as any other does, so an expired session closes it and a paid
+one credits it once.
+
 Account age uses the earliest available canonical peer first-profile deployment,
 the recorded first credits enrollment or first settled card payment time.
 Wallet creation and reservation creation provide no evidence of those events.

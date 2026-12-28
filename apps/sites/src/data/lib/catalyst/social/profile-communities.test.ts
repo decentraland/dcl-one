@@ -28,7 +28,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("fetchMemberCommunities", () => {
-  it("reads the member's list unsigned and maps the rows the social API gives: id, name and role", async () => {
+  it("reads the member's list unsigned and maps the rows the social API gives: id, name, owner address and role", async () => {
     body = envelope(
       [
         { id: ID, name: "Decentraland Foundation", ownerAddress: ADDRESS.toLowerCase(), role: "owner" },
@@ -46,9 +46,9 @@ describe("fetchMemberCommunities", () => {
     expect(signed).toBe(false);
     expect(page.total).toBe(24);
     expect(page.communities).toEqual([
-      { id: ID, name: "Decentraland Foundation", role: "owner", membersCount: null, privacy: null, thumbnailUrl: null },
-      { id: "c2", name: "Wardens", role: "moderator", membersCount: null, privacy: null, thumbnailUrl: null },
-      { id: "c3", name: "Explorers", role: "member", membersCount: null, privacy: null, thumbnailUrl: null },
+      { id: ID, name: "Decentraland Foundation", ownerAddress: ADDRESS.toLowerCase(), role: "owner", membersCount: null, privacy: "public", thumbnailUrl: null },
+      { id: "c2", name: "Wardens", role: "moderator", membersCount: null, privacy: "public", thumbnailUrl: null },
+      { id: "c3", name: "Explorers", role: "member", membersCount: null, privacy: "public", thumbnailUrl: null },
     ]);
   });
 
@@ -58,6 +58,15 @@ describe("fetchMemberCommunities", () => {
     const page = await fetchMemberCommunities(ADDRESS);
 
     expect(page.communities.map((community) => [community.id, community.role])).toEqual([["c2", "member"]]);
+  });
+
+  it("keeps a public community without an owner address and drops an orphaned name", async () => {
+    body = envelope([{ id: ID, name: "Builders", ownerName: "Ada" }]);
+    const { communities } = await fetchMemberCommunities(ADDRESS);
+    expect(communities).toHaveLength(1);
+    expect(communities[0]?.privacy).toBe("public");
+    expect(communities[0]?.ownerAddress).toBeUndefined();
+    expect(communities[0]?.ownerName).toBeUndefined();
   });
 
   it("gives a member of nothing an empty list", async () => {
@@ -82,6 +91,7 @@ describe("fetchMyCommunities", () => {
       {
         id: ID,
         name: "Builders",
+        ownerName: "Ada",
         ownerAddress: ADDRESS.toLowerCase(),
         privacy: "private",
         visibility: "unlisted",
@@ -102,6 +112,8 @@ describe("fetchMyCommunities", () => {
       {
         id: ID,
         name: "Builders",
+        ownerName: "Ada",
+        ownerAddress: ADDRESS.toLowerCase(),
         role: "owner",
         membersCount: 12,
         privacy: "private",
@@ -109,6 +121,15 @@ describe("fetchMyCommunities", () => {
       },
       { id: "c2", name: "Explorers", role: "member", membersCount: 3, privacy: "public", thumbnailUrl: null },
     ]);
+  });
+
+  it("keeps a signed row with an unknown owner and privacy without claiming it is public", async () => {
+    body = envelope([{ id: ID, name: "Builders", ownerName: "  ", ownerAddress: "" }]);
+    const { communities } = await fetchMyCommunities(identity);
+    expect(communities).toHaveLength(1);
+    expect(communities[0]?.privacy).toBeNull();
+    expect(communities[0]?.ownerAddress).toBeUndefined();
+    expect(communities[0]?.ownerName).toBeUndefined();
   });
 
   it("fails when the node refuses the signature", async () => {

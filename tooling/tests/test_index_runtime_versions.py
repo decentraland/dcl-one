@@ -61,6 +61,17 @@ class Versions(unittest.TestCase):
         self.assertEqual(env["CATALYST_TEST_RUN_ID"], "inherited")
 
     @patch("subprocess.Popen")
+    def test_seller_rollback_selects_only_the_polygon_driver(self, run):
+        child = run.return_value.__enter__.return_value
+        child.returncode = 0
+        child.communicate.return_value = ("test result: ok. 1 passed; 0 failed; 0 ignored;", None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            compare(self.old, self.new, seller_rollback=True)
+        self.assertEqual(run.call_args.args[0][:4],
+                         [self.new.resolve(), "--ignored", "--exact", MODULE["SELLER_DRIVER"]])
+        self.assertNotEqual(MODULE["SELLER_DRIVER"], MODULE["DRIVER"])
+
+    @patch("subprocess.Popen")
     def test_timeout_keeps_partial_output(self, run):
         child = run.return_value.__enter__.return_value
         child.communicate.side_effect = [subprocess.TimeoutExpired([], 1), ("partial trace", None)]
@@ -119,7 +130,8 @@ class Versions(unittest.TestCase):
 
         def build(tree, dest, debug):
             if dest.name == "baseline":
-                self.assertTrue((tree / MODULE["FIXTURE"]).is_file())
+                for fixture in (MODULE["FIXTURE"], MODULE["SELLER_FIXTURE"]):
+                    self.assertEqual((tree / fixture).read_bytes(), (MODULE["ROOT"] / fixture).read_bytes())
                 self.assertIn("mod versions;", (tree / MODULE["SHOP"] / "replay.rs").read_text())
             else:
                 self.assertEqual(calls[-1], ("worktree", "remove"))

@@ -288,8 +288,9 @@ async fn all_collection_contracts(
             .map(|rows| Some(std::sync::Arc::new(rows)))
             .map_err(ApiError::internal);
     }
+    // Each publication files its own list, so an older one is never asked for.
     let key = format!("collections:contracts:{}", read.key());
-    memoized_holding(state, Ttl::M15, key, held, collection_contracts)
+    memoized_holding(state, Ttl::S30, key, held, collection_contracts)
         .await
         .map_err(ApiError::internal)
 }

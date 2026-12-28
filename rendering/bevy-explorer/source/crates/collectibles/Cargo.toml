@@ -22,3 +22,7 @@ urn = { workspace = true }
 itertools = { workspace = true }
 once_cell = { workspace = true }
 fastrand = { workspace = true }
+
+[dev-dependencies]
+# `IpfsIo::new` takes a debug channel under the default `ipfs_debug` feature
+tokio = { workspace = true }

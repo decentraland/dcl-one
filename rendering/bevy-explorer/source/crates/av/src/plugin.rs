@@ -558,20 +558,23 @@ pub(crate) fn push_state_to_crdt<T: AVPlayer>(
         #[cfg(not(any(feature = "ffmpeg", feature = "html")))]
         push_timeless_video_event(context, container, video_timestamp, new_state);
     } else {
-        push_audio_event(context, container, audio_timestamp, new_state);
+        push_audio_event(context, container, audio_timestamp, new_state as i32);
     }
 }
 
-fn push_audio_event(
+/// Appends an `AudioEvent` for an AudioStream or an AudioSource. `state` is a `MediaState`, whose
+/// values an AudioStream's `VideoState` shares. The timestamp is the protocol's monotonic
+/// counter, one for both kinds of source.
+pub(crate) fn push_audio_event(
     context: &mut RendererSceneContext,
     container: &ContainerEntity,
     timestamp: &MonotonicTimestamp<PbAudioEvent>,
-    new_state: VideoState,
+    state: i32,
 ) {
-    trace!("send audio event = {:?}", new_state);
+    trace!("send audio event = {state}");
     let event = PbAudioEvent {
         timestamp: timestamp.next_timestamp(),
-        state: new_state as i32,
+        state,
     };
     context.update_crdt(
         SceneComponentId::AUDIO_EVENT,

@@ -5,7 +5,7 @@
  */
 import type { Accessor, Document, Mesh, Node, Primitive, Skin } from "@gltf-transform/core";
 import type { RigBone, SkinPose } from "../manifest/index.js";
-import { colliderNodes, IDENTITY, multiply } from "./gltf.js";
+import { colliderNodes, IDENTITY, identityNumbers, multiply, SKIN_ATTRIBUTES, timesInverseBind } from "./gltf.js";
 import { readVec4 } from "./weights.js";
 
 /** Every skinned vertex of a model in one soup, with the matrices that move it. */
@@ -108,16 +108,7 @@ function skinnedPrimitives(doc: Document, maxPrimitives: number): Walk {
   const known = walks.get(doc);
   if (known && known.maxPrimitives === maxPrimitives) return known;
   const colliders = colliderNodes(doc);
-  const ids = new Map<object, number>();
-  const idOf = (thing: object | null): number => {
-    if (thing === null) return -1;
-    let id = ids.get(thing);
-    if (id === undefined) {
-      id = ids.size;
-      ids.set(thing, id);
-    }
-    return id;
-  };
+  const idOf = identityNumbers();
   const pairs = new Map<Mesh, Set<Skin>>();
   const seen = new Set<string>();
   const walk: Walk = { skinned: false, primitives: [], looked: 0, maxPrimitives };
@@ -138,7 +129,7 @@ function skinnedPrimitives(doc: Document, maxPrimitives: number): Walk {
       const position = prim.getAttribute("POSITION");
       // glTF allows nothing else; another type would be read past each element
       if (!position || position.getType() !== "VEC3") continue;
-      const attributes = ["JOINTS_0", "WEIGHTS_0", "JOINTS_1", "WEIGHTS_1"].map((semantic) => {
+      const attributes = SKIN_ATTRIBUTES.map((semantic) => {
         const accessor = prim.getAttribute(semantic);
         return accessor && accessor.getType() === "VEC4" ? accessor : null;
       });
@@ -280,9 +271,7 @@ function readPrimitives(primitives: SkinnedPrimitive[], work: SkinWork, rig: Rig
 /** Appends one skin's joints and returns where they sit. */
 function readJoints(skin: Skin, rig: RigBone[], joints: SkinJoint[], skinNumber: number): { base: number; count: number } {
   const base = joints.length;
-  const inverseBind = skin.getInverseBindMatrices();
-  // an accessor of another type holds no matrices to read
-  const stored = inverseBind && inverseBind.getType() === "MAT4" ? inverseBind.getCount() : 0;
+  const bound = timesInverseBind(skin);
   const skinJoints = skin.listJoints();
   const rigIndex = new Map(rig.map((bone, index) => [bone.name, index]));
   // the rig slot that carries each node; helper chains ask their parent, so every node is answered once
@@ -303,13 +292,6 @@ function readJoints(skin: Skin, rig: RigBone[], joints: SkinJoint[], skinNumber:
       });
       return;
     }
-    // a joint the accessor has no matrix for, or an unreadable one, is bound at the origin, as glTF reads a skin without matrices
-    const read = index < stored ? inverseBind!.getElement(index, new Array<number>(16).fill(NaN)) : IDENTITY;
-    const offset = (bind: readonly number[]): number[] => {
-      const product = multiply(bind, read);
-      // a matrix whose entries overflow once multiplied is as unreadable as one that already holds NaN
-      return product.every((value) => Number.isFinite(value)) ? product : multiply(bind, IDENTITY);
-    };
     const named = rigIndex.get(joint.getName());
     joints.push({
       name: joint.getName(),
@@ -317,8 +299,8 @@ function readJoints(skin: Skin, rig: RigBone[], joints: SkinJoint[], skinNumber:
       slot: index,
       carrierJoint: base + index,
       skin: skinNumber,
-      bindOffset: offset(rig[index].bindMatrix),
-      nameOffset: named === undefined ? null : offset(rig[named].bindMatrix)
+      bindOffset: bound(rig[index].bindMatrix, index),
+      nameOffset: named === undefined ? null : bound(rig[named].bindMatrix, index)
     });
   });
   return { base, count: skinJoints.length };
