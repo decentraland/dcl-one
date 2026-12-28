@@ -8,16 +8,10 @@ import type { ScatterCopy, WaterBody } from '../codec';
 import { encodeScatter, scatterPath } from '../codec';
 import type { BakedGrass } from '../grass';
 import { GRASS_CARD_PATH, bakeGrass, grassCardBytes } from '../grass';
-import {
-  WATER_NORMAL_PATH,
-  bakeWater,
-  keepWet,
-  waterNormalBytes,
-  waterProbe,
-  wetParcels,
-} from '../water';
+import { WATER_NORMAL_PATH, bakeWater, waterNormalBytes, waterProbe, wetParcels } from '../water';
 import type { WaterProbe } from '../water';
 import { bakeScatter } from '../scatter';
+import { followWater, moveDryPoints } from './water-points';
 import type { SpawnPointValue } from '../spawn';
 import { liftBuriedSpawnPoints } from '../spawn';
 import {
@@ -279,15 +273,10 @@ export function installSave(shared: Shared): void {
     const kept = parcels.filter(p => shared.chunks.has(parcelKey(p)));
     if (ground) quantizeParcels(live, kept);
     shared.touch(kept, ground);
-    const field = live.clone();
     if (ground) {
-      const before = shared.settled;
-      if (before) {
-        const water = shared.settings.water.map(body => keepWet(live, body, before));
-        if (water.some((body, i) => body !== shared.settings.water[i]))
-          shared.settings = { ...shared.settings, water };
-      }
-      shared.settled = field;
+      const baked = shared.bakedNow().clone();
+      if (shared.settled) moveDryPoints(shared, baked, shared.settled, what.waterWas);
+      shared.settled = baked;
     }
     const scattered =
       (what.scatter ?? true) &&
@@ -297,13 +286,14 @@ export function installSave(shared: Shared): void {
       parcels: kept,
       ground,
       grass: true,
-      water: (what.water ?? ground) ? shared.settings.water : [],
+      water: (what.water ?? ground) ? followWater(shared) : [],
     });
     bake.catch(() => {}); // awaited by the save, which reports it
     return {
-      field,
+      field: live.clone(),
       baked: scattered ? shared.bakedNow().clone() : null,
       bake,
+      moves: { of: shared.waterMoves, copy: new Map(shared.waterMoves) },
     };
   };
 
@@ -318,6 +308,13 @@ export function installSave(shared: Shared): void {
     if (!shared.field || shared.root === null) return { files, ecs };
     const ground = what.ground ?? true;
     const snap = snapshot ?? snapshotSave(parcels, what);
+    if (snap.moves.of !== shared.waterMoves) {
+      // A failed save read the scene again meanwhile: this ground still needs its moves.
+      for (const [from, to] of snap.moves.copy) {
+        if (!shared.waterMoves.has(from)) shared.waterMoves.set(from, to);
+      }
+    }
+    followWater(shared);
     const baked = await snap.bake;
     const chunkOf = new Map(baked.ground.map(c => [parcelKey(c.parcel), c]));
     const grassOf = new Map(baked.grass.map(g => [parcelKey(g.parcel), g.baked]));
@@ -450,6 +447,7 @@ export function installSave(shared: Shared): void {
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
     // Every edit rewrites terrain.json with a new revision, so its undo shows in that file
     // even when it changed no model (a layer setting, a locked area).
+    followWater(shared);
     const written = encodeSettings(shared.settings, newRevision());
     shared.settingsText = textOf(written);
     const lift = await spawnLift(edits.files);

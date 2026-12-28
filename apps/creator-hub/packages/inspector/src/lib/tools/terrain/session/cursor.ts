@@ -82,15 +82,17 @@ export function installCursor(shared: Shared): void {
 
   const waterAt: Shared['waterAt'] = point => {
     if (!shared.field) return null;
-    const hash = heightsHash(shared.field.heights);
-    if (!spillCache || spillCache.field !== shared.field || spillCache.hash !== hash) {
-      spillCache = { field: shared.field, hash, map: spillMap(shared.field) };
+    // The ground the water is baked over, which a layer's cover may lift.
+    const field = shared.bakedNow();
+    const hash = heightsHash(field.heights);
+    if (!spillCache || spillCache.field !== field || spillCache.hash !== hash) {
+      spillCache = { field, hash, map: spillMap(field) };
       shore = null;
     }
-    const index = vertexAt(shared.field, point.x, point.z);
+    const index = vertexAt(field, point.x, point.z);
     if (index < 0) return null;
-    const held = levelFromSpill(shared.field, spillCache.map, index);
-    const level = held ?? openWaterLevel(shared.field, index);
+    const held = levelFromSpill(field, spillCache.map, index);
+    const level = held ?? openWaterLevel(field, index);
     if (level === null) return null;
     const open = held === null;
     if (
@@ -101,9 +103,9 @@ export function installCursor(shared: Shared): void {
     ) {
       return shore;
     }
-    const region = floodRegion(shared.field, { x: point.x, z: point.z, level });
-    const lines = waterOutline(shared.field, region, level);
-    if (open) lines.push(...waterBorder(shared.field, region));
+    const region = floodRegion(field, { x: point.x, z: point.z, level });
+    const lines = waterOutline(field, region, level);
+    if (open) lines.push(...waterBorder(field, region));
     shore = { level, open, region, lines };
     return shore;
   };
@@ -113,9 +115,9 @@ export function installCursor(shared: Shared): void {
     null;
 
   const waterOver = (point: { x: number; z: number }): number => {
-    const { field } = shared;
     const { water } = shared.settings;
-    if (!field || water.length === 0) return -Infinity;
+    if (!shared.field || water.length === 0) return -Infinity;
+    const field = shared.bakedNow();
     const hash = heightsHash(field.heights);
     if (covered?.hash !== hash || covered.field !== field || covered.water !== water) {
       const levels = new Float32Array(field.heights.length).fill(-Infinity);
@@ -131,10 +133,10 @@ export function installCursor(shared: Shared): void {
     return index < 0 ? -Infinity : covered.levels[index];
   };
 
-  const waterBlock: Shared['waterBlock'] = (point, water) => {
+  const waterBlock: Shared['waterBlock'] = (point, water, from = point) => {
     if (shared.bareParcelAt(point)) return NO_TERRAIN_HINT;
     if (!water) return 'No room for water here: the ground is at the scene’s height limit.';
-    const over = waterOver(point);
+    const over = waterOver(from);
     // Open water spreads over all the lower ground, so under or over other water it makes a
     // second sheet. A hollow may still be filled higher than the water in it.
     const again = water.open ? over > -Infinity : over >= water.level - 0.01;

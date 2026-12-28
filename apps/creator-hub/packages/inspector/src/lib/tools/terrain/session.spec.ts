@@ -842,6 +842,174 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  const setParcels = (...xs: number[]) =>
+    createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, {
+      layout: { base: { x: 0, y: 0 }, parcels: xs.map(x => ({ x, y: 0 })) },
+    } as any);
+
+  /** Hold the next save of the scene until `release`, which may refuse it. */
+  const holdSave = () => {
+    let release: (error?: Error) => void = () => {};
+    const gate = new Promise<void>((resolve, reject) => {
+      release = error => (error ? reject(error) : resolve());
+    });
+    dataLayer.importAsset.mockImplementationOnce(
+      async ({ content }: { content: Map<string, Uint8Array> }) => {
+        await gate;
+        for (const [path, bytes] of content) write(path, bytes);
+        return {};
+      },
+    );
+    return { release };
+  };
+
+  /** Raise an island without waiting for its save. */
+  const raiseIsland = async (session: Awaited<ReturnType<typeof start>>, x: number, z: number) => {
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 3, strength: 1 } });
+    pointer('move', x, z);
+    pointer('down', x, z);
+    await new Promise(r => setTimeout(r, 400));
+    pointer('up', x, z);
+  };
+
+  const expectSeaAroundIsland = () => {
+    const field = savedField();
+    expect(field.sample(8, 8)).toBeGreaterThan(0.5);
+    const [body] = settings().water;
+    expect(field.sample(body.x, body.z)).toBeLessThan(body.level);
+    expect(srcsMatching(/water-sea/)).toHaveLength(1);
+  };
+
+  it('should keep the sea when a layer cover lifts the ground over its point', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    await session.perform({ type: 'setLayerCover', index: 0, preset: 'snow' });
+    // 0.4 m of ground is under the sea's 0.5 m, but not with 0.15 m of snow on it.
+    await session.perform({ type: 'fill', height: 0.4 });
+    expect(srcsMatching(/water-sea/)).toHaveLength(1);
+    const [body] = settings().water;
+    expect([body.x, body.z]).not.toEqual([8, 8]);
+    session.dispose();
+  });
+
+  const bush = () =>
+    writeGlb([
+      {
+        name: 'bush',
+        mesh: {
+          positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0]),
+          normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2]),
+        },
+        material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
+      },
+    ]);
+
+  it('should keep the moved point when a biome was being prepared meanwhile', async () => {
+    let bring: () => void = () => {};
+    const gate = new Promise<void>(resolve => (bring = resolve));
+    const importModel = vi.fn(async (id: string) => {
+      await gate;
+      const path = `assets/asset-packs/${id}/model.glb`;
+      files.set(path, bush());
+      return path;
+    });
+    const session = await start(undefined, {
+      models: async () => [{ id: 'm', name: 'Shore Grass', category: 'nature', thumbnail: '' }],
+      importModel,
+    });
+    await placeWater(session, 8, 8);
+    const biome = session.perform({ type: 'prepareBiome', biome: 'swamp' });
+    await until(() => importModel.mock.calls.length > 0);
+    await raiseIsland(session, 8, 8);
+    bring();
+    await biome;
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expectSeaAroundIsland();
+    // The next save of the ground bakes the sea from its saved point.
+    await stroke(session, 3, 3, 100);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should keep the moved point when the save before it fails', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    const held = holdSave();
+    const failing = session.perform({ type: 'setWater', id: 'sea', style: 'swamp' });
+    await until(() => session.getState().saving);
+    await raiseIsland(session, 8, 8);
+    held.release(new Error('The disk is full'));
+    await failing;
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should add no second sea when the clicked ground rose while the click waited', async () => {
+    const session = await start();
+    const held = holdSave();
+    const waiting = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    await session.perform({ type: 'setMode', mode: 'water' });
+    for (const at of [3, 8]) {
+      pointer('down', at, at);
+      pointer('up', at, at);
+    }
+    await raiseIsland(session, 8, 8);
+    held.release();
+    await waiting;
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expect(settings().water.map(w => w.id)).toEqual(['sea']);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should spread the sea over a parcel the terrain is fitted to', async () => {
+    const first = await start();
+    await placeWater(first, 8, 8);
+    await first.dispose();
+    const [before] = srcsMatching(/water-sea/);
+    setParcels(0, 1);
+    const session = await reopen();
+    await session.perform({ type: 'sync' });
+    const [after] = srcsMatching(/water-sea/);
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    session.dispose();
+  });
+
+  it('should keep the sea when the scene loses the parcel it was clicked on', async () => {
+    setParcels(0, 1);
+    const first = await start();
+    await placeWater(first, 24, 8);
+    await first.dispose();
+    setParcels(0);
+    const session = await reopen();
+    await session.perform({ type: 'sync' });
+    await stroke(session, 8, 8, 100);
+    expect(srcsMatching(/water-sea/)).toHaveLength(1);
+    expect(settings().water[0].x).toBeLessThanOrEqual(16);
+    session.dispose();
+  });
+
+  it('should not move a pond to ground it never covered when the base rises to the limit', async () => {
+    const session = await start();
+    const top = session.getState().maxHeight;
+    await session.perform({ type: 'fill', height: top - 1 });
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 100);
+    await placeWater(session, 8, 8);
+    const [pond] = settings().water;
+    expect(pond.id).toBe('pond');
+    // The hollow and the pond both end up at the limit; the scene's edges stay at 0.
+    await session.perform({ type: 'raiseBase', amount: 30, moveItems: false });
+    expect(settings().water[0]).toMatchObject({ x: pond.x, z: pond.z, level: top });
+    expect(srcsMatching(/water-pond/)).toEqual([]);
+    session.dispose();
+  });
+
   it('should say why no water fits on ground at the height limit', async () => {
     const session = await start();
     await session.perform({ type: 'fill', height: session.getState().maxHeight });
@@ -869,19 +1037,6 @@ describe('the terrain session with model previews', () => {
   });
 
   describe('when scattering', () => {
-    const bush = () =>
-      writeGlb([
-        {
-          name: 'bush',
-          mesh: {
-            positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0]),
-            normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-            indices: new Uint32Array([0, 1, 2]),
-          },
-          material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
-        },
-      ]);
-
     it('should paint a biome with one stroke: its layer, its models, one undo step', async () => {
       const names = ['Shore Grass', 'Wild Mushroom', 'Moody Dead Tree', 'Big Mossy Rock'];
       const catalog: ToolCatalog = {

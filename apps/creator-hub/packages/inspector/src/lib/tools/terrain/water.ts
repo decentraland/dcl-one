@@ -330,25 +330,30 @@ export function floodRegion(
 }
 
 /**
- * The body, with its point moved when the ground has risen over it. A body fills from its
- * point, so an island raised there would take away all of the water around it. The point
- * goes to the deepest spot of the largest part of `region` that is still under water, so
- * the body never moves to ground it did not cover. `region` is what the body filled before,
- * over the vertices of `grid`. A body that holds no water any more is returned as it was.
+ * The body, with its point moved when the ground has risen over it or the scene lost the
+ * parcel under it. A body fills from its point, so an island raised there would take away
+ * all of the water around it. The point goes to the deepest spot of the largest part of
+ * `region` that is still under water, so the body never moves to ground it did not cover.
+ * `region` is what the body filled before, over the vertices of `grid`. Pass the ground as
+ * the bake reads it (`bakeField`): a layer's cover can lift it over the water. A body that
+ * holds no water any more is returned as it was.
  */
 export function keepWet<Body extends Pick<WaterBody, 'x' | 'z' | 'level'>>(
   field: TerrainField,
   body: Body,
   grid: TerrainField,
-  region?: Uint8Array,
+  region: () => Uint8Array = () => floodRegion(grid, body),
 ): Body {
-  const point = vertexAt(field, body.x, body.z);
-  if (point < 0 || field.heights[point] < body.level) return body;
-  const was = region ?? floodRegion(grid, body);
+  const wet = (index: number) =>
+    index >= 0 &&
+    field.heights[index] < body.level &&
+    field.ownsVertex(index % field.columns, Math.floor(index / field.columns));
+  if (wet(vertexAt(field, body.x, body.z))) return body;
+  const was = region();
   const seen = new Uint8Array(field.heights.length);
   let best = { size: 0, lowest: -1 };
   for (let i = 0; i < seen.length; i++) {
-    if (seen[i] || field.heights[i] >= body.level) continue;
+    if (seen[i] || !wet(i)) continue;
     const x = field.xOf(i % field.columns);
     const z = field.zOf(Math.floor(i / field.columns));
     const before = vertexAt(grid, x, z);

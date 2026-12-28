@@ -18,7 +18,8 @@ import { NO_MASK, strokeMask } from '../masks';
 import { applyStamp, isPresetStamp, presetStamp } from '../stamps';
 import type { GreyImage } from '../generate';
 import { eraseCopies } from '../scatter';
-import { keepWet } from '../water';
+import { keepWet, vertexAt } from '../water';
+import { forgetMoves } from './water-points';
 import { SETTINGS_PATH, encodeSettings } from '../codec';
 import {
   MAX_SUBSTEPS,
@@ -372,17 +373,21 @@ export function installStroke(shared: Shared): void {
     const hint = shared.waterBlock(point, water);
     shared.setState({ hint });
     if (hint !== null || !water) return;
-    const grid = shared.field;
+    const grid = shared.bakedNow();
     void shared.enqueue(async () => {
       if (!shared.field || shared.root === null) return;
       // Another click or a stroke may have been saved while this one waited its turn.
-      const late = shared.waterBlock(point, water);
+      const ground = shared.bakedNow();
+      const clicked = { x: point.x, z: point.z, level: Math.round(water.level * 100) / 100 };
+      const spot = keepWet(ground, clicked, grid, () => water.region);
+      const { x, z, level } = spot;
+      const at = vertexAt(ground, x, z);
+      const dry = at < 0 || ground.heights[at] >= level;
+      const late = shared.waterBlock(point, dry ? null : water, spot);
       if (late !== null) {
         shared.setState({ hint: late });
         return;
       }
-      const spot = { ...point, level: Math.round(water.level * 100) / 100 };
-      const { x, z, level } = keepWet(shared.field, spot, grid, water.region);
       const body: WaterBody = {
         id: freshId(
           water.open ? 'sea' : 'pond',
@@ -393,6 +398,7 @@ export function installStroke(shared: Shared): void {
         level,
         style: shared.state.brush.waterStyle,
       };
+      forgetMoves(shared.waterMoves, body.id);
       shared.settings = { ...shared.settings, water: [...shared.settings.water, body] };
       const files: Record<string, Uint8Array> = {
         [SETTINGS_PATH]: encodeSettings(shared.settings),

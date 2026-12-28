@@ -31,6 +31,7 @@ import type {
   LayerImage,
   LayerTexture,
 } from './state';
+import type { WaterMoves } from './water-points';
 
 export type SaveWhat = {
   ground?: boolean;
@@ -39,12 +40,16 @@ export type SaveWhat = {
   scatter?: boolean;
   /** Bake only these models' copies, by parcel key; absent: every model's. */
   scatterModels?: ReadonlyMap<string, ReadonlySet<number>>;
+  /** The bodies as they lay before the edit, when it changes their levels too. */
+  waterWas?: readonly WaterBody[];
 };
 
 export type SaveSnapshot = {
   field: TerrainField;
   baked: TerrainField | null;
   bake: Promise<EngineBake>;
+  /** The session's moves of water points, and a copy of them as this save found them. */
+  moves: { of: WaterMoves; copy: WaterMoves };
 };
 
 /**
@@ -73,8 +78,13 @@ export interface Shared {
   ) => Promise<EngineReply[K]>;
   /** The field as the bake reads it now (`bakeField`), without working out all of it again. */
   bakedNow: () => TerrainField;
-  /** The ground as last loaded or saved: what the water filled before the edit under way. */
+  /**
+   * The ground as last loaded or saved, as the bake reads it: what the water filled before
+   * the edit under way.
+   */
   settled: TerrainField | null;
+  /** Where bodies' points went since the last load. */
+  waterMoves: WaterMoves;
   countsTimer: ReturnType<typeof setTimeout> | null;
   /** Show the triangle and scatter counts soon: a stroke changes them every frame. */
   showCountsSoon: () => void;
@@ -279,10 +289,7 @@ export interface Shared {
    * them, a copy of the field, and the engine's bake of it. A save waits its turn in the
    * queue while the creator may already be on the next stroke; it writes this, not that.
    */
-  snapshotSave: (
-    parcels: Coords[],
-    what?: SaveWhat,
-  ) => { field: TerrainField; baked: TerrainField | null; bake: Promise<EngineBake> };
+  snapshotSave: (parcels: Coords[], what?: SaveWhat) => SaveSnapshot;
   /**
    * Files and edits that save the given parcels' current heights and paint, the copies
    * scattered on them, their grass, and the water (which may now hold more or less).
@@ -291,7 +298,7 @@ export interface Shared {
   saveParcels: (
     parcels: Coords[],
     what?: SaveWhat,
-    snapshot?: { field: TerrainField; baked: TerrainField | null; bake: Promise<EngineBake> },
+    snapshot?: SaveSnapshot,
   ) => Promise<{ files: Record<string, Uint8Array<ArrayBufferLike>>; ecs: EcsEdit[] }>;
   /**
    * Rebake the scatter and grass of the parcels the given bodies fill (as they were and as
@@ -342,6 +349,8 @@ export interface Shared {
   waterBlock: (
     point: { x: number; z: number },
     water: { level: number; open: boolean } | null,
+    /** Where the water would fill from, when that is not the click. */
+    from?: { x: number; z: number },
   ) => string | null;
   /** Whether `point` is over a parcel the scene gained since the terrain was made. */
   bareParcelAt: (point: { x: number; z: number }) => boolean;

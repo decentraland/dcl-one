@@ -3,7 +3,7 @@ import type { CellSize, EdgeSettings } from '../field';
 import { TerrainField, parcelKey } from '../field';
 import { fillHeight, raiseAll, setHeights } from '../brush';
 import { chunkOrigin } from '../mesh';
-import { bakeChunk } from '../bake';
+import { bakeChunk, bakeField } from '../bake';
 import type { MeshDetail, TerrainSettings, WaterBody, WaterStyle } from '../codec';
 import { MAX_DEPTH_RANGE, SOURCE_DIR } from '../codec';
 import { MAX_STAMP_SIDE, STAMP_PRESETS } from '../stamps';
@@ -11,14 +11,9 @@ import { exportHeightmap } from '../png-write';
 import { readHeightmap } from '../heightmap';
 import type { GenerateRecipe, Preset } from '../generate';
 import { generate, heightPicture } from '../generate';
-import {
-  DEFAULT_DEPTH_RANGE,
-  WATER_DEPTH_COLOURS,
-  keepWet,
-  lowestPoint,
-  spillLevel,
-} from '../water';
+import { DEFAULT_DEPTH_RANGE, WATER_DEPTH_COLOURS, lowestPoint, spillLevel } from '../water';
 import { clampPaint } from '../layer-edits';
+import { followWater, moveDryPoints } from './water-points';
 import { SETTINGS_PATH, encodeParcel, encodeSettings, quantizeParcels, sourcePath } from '../codec';
 import type { TerrainMode, TerrainAction } from './state';
 import { GLTF, TRANSFORM, LOCK, GROUND, freshId, chunkValue } from './state';
@@ -49,6 +44,7 @@ export function groundActions(shared: Shared) {
       const layout = await ctx.scene.layout();
       shared.field = new TerrainField(layout, shared.settings.edges, shared.settings.cellSize);
       const water: WaterBody[] = [];
+      shared.waterMoves = new Map();
       if (preset && preset !== 'flat') {
         const made = generate(shared.field, {
           kind: 'preset',
@@ -153,13 +149,8 @@ export function groundActions(shared: Shared) {
       const next = loaded.field;
       shape?.(next);
       quantizeParcels(next, layout.parcels);
-      const before = shared.settled;
-      if (before) {
-        shared.settings = {
-          ...shared.settings,
-          water: shared.settings.water.map(body => keepWet(next, body, before)),
-        };
-      }
+      const ground = bakeField(next, shared.settings);
+      if (shared.settled) moveDryPoints(shared, ground, shared.settled);
       const ecs: EcsEdit[] = [];
       const files: Record<string, Uint8Array> = shared.takePendingTextures();
       const wanted = new Set(layout.parcels.map(parcelKey));
@@ -205,6 +196,8 @@ export function groundActions(shared: Shared) {
           });
         }
       }
+      // Open water reaches the scene's new border.
+      await shared.saveWater(shared.settings.water, shared.root, files, ecs, ground);
       await shared.commit({ files, ecs });
       await shared.load();
       if (shared.modelPreview()) shared.watchSavedModels(shared.chunks.keys());
@@ -307,6 +300,7 @@ export function groundActions(shared: Shared) {
     },
     async raiseBase(amount: number, moveItems: boolean) {
       if (!shared.field || shared.root === null || amount === 0) return;
+      const waterWas = followWater(shared);
       const parcels = raiseAll(shared.field, amount);
       shared.touch(parcels);
       shared.settings = {
@@ -316,7 +310,7 @@ export function groundActions(shared: Shared) {
           level: Math.min(shared.field!.maxHeight, Math.max(0, w.level + amount)),
         })),
       };
-      const saved = await shared.saveParcels(parcels);
+      const saved = await shared.saveParcels(parcels, { waterWas });
       saved.files[SETTINGS_PATH] = encodeSettings(shared.settings);
       if (moveItems) {
         type TransformValue = { position: { x: number; y: number; z: number }; parent?: number };
