@@ -22,8 +22,8 @@ Before reviewing or merging anything in `react-web/`, read [`review.md`](./revie
 
 - **Pull the shared UI's and the movement scene's Git LFS assets once per clone**: `git lfs pull --include "library/ui/assets/**,library/ui/apps/sites/assets/**,rendering/bevy-explorer/source/movement-scene/**"`. The HUD's input graph lists the shared UI's, and `pnpm dev`, the tests and the native build refuse a pointer. `pnpm dev` runs the bridge and movement scenes' live previews, and builds ship their exports, with no switch; the movement scene's export, and with it the native build, fails on a pointer too.
 - **Use the shared component when one exists.** Import it from `@dcl/one-ui` (`library/ui/components`); do not add a HUD copy of a component the library already has. A look the HUD needs is a variant on the shared component (`docs/ui-standards.md`).
-- **If a primitive doesn't exist, CREATE it** in `library/ui/apps/hud/design/` when only the HUD needs it (a need shared with another surface goes in `library/ui/components`: `docs/ui-standards.md`, "Composition") — don't inline custom CSS
-  for a pattern that will recur. A new primitive must:
+- **If a primitive doesn't exist, CREATE it** in `library/ui/apps/hud/design/` when only the HUD needs it (for a need shared with another surface, follow `docs/ui-standards.md`, "Composition") — don't inline custom CSS
+  for a pattern that will recur. A new HUD primitive must:
   1. Live in `library/ui/apps/hud/design/<Name>.tsx` (+ `.module.css`), token-driven only.
   2. Be exported from `library/ui/apps/hud/design/index.ts`.
   3. Be added to the Showcase: a section in `library/ui/apps/hud/design/ShowcaseIndex.ts` that names
