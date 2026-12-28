@@ -24,7 +24,9 @@ bundle and takes the wasm the guest makes of a scene's
 [hot functions](#hot-functions-are-compiled). A scene's own module that imports
 `dcl_engine` never starts. Every JavaScript scene
 runs there, the movement scene and the system scene included. That guest also exports
-`dcl_profile_start` and `dcl_profile_stop`, for [`/scene_profile`](#where-a-scenes-script-time-goes).
+`dcl_profile_start` and `dcl_profile_stop`, for [`/scene_profile`](#where-a-scenes-script-time-goes),
+and `dcl_hold_free_memory` and `dcl_release_free_memory`, with which a server gives back
+[the pages a scene has free](platforms.md).
 
 ## What a scene can call
 
