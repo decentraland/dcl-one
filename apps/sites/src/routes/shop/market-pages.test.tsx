@@ -1715,7 +1715,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await waitFor(() => expect(send()).toBeEnabled());
         held = 150n * 10n ** 18n;
         fireEvent.click(send());
-        expect(await screen.findByText(/Your MANA balance changed, so nothing was sent/)).toBeInTheDocument();
+        expect(await screen.findByText(/Your open offers now add up to more than your MANA, so nothing was sent/)).toBeInTheDocument();
         expect(screen.getByText(BEYOND)).toHaveTextContent("180 MANA and you have 150");
         m.untouched();
         await waitFor(() => expect(send()).toBeEnabled());
@@ -2041,7 +2041,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["this offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
-        ["all of them", 100n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+        ["all of them", 100n, "Your open offers now add up to more than your MANA, so the offer wasn't sent. Check the amounts and send the offer again."],
       ])("says that the offer wasn't sent, not that nothing was, when the press that checks it finds too little MANA for %s", async (_, left, says) => {
         let held = 1000n;
         await confirming({ balance: () => held * WHOLE });
@@ -2262,7 +2262,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["no longer covers the offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
-        ["no longer covers them all", 150n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+        ["no longer covers them all", 150n, "Your open offers now add up to more than your MANA, so the offer wasn't sent. Check the amounts and send the offer again."],
       ])("goes back to the form when the balance %s once it was authorized", async (_, left, says) => {
         let held = 1000n;
         const m = await authorized({ balance: () => held * WHOLE });
@@ -2284,7 +2284,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       it("goes back to the form, with its date, when the Shop refuses it for ending too late", async () => {
         const m = await authorized({ refuses: "the trade must expire within 730 days" });
         press("Sign offer");
-        expect(await screen.findByText(/^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/)).toBeInTheDocument();
+        expect(await screen.findByText(/^That date is too far ahead\. Choose an earlier one, or check the date and time on this device\. The offer wasn't sent\.$/)).toBeInTheDocument();
         expect(screen.getByLabelText("Expiration date")).toBeInTheDocument();
         expect(screen.queryByText(/must expire within/)).toBeNull();
         expect(m.posted).toHaveLength(0);

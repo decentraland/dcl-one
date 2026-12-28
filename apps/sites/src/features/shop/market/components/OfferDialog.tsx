@@ -267,7 +267,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       });
       if (held < amount) throw inForm(new Error(`You don't have enough MANA for this offer. ${unsent}`));
       // The warning that the open offers add up to more than the balance comes before the offer, never after it.
-      if (all !== null && !warned && held < all) throw inForm(new Error(`Your MANA balance changed, so ${went ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
+      if (all !== null && !warned && held < all) throw inForm(new Error(`Your open offers now add up to more than your MANA, so ${went ? "the offer wasn't sent" : "nothing was sent"}. Check the amounts and send the offer again.`));
       if (!(expiresAtMs > now())) throw inForm(new Error(`The expiration date has already passed. ${unsent}`));
       const fingerprint = await estate.fingerprint().catch((e: unknown) => {
         if (pending !== null && e instanceof EstateCheckError && e.later) throw checkAgain(chainId, pending);

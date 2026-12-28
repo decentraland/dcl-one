@@ -1663,7 +1663,7 @@ describe("List a token for sale: a resale, MANA only", () => {
   it.each<[number, string | undefined, string | RegExp, string?]>([
     [409, "legacy_order_open", "This item still has an on-chain listing."],
     [503, "order_lookup_unavailable", "Try again in a minute"],
-    [400, undefined, /Choose a date up to \w{3} \d{1,2}, \d{4}\./, "the trade must expire within 730 days"],
+    [400, undefined, "That date is too far ahead. Choose an earlier one, or check the date and time on this device.", "the trade must expire within 730 days"],
   ])("a %i %s refuses publication without retrying the signed listing", async (status, code, advice, message = "refused") => {
     const wallet = fakeWallet();
     const reply = vi.fn(() => ({ status, body: { ok: false, code, message } }));

@@ -20,7 +20,7 @@ import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchToken, type Bid } from "@shop/market/lib/api";
-import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { LEGACY_BID, latestOffChainMarketplace, marketplaceForTrade, marketplaceName, marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sameAddress } from "@shop/model/address";
@@ -397,6 +397,9 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
 
   const amount = formatMana(price, { group: true });
   const contract = offerContract(bid);
+  // Each version is authorized on its own, so an earlier one is told from the one its owner may have authorized already.
+  const earlier = marketplace !== null && !sameAddress(marketplace, latestOffChainMarketplace(bid.chainId as ChainId).address);
+  const authorizes = earlier ? marketplaceName({ contract: marketplace, chainId: bid.chainId }) : "Decentraland Marketplace";
   const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
@@ -504,7 +507,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             settingsHref={shopPath("settings")}
             busy={busy ? working : undefined}
             {...(at === "authorize"
-              ? { at, permission: salePermission(token, { name: "Decentraland Marketplace", address: marketplace! }) }
+              ? { at, permission: salePermission(token, { name: authorizes, address: marketplace! }) }
               : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />.</>, unless: "accept this offer" })}
           />
           <Button type="button" size="xl" viewport="responsive" loading={busy} onClick={() => void accept(at)}>

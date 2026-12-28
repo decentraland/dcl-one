@@ -512,6 +512,16 @@ describe("AcceptOfferDialog", () => {
       expect([step(), posts, wallet.sent.length, locked()]).toEqual(["Step 1 of 2 · Authorize", 1, 0, false]);
     });
 
+    it("should name the version it authorizes, for an offer signed on an earlier Marketplace", async () => {
+      const wallet = fakeWallet();
+      const older = deployedOffChainMarketplaces(CHAIN.POLYGON)[1]!.address;
+      const bid = { ...(await signedOffer(bidderWallet(), { contract: older })), tradeContractAddress: older };
+      const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onClose={vi.fn()} wait={noWait} />);
+      await accept();
+      expect(await screen.findByRole("group", { name: "Authorize the sale" })).toHaveTextContent("First, authorize the Decentraland Marketplace V2 on Polygon to transfer");
+    });
+
     it("should not say that it stays once it was turned off, and start again at its first step", async () => {
       const { wallet, locked } = await review();
       await accept();
