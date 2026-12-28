@@ -30,6 +30,6 @@ Inspect and run the existing test beside these modules that reaches the claimed 
 
 ## Backend authority and Pulse
 
-Under `services/catalyst/comms/src/`, start with `gatekeeper/admission/relay_authority/{policy,proof}.rs`, `gatekeeper/admission/cluster/{fence,safety}.rs`, `gatekeeper/admission/cluster/subscriber/takeover.rs`, `protocol/room_authority.rs`, `pulse/handshake.rs` and `pulse/application_relay/`.
+Under `services/catalyst/comms/src/`, start with `gatekeeper/admission/relay_authority/{policy,proof}.rs`, `gatekeeper/admission/cluster/{fence,safety,subscriber}.rs`, `gatekeeper/admission/cluster/subscriber/recovery.rs`, `protocol/room_authority.rs`, `pulse/handshake.rs` and `pulse/application_relay/`.
 
 Follow callers to the current room resolver and NATS subjects. Keep distinct: gatekeeper admission/proof authority, Pulse's process-local assignments and unfinished takeovers, live media policy, cleanup receipts, and acknowledgement of retained takeover. State restart/lost-message/reordered-message assumptions. A proof over an authority response does not prove authorization of its producer or persistence across a Pulse restart. Verify wire and room-name contracts against pinned protocol/source evidence when they enter the claim.

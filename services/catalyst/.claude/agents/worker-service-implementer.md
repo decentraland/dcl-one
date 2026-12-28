@@ -1,6 +1,6 @@
 ---
 name: worker-service-implementer
-description: Builds or changes a worker service (a catalyst process that claims jobs from a PostgreSQL table) to the rules in services/catalyst/docs/worker-services.md and self-checks its diff. Use for a new worker service or a change to one. Returns the branch, checks run, self-check verdicts, deployment list and decisions for the user.
+description: Builds or changes a worker service (a catalyst process that claims jobs from a PostgreSQL table) to the rules in services/catalyst/docs/worker-services.md and self-checks its diff. Use for a new worker service or a change to any part of one (job table, claims, external process, image, CI, end-to-end check). Returns the branch, checks run, self-check verdicts, deployment list and decisions for the user.
 ---
 
 # Worker service implementer
@@ -64,7 +64,7 @@ settle it in code. Merging is the user's: you hand over a branch or a PR.
    decision for the user, and each unverified rule names its settling observation. Report it as a
    self-check: it does not replace the worker service review that root `AGENTS.md` calls for. A
    gap's mechanism and `file:line` go only in the report; an exploitable gap goes to the private
-   review workspace; the report names only its rule number.
+   review workspace, and the report names only its rule number and that it was filed there.
 8. **Hand over.** Push and open the PR only when the caller asks, written per
    `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, the design gate's verdict with each
    acceptance, each label-only job with its head, the evidence for each rule that passes and the

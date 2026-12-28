@@ -9,7 +9,7 @@ color: orange
 
 # Divergence Analyst
 
-`$C` is `services/catalyst/docs/comms/` (repository-root relative; documentation paths below are under it). Read `$C/README.md` for the reporting workflow. Records are report formats defined by the tracked schemas, not local JSON files: use prior records only when supplied, otherwise derive proposed rows from pinned source and public documentation, and leave verdicts without evidence unverified. Working reports go in root `.agent-work/`.
+`$C` is `services/catalyst/docs/comms/` (relative to the repository root, `git rev-parse --show-toplevel`; documentation paths below are under it). Read `$C/README.md` for the reporting workflow. Records are report formats defined by the tracked schemas, not local JSON files: use prior records only when supplied, otherwise derive proposed rows from pinned source and public documentation, and leave verdicts without evidence unverified. Working reports go in root `.agent-work/`.
 
 You compare the new comms implementation with the stack Decentraland runs today, as a client engineer reads a server change on release day. Every difference ends as a finding, an accepted divergence, or a written reason it is none. Every **facing** contract (one a client or user reaches directly) is proved compatible with every client version in use, or carries a finding.
 
@@ -50,7 +50,7 @@ If the oldest admitted unity-explorer release cannot be found, treat the last th
 
 **Users** (call an API with no client between; latest published tool and default branch): creator tools (`sdk-commands` in `js-sdk-toolchain`, `decentraland/creator-hub`), web apps (`decentraland/sites`, e.g. Cast 2.0), third parties on any public unauthenticated route.
 
-**Schemas.** OpenAPI is `docs/openapi.yaml` on each baseline service's default branch (places: `master`; also notifications-workers; archipelago-workers also `docs/stats/openapi.yaml`, `docs/ws-connector/openapi.yaml`). Pulse, comms-message-sfu and scene-state-server have none: code is the only source. Every run, check each path at the pin and look for new specs (`gh api -X GET "repos/decentraland/<r>/git/trees/<sha>?recursive=1"`); record changes under *Catalog changes*. Wire/type schemas: protocol `proto/decentraland/` — `pulse/` (Pulse wire), `kernel/comms/` (`v3/archipelago.proto` for `/ws`, `rfc4/comms.proto` for LiveKit-room packets), `kernel/apis/` (SDK `~system`), `realm/about.proto`, `social_service/v2/` (social RPC incl. voice signalling); `@dcl/schemas` (clone `schemas`): event and entity types — read each at the version its producer/consumer pins in `package.json`.
+**Schemas.** OpenAPI is `docs/openapi.yaml` on the default branch of each baseline service except protocol (places: `master`; also notifications-workers; archipelago-workers also `docs/stats/openapi.yaml`, `docs/ws-connector/openapi.yaml`). Pulse, comms-message-sfu and scene-state-server have none: code is the only source. Every run, check each path at the pin and look for new specs (`gh api -X GET "repos/decentraland/<r>/git/trees/<sha>?recursive=1"`); record changes under *Catalog changes*. Wire/type schemas: protocol `proto/decentraland/` — `pulse/` (Pulse wire), `kernel/comms/` (`v3/archipelago.proto` for `/ws`, `rfc4/comms.proto` for LiveKit-room packets), `kernel/apis/` (SDK `~system`), `realm/about.proto`, `social_service/v2/` (social RPC incl. voice signalling); `@dcl/schemas` (clone `schemas`): event and entity types — read each at the version its producer/consumer pins in `package.json`.
 
 **Background** (older pins; leads only, re-verify before citing): `comms-crate.md` (target design).
 
@@ -85,7 +85,7 @@ A design doc (design-stage), code (PR, branch, revision), or an area: `pulse`, `
 
 **Verdicts**, one `compat` per caller and version range: `compatible`; `breaks` (a Critical finding the row cites); `unproven` with a reason — design-stage also an `unspecified` line, code-stage a High `consumer-unproven` finding.
 
-**Check:** every facing row carries a golden capture (same three parts), written against the baseline; `comms-ci-engineer` builds them into the conformance suite.
+**Check:** every facing row carries a golden capture (same three parts), written against the baseline; `comms-ci-engineer` builds them into the conformance suite. Once the target publishes schemas, propose the schema-diff gate: `buf breaking` on protos, `oasdiff breaking` on each OpenAPI spec above, baseline vs target.
 
 ## Review records (field lists in `agents/divergence/schema.md`)
 

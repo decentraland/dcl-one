@@ -6,7 +6,7 @@ before planning, dispatching or merging work.
 
 ## Rules
 
-- Update the comms ownership contract that root `AGENTS.md` "Ownership" names and `docs/comms/comms-crate.md` in the change that moves a comms responsibility or changes what runs where; describe the change in the report using the architecture model schema, and keep accepted architectural decisions in root `docs/adr/`.
+- Update the comms ownership contract that root `AGENTS.md` "Ownership" names and `docs/comms/comms-crate.md` in the change that moves a comms responsibility or changes what runs where; describe the change in the report using the architecture model schema, and keep accepted, public architectural decisions in root `docs/adr/`.
 - Write secrets, internal hostnames and personal data as placeholders.
 - Security reports and the optional `comms-security-reviewer` definition stay in the private review workspace. Never copy security findings into tracked files.
 - Never use Hammurabi as a reference for behaviour, limits or design; the scene runtime source is the Bevy engine.

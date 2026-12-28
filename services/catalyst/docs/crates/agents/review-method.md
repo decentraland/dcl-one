@@ -13,17 +13,17 @@ Review what each crate owns, whether the split is adequate and what to change. R
 | `worlds` | catalyst-worlds |
 | `social` | catalyst-social |
 | `content` | catalyst-content, catalyst-storage, catalyst-chain-index, catalyst-land-authz |
-| `explore` | catalyst-explore |
+| `explore` | catalyst-explore, dcl-satellite-tiles |
 | `shop` | catalyst-shop, catalyst-price |
 | `builder-creator-sdk` | catalyst-builder, the scene SDK crates identified by the target workspace manifests |
 | `camera-reel-quests-governance` | catalyst-camera-reel |
 | `shared-backend` | catalyst-db, catalyst-jobs, catalyst-fed, catalyst-shared, catalyst-testing, catalyst-config, the `library/dcl-*` crates `ownership.json` assigns to it, and the root crate `src/` (ops, presence, serve, index, main and the other root modules) |
 
-The comms workflow owns `catalyst-comms` and the crates `ownership.json` places with it: message-router, multiplayer, scene-supervisor, scene-insights, comms-e2e and `cast-bot`.
+The comms workflow owns `catalyst-comms` and the crates `ownership.json` places with it: message-router, multiplayer, scene-supervisor, scene-insights, comms-e2e, `dcl-livekit-token` and `cast-bot`.
 
 ## Contracts every proposal keeps
 
-Every contract in root `AGENTS.md`, `README.md`, `DATABASE.md` and the comms decisions holds (layers per `docs/module-layers.toml`, one fresh-schema bootstrap, no database reset, no internal HTTP hops or per-service pools, preserved paths, room names, authorization and crash/resume). In particular:
+Every contract in root `AGENTS.md`, `README.md`, `DATABASE.md` and the comms decisions holds (layers per `docs/module-layers.toml`, one PostgreSQL database with one fresh-schema bootstrap, no database reset, direct SQL and a passed transaction for atomic workflows, no internal HTTP hops or per-service pools, preserved paths, room names, authorization and crash/resume). In particular:
 
 - Dependencies never point upward; peers on one layer do not use each other.
 - A back-edge is designed away with a trait the lower layer owns; it is never added to `[allow]`.
