@@ -11,7 +11,7 @@
 import { cancellationAttempt, CancellationBusy, endedCancellation } from "../../market/store/cancellationAttempts";
 import { cancellationFailure, cancellationTarget, OtherOrderRemovedError, removeOnce, removeOrderOnce, useRemovalBlock } from "../components/listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopAuthorizeSteps, ShopContractLink, ShopManaAction, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type ReactNode } from "react";
@@ -738,7 +738,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                 onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
-            <DialogNote>{relaysOnly ? "Buyers pay a resale in MANA, and it goes to your account." : "Buyers pay a resale in MANA, and it goes to your wallet."}</DialogNote>
+            <DialogNote>Buyers pay a resale in <ShopManaText network={network} />, and it goes to your {relaysOnly ? "account" : "wallet"}.</DialogNote>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={onClose}>
                 Cancel
@@ -831,7 +831,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
                   title: "Sign your listing",
                   lead: (
                     <>
-                      Authorized. {replaces ? "First confirm taking down the current listing, then sign" : "Sign"} to put {named} on sale for {shownAmount} MANA until {formatDate(expiresAtMs)}.
+                      Authorized. {replaces ? "First confirm taking down the current listing, then sign" : "Sign"} to put {named} on sale for <ShopManaText network={network} amount={shownAmount ?? undefined} /> until {formatDate(expiresAtMs)}.
                     </>
                   ),
                   unless: "sign this listing",

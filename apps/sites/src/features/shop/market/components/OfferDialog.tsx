@@ -426,6 +426,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
             : at !== null
             ? {
                 kind: "complete",
+                network: manaNetwork(chainId),
                 settingsHref: shopPath("settings"),
                 busy: busy ? sendingLead(sendingNow, asks, chainLabel(chainId)) : rereading ? "Checking your MANA authorization…" : undefined,
                 reading: rereading,

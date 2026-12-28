@@ -1044,6 +1044,9 @@ describe("Store tiles", () => {
     render(<StoreTiles period="7d" stats={stats} trend={{ sold: { current: 12, previous: 8, pct: 50 }, earnings: { current: 30, previous: 0, pct: null }, collectors: { total: 4, repeat: 1, repeatPct: 25, top: [], topSharePct: 0 }, buyers: [], quietDays: null, royalties: null }} />);
     expect(within(screen.getByTestId("store-tile-sold")).getByTestId("store-delta")).toHaveAccessibleName("Up 50% vs the 7 days before");
     expect(within(screen.getByTestId("store-tile-earnings")).getByTestId("store-delta")).toHaveTextContent("new");
+    // The totals add up what was paid on both networks.
+    for (const mark of document.querySelectorAll("[data-network]")) expect(mark).toHaveAttribute("data-network", "ethereum");
+    expect(document.querySelectorAll("[data-network]").length).toBeGreaterThan(0);
   });
 });
 

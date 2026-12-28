@@ -279,7 +279,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const posted: unknown[] = [];
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     expect(await screen.findByRole("dialog", { name: /^Edit price/ })).toBeInTheDocument();
-    expect(await dialog().findByText("Buyers pay a resale in MANA, and it goes to your account.")).toBeInTheDocument();
+    expect(await dialog().findByText(/^Buyers pay a resale in/)).toHaveTextContent("Buyers pay a resale in MANA, and it goes to your account.");
     const confirm = await review("3");
     expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("The current listing is taken down first, and then the new one is listed.");
     press(confirm);
