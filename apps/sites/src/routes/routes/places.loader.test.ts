@@ -116,6 +116,11 @@ describe("when the /places document loads", () => {
       expect(result.payload.unavailable).toBe(true);
     });
 
+    it("should read the feed once and leave Live Now to the browser", () => {
+      expect(fetchDestinations).toHaveBeenCalledTimes(1);
+      expect(keys(result.payload.dehydratedState)).toEqual([]);
+    });
+
     it("should dehydrate no failed query", () => {
       expect(result.payload.dehydratedState.queries.filter((query) => query.state.status !== "success")).toEqual([]);
     });
