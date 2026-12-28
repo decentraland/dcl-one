@@ -1132,7 +1132,7 @@ export function registerCommunities(ctx: Ctx): void {
           return false
         }
       )
-    ctx.send({ kind: 'communityPostCreated', id: msg.id, ok })
+    ctx.send({ kind: 'communityPostCreated', id: msg.id, ok, idempotencyKey: msg.idempotencyKey })
     if (ok) await sendPosts(msg.id, 1)
   })
   ctx.on('deleteCommunityPost', async (msg) => {

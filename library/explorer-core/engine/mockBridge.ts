@@ -2004,7 +2004,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const all = postsOf(msg.id)
       all.unshift({ id: `${msg.id}-new${all.length}`, author: 'Mojito', authorAddress: o.userId, hasClaimedName: true, official: false, text: msg.content, timestamp: Date.now(), likes: 0, likedByMe: false })
       setTimeout(() => {
-        reply({ kind: 'communityPostCreated', id: msg.id, ok: true })
+        reply({ kind: 'communityPostCreated', id: msg.id, ok: true, idempotencyKey: msg.idempotencyKey })
         reply({ kind: 'communityPosts', id: msg.id, page: 1, posts: all.slice(0, MOCK_POSTS_PAGE), total: all.length })
       }, 400)
       return

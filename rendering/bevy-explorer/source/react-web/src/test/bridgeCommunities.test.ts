@@ -1111,7 +1111,7 @@ describe('bridge community announcements', () => {
     await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello', idempotencyKey: 'key-1' })
     expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' }, { 'Idempotency-Key': 'key-1' })
     expect(h.sent.map((m) => m.kind)).toEqual(['communityPostCreated', 'communityPosts'])
-    expect(h.sent[0]).toEqual({ kind: 'communityPostCreated', id: 'c1', ok: true })
+    expect(h.sent[0]).toEqual({ kind: 'communityPostCreated', id: 'c1', ok: true, idempotencyKey: 'key-1' })
   })
 
   it('sends no key header for a page that gives none', async () => {

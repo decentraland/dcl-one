@@ -490,6 +490,10 @@ export interface CommunityPosts {
   failed?: boolean
 }
 
+/** The ids of the announcements `author` posted with this text. */
+const postsOf = (author: Profile | null, text: string, posts: CommunityPost[]): string[] =>
+  posts.filter((p) => p.authorAddress.toLowerCase() === author?.address.toLowerCase() && p.text === text).map((p) => p.id)
+
 /** The open card's events: the pages read so far, as the service orders them. The events
  *  themselves are the Events store's, so a reminder set on the card shows wherever else the event
  *  is, and the other way round. */
@@ -2118,8 +2122,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [communityPosts, setCommunityPosts] = useState<CommunityPosts | null>(null)
   const communityPostsRef = useRef<CommunityPosts | null>(null)
   const communityPostsPage = useRef(0)
-  // The announcement sent last that has not gone through: the same text sent again keeps its key.
-  const unsentPost = useRef<{ id: string; content: string; idempotencyKey: string } | null>(null)
+  // The announcement sent last that has not gone through: the same text sent again keeps its key, until the list
+  // shows it. `before` is the user's announcements with that text that were listed when it was first sent.
+  const unsentPost = useRef<{ id: string; content: string; idempotencyKey: string; before: string[] } | null>(null)
   const updateCommunityPosts = useCallback((next: (prev: CommunityPosts | null) => CommunityPosts | null) => {
     communityPostsRef.current = next(communityPostsRef.current)
     setCommunityPosts(communityPostsRef.current)
@@ -3011,6 +3016,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const current = communityPostsRef.current
           if (current == null || current.id !== msg.id) break
           communityPostsPage.current = msg.page
+          const unsent = unsentPost.current
+          if (unsent?.id === msg.id && msg.page === 1 && postsOf(profileRef.current, unsent.content, msg.posts).some((p) => !unsent.before.includes(p))) unsentPost.current = null
           seedProfiles(msg.posts.map((p) => ({ address: p.authorAddress, name: p.hasClaimedName || p.author.includes('#') ? p.author : `${p.author}#${p.authorAddress.slice(-4)}`, picture: p.authorPicture, claimed: p.hasClaimedName })))
           updateCommunityPosts((prev) => {
             if (prev == null || prev.id !== msg.id) return prev
@@ -3037,7 +3044,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'communityPostCreated':
-          if (msg.ok && unsentPost.current?.id === msg.id) unsentPost.current = null
+          if (msg.ok && unsentPost.current?.idempotencyKey === msg.idempotencyKey) unsentPost.current = null
           updateCommunityPosts((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, posting: false, posted: prev.posted + (msg.ok ? 1 : 0) }))
           if (!msg.ok) showToast(COMMUNITY_ERROR.createPost, { tone: 'error' })
           break
@@ -5463,8 +5470,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const current = communityPostsRef.current
     if (current == null || current.id !== id || current.posting) return
     updateCommunityPosts((prev) => (prev == null ? prev : { ...prev, posting: true }))
-    if (unsentPost.current?.id !== id || unsentPost.current.content !== content) unsentPost.current = { id, content, idempotencyKey: crypto.randomUUID() }
-    driverRef.current?.send({ kind: 'createCommunityPost', ...unsentPost.current })
+    if (unsentPost.current?.id !== id || unsentPost.current.content !== content) {
+      unsentPost.current = { id, content, idempotencyKey: crypto.randomUUID(), before: postsOf(profileRef.current, content, current.posts) }
+    }
+    driverRef.current?.send({ kind: 'createCommunityPost', id, content, idempotencyKey: unsentPost.current.idempotencyKey })
   }, [updateCommunityPosts])
   const deleteCommunityPost = useCallback((id: string, postId: string) => {
     const current = communityPostsRef.current

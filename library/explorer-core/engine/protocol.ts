@@ -2072,6 +2072,8 @@ export interface CommunityPostCreatedMessage {
   kind: 'communityPostCreated'
   id: string
   ok: boolean
+  /** The request's own, so an answer that comes late is not taken for the announcement sent after it. */
+  idempotencyKey?: string
 }
 
 /** Delete an announcement: the owner any, an author their own (page → scene → signed DELETE
