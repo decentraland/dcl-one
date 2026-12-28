@@ -160,6 +160,13 @@ it("remembers who sent it, for the chain forgets one that another took the place
   expect(await ended(sent, { transactionSender: async () => null, minedTransactionCount: async (_chain: number, from: string) => (from === ONE ? 8n : 0n) })).toEqual({ block: 3n });
 });
 
+it("doesn't remember who sent one over another sent since", async () => {
+  const later = `0x${"cd".repeat(32)}`;
+  keepSentPermission(TWO!, "one", FIRST!);
+  await ended(sentPermission(TWO!, "one")!, { transactionSender: async () => (keepSentPermission(TWO!, "one", later), { from: ONE, nonce: 7n, chainId: 137 }), minedTransactionCount: async () => 7n });
+  expect(sentPermission(TWO!, "one")).toEqual({ hash: later, at: expect.any(Number) });
+});
+
 it("keeps what the browser won't store for as long as the page is open", () => {
   const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("QuotaExceededError");

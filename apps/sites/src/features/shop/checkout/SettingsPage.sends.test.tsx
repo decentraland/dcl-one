@@ -126,6 +126,19 @@ describe("one at a time", () => {
     expect(prompts(demo)).toBe(0);
   });
 
+  it.each(["web3", "web2"] as const)("reads it again after its wait, and signs nothing for one that went off meanwhile (%s)", async (session) => {
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    let release = () => {};
+    const turn = `dcl:shop:permission-off:${BOOK.buyer.toLowerCase()}:${requireContracts(CHAIN.POLYGON).mana.address.toLowerCase()}`;
+    void demo.services.locks!.request(turn, () => new Promise<void>((done) => (release = done)));
+    await press(await button(V3));
+    await later();
+    allow(demo, 137, MARKET, 0n);
+    release();
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
   it("signs a token's permissions on Polygon in order, for the relay runs one signature of them at a time", async () => {
     const demo = open({}, (d) => [MARKET, STORE].forEach((spender) => allow(d, 137, spender)));
     const [first, second] = [await button(V3), await button(/Decentraland Store on Polygon|Collection Store on Polygon/i)];
@@ -189,6 +202,57 @@ describe("a node that is behind", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
     expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(lastSent(demo)));
     expect(await button(OFFERS)).toBeDisabled();
+  });
+});
+
+describe("a transaction the network rejected because another one had turned it off", () => {
+  /** Off as of the block of the rejected one, and the node that answers "latest" doesn't have that block yet. */
+  const offSince = (off: (demo: Demo) => void) => (d: Demo) => {
+    const [call, callAt] = [d.chain.call.bind(d.chain), d.chain.callAt!.bind(d.chain)];
+    const before = d.chain.allowances.get(`1:${BOOK.buyer}:${BIDS}`);
+    d.chain.callAt = async (...args) => {
+      off(d);
+      const answer = await callAt(...args);
+      approve(d);
+      if (before) allow(d, 1, BIDS);
+      return answer;
+    };
+    d.chain.call = call;
+  };
+  /** Every alert the page showed, however briefly. */
+  function alerts() {
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => document.querySelectorAll("[role=alert]").forEach((alert) => seen.push(alert.textContent!)));
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    onTestFinished(() => watch.disconnect());
+    return seen;
+  }
+  const collectionOff = (d: Demo) => void d.chain.approvals.clear();
+
+  it("doesn't ask the wallet to pay for another one", async () => {
+    const demo = open({ confirm: "reverted", handlers: HOLDS }, (d) => (approve(d), offSince(collectionOff)(d)));
+    const seen = alerts();
+    await press(await button(V3));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect([prompts(demo), demo.wallet.sent, demo.relay.posts.length, seen]).toEqual([1, [], 1, []]);
+  });
+
+  it("goes without a word about a failure from an email account", async () => {
+    const demo = open({ session: "web2", confirm: "reverted", handlers: HOLDS }, (d) => (approve(d), offSince(collectionOff)(d)));
+    const seen = alerts();
+    await press(await button(V3));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect([demo.relay.posts.length, seen]).toEqual([1, []]);
+  });
+
+  it("goes without a word about a failure when the wallet had sent it", async () => {
+    const demo = open({ walletChainId: 1 }, (d) => (allow(d, 1, BIDS), offSince((off) => allow(off, 1, BIDS, 0n))(d)));
+    const seen = alerts();
+    await press(await button(OFFERS));
+    await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
+    demo.chain.receipts.set(lastSent(demo), "reverted");
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
+    expect(seen).toEqual([]);
   });
 });
 
@@ -308,6 +372,19 @@ describe("without a connection, or the page", () => {
     onlineManager.setOnline(false);
     await press(await button(OFFERS));
     expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+  });
+
+  it("doesn't offer to switch networks, as if nothing were sent, after one that may have been", async () => {
+    const demo = open({ walletChainId: 1 }, (d) => allow(d, 1, BIDS));
+    demo.wallet.next = "lost";
+    await press(await button(OFFERS));
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+    await act(async () => void (await demo.wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x89" }] })));
+    await waitFor(async () => expect(await button(OFFERS)).toBeEnabled());
+    await press(await button(OFFERS));
+    await later();
+    expect(screen.getByRole("alert")).toHaveTextContent(UNKNOWN);
+    expect(screen.queryByRole("button", { name: /^Switch to/ })).toBeNull();
   });
 
   it("asks for nothing when the page goes while the permission is read right before the wallet", async () => {

@@ -164,9 +164,12 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
    */
   const whileUnsent = (pressed: ReviewToken) => liveWhile(pressed, () => onlineManager.isOnline() && !sentPermission(account, permission.id));
 
-  /** Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have turned it off. */
-  async function assertStillOn(review: ReviewToken) {
-    if (!(await readNow())) throw new ReviewEndedError();
+  /**
+   * Right before the wallet is asked for a transaction it pays for: since the press, another tab or the relay may have
+   * turned it off. `since`: where the network rejected the relay's, which may be because another one had run.
+   */
+  async function assertStillOn(review: ReviewToken, since?: bigint) {
+    if (!(await readNow(since))) throw new ReviewEndedError();
     assertReviewLive(review);
   }
 
@@ -203,9 +206,10 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
       const now = isRevertedTxError(e) ? await readNow(rejectedAt(e)) : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
       if (now !== false) setError({ text: revokeFailure(e, sent.current && now !== true, now === true || (signedIn() && !ended)) });
+      // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes. One the network
+      // rejected was read above, as of its block, which a second read could be behind.
+      if (signed && !isRevertedTxError(e)) await readNow();
     }
-    // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
-    if (signed) await readNow();
   }
 
   async function turnOffByWallet(pressed: ReviewToken) {
@@ -214,6 +218,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
     const review = whileUnsent(pressed);
     let signed = false;
     let relayed: string | null = null;
+    let rejected: bigint | undefined;
     try {
       await setAuthorization({
         ...settings(),
@@ -221,7 +226,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
           async request(asked) {
             const sends = asked.method === "eth_sendTransaction";
             const signs = asked.method === "eth_signTypedData_v4";
-            if (sends) await assertStillOn(review);
+            if (sends) await assertStillOn(review, rejected);
             if (sends || signs) setAsking(true);
             const answer = await provider
               .request(asked)
@@ -238,6 +243,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, had
         walletKind: wallet.host?.walletKind ?? null,
         onRelayed: (hash) => keep((relayed = hash)),
         onRelayFailed: (e) => {
+          rejected = rejectedAt(e);
           // Rejected by the network, it holds back the wallet's own no longer.
           if (relayed && isRevertedTxError(e)) {
             forgetSentPermission(account, permission.id, relayed);
