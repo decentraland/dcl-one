@@ -50,7 +50,8 @@ describe("a purchase with MANA under way", () => {
   it("sends the buyer to their wallet in the second step: seen in its text, and read out by its message", () => {
     const { rerender } = render(<ManaPurchaseSteps purchase={after("approving", "confirming")} />);
     const step = screen.getByRole("group", { name: "Buy Parcel 12,-4" });
-    expect(within(step).getByText("MANA authorized. Now confirm the purchase in your wallet: Parcel 12,-4 for 3,500 MANA.")).toBeVisible();
+    expect(within(step).getByText(/^MANA authorized\. Now confirm the purchase in your wallet/)).toHaveTextContent("MANA authorized. Now confirm the purchase in your wallet: Parcel 12,-4 for 3,500 MANA.");
+    expect(step.querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     const says = within(step).getByRole("status");
     expect(says).toHaveTextContent(/^Confirm the purchase in your wallet… Waiting for your wallet…$/);
     // What the step says already isn't drawn a second time.

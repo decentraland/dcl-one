@@ -2323,10 +2323,13 @@ to the owner its scene metadata names
 ([decision](docs/adr/2026-11-21-community-genesis-place-owner.md)).
 
 Whether a World scene names a file is read by index, for a deleted photo's hashes
-(the rule is with the Camera upload routes below): `world_scenes_file_hashes_idx` and
+(the rule is with the Camera upload routes below) and for the files an expired World
+upload leaves, which are checked under the store lock: `world_scenes_file_hashes_idx` and
 `retired_world_scenes_file_hashes_idx`, GIN with `jsonb_path_ops` on
 `jsonb_path_query_array(entity, '$.content[*].hash')`, asked with `@>` one hash at
-a time. A query must spell the expression the same way to use them. The path is
+a time. The index only answers candidates, so each lookup reads the whole scene: the
+upload check looks up no hash that a scene it has read names. A query must
+spell the expression the same way to use them. The path is
 lax: it skips what a document does not have, so no document fails an insert or
 the build. `fastupdate` is off: with entries in a pending list the planner reads
 every document instead. Each scene insert therefore writes its hashes to the
@@ -8258,9 +8261,16 @@ evidence clears the label with it. An on-chain receipt alone identifies
 neither the application nor the device.
 
 For a Polygon sale paid through a shared Credits manager, the job
-matches the single sale to the manager's individual debits, buyer,
+matches a single sale to the manager's individual debits, buyer,
 total and MANA transfer amount in the same receipt. This reports the
 MANA equivalent covered by Credits and any MANA paid separately.
+For multiple executions the sender can also prove a fully covered group
+of primary item trades. Every sale in the receipt must be a trade by that
+manager for the same buyer, with one collection item and one MANA price.
+The sum must match one closing debit total. Each card uses its own
+settled price at its log index. Mixed payments, other venues and local
+authorizations are ineligible for this group rule. It reads the same
+receipt in memory without additional RPCs or database queries.
 When that manager is also configured locally, one authorization primary-key
 probe per receipt salt checks whether the node issued any of them. A local
 match requires settlement of the entire purchase for an exact Credits count.
@@ -8305,8 +8315,11 @@ lookups share one statement and a 150 ms deadline. It updates the pending,
 unbatched row only when a name changes and the payer and asset lines still
 match. A missing profile leaves that wallet masked and linked. The payment
 beneficiary does not identify the recipient of the item. NAME registration
-lines carry the name without a separate asset recipient. A legacy order
-can first deliver to a Credits manager. The card omits that intermediary
+lines link valid labels to their registrar tokens without inferring an
+asset recipient. For shared Credits the card apportions the rounded MANA
+equivalent across the two payment parts at four decimal places. Ledger
+amounts and the distinction between Credits and MANA stay unchanged.
+A legacy order can first deliver to a Credits manager. The card omits that intermediary
 because the order alone does not prove whom it forwarded the token to.
 
 `credits.shop_activity_input` acknowledges alert IDs separately from the
@@ -8326,8 +8339,16 @@ without erasing delivery history. A chain sale uses chain, transaction hash
 and receipt position. The payer is optional. A collection uses network and
 contract. Credits settlement evidence can improve a pending purchase before
 dispatch. Payment records use the grant, reversal transition, dispute or
-expiry episode. Recaps cover a closed UTC day of admitted activity. The
-window defaults to 300 seconds (`SHOP_SLACK_WINDOW_SECS`) and each post
+expiry episode. Recaps cover a closed UTC day of admitted activity. The private financial
+report can be admitted immediately. For the first minute after report creation
+the sender leaves its source unacknowledged until a scan pass has run before
+building the public recap. If interrupted, the same private key prevents a
+duplicate post. Each purchase is one execution, including a bundle. Item
+counts use its individual lines. Each payment belongs to one purchase,
+with absent or unrecognized methods counted as unclassified. The same
+day snapshot supplies the outstanding sources and up to three distinct
+public transaction links for missing payment or buyer evidence.
+The window defaults to 300 seconds (`SHOP_SLACK_WINDOW_SECS`) and each post
 holds at most five purchases. A partial index serves the next pending
 batch. The partial transition index on unprocessed live decisions
 finds financial claims interrupted before admission. Beyond 24 hours
@@ -8348,9 +8369,14 @@ exclude broker executors from buyer attribution during reconciliation.
 advance. Its due index allows independent receipt retries for up to a day.
 Proof after the dispatch deadline can contribute to the recap only.
 
-A transaction reserves the batch before the HTTP request. If Slack explicitly
-refuses a sale message with `invalid_blocks` and the message has thumbnails,
-the sender removes all thumbnails and makes one more request in the same
+A transaction reserves the batch before the HTTP request. Live sales check
+each distinct item thumbnail at the configured site without credentials or
+redirects. A missing thumbnail can use that item's image instead. The probes
+share 1.2 seconds across the batch. A failed check drops only that preview.
+Near the dispatch deadline the sender skips the probes and omits images.
+If Slack explicitly refuses a sale message with `invalid_blocks` and the
+message has thumbnails, the sender removes all thumbnails and makes
+one more request in the same
 reservation. Both requests share a ten-second deadline. The second request
 also checks the reservation and sale deadlines before starting. A confirmed
 rate-limit refusal delays the whole sender. Timeouts and lost responses
@@ -8361,8 +8387,10 @@ the independent delivery records and activation positions before restarting
 the sender. Never enable a fork of the live database. Polygon sales, public recaps and
 collection notices expire at 15 minutes. Ethereum sales, including NAME
 registrations, become due on finalized proof without waiting for the
-next grouping window. They expire 30 minutes after the block timestamp
-to allow for finality. A delayed notice shows the original UTC time
+next grouping window. A scan that proves an immediately due purchase
+triggers another dispatch attempt in the same pass, subject to the same
+reservation and source checks. Ethereum sale notices expire 30 minutes
+after the block timestamp to allow for finality. A delayed notice shows the original UTC time
 from 15 minutes onward. Compare shadow observations, skips and dispatch ages by venue
 before enabling a deployment.
 
@@ -17375,8 +17403,9 @@ token keys and order fields. Only the requested page joins item metadata and
 latest-sale details. An empty page still returns its capped total. An owner
 filter keeps the owner-specific plan.
 
-`on_sale` narrows its candidate listings by seller, signer or registry. A read that builds it keeps only rows with an order price, and that price is the token owner's own order: the legacy lookup needs the seller, and the v3 lookups the signer, to be the row's owner. So a listing the filter drops could never price a row. A listing it keeps may still price none: an owner's listing of a token now held by someone else stays a candidate, and the final owner join rules it out.
+`on_sale` narrows its candidate listings by seller, signer, registry or token id. A read that builds it keeps only rows with an order price, and that price is the token owner's own order: the legacy lookup needs the seller, and the v3 lookups the signer, to be the row's owner. So a listing the filter drops could never price a row. A listing it keeps may still price none: an owner's listing of a token now held by someone else stays a candidate, and the final owner join rules it out.
 - **An owner's read** keeps the legacy orders whose seller is that owner and the v3 listings that owner signed. It reads the legacy orders through `nft_order_open_seller_idx` (`(seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open'`), index-only. A lessor's page is not scoped, because it also holds the LAND the venue holds for it, and the venue lists that LAND.
+- **A read by id** keeps the listings of those contracts and token ids, through the primary key of `shop.nft_order` and the token id index of the trades.
 - **A read of the LAND registries or the NAME registrar alone** keeps those contracts' listings, through `nft_order_open_idx`.
 - **Unscoped**, `on_sale` holds every listed token. An owner's on-sale read then probed every listed token's row to find the owner's. For the seller with the most open orders on the dev database, that took 23.3 s cold (48,433 blocks read) and 6.2 s warm. Scoped, without the index, it takes 4.0 s and 0.48 s. The index replaces that read's sequential scan of `shop.nft_order` (12,166 blocks on an 85% copy) with 34 blocks. See [On-sale NFT reads](METRICS.md#on-sale-nft-reads-2026-12-03).
 
