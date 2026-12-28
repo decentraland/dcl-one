@@ -143,6 +143,125 @@ describe("the activity page", () => {
     });
   });
 
+  describe("with more sales than one page", () => {
+    const DAY_MS = 86_400_000;
+    const row = (id: string, day: number) => ({ ...SOLD, id, txHash: `0x${id}`, timestamp: day * DAY_MS });
+    /** The sales route over these rows, newest first, with the `skip` of each read by side. */
+    function salesRoute(rows: { seller?: ReturnType<typeof row>[]; buyer?: ReturnType<typeof row>[] }) {
+      const reads: string[] = [];
+      const sales = ({ query }: { query: URLSearchParams }) => {
+        const side = query.get("seller") ? "seller" : "buyer";
+        const skip = Number(query.get("skip") ?? 0);
+        reads.push(`${side} ${skip}`);
+        const all = rows[side] ?? [];
+        return { data: all.slice(skip, skip + Number(query.get("first"))), total: all.length };
+      };
+      return { reads, sales };
+    }
+    const nothing = { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: [] }), nfts: () => ({ data: [] }) };
+    // By text: a query by role reads every card's styles, which takes seconds on a list this long.
+    const loadMore = async () => fireEvent.click(await screen.findByText("Load more"));
+    const cards = () => [...document.querySelectorAll("article")];
+
+    it("Sales reads on from where the first page ended", async () => {
+      const { reads, sales } = salesRoute({ seller: Array.from({ length: 30 }, (_, i) => row(`s${i}`, 100 - i)) });
+      renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { ...nothing, sales } });
+      fireEvent.click(screen.getByTestId("activity-filter-sales"));
+      await waitFor(() => expect(screen.getAllByTestId("activity-sale")).toHaveLength(24));
+      await loadMore();
+      await waitFor(() => expect(screen.getAllByTestId("activity-sale")).toHaveLength(30));
+      expect(reads.filter((read) => read.startsWith("seller"))).toEqual(["seller 0", "seller 24"]);
+      expect(screen.queryByText("Load more")).toBeNull();
+    });
+
+    it("All keeps an older purchase back until the sales are read down to it, and adds rows only below", async () => {
+      const { sales } = salesRoute({ seller: Array.from({ length: 30 }, (_, i) => row(`s${i}`, 100 - i)), buyer: [row("recent", 90.5), row("old", 74.5)] });
+      renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { ...nothing, sales } });
+      await waitFor(() => expect(screen.getAllByTestId("activity-sale")).toHaveLength(24));
+      expect(screen.getAllByTestId("activity-mana-purchase")).toHaveLength(1);
+      const before = cards();
+      await loadMore();
+      await waitFor(() => expect(screen.getAllByTestId("activity-sale")).toHaveLength(30));
+      expect(screen.getAllByTestId("activity-mana-purchase")).toHaveLength(2);
+      expect(before).toHaveLength(25);
+      cards().slice(0, 25).forEach((card, i) => expect(card).toBe(before[i]));
+    });
+
+    it("one Load more reads the next page of each list that has more, and only of those", async () => {
+      const { reads, sales } = salesRoute({ seller: Array.from({ length: 30 }, (_, i) => row(`s${i}`, 100 - i)), buyer: Array.from({ length: 26 }, (_, i) => row(`b${i}`, 100 - i)) });
+      const purchases = vi.fn(() => ({ purchases: [], total: 0 }));
+      renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { ...nothing, userPurchases: purchases, sales } });
+      // Both pages end on one day: the sale of that day waits for the purchases that may come before it.
+      await waitFor(() => expect(cards()).toHaveLength(47));
+      reads.length = 0;
+      purchases.mockClear();
+      await loadMore();
+      await waitFor(() => expect(cards()).toHaveLength(56));
+      expect(reads.sort()).toEqual(["buyer 24", "seller 24"]);
+      expect(purchases).not.toHaveBeenCalled();
+    });
+
+    it("a next page of sales that fails keeps the ones read, says some are missing, and Try again asks for that page", async () => {
+      const { reads, sales } = salesRoute({ seller: Array.from({ length: 30 }, (_, i) => row(`s${i}`, 100 - i)) });
+      let down = true;
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        handlers: { ...nothing, sales: (request) => (down && request.query.get("skip") === "24" ? DOWN : sales(request)) },
+      });
+      await loadMore();
+      const partial = await screen.findByTestId("activity-partial");
+      expect(screen.getAllByTestId("activity-sale")).toHaveLength(24);
+      expect(screen.queryByText("Load more")).toBeNull();
+      down = false;
+      fireEvent.click(within(partial).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getAllByTestId("activity-sale")).toHaveLength(30));
+      expect(reads.filter((read) => read.startsWith("seller"))).toEqual(["seller 0", "seller 24"]);
+    });
+  });
+
+  it("reads on, rather than say nothing happened, while the first page holds only purchases it leaves out", async () => {
+    // Checkouts opened and closed: the feed leaves them out, and they are newer than the sale.
+    const closed = Array.from({ length: 25 }, (_, i) => ({ id: `c${i}`, status: "EXPIRED", usdCents: 100, credits: 10, createdAt: 1_000 - i, contractAddress: BOOK.collection, itemId: "7" }));
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: {
+        userPurchases: ({ query }) => ({ purchases: closed.slice(Number(query.get("offset") ?? 0)).slice(0, Number(query.get("limit"))), total: closed.length }),
+        userCreditOrders: () => ({ orders: [] }),
+        sales: ({ query }) => (query.get("seller") ? { data: [SOLD], total: 1 } : { data: [], total: 0 }),
+        nfts: () => ({ data: [] }),
+      },
+    });
+    expect(await screen.findByTestId("activity-sale")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-empty-all")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("names a line by the item it carries, and asks for the trade only when it carries none", async () => {
+    const trades = vi.fn(() => ({ ok: true, data: { id: "t2", sent: [{ assetType: 3, contractAddress: BOOK.collection, tokenId: "42" }] } }));
+    const line = { status: "SETTLED", usdCents: 100, credits: 10 };
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: {
+        userPurchases: () => ({
+          purchases: [
+            { ...line, id: "p1", createdAt: 9 * 86_400_000, txHash: "0x1", tradeId: "t1", contractAddress: BOOK.collection, itemId: "7" },
+            { ...line, id: "p2", createdAt: 5 * 86_400_000, txHash: "0x2", tradeId: "t2", contractAddress: null, itemId: null },
+          ],
+          total: 2,
+        }),
+        userCreditOrders: () => ({ orders: [] }),
+        sales: () => ({ data: [], total: 0 }),
+        items: () => ({ data: [{ name: "Rainbow Hat", thumbnail: "" }] }),
+        nfts: () => ({ data: [{ nft: { name: "Vintage Jacket", image: "" } }] }),
+        trade: trades,
+      },
+    });
+    const hat = await screen.findByText("Rainbow Hat");
+    expect(hat.closest("a")).toHaveAttribute("href", `/shop/item/${BOOK.collection}/7`);
+    expect((await screen.findByText("Vintage Jacket")).closest("a")).toHaveAttribute("href", `/shop/token/${BOOK.collection}/42`);
+    expect(trades).toHaveBeenCalledTimes(1);
+  });
+
   it("Credits purchases that can't be read are an error too, when there is nothing else to show", async () => {
     renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => DOWN, sales: () => ({ data: [], total: 0 }) } });
     expect(await screen.findByTestId("activity-error")).toBeInTheDocument();

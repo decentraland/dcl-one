@@ -7,7 +7,7 @@
 //       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
 //       marketplace.activity.tsx.
 import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -22,7 +22,7 @@ import { formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { AccountName } from "../components/AccountName";
 import { creditOrderPill, fetchUserCreditOrders, fetchUserPurchases, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
-import { buildActivityFeed, filterActivity, type ActivityEntry, type ActivityFilter, type SaleRecord } from "@shop/market/activity";
+import { buildActivityFeed, completeFeed, filterActivity, type ActivityEntry, type ActivityFilter } from "@shop/market/activity";
 import { foldOrderLines, purchaseOrderPill, type OrderLineItem, type PurchaseOrder } from "@shop/credits/purchases";
 import signInIllustration from "./assets/signin-empty.svg";
 import salesEmptyIllustration from "../components/empty-art/sales-empty.svg";
@@ -95,7 +95,8 @@ function OrderLine({ item }: { item: OrderLineItem }) {
   const resolvable = !!item.tradeId || (!!item.contractAddress && !!item.itemId);
   const { data, isLoading } = useQuery({
     queryKey: ["shop-order-line", item.tradeId, item.contractAddress, item.itemId],
-    queryFn: () => (item.tradeId ? fetchTradeDisplay(item.tradeId, client) : fetchAssetDisplay(item.contractAddress!, { itemId: item.itemId }, client)),
+    // Most lines name their item: the trade is read only for one that doesn't.
+    queryFn: () => (item.contractAddress && item.itemId ? fetchAssetDisplay(item.contractAddress, { itemId: item.itemId }, client) : fetchTradeDisplay(item.tradeId!, client)),
     enabled: resolvable && !item.registeredName,
     staleTime: 5 * 60_000,
   });
@@ -300,6 +301,32 @@ function ImportSection() {
   );
 }
 
+type ActivityPageRead = { items: { createdAt: number }[]; total: number; returned?: number };
+
+/** Where a list's next page starts; undefined once it was read to its end. */
+function nextSkip(last: ActivityPageRead, pages: ActivityPageRead[]): number | undefined {
+  const rows = (page: ActivityPageRead) => page.returned ?? page.items.length;
+  const loaded = pages.reduce((n, page) => n + rows(page), 0);
+  return rows(last) > 0 && loaded < last.total ? loaded : undefined;
+}
+
+/** The date of the last row read. */
+function lastDate(pages: ActivityPageRead[] | undefined): number {
+  return Math.min(...(pages ?? []).flatMap((page) => page.items.map((row) => row.createdAt)));
+}
+
+/** The account's sales on one side, a page at a time: what it sold, or what it bought with MANA. */
+function useSales(account: string | null, role: "seller" | "buyer", enabled: boolean) {
+  const { client } = useShopServices();
+  return useInfiniteQuery({
+    queryKey: ["shop-sales", account, role],
+    enabled: !!account && enabled,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => fetchUserSales(account!, { role, first: PAGE, skip: pageParam }, client),
+    getNextPageParam: nextSkip,
+  });
+}
+
 function ActivityScreen() {
   const { client } = useShopServices();
   const wallet = useShopWallet();
@@ -315,40 +342,51 @@ function ActivityScreen() {
     enabled: !!account && !listings && filter !== "sales",
     initialPageParam: 0,
     queryFn: ({ pageParam }) => fetchUserPurchases(account!, { all: true, first: PAGE, skip: pageParam }, client),
-    getNextPageParam: (last, pages) => {
-      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
-      return loaded < last.total ? loaded : undefined;
-    },
+    getNextPageParam: nextSkip,
   });
   const creditOrders = useQuery({
     queryKey: [SHOP_QUERY_KEYS.creditOrders, account],
     enabled: !!account && !listings && filter !== "sales",
     queryFn: () => fetchUserCreditOrders(account!, { first: 50 }, client),
   });
-  const sales = useQuery({
-    queryKey: ["shop-sales", account, "seller"],
-    enabled: !!account && !listings && filter !== "purchases",
-    queryFn: () => fetchUserSales(account!, { role: "seller", first: PAGE }, client),
-  });
-  const manaPurchases = useQuery({
-    queryKey: ["shop-sales", account, "buyer"],
-    enabled: !!account && !listings && filter !== "sales",
-    queryFn: () => fetchUserSales(account!, { role: "buyer", first: PAGE }, client),
-  });
+  const sales = useSales(account, "seller", !listings && filter !== "purchases");
+  const manaPurchases = useSales(account, "buyer", !listings && filter !== "sales");
+  // Each tab answers for what it reads: the purchases' reads where they are shown, the sales' where those are.
+  const paged = [...(filter === "sales" ? [] : [purchases, manaPurchases]), ...(filter === "purchases" ? [] : [sales])];
+  const reads = [...paged, ...(filter === "sales" ? [] : [creditOrders])];
+  const unread = reads.filter((read) => read.isError);
+  const more = paged.filter((read) => read.hasNextPage);
 
   const feed = useMemo(
     () =>
-      filterActivity(
-        buildActivityFeed({
-          purchases: purchases.data?.pages.flatMap((p) => p.items) ?? [],
-          sales: (sales.data?.items ?? []) as SaleRecord[],
-          creditOrders: creditOrders.data?.items ?? [],
-          manaPurchases: manaPurchases.data?.items ?? [],
-        }),
-        filter,
+      completeFeed(
+        filterActivity(
+          buildActivityFeed({
+            purchases: purchases.data?.pages.flatMap((p) => p.items) ?? [],
+            sales: sales.data?.pages.flatMap((p) => p.items) ?? [],
+            creditOrders: creditOrders.data?.items ?? [],
+            manaPurchases: manaPurchases.data?.pages.flatMap((p) => p.items) ?? [],
+          }),
+          filter,
+        ),
+        {
+          ...(filter !== "sales" && purchases.hasNextPage ? { purchase: lastDate(purchases.data?.pages) } : {}),
+          ...(filter !== "sales" && manaPurchases.hasNextPage ? { "mana-purchase": lastDate(manaPurchases.data?.pages) } : {}),
+          ...(filter !== "purchases" && sales.hasNextPage ? { sale: lastDate(sales.data?.pages) } : {}),
+        },
       ),
-    [purchases.data, sales.data, creditOrders.data, manaPurchases.data, filter],
+    [purchases.data, purchases.hasNextPage, sales.data, sales.hasNextPage, creditOrders.data, manaPurchases.data, manaPurchases.hasNextPage, filter],
   );
+
+  const loadMore = () => {
+    for (const read of more) void read.fetchNextPage();
+  };
+  // A first page can hold only purchases the feed leaves out (checkouts opened and closed): it reads on until there is
+  // something to show.
+  const readOn = !!account && !listings && feed.length === 0 && more.length > 0 && !reads.some((read) => read.isFetching || read.isError);
+  useEffect(() => {
+    if (readOn) loadMore();
+  });
 
   if (!account) {
     const onSignIn = wallet.host?.onSignIn;
@@ -383,16 +421,16 @@ function ActivityScreen() {
     setParams(q, { replace: true });
   }
 
-  const loading = purchases.isLoading || sales.isLoading || creditOrders.isLoading || manaPurchases.isLoading;
-  // Each tab answers for what it reads: the purchases' reads where they are shown, the sales' where those are.
-  const unread = [...(filter === "sales" ? [] : [purchases, creditOrders, manaPurchases]), ...(filter === "purchases" ? [] : [sales])].filter((read) => read.isError);
+  const loading = reads.some((read) => read.isLoading) || (more.length > 0 && unread.length === 0);
+  const nextPageFailed = paged.filter((read) => read.isFetchNextPageError);
   // With rows on screen, the ones read before stay true when reading them again fails: only a first read or a next page
   // leaves some missing. With none, any failed read may be why.
-  const failed = feed.length === 0 ? unread : unread.filter((read) => read.isLoadingError || (read === purchases && purchases.isFetchNextPageError));
+  const failed = feed.length === 0 ? unread : unread.filter((read) => read.isLoadingError || nextPageFailed.some((page) => page === read));
   const retrying = failed.some((read) => read.isFetching);
   const retry = () => {
-    for (const read of failed) void (read === purchases && purchases.isFetchNextPageError ? purchases.fetchNextPage() : read.refetch());
+    for (const read of failed) void (nextPageFailed.find((page) => page === read)?.fetchNextPage() ?? read.refetch());
   };
+  const loadingMore = more.some((read) => read.isFetchingNextPage);
   return (
     <main className="shop-activity" aria-labelledby="shop-activity-title">
       <div className="shop-activity__column">
@@ -469,12 +507,12 @@ function ActivityScreen() {
               {feed.map((e) => (
                 <Entry key={e.id} entry={e} />
               ))}
-              {filter !== "sales" && purchases.isFetchingNextPage ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
+              {loadingMore ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
             </div>
-            {filter !== "sales" && purchases.hasNextPage && !purchases.isFetchNextPageError ? (
+            {more.length > 0 && nextPageFailed.length === 0 ? (
               <div className="shop-activity__more">
-                <Button variant="secondary" size="md" onClick={() => void purchases.fetchNextPage()} disabled={purchases.isFetchingNextPage}>
-                  {purchases.isFetchingNextPage ? "Loading…" : "Load more"}
+                <Button variant="secondary" size="md" onClick={loadMore} disabled={loadingMore}>
+                  {loadingMore ? "Loading…" : "Load more"}
                 </Button>
               </div>
             ) : null}
