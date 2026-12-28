@@ -214,12 +214,10 @@ export async function main(options: Options): Promise<ProgrammaticDeployResult |
   }
 
   // Obtain list of files to deploy
-  const files = await getFiles(options.components, projectRoot)
+  const files = await nameGltfResourcesByHash(await getFiles(options.components, projectRoot))
   validateFilesSizes(files)
 
-  const contentFiles = new Map(
-    (await nameGltfResourcesByHash(files)).map((file) => [file.path, new Uint8Array(file.content)])
-  )
+  const contentFiles = new Map(files.map((file) => [file.path, new Uint8Array(file.content)]))
   const trackFeatures = await analyticsFeatures(options.components, resolve(projectRoot, sceneJson.main))
 
   const { entityId, files: entityFiles } = await DeploymentBuilder.buildEntity({

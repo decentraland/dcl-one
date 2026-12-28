@@ -30,7 +30,7 @@ describe('prepareSceneFiles', () => {
       await mkdir(output)
       await writeFile(
         path.join(scene, 'emotes', 'wave.gltf'),
-        JSON.stringify({ images: [{ uri: 'textures/body.png' }] })
+        JSON.stringify({ animations: [{ name: 'wave' }], images: [{ uri: 'textures/body.png' }] })
       )
       await writeFile(path.join(scene, 'emotes', 'textures', 'body.png'), 'body bytes')
       imageHash = await hashV1(Buffer.from('body bytes'))

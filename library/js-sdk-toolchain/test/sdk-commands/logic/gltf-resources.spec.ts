@@ -27,6 +27,11 @@ function glb(json: unknown, bin: Buffer): Buffer {
   return Buffer.concat([header, ...chunks])
 }
 
+/** The JSON of a model that a player can receive by hash. */
+function animated(json: Record<string, unknown>): string {
+  return JSON.stringify({ ...json, animations: [{ name: 'wave' }] })
+}
+
 function find(files: IFile[], path: string): IFile | undefined {
   return files.find((candidate) => candidate.path === path)
 }
@@ -44,7 +49,7 @@ describe('nameGltfResourcesByHash', () => {
       const image = file('models/textures/my body.PNG', 'image bytes')
       const model = file(
         'models/emote.gltf',
-        JSON.stringify({
+        animated({
           asset: { version: '2.0' },
           buffers: [{ uri: 'Emote.bin', byteLength: 12 }],
           images: [{ uri: 'textures/my%20body.PNG', name: 'body' }]
@@ -60,7 +65,8 @@ describe('nameGltfResourcesByHash', () => {
       expect(JSON.parse(find(result, 'models/emote.gltf')!.content.toString())).toEqual({
         asset: { version: '2.0' },
         buffers: [{ uri: bufferName, byteLength: 12 }],
-        images: [{ uri: imageName, name: 'body' }]
+        images: [{ uri: imageName, name: 'body' }],
+        animations: [{ name: 'wave' }]
       })
     })
 
@@ -107,7 +113,10 @@ describe('nameGltfResourcesByHash', () => {
       const image = file('shared/skin.png', 'skin bytes')
       imageName = `${await hashV1(image.content)}.png`
       files = [
-        file('clips/run.glb', glb({ buffers: [{ byteLength: 8 }], images: [{ uri: '../shared/skin.png' }] }, bin)),
+        file(
+          'clips/run.glb',
+          glb({ animations: [{}], buffers: [{ byteLength: 8 }], images: [{ uri: '../shared/skin.png' }] }, bin)
+        ),
         image
       ]
       result = await nameGltfResourcesByHash(files)
@@ -115,7 +124,7 @@ describe('nameGltfResourcesByHash', () => {
     })
 
     it('should write a valid container with the new uri and the same binary chunk', () => {
-      expect(model).toEqual(glb({ buffers: [{ byteLength: 8 }], images: [{ uri: imageName }] }, bin))
+      expect(model).toEqual(glb({ animations: [{}], buffers: [{ byteLength: 8 }], images: [{ uri: imageName }] }, bin))
     })
 
     it('should add the image to the folder of the clip', () => {
@@ -125,7 +134,7 @@ describe('nameGltfResourcesByHash', () => {
 
   describe('when two clips in a folder share an image', () => {
     beforeEach(async () => {
-      const clip = JSON.stringify({ images: [{ uri: 'wing.png' }] })
+      const clip = animated({ images: [{ uri: 'wing.png' }] })
       files = [file('a.gltf', clip), file('b.gltf', clip), file('wing.png', 'wing bytes')]
       result = await nameGltfResourcesByHash(files)
     })
@@ -137,7 +146,7 @@ describe('nameGltfResourcesByHash', () => {
 
   describe('when the uri and the file differ only in case', () => {
     beforeEach(async () => {
-      files = [file('a.gltf', JSON.stringify({ images: [{ uri: 'Wing.png' }] })), file('wing.PNG', 'wing bytes')]
+      files = [file('a.gltf', animated({ images: [{ uri: 'Wing.png' }] })), file('wing.PNG', 'wing bytes')]
       result = await nameGltfResourcesByHash(files)
     })
 
@@ -146,13 +155,83 @@ describe('nameGltfResourcesByHash', () => {
     })
   })
 
+  describe('when the uri has Windows separators', () => {
+    beforeEach(async () => {
+      files = [
+        file('models/a.gltf', animated({ images: [{ uri: 'textures\\wood.png' }] })),
+        file('models/textures/wood.png', 'wood bytes')
+      ]
+      result = await nameGltfResourcesByHash(files)
+    })
+
+    it('should find the file, as the Explorer does', () => {
+      expect(result).toHaveLength(files.length + 1)
+    })
+  })
+
+  describe('when models in different folders share an image', () => {
+    let image: IFile
+
+    beforeEach(() => {
+      image = file('shared/wood.png', 'wood bytes')
+    })
+
+    describe('and none of them has animations', () => {
+      beforeEach(async () => {
+        const model = JSON.stringify({ images: [{ uri: '../shared/wood.png' }], animations: [] })
+        files = [file('a/m.gltf', model), file('b/m.gltf', model), image]
+        result = await nameGltfResourcesByHash(files)
+      })
+
+      it('should leave both naming the same file', () => {
+        expect(result).toEqual(files)
+      })
+    })
+
+    describe('and one of them has animations', () => {
+      let imageName: string
+
+      beforeEach(async () => {
+        const json = { images: [{ uri: '../shared/wood.png' }] }
+        imageName = `${await hashV1(image.content)}.png`
+        files = [file('a/clip.gltf', animated(json)), file('b/m.gltf', JSON.stringify(json)), image]
+        result = await nameGltfResourcesByHash(files)
+      })
+
+      it('should add the image beside the animated one only', () => {
+        expect(result.map(({ path }) => path)).toEqual(['a/clip.gltf', 'b/m.gltf', 'shared/wood.png', `a/${imageName}`])
+      })
+
+      it('should leave the other one unchanged', () => {
+        expect(find(result, 'b/m.gltf')).toEqual(files[1])
+      })
+    })
+  })
+
+  describe('when a model is nested too deep to be written again', () => {
+    beforeEach(async () => {
+      const depth = 200_000
+      const extras = `${'['.repeat(depth)}${']'.repeat(depth)}`
+      files = [
+        file('a.gltf', `{"animations":[{}],"images":[{"uri":"wing.png"}],"extras":${extras}}`),
+        file('wing.png', 'wing bytes')
+      ]
+      result = await nameGltfResourcesByHash(files)
+    })
+
+    it('should return the files as they are', () => {
+      expect(result).toEqual(files)
+    })
+  })
+
   describe.each([
-    ['is a data uri', JSON.stringify({ images: [{ uri: 'data:image/png;base64,AAAA' }] })],
-    ['is an absolute url', JSON.stringify({ images: [{ uri: 'https://example.com/wing.png' }] })],
-    ['is an absolute path', JSON.stringify({ images: [{ uri: '/wing.png' }] })],
-    ['names a file the scene does not have', JSON.stringify({ images: [{ uri: 'missing.png' }] })],
-    ['climbs out of the scene', JSON.stringify({ images: [{ uri: '../../wing.png' }] })],
-    ['is not a string', JSON.stringify({ images: [{ uri: 7 }, null, {}], buffers: 'none' })]
+    ['is a data uri', animated({ images: [{ uri: 'data:image/png;base64,AAAA' }] })],
+    ['is an absolute url', animated({ images: [{ uri: 'https://example.com/wing.png' }] })],
+    ['is an absolute path', animated({ images: [{ uri: '/wing.png' }] })],
+    ['is an absolute path with a backslash', animated({ images: [{ uri: '\\wing.png' }] })],
+    ['names a file the scene does not have', animated({ images: [{ uri: 'missing.png' }] })],
+    ['climbs out of the scene', animated({ images: [{ uri: '../../wing.png' }] })],
+    ['is not a string', animated({ images: [{ uri: 7 }, null, {}], buffers: 'none' })]
   ])('when a uri %s', (_, content) => {
     beforeEach(async () => {
       files = [file('models/a.gltf', content), file('wing.png', 'wing bytes')]
@@ -169,7 +248,11 @@ describe('nameGltfResourcesByHash', () => {
     ['a .gltf that holds no object', 'a.gltf', Buffer.from('null')],
     ['an empty .glb', 'a.glb', Buffer.alloc(0)],
     ['a .glb without the magic', 'a.glb', Buffer.alloc(64)],
-    ['a truncated .glb', 'a.glb', glb({ images: [{ uri: 'wing.png' }] }, Buffer.alloc(8)).subarray(0, 40)]
+    [
+      'a truncated .glb',
+      'a.glb',
+      glb({ animations: [{}], images: [{ uri: 'wing.png' }] }, Buffer.alloc(8)).subarray(0, 40)
+    ]
   ])('when the scene holds %s', (_, path, content) => {
     beforeEach(async () => {
       files = [file(path, content), file('wing.png', 'wing bytes')]

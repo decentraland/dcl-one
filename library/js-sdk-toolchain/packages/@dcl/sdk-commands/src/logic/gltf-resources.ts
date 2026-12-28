@@ -58,22 +58,24 @@ function writeGlb(json: unknown, otherChunks: Buffer): Buffer {
 
 /** The scene file a glTF uri names, as a key of the files by lower case path; null for data: and absolute uris. */
 function resolveUri(gltfPath: string, uri: unknown): string | null {
-  if (typeof uri !== 'string' || /^([a-z][a-z0-9+.-]*:|\/)/i.test(uri)) return null
+  if (typeof uri !== 'string' || /^([a-z][a-z0-9+.-]*:|[\\/])/i.test(uri)) return null
   let decoded = uri
   try {
     decoded = decodeURIComponent(uri)
   } catch {
     // a stray % is part of the name
   }
-  return path.posix.join(path.posix.dirname(gltfPath), decoded).toLowerCase()
+  // some exporters write Windows separators, and the Explorer takes them
+  return path.posix.join(path.posix.dirname(gltfPath), decoded.replace(/\\/g, '/')).toLowerCase()
 }
 
 /**
- * Points the external images and buffers of each glTF at `<content hash>.<extension>` beside it, and adds
- * a file with that name and the same bytes. The files given are left as they are.
+ * Points the external images and buffers of each animated glTF at `<content hash>.<extension>` beside it,
+ * and adds a file with that name and the same bytes. The files given are left as they are.
  *
  * A player who receives a scene emote loads the clip by its hash, without the scene's file map. A relative
- * uri is only resolvable there when it carries the hash of the file it names.
+ * uri is only resolvable there when it carries the hash of the file it names. Other models load by path, and
+ * keep their uris: the Explorer shares an image between folders by its path.
  */
 export async function nameGltfResourcesByHash(files: IFile[]): Promise<IFile[]> {
   const byPath = new Map(files.map((file) => [file.path.toLowerCase(), file]))
@@ -88,8 +90,9 @@ export async function nameGltfResourcesByHash(files: IFile[]): Promise<IFile[]> 
 
   const renamed = await concurrentMap(files, async (file) => {
     const gltf = readGltf(file)
-    if (!gltf) return file
+    if (!gltf || !Array.isArray(gltf.json.animations) || gltf.json.animations.length === 0) return file
 
+    const aliases: IFile[] = []
     let changed = false
     for (const resource of [gltf.json.images, gltf.json.buffers].filter(Array.isArray).flat()) {
       const target = byPath.get(resolveUri(file.path, resource?.uri) ?? '')
@@ -99,14 +102,23 @@ export async function nameGltfResourcesByHash(files: IFile[]): Promise<IFile[]> 
       const uri = encodeURIComponent(name)
       if (resource.uri === uri) continue
 
-      const alias = path.posix.join(path.posix.dirname(file.path), name)
-      if (!byPath.has(alias.toLowerCase())) added.set(alias.toLowerCase(), { ...target, path: alias })
+      aliases.push({ ...target, path: path.posix.join(path.posix.dirname(file.path), name) })
       resource.uri = uri
       changed = true
     }
     if (!changed) return file
 
-    const content = gltf.serialize()
+    let content: Buffer
+    try {
+      content = gltf.serialize()
+    } catch {
+      // JSON.parse takes deeper nesting than JSON.stringify
+      return file
+    }
+    for (const alias of aliases) {
+      const key = alias.path.toLowerCase()
+      if (!byPath.has(key)) added.set(key, alias)
+    }
     return { ...file, content, size: content.length }
   })
 
