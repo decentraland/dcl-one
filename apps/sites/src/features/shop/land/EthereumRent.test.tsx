@@ -3,7 +3,7 @@ import "../test-setup";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const hook = vi.hoisted(() => ({ capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ capable: true, card: "off" as "on" | "off", view: {} as Record<string, unknown>, seen: [] as unknown[] }));
 const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable, holdWallet: () => {}, ethereumWalletNow: () => null }));
@@ -13,7 +13,7 @@ vi.mock("../market/ethereum/useEthereumPurchase", () => ({
     return hook.view;
   },
 }));
-vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "off" }));
+vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => hook.card }));
 
 import type { EthereumPurchaseEnv, EthereumPurchaseView } from "../market/ethereum/useEthereumPurchase";
 import { memoryRecords } from "../market/ethereum/testing";
@@ -38,11 +38,14 @@ const lastPurchase = () => hook.seen.filter(Boolean).at(-1) as EthereumPurchase 
 
 function open(result = parcelResult({ rental: rentalListing() }), env?: EthereumPurchaseEnv) {
   const client = stubClient({ "GET /shop-api/v1/nfts": nfts([result]) });
-  render(
+  // A new element each time, so a rerender reads the view again.
+  const page = () => (
     <ShopHarness session="web2" account={TENANT} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/rent`} route="/shop/token/:contractAddress/:tokenId/rent">
       <RentPage client={client} loadTiles={tiles} ethereumEnv={env} />
-    </ShopHarness>,
+    </ShopHarness>
   );
+  const view = render(page());
+  return { rerender: () => view.rerender(page()) };
 }
 /** Picks 30 days and opens the email account's rent, keeping the account as the operator unless `choose` names another. */
 async function rent(choose: "own" | "stay" | ((dialog: HTMLElement) => void) = "own") {
@@ -61,6 +64,7 @@ async function rent(choose: "own" | "stay" | ((dialog: HTMLElement) => void) = "
 describe("an email account's rent on Ethereum", () => {
   beforeEach(() => {
     hook.capable = true;
+    hook.card = "off";
     hook.seen = [];
     did = acts();
     show();
@@ -109,6 +113,35 @@ describe("an email account's rent on Ethereum", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "30 days" }));
     expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Pay with MANA" })).toBeNull();
+  });
+
+  describe("when the fee moved before its approval went", () => {
+    const FEE_MOVED = { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }, { step: "rent", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 0n } as const;
+
+    it("should say it waits for another transaction, with its link and Check again, once it is read again behind one", async () => {
+      show({ review: null, send: FEE_MOVED, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
+      open();
+      await rent();
+      const notice = await screen.findByRole("dialog", { name: "Another transaction is on its way" });
+      expect(notice).toHaveTextContent("You can rent this once it ends. Nothing was sent for this one.");
+      expect(within(notice).getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+      fireEvent.click(within(notice).getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalled();
+    });
+
+    it("should keep a card purchase of ETH open for the new fee over that notice", async () => {
+      hook.card = "on";
+      show({ review: null, send: FEE_MOVED });
+      const page = open();
+      await rent();
+      fireEvent.click(await screen.findByRole("button", { name: "Buy ETH" }));
+      expect(await screen.findByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+      show({ review: null, send: FEE_MOVED, waitsForAnother: { txUrl: null, earlierTransfer: false } });
+      page.rerender();
+      expect(screen.getByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    });
   });
 
   it("should wait for another transaction of the account's, in a rent's words", async () => {

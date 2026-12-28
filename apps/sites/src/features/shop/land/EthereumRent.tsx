@@ -83,9 +83,12 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   if (asked?.estate && estate.status === "error") return <ShopEthereumNotice reason="estate-unread" onRetry={estate.reload} onClose={onClose} />;
   if (asked?.estate && estate.status === "ready" && estate.data && !estate.data.asShown) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
+  // A try whose fee moved before its approval went is behind the other send too, as one that never started is.
+  const nothingWent = nothingSent || (view.send?.kind === "fee-moved" && view.send.steps.every((step) => step.state === "waiting"));
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" forRent onRetry={() => void view.refresh()} onClose={onClose} />;
-  if (view.waitsForAnother && nothingSent) return <ShopEthereumNotice reason="waits" forRent txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} onClose={onClose} />;
+  // A card purchase of ETH or MANA open for the new fee keeps its screen, and its result, over that notice.
   if (funding.dialog) return funding.dialog;
+  if (view.waitsForAnother && nothingWent) return <ShopEthereumNotice reason="waits" forRent txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} onClose={onClose} />;
   if (view.send)
     return (
       <ShopEthereumSend
