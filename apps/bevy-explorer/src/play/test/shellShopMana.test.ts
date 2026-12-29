@@ -2411,6 +2411,39 @@ describe('the in-world purchase with MANA', () => {
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
     })
 
+    it('keeps Authorize MANA waiting until the approval shows on the chain, then buys', async () => {
+      const w = world()
+      const call = w.chain.call.bind(w.chain)
+      let next = (): void => {}
+      let behind = false
+      // A node behind the approval, once it was relayed.
+      w.chain.call = async (chainId, to, data) => (data.startsWith('0xdd62ed3e') && behind ? `0x${'0'.repeat(64)}` : call(chainId, to, data))
+      const p = page(w, {
+        kind: 'managed',
+        services: {
+          rail: () => ({
+            relayerUrl: 'https://node.test/transactions-api/v1',
+            fetchImpl: w.relay.fetchImpl,
+            gasless: true,
+            wait: { timeoutMs: 30, pollMs: 10, now: () => w.clock.now, sleep: () => (behind ? new Promise<void>((resolve) => (next = resolve)) : Promise.resolve()) }
+          })
+        }
+      })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      behind = true
+      auth.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(relayedTo(w)).toEqual([MANA]))
+      next()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'waiting' })
+      expect(relayedTo(w)).toEqual([MANA])
+      behind = false
+      next()
+      await p.until('success')
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+    })
+
     it('sends nothing for an in-app wallet that cancels Authorize MANA', async () => {
       const w = world()
       const p = page(w, { kind: 'managed' })
@@ -2489,9 +2522,10 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it.each([
-      ['the first allowance read fails', (calls: number) => (calls === 1 ? 'fail' : 0n)],
-      ['the allowance reads enough, then none', (calls: number) => (calls === 1 ? maxUint256 : 0n)]
-    ] as const)('never approves without the buyer’s AUTHORIZE when %s', async (_what, allowance) => {
+      ['the first allowance read fails', (calls: number) => (calls === 1 ? 'fail' : 0n), { step: 'authorize' }],
+      ['no allowance read answers', () => 'fail' as const, { step: 'failed', retry: true }],
+      ['the allowance reads enough, then none', (calls: number) => (calls === 1 ? maxUint256 : 0n), { step: 'failed', retry: true }]
+    ] as const)('never approves without the buyer’s AUTHORIZE when %s', async (_what, allowance, view) => {
       const w = world()
       const call = w.chain.call.bind(w.chain)
       let reads = 0
@@ -2505,9 +2539,8 @@ describe('the in-world purchase with MANA', () => {
       }
       const p = page(w)
       await p.payMana()
-      const failed = await p.until('failed')
-      expect(failed.view).toMatchObject({ step: 'failed', retry: true })
-      expect(p.shown.some((x) => x.view.step === 'authorize')).toBe(false)
+      expect((await p.until(view.step)).view).toMatchObject(view)
+      expect(p.shown.some((x) => x.view.step === 'authorize')).toBe(view.step === 'authorize')
       // No approve reached the wallet: no signature of MANA's domain, no send to MANA; and nothing went to the relay.
       const approveSigned = signatures(w).some((q) => String(q.params?.[1]).toLowerCase().includes(MANA))
       expect(approveSigned).toBe(false)

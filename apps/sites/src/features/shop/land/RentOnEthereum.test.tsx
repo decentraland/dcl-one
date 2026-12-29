@@ -440,9 +440,13 @@ describe("when an email account puts its LAND up for rent", () => {
     fireEvent.click(await screen.findByRole("button", { name: "List for rent" }));
     const alert = await screen.findByText("We couldn't check if the Rentals contract is authorized, so it can't be listed yet.");
     expect(alert).toBeInTheDocument();
+    // Whether listing is free depends on that: not said until it is known.
+    const note = screen.getByText(/^Renters pay for all the days at once/);
+    expect(note).toHaveTextContent(/in MANA on Ethereum\. Removing the listing before its date has a network fee\.$/);
     s.unread = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(alert).not.toBeInTheDocument());
+    expect(note).toHaveTextContent("on Ethereum. Listing is free. Removing");
     // Read, the form goes on.
     fireEvent.change(screen.getByLabelText("Price per day in MANA"), { target: { value: "5" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "7 days" }));

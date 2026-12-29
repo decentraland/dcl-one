@@ -272,6 +272,19 @@ describe("Store settings: the owner's own store", () => {
     expect(screen.getByLabelText("Description")).toHaveValue("Neon things, since 2021");
   });
 
+  it("says in words that the store couldn't be saved, and keeps the form", async () => {
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => (init?.method === "POST" && String(url).endsWith("/content/entities") ? new Response("busy", { status: 503 }) : answer(url, init))) as typeof fetch;
+    mountShop({ path: "/shop/store-settings", who: "web2" });
+    fireEvent.change(await screen.findByLabelText("Description"), { target: { value: "Neon things, since 2021" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const said = (await screen.findByText("We couldn't save your store. Try again.")).closest("[role]");
+    expect(said).toHaveAttribute("role", "alert");
+    expect(said).toHaveAttribute("data-tone", "error");
+    expect(deployed).toHaveLength(0);
+    expect(screen.getByLabelText("Description")).toHaveValue("Neon things, since 2021");
+  });
+
   it("refuses a cover over 1MB, then saves a picked template and a handle under its address", async () => {
     const wallet = fakeWallet();
     mountShop({ path: "/shop/store-settings", who: "web2", wallet });
@@ -698,6 +711,8 @@ describe("My store", () => {
     for (const name of ["Ethereum capsule", "Polygon capsule"]) {
       fireEvent.click(await screen.findByRole("button", { name: `Show the items in ${name}` }));
     }
+    const earned = screen.getAllByTestId("store-collection").map((row) => [within(row).getByTestId("store-collection-name").textContent, within(row).getByTestId("store-collection-earned").querySelector("[data-network]")?.getAttribute("data-network")]);
+    expect(Object.fromEntries(earned)).toMatchObject({ "Ethereum capsule": "ethereum", "Polygon capsule": "polygon" });
     const rows = await screen.findAllByTestId("store-item");
     for (const label of ["Ethereum wearable", "Polygon wearable"]) {
       const row = rows.find((r) => r.textContent?.includes(label))!;
@@ -1489,7 +1504,7 @@ describe("Discounts, issuance and the listing import", () => {
       fireEvent.click(screen.getByRole("button", { name: "50%" }));
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
       // Reported as the outage it was, not as an unknown failure.
       await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
       expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "creator_discount", reason: "service_unavailable", error_code: "503" });
@@ -1514,7 +1529,7 @@ describe("Discounts, issuance and the listing import", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
       const posted = shop.requests.find((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"));
       expect(posted?.body).toMatchObject({ chainId: 80002, network: "MATIC" });
     } finally {
@@ -1613,7 +1628,7 @@ describe("Discounts, issuance and the listing import", () => {
         await waitFor(() => expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled());
         act(() => pick(beta));
         await act(async () => release());
-        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
         expect(screen.getByRole("dialog", { name: "Review your discount" })).toHaveTextContent("Alpha");
         expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
         fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -1632,12 +1647,12 @@ describe("Discounts, issuance and the listing import", () => {
         await renderAlone(<Switchable initial={alpha} />);
         review();
         fireEvent.click(screen.getByRole("button", { name: "Start" }));
-        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
         act(() => pick(beta));
-        expect(screen.queryByText(/Discounts are not available on this node yet/)).toBeNull();
+        expect(screen.queryByText(/Discounts are not available right now/)).toBeNull();
         // And it does not come back with the collection.
         act(() => pick(alpha));
-        expect(screen.queryByText(/Discounts are not available on this node yet/)).toBeNull();
+        expect(screen.queryByText(/Discounts are not available right now/)).toBeNull();
       } finally {
         setShopClient(null);
       }
@@ -1721,7 +1736,7 @@ describe("Discounts, issuance and the listing import", () => {
         </QueryClientProvider>,
       );
       await write();
-      expect(await screen.findByText(says)).toHaveRole("alert");
+      expect((await screen.findByText(says)).closest("[role]")).toHaveRole("alert");
       expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
     });
 
@@ -1753,7 +1768,7 @@ describe("Discounts, issuance and the listing import", () => {
       );
       fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
       await press("Enable & put on sale");
-      expect(await screen.findByText(says)).toHaveRole("alert");
+      expect((await screen.findByText(says)).closest("[role]")).toHaveRole("alert");
       expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
       await press("Put on sale");
       await waitFor(() => expect(screen.getByRole("button", { name: "Put on sale" })).toBeEnabled());

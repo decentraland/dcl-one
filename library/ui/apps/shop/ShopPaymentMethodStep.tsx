@@ -12,6 +12,7 @@
 // option would read as a bug next to the balances shown. Buy stays disabled until the ticks are a rail that settles.
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CartItem, type CartItemCreator } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
@@ -298,15 +299,11 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         />
       </div>
 
-      {props.notice ? (
-        <div className={styles.notice} role="status">
-          {props.notice}
-        </div>
-      ) : null}
+      {props.notice ? <Alert tone="warning">{props.notice}</Alert> : null}
       {alone ? (
-        <div className={styles.notice} role="status" data-testid="payment-method-alone">
+        <Alert tone="warning" data-testid="payment-method-alone">
           {alone}
-        </div>
+        </Alert>
       ) : null}
 
       {/* Figma `shop-purchase-modal` item-mana: Cancel and Buy side by side at the same width. */}

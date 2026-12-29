@@ -329,6 +329,17 @@ describe("My items", () => {
       return { ...m, asked, account, skips: () => asked().map((query) => query.get("skip")), address: () => m.router.state.location.search };
     };
 
+    /** Presses Try again and waits for the page to say that it is being read, with no error; what it returns lets the answer in. */
+    const readAgain = async (state: State) => {
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("status", { name: "Loading your wearables…" });
+      expect(screen.queryByText("We couldn't load your wearables.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      return answer;
+    };
+
     it("opens the page picked, on its own and in the address; Back opens the one before at once", async () => {
       const m = open("/shop/my-items", { count: 110 });
       expect(await screen.findByText("wearable 0")).toBeInTheDocument();
@@ -463,7 +474,8 @@ describe("My items", () => {
       expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
       expect(m.address()).toBe("?page=2");
       state.down = false;
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      const answer = await readAgain(state);
+      answer();
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
     });
 
@@ -706,7 +718,9 @@ describe("My items", () => {
         expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
         expect(screen.queryByText("Nothing matches these filters")).toBeNull();
         Object.assign(state, { count: 3, down: false, gone: ["0"] });
-        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        const answer = await readAgain(state);
+        expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+        answer();
         expect(await screen.findByText("wearable 2")).toBeInTheDocument();
       });
     });
@@ -825,7 +839,7 @@ describe("My items", () => {
       who: "web3",
       routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "no pass yet", source: "nft-indexer" } }) }, importable(0)],
     });
-    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables on this node right now: the NFT index is still catching up");
+    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables right now: our index is still catching up");
     expect(screen.queryByTestId("owned-empty")).toBeNull();
     // No count over an outage: "0 Items" would read as an empty backpack.
     expect(screen.getByTestId("browse-count")).not.toHaveTextContent("0 Items");
@@ -1504,6 +1518,8 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     allowed = 0n;
     fireEvent.click(sign);
     expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    // On a phone the sentence over the form goes, so that Send offer stays whole under the reason (send-offer.browser.build.test.ts).
+    expect(screen.getByText(/^Set your offer amount and expiration date for/).className).toMatch(/tried/);
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
@@ -2307,7 +2323,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText(ENDED)).toHaveRole("alert");
+        expect((await screen.findByText(ENDED)).closest("[role=alert]")).toHaveAttribute("data-tone", "error");
         m.untouched();
       });
 

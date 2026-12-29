@@ -5,7 +5,7 @@
 import { useEffect, useMemo } from "react";
 import { Navigate } from "react-router";
 
-import { Button, Spinner } from "@dcl/one-ui";
+import { Alert, Button, Spinner } from "@dcl/one-ui";
 import { campaignContracts, campaignItemIds } from "@shop/model/campaign";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { t } from "@shop/discovery/intl";
@@ -42,12 +42,9 @@ export default function Event() {
   if (campaign === null && !isFetching && !error) return <Navigate to={`${SHOP_BASE}/items`} replace />;
   if (campaign == null && error) {
     return (
-      <div className="shop-page__error" role="alert" data-testid="event-error">
-        <p>{t("event.loadError")}</p>
-        <Button variant="secondary" size="sm" onClick={refetch}>
-          {t("loadMore.retry")}
-        </Button>
-      </div>
+      <Alert tone="error" data-testid="event-error" actions={<Button variant="secondary" size="sm" onClick={refetch}>{t("loadMore.retry")}</Button>}>
+        {t("event.loadError")}
+      </Alert>
     );
   }
   if (campaign == null) {
