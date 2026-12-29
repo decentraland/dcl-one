@@ -101,7 +101,7 @@ make protoc        # Regenerate TypeScript from .proto files
 - **Codegen safety (UI Designer splices):** when emitting author-controlled strings into generated/spliced TS source, escape BOTH positions — _values_ via proper string-literal escaping and _identifiers_ (variable/prop/callback names) via the `isValidIdentifier` gate (`lib/sdk/operations/validators.ts`). Raw `"${name}"` interpolation is an injection / build-break vector.
 - **Bevy editor hot-reload is decided by file names, not by timing.** Creator Hub main relays the bundler's per-file log lines and the inspector reloads only when a cycle names a source file it did not write itself (exceptions: a Script component edit, and the undo of a delete). Do not reintroduce a "recent local edit" quiet window: the autosave→rebuild→notify chain races any window.
 
-`packages/inspector/docs/gotchas.md` covers the data layer (old-host fallbacks, the undo window), what the standalone inspector can and cannot show, the UI Designer (code-as-source parser and splices, state convention, canvas commits and CSS defaults, MobileHUD, platform checks, driving it from browser automation), where editor state persists (`inspector::` components, `.editor/project.json`), the Bevy editor (reload, input, mute, engine state on a frozen scene) and tree rows. Read it before touching or testing any of these, `agents/bevy` or `build.js`. The Node bundle (`build-externals.js`, `src/tooling-entrypoint.ts`) is in `docs/gotchas.md`.
+`docs/inspector-gotchas.md` covers the data layer (old-host fallbacks, the undo window), what the standalone inspector can and cannot show, the UI Designer (code-as-source parser and splices, state convention, canvas commits and CSS defaults, MobileHUD, platform checks, driving it from browser automation), where editor state persists (`inspector::` components, `.editor/project.json`), the Bevy editor (reload, input, mute, engine state on a frozen scene) and tree rows. Read it before touching or testing any of these, `agents/bevy` or `build.js`. The Node bundle (`build-externals.js`, `src/tooling-entrypoint.ts`) is in `docs/gotchas.md`.
 
 ### Asset Packs
 
@@ -112,7 +112,7 @@ make protoc        # Regenerate TypeScript from .proto files
 - Public API is exported via `src/definitions.ts` (built to `dist/definitions.js`, the package `main`). Cross-package VALUE imports from `@dcl/asset-packs` in the inspector only resolve after rebuilding asset-packs (`make build-asset-packs`). This also affects the inspector's **vitest unit tests**, which import the built `@dcl/asset-packs` — a source edit in asset-packs won't be seen (in imports, typecheck, or tests) until rebuilt. `pnpm run build:lib` (in `packages/asset-packs`) is the minimal/fast rebuild to refresh `dist/`.
 - **Raise a smart item's version whenever you change anything in its folder** (`packages/asset-packs/packs/smart_items/assets/<item>`: script, model, sound, thumbnail or JSON). Set `version` in both `data.json` and `composite.json` to one more than `main` has, once per pull request; a new item starts at 1. `python3 tooling/smart-item-version-check.py`, run from the dcl-one root, checks it against `origin/main`; CI runs it (`smart item versions`) on a pull request that changes a smart item's files, and on every push to `main`.
 
-Smart-item details (`minSdkVersion`, update offers and how script params carry over, `// DO NOT REMOVE` comments, shared helpers in `@dcl/asset-packs`, type-checking and testing scripts): `packages/asset-packs/docs/smart-items.md`. Read it before editing a smart item or moving asset-packs exports.
+Smart-item details (`minSdkVersion`, update offers and how script params carry over, `// DO NOT REMOVE` comments, shared helpers in `@dcl/asset-packs`, type-checking and testing scripts): `docs/smart-items.md`. Read it before editing a smart item or moving asset-packs exports.
 
 ## CI / GitHub Actions
 
@@ -124,7 +124,7 @@ Workflows are `.github/workflows/creator-hub-*.yml`, entered through `creator-hu
 - **Lint workflows with `actionlint`, not the JS toolchain.** `make format`/`make lint`/`make test` do not cover `.github/**` YAML. `actionlint` mis-lints composite `action.yml` files: validate those with a YAML parser.
 - **Don't re-add dmg to the dry-run path.** `mac.target` in `electron-builder.cjs` is `DRY_RUN`-gated (zip-only on a dry run, `dmg + zip` on a release); PR builds are unsigned.
 
-The rest — build-once caching, e2e selection and the `Creator Hub e2e` status, the `ci:*` labels, `[e2e-diag]` logs, mac signing paths, releases and promotion, AWS roles and secrets, LFS, build-target self-provisioning — is in `docs/ci.md`. Read it before editing a `creator-hub-*` workflow, a `.github/actions/creator-hub-*` action, `e2e-selection.json`, `electron-builder.cjs`, a `Makefile` build target or an S3 upload script, before debugging a failed CI or e2e job, and before releasing or promoting a build.
+The rest — build-once caching, e2e selection and the `Creator Hub e2e` status, the `ci:*` labels, `[e2e-diag]` logs, mac signing paths, releases and promotion, AWS roles and secrets, LFS, build-target self-provisioning — is in `docs/ci.md`. Read it before editing a `creator-hub-*` workflow, a `.github/actions/creator-hub-*` action, `e2e-selection.json`, `tooling/creator-hub-ci.py`, `electron-builder.cjs`, a `Makefile` build target or an S3 upload script, before debugging a failed CI or e2e job, and before releasing or promoting a build.
 
 ## Code Style
 
@@ -173,7 +173,7 @@ Read the relevant standards doc when the task touches its domain:
 - [`docs/DESIGN.md`](docs/DESIGN.md) — the design system for both UIs (Figma source, inspector `vars.css`, renderer `theme.css` and `ui3-bridge.css`). Read when writing or reviewing inspector or Creator Hub CSS/`.tsx` styling.
 - [`docs/UIDesigner.md`](docs/UIDesigner.md) — the UI Designer (2D) mode: SDK gate and iframe params, testing it, UI files outside `src/ui/`, toolbar and tool modes, scene-run sync, multi-node move, mode persistence, screen inset and mobile preview, MobileHUD, canvas framing, codegen gotchas. Read when touching any of these or the 2D/3D switch.
 - [`docs/session-recorder.md`](docs/session-recorder.md) — the AI assistant's session recorder (event contract, untrusted scene text and secrets, retention). Read when touching `lib/recorder/`, `main/src/modules/recording/`, or the recording controller.
-- [`docs/ci.md`](docs/ci.md), [`docs/gotchas.md`](docs/gotchas.md), [`packages/inspector/docs/gotchas.md`](packages/inspector/docs/gotchas.md), [`packages/asset-packs/docs/smart-items.md`](packages/asset-packs/docs/smart-items.md) — see the pointers in their sections above.
+- [`docs/ci.md`](docs/ci.md), [`docs/gotchas.md`](docs/gotchas.md), [`docs/inspector-gotchas.md`](docs/inspector-gotchas.md), [`docs/smart-items.md`](docs/smart-items.md) — see the pointers in their sections above.
 
 ## Agents
 

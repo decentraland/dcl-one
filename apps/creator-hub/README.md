@@ -332,11 +332,7 @@ A run on `main` publishes the installers only when the merged pull request has t
 
 ### Test Workflow (`tests.yml`)
 
-Runs comprehensive testing:
-
-- **Unit Tests** - Runs on Ubuntu with Node.js 24
-- **E2E Tests** - Runs on macOS and Windows with Playwright
-- **Cross-platform Testing** - Tests both packages
+Runs the unit tests on Ubuntu with Node.js 24. The Playwright suites run from `e2e.yml`: the inspector's on Ubuntu, the Creator Hub's on macOS.
 
 ### Asset Packs Workflow (`asset-packs.yml`)
 
