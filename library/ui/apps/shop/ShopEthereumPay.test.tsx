@@ -784,15 +784,17 @@ describe('ShopEthereumSend', () => {
     it.each([
       ['Take over ENS record', undefined, null],
       ['Try again', { step: 'take-record', state: 'waiting' } as const, null],
-      ['Try again', { step: 'take-record', state: 'failed', fee: micro(200) } as const, 'ENS record not taken overfee spent · 0.0002 ETH']
+      ['Try again', { step: 'take-record', state: 'failed', fee: micro(200) } as const, 'ENS record not taken overfee spent · 0.0002 ETH'],
+      ['Try again', { step: 'take-record', state: 'failed' } as const, 'On Ethereum the fee is paid even when a step fails.']
     ])('should leave it to do while another account has it: %s', (label, recordStep, spent) => {
       const onTakeRecord = vi.fn()
       render(<ShopEthereumSend state={bought} record="open" recordStep={recordStep} onTakeRecord={onTakeRecord} onMyItems={noop} onClose={noop} />)
       expect(said()).toContain('nacho.dcl.eth is yours.')
       expect(said()).toContain('Another account still decides where it points. Take over its ENS record to decide it yourself.')
-      // Its own row says what a failed one cost: nothing repeats it.
+      // A failed one cost its fee: its own row says how much, and only when that isn't known a line under it says that it did.
       if (spent) expect(said()).toContain(spent)
-      expect(said()).not.toContain('On Ethereum the fee is paid even when a step fails.')
+      const costUnknown = recordStep?.state === 'failed' && !('fee' in recordStep)
+      expect(said()?.includes('On Ethereum the fee is paid even when a step fails.')).toBe(costUnknown)
       fireEvent.click(screen.getByRole('button', { name: label }))
       expect(onTakeRecord).toHaveBeenCalledOnce()
     })

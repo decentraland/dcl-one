@@ -854,6 +854,8 @@ function Body({
             {RECORD_STAYS.unread}
           </Alert>
         ) : null}
+        {/* The row says what it cost; when that isn't known, this says that it did. */}
+        {recordStep?.state === 'failed' && recordStep.fee == null ? <p className={dialog.footnote}>{FEE_ANYWAY}</p> : null}
         {txUrl ? (
           <div className={dialog.action}>
             <ShopEthereumExplorer txUrl={txUrl} />
