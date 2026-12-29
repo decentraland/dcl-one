@@ -493,7 +493,8 @@ export type EthereumItemsFilters = Omit<CatalogItemsFilters, "minPriceCredits" |
 
 /**
  * The items on Ethereum with what their owners resell them for, in MANA: the only sales there. "On sale" is having a copy
- * on sale, and the price range and sorts are of those copies. With a range, an item's price is its cheapest copy inside it.
+ * on sale, and the price range and sorts are of those copies. With a range, an item's price is its cheapest copy inside it. A row
+ * says what it is resold for only where the route has every listing at hand or fails, as it does when they decide what it answers.
  */
 export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filters }: EthereumItemsFilters, opts: Opts): Promise<ItemsPage> {
   // The route applies the smart filter to wearables only, so it goes with their category.
@@ -504,7 +505,8 @@ export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filter
   if (minPriceMana != null) q.minPrice = minPriceMana;
   if (maxPriceMana != null) q.maxPrice = maxPriceMana;
   const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>(q, o(opts));
-  const items = (json.data ?? []).map((r) => ({ ...toCatalogItem(r), resaleFromWei: resaleFromWei(r) }));
+  const everyListing = filters.isOnSale !== undefined || minPriceMana != null || maxPriceMana != null || ["cheapest", "most_expensive", "recently_listed"].includes(filters.sortBy);
+  const items = (json.data ?? []).map((r) => (everyListing ? { ...toCatalogItem(r), resaleFromWei: resaleFromWei(r) } : toCatalogItem(r)));
   return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
 }
 

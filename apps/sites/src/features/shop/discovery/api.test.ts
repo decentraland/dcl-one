@@ -335,9 +335,23 @@ describe("the items resold on Ethereum", () => {
     expect(page.items.map((i) => [i.name, i.resaleFromWei])).toEqual([["Pumpkin Mouth", "60000000000000000000"], ["Nobody's Hat", null]]);
   });
 
+  it.each([
+    ["on sale", { isOnSale: true }, true],
+    ["not for sale", { isOnSale: false }, true],
+    ["from a price", { minPriceMana: 1 }, true],
+    ["up to a price", { maxPriceMana: 100 }, true],
+    ["by price", { sortBy: "cheapest" }, true],
+    ["all, the newest first", {}, false],
+    ["all, the last sold first", { sortBy: "recently_sold" }, false],
+  ] as const)("says what a row is resold for only when the route can't leave a listing out: %s", async (_, asked, says) => {
+    const client = v2([ethereumRow("15", "Pumpkin Mouth", 60), ethereumRow("16", "Nobody's Hat", null)]);
+    const { items } = await fetchEthereumItems({ sortBy: "newest", ...asked }, { client, creatorSales: OFF });
+    expect(items.map((i) => i.resaleFromWei)).toEqual(says ? ["60000000000000000000", null] : [undefined, undefined]);
+  });
+
   it("gives no MANA figure to a copy priced in anything else", async () => {
     const client = v2([{ ...ethereumRow("15", "Dollar Hat", 60), minListingPriceCurrency: "USD" }]);
-    const page = await fetchEthereumItems({ sortBy: "newest" }, { client, creatorSales: OFF });
+    const page = await fetchEthereumItems({ sortBy: "newest", isOnSale: true }, { client, creatorSales: OFF });
     // It is on sale all the same: not null, which says that no copy is.
     expect(page.items[0]!.resaleFromWei).toBe(RESOLD_OTHERWISE);
     expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map([[`${COLLECTION}-15`.toLowerCase(), RESOLD_OTHERWISE]]));
