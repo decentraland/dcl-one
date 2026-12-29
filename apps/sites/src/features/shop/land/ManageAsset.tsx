@@ -174,7 +174,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   if (asset.status === "error" && !(shown?.tokenId === tokenId && shown.contractAddress.toLowerCase() === contractAddress)) {
     const outage = indexOutage(asset.error);
     return (
-      <div className="shop-land-page">
+      <div className="shop-land-page shop-land-page--notice">
         <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={asset.reload}>Try again</Button>}>
           {outage ? `This asset cannot be shown right now: ${outage.message}` : "This asset could not be loaded."}
         </Alert>
@@ -201,7 +201,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   // No rental says whose it is: one claimed back shows as claimed a moment before the LAND shows back in its account.
   if (!rental && isHeldByRentals(owner)) {
     return (
-      <div className="shop-land-page">
+      <div className="shop-land-page shop-land-page--notice">
         <Alert
           tone="info"
           action={<Link to={tokenHref}>View {result.nft.name}</Link>}
@@ -218,7 +218,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   }
   if (!isOwnedBy(owner, account, rental)) {
     return (
-      <div className="shop-land-page">
+      <div className="shop-land-page shop-land-page--notice">
         <Alert tone="warning" role="alert" action={<Link to={tokenHref}>View {result.nft.name}</Link>}>
           You are not the owner of {result.nft.name}, so you cannot manage it.
         </Alert>
