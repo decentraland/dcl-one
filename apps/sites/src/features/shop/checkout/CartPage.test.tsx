@@ -10,7 +10,7 @@ import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 import { newCheckout } from "@shop/cart/machine";
 import { createCartStore } from "@shop/cart/store";
 import { partitionCart } from "@shop/cart/partition";
-import type { CartLine } from "@shop/model/purchase";
+import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK, web3 } from "@shop/payment/fixtures";
 import { shortAddress } from "@shop/model/address";
@@ -64,6 +64,8 @@ const HAT_LINE: DemoLine = { offer: (s) => storeMint(s), name: "Rainbow Hat" };
 /** One order that sells several items together: MANA only, and the cart sells it. */
 const BUNDLE_LINE: DemoLine = { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Party Bundle" };
 const MIXED: DemoLine[] = [HAT_LINE, BUNDLE_LINE];
+/** `offer` while its Credits price can't be read. */
+const withoutCredits = (offer: PurchaseOffer): PurchaseOffer => ({ ...offer, quotes: offer.quotes.filter((q) => q.method !== "credits"), unavailable: [{ method: "credits", missing: "manaUsdRate" }] });
 /** An item on Ethereum saved in the cart before: nothing sells it new there. */
 const ETHEREUM_LINE: DemoLine = {
   offer: (s) => serverOffer({ asset: itemAsset(CHAIN.ETHEREUM, BOOK.collection, 7n), kind: "wearable", sale: "primaryMint", price: { manaWei: manaFromWhole(4000) }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, s),
@@ -128,10 +130,7 @@ describe("what holds the payment, under its buttons", () => {
     await walletSettled();
   });
 
-  const unpriced: DemoLine["offer"] = (s) => {
-    const offer = storeMint(s);
-    return { ...offer, quotes: offer.quotes.filter((q) => q.method !== "credits"), unavailable: [{ method: "credits" as const, missing: "manaUsdRate" as const }] };
-  };
+  const unpriced: DemoLine["offer"] = (s) => withoutCredits(storeMint(s));
   it.each<[string, DemoScenario]>([
     ["A purchase from this cart is still being confirmed", { session: "web3", lines: [HAT_LINE], checkout: SENT }],
     ["Your wallet switched accounts", { session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller }],
@@ -2272,6 +2271,41 @@ describe("the cart page", () => {
     expect(says).toHaveLength(2);
     expect(says.filter((text) => /Hat 7/.test(text!) && / on Polygon\. Resume leaves it out: it can't be paid in MANA right now\.$/.test(text!))).toHaveLength(1);
     expect(says.filter((text) => /^Not paid yet: Hat 8 for \d+ Credits\.$/.test(text!))).toHaveLength(1);
+  });
+
+  // Resume is on only while the cart can buy every item as it is set now: an item that can't be bought at all turns it off.
+  it.each<[string, "credits" | "mana", (offer: PurchaseOffer) => PurchaseOffer | null, string, RegExp, boolean]>([
+    ["leaves out a payment whose Credits price is missing, while the cart pays its item in MANA", "mana", withoutCredits, " Resume leaves it out: it can't be paid in Credits right now.", /MANA/, true],
+    ["is off, and blames no currency, while an item is sold out", "credits", (offer) => ({ ...offer, available: 0 }), "", /Out of stock/, false],
+    ["is off, and blames no currency, while an item is off sale", "credits", () => null, "", /No longer available: sold or removed\./, false],
+  ])("web2: a resume %s", async (_, now, change, why, row, resumes) => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const listed = (s: Parameters<typeof creatorOrder>[0]) => ({ ...creatorOrder(s), asset: storeMint(s, "wearable", 8n).asset });
+    const demo = createDemo({
+      session: "web2",
+      lines: [
+        { offer: (s) => storeMint(s, "wearable", 7n), name: "Hat", method: now },
+        { offer: listed, listing: { tradeId: "trade-creator-2" }, name: "Listed Hat", method: "credits" },
+      ],
+      checkout: (_lines, cart) => {
+        const [hat, still] = cart.getSnapshot().lines as [CartLine, CartLine];
+        const part = partitionCart([{ line: { ...hat, method: "credits" }, offer: storeMint(session, "wearable", 7n) }, { line: still, offer: listed(session) }], session);
+        expect(part.groups).toHaveLength(2);
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    const read = demo.services.fetchOffers!;
+    demo.services.fetchOffers = async (asked, signal) => {
+      const offers = await read(asked, signal);
+      const { id } = demo.cart.getSnapshot().lines[0]!;
+      return { ...offers, [id]: change(offers[id]!) };
+    };
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    await waitFor(() => expect(screen.getByRole("article", { name: "Hat" })).toHaveTextContent(row));
+    await waitFor(() => expect((screen.getByTestId("resume-checkout") as HTMLButtonElement).disabled).toBe(!resumes));
+    const says = within(screen.getByTestId("cart-unfinished")).getAllByRole("listitem").map((li) => li.textContent);
+    expect(says).toEqual([`Not paid yet: Hat, to be paid in Credits.${why}`, "Not paid yet: Listed Hat for 10 Credits."]);
   });
 
   it("web2: a resume leaves out an item its creator sells another way now, which the cart can still buy", async () => {
