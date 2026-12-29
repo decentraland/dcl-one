@@ -587,6 +587,46 @@ describe("EthereumPay", () => {
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     });
 
+    describe("when the Dismiss ends late, once it had waited for another tab", () => {
+      /** A Dismiss that waits until `release`, as one does while another tab holds the account's lock. */
+      function waiting() {
+        let release!: () => void;
+        const dismiss = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+        return { dismiss, release: () => act(async () => release()) };
+      }
+
+      it("should leave the dialog another account opened since alone", async () => {
+        const { dismiss, release } = waiting();
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+        const { update, onClose } = mount({ listing: null, gone: true, kept });
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        hook.account = `0x${"b2".repeat(20)}`;
+        update();
+        expect(onClose).toHaveBeenCalledOnce();
+        // The page closes it, and the other account opens its own.
+        update({ open: false });
+        show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
+        update({ open: true });
+        expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "sending");
+        await release();
+        expect(onClose).toHaveBeenCalledOnce();
+      });
+
+      it("should leave alone the dialog the same account opened again since", async () => {
+        const { dismiss, release } = waiting();
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+        const { update, onClose } = mount({ listing: null, gone: true, kept });
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        fireEvent.click(screen.getByRole("button", { name: /close/i }));
+        expect(onClose).toHaveBeenCalledOnce();
+        update({ open: false });
+        update({ open: true });
+        await release();
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+      });
+    });
+
     it("should stay open when it can't be put away", async () => {
       show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss: vi.fn(async () => Promise.reject(new Error("storage"))) });
       const { onClose } = mount({ listing: null, gone: true, kept });

@@ -6,11 +6,12 @@ import "../../test-setup";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { catalogClient, catalogRow, PRIMARY_WEARABLE, ShopHarness } from "../fixtures";
+import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { catalogClient, catalogRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness } from "../fixtures";
 import { cartInputFor } from "./AssetCard";
 import SuggestedForYouRow, { RAIL_SIZE, useSuggestedForYou } from "./SuggestedForYouRow";
 import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
+import type { EvmAddress } from "@shop/model/address";
 import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 
 const ON = { "dapps-shop-suggested-for-you": true };
@@ -72,6 +73,77 @@ describe("useSuggestedForYou on the item page", () => {
     const { reads } = mount(next);
     await settle();
     expect(reads().map((u) => u.searchParams.get("seeds"))).toEqual([pageKey]);
+  });
+});
+
+describe("useSuggestedForYou when the visitor changes account", () => {
+  function Kept() {
+    const { result } = useSuggestedForYou(RAIL_SIZE);
+    return <span data-testid="rows">{String(result?.data.length ?? "none")}</span>;
+  }
+
+  it("never shows the last account's suggestions while the new one's are read", async () => {
+    let reads = 0;
+    const client = catalogClient("ok", {
+      "/v3/catalog/suggested": () => (reads++ === 0 ? { data: rows, personalized: true, algorithm: "fixture" } : new Promise(() => {})),
+    });
+    const hosts = { first: fixtureHost("web3"), second: fixtureHost("web3", "0x00000000000000000000000000000000000000a2" as EvmAddress) };
+    const page = (visitor: keyof typeof hosts) => (
+      <ShopHarness session="web3" client={client} remoteFlags={ON}>
+        <ShopWalletProvider host={hosts[visitor]}>
+          <Kept />
+        </ShopWalletProvider>
+      </ShopHarness>
+    );
+    const view = render(page("first"));
+    await waitFor(() => expect(screen.getByTestId("rows").textContent).toBe("3"));
+    view.rerender(page("second"));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.getByTestId("rows").textContent).toBe("none");
+  });
+});
+
+describe("the rail while its next answer is read", () => {
+  const contract = toCatalogItem(catalogRow(PRIMARY_WEARABLE)).contractAddress.toLowerCase();
+  const few = rows.slice(0, 2);
+  const enough = [...rows, { ...catalogRow({ ...PRIMARY_WEARABLE, itemId: "104", name: "Hat 4" }), reason: { kind: "seed_similar" } }];
+
+  /** My Favorites' rail: saving an item leaves it out, and what else to suggest is read again. */
+  async function saving(answered: typeof rows, personalized = true) {
+    let next!: (body: unknown) => void;
+    let reads = 0;
+    const client = catalogClient("ok", {
+      "/v3/catalog/suggested": () => (reads++ === 0 ? { data: answered, personalized, algorithm: "fixture" } : new Promise((resolve) => (next = resolve))),
+    });
+    const page = (exclude?: string[]) => (
+      <ShopHarness session="web3" client={client} remoteFlags={ON}>
+        <SuggestedForYouRow title="More like what you saved" exclude={exclude} />
+      </ShopHarness>
+    );
+    const view = render(page());
+    await waitFor(() => expect(screen.queryByTestId("suggested-row-skeleton")).toBeNull());
+    await settle();
+    const before = screen.queryAllByTestId("card").length;
+    view.rerender(page([`${contract}-101`]));
+    await waitFor(() => expect(reads).toBe(2));
+    return { before, names: () => screen.queryAllByTestId("card").map((card) => card.textContent), answer: (data: typeof rows) => act(async () => next({ data, personalized: true, algorithm: "fixture" })) };
+  }
+
+  it.each<[string, () => ReturnType<typeof saving>]>([
+    ["had too few", () => saving(few)],
+    ["wasn't this visitor's", () => saving(enough, false)],
+  ])("shows none of the last answer's cards when that one %s to show", async (_, page) => {
+    const rail = await page();
+    expect(rail.before).toBe(0);
+    expect(rail.names()).toEqual([]);
+    await rail.answer(few);
+    await waitFor(() => expect(screen.queryByText("More like what you saved")).toBeNull());
+  });
+
+  it("keeps the cards it was showing, without the one saved, though fewer than it would open with", async () => {
+    const rail = await saving(enough);
+    expect(rail.before).toBe(4);
+    expect(rail.names()).toEqual([expect.stringContaining("Hat 2"), expect.stringContaining("Hat 3"), expect.stringContaining("Hat 4")]);
   });
 });
 

@@ -255,14 +255,21 @@ fn entry_is_dir(entry: &std::fs::DirEntry, path: &Path) -> bool {
 
 /// One walk, two lists: what a deploy uploads and what `.dclignore` kept out.
 /// An ignored DIRECTORY is not descended into, so nothing under it lands in
-/// either list; dot-entries are never publishable and skipped outright.
+/// either list; dot-entries are never publishable and skipped outright. A
+/// link is followed only to a target under the scene folder: a scene
+/// publishes its own files, so a link that leads elsewhere is in neither
+/// list.
 fn walk(dir: &Path, root: &Path, gi: &Gitignore, out: &mut Vec<String>, ignored: &mut Vec<String>) {
-    walk_inner(dir, root, gi, out, ignored, &mut Vec::new());
+    let Ok(home) = dunce::canonicalize(root) else {
+        return;
+    };
+    walk_inner(dir, root, &home, gi, out, ignored, &mut Vec::new());
 }
 
 fn walk_inner(
     dir: &Path,
     root: &Path,
+    home: &Path,
     gi: &Gitignore,
     out: &mut Vec<String>,
     ignored: &mut Vec<String>,
@@ -286,6 +293,11 @@ fn walk_inner(
         let rel = rel.to_string_lossy().replace('\\', "/");
         let is_symlink = entry.file_type().is_ok_and(|ft| ft.is_symlink());
         let is_dir = entry_is_dir(&entry, &path);
+        // A link that cannot be resolved stays listed: `preview` names it
+        // as a file that cannot be read.
+        if is_symlink && dunce::canonicalize(&path).is_ok_and(|target| !target.starts_with(home)) {
+            continue;
+        }
         if gi.matched(&rel, is_dir).is_ignore() {
             if !is_dir {
                 ignored.push(rel);
@@ -323,7 +335,7 @@ fn walk_inner(
             active_links.push(cur);
             active_links.push(target);
         }
-        walk_inner(&path, root, gi, out, ignored, active_links);
+        walk_inner(&path, root, home, gi, out, ignored, active_links);
         active_links.truncate(prev_len);
     }
 }
@@ -1214,6 +1226,42 @@ mod tests {
         let got = collect_publishable_files(&t.0).unwrap();
         assert!(got.contains(&"linked/tex.png".to_string()), "{got:?}");
         assert!(got.contains(&"real/tex.png".to_string()), "{got:?}");
+    }
+
+    /// A scene publishes its own files: a link is followed to a target
+    /// under the scene folder and to no other, file or directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leaves_the_scene_folder_is_not_published() {
+        use std::os::unix::fs::symlink;
+        let t = TempTree::new("symout");
+        let elsewhere = TempTree::new("symout-elsewhere");
+        elsewhere.write("notes.png", "x");
+        elsewhere.write("shared/tex.png", "x");
+        t.write("scene.json", "{}");
+        t.write("real/tex.png", "x");
+        t.write("assets/placeholder.png", "x");
+        symlink(elsewhere.0.join("notes.png"), t.0.join("assets/a.png")).unwrap();
+        symlink(elsewhere.0.join("shared"), t.0.join("assets/shared")).unwrap();
+        symlink(t.0.join("real/tex.png"), t.0.join("assets/own.png")).unwrap();
+        symlink(t.0.join("real"), t.0.join("assets/own")).unwrap();
+        symlink(t.0.join("real/gone.png"), t.0.join("assets/gone.png")).unwrap();
+        let (got, ignored) = collect_files(&t.0).unwrap();
+        for kept in [
+            "assets/own.png",
+            "assets/own/tex.png",
+            "assets/placeholder.png",
+            "assets/gone.png",
+            "real/tex.png",
+        ] {
+            assert!(got.contains(&kept.to_string()), "{kept}: {got:?}");
+        }
+        assert!(
+            !got.iter()
+                .chain(&ignored)
+                .any(|rel| { rel == "assets/a.png" || rel.starts_with("assets/shared") }),
+            "{got:?} {ignored:?}"
+        );
     }
 
     #[test]

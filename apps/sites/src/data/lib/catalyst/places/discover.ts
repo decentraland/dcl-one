@@ -1,4 +1,4 @@
-import { infiniteQueryOptions, queryOptions, type DehydratedState } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, type DehydratedState, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import { z } from "zod";
 import { REMOTE_FLAG, type RemoteFlag } from "@shop/discovery/lib/rolloutFlags";
 import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
@@ -21,7 +21,7 @@ export const BROWSE_LIMIT = 48;
 export const LIVE_NOW_LIMIT = 4;
 /** The feed lists every highlighted row first, so the live read must comfortably exceed that count to find the busiest four. */
 export const LIVE_FEED_LIMIT = 40;
-/** Favourites and My places read one page, as source (no pagination past the server maximum). */
+/** Favourites and My places read as much at once as the endpoint gives. */
 export const MEMBER_LIMIT = 100;
 /** places-api answers 400 to a search shorter than this, so a shorter one is not sent. */
 export const MIN_SEARCH_LENGTH = 3;
@@ -118,22 +118,22 @@ export const liveFeedQuery = () =>
 /** Live Now's rows out of the grid's first page, for a grid of every place: the same feed in the same order. */
 export const liveFeedFrom = (grid: DestinationPage): DestinationPage => ({ data: grid.data.slice(0, LIVE_FEED_LIMIT), total: grid.total, copy: grid.copy });
 
-/** The member's saved places, signed as them; the key names only their account. */
-export const favouritePlacesQuery = (identity: AuthIdentity) =>
-  queryOptions<DestinationPage>({
-    queryKey: placesKeys.favourites(identity.signer),
+/** A member's own list, signed as them, page by page; the key names only their account. */
+const memberPlacesQuery = (list: MemberList, identity: AuthIdentity, params: DestinationParams) =>
+  infiniteQueryOptions<DestinationPage, Error, InfiniteData<DestinationPage>, QueryKey, number>({
+    queryKey: memberKey(identity.signer, list),
     staleTime: PLACES_STALE_MS,
-    queryFn: ({ signal }) => fetchDestinations({ only_favorites: true, limit: MEMBER_LIMIT }, { identity, signal }),
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => fetchDestinations({ ...params, limit: MEMBER_LIMIT, offset: pageParam }, { identity, signal }),
+    getNextPageParam: (last, _pages, offset) => nextBrowseOffset(last, offset, MEMBER_LIMIT),
   });
+
+/** The member's saved places. */
+export const favouritePlacesQuery = (identity: AuthIdentity) => memberPlacesQuery("favourites", identity, { only_favorites: true });
 
 /** The member's own places and worlds, in the catalogue's curated order (no `most_active`), as source. */
 export const myPlacesQuery = (identity: AuthIdentity) =>
-  queryOptions<DestinationPage>({
-    queryKey: placesKeys.mine(identity.signer),
-    staleTime: PLACES_STALE_MS,
-    queryFn: ({ signal }) =>
-      fetchDestinations({ owner: identity.signer.toLowerCase(), limit: MEMBER_LIMIT, order_by: undefined }, { identity, signal }),
-  });
+  memberPlacesQuery("mine", identity, { owner: identity.signer.toLowerCase(), order_by: undefined });
 
 /**
  * Live Now's head count from the `dapps-places-live-min-user` variant, as production reads it (sites discover.flags.ts
@@ -160,16 +160,16 @@ export function selectLiveRail(rows: readonly Destination[], minUsers = 0): Dest
     .slice(0, LIVE_NOW_LIMIT);
 }
 
-/** The grid rows page by page: duplicates across overlapping pages dropped; only the default public view hides unfinished entries. */
-export function browsePageRows(pages: readonly DestinationPage[], filters: BrowseFilters): Destination[][] {
+/** The rows of a feed page by page, without those an earlier page had. */
+export function distinctPageRows(pages: readonly DestinationPage[]): Destination[][] {
   const seen = new Set<string>();
-  return pages.map((page) =>
-    page.data.filter((place) => {
-      if (seen.has(place.id) || (filters.category === "all" && !filters.search && hiddenFromBrowse(place))) return false;
-      seen.add(place.id);
-      return true;
-    }),
-  );
+  return pages.map((page) => page.data.filter((place) => !seen.has(place.id) && seen.add(place.id)));
+}
+
+/** The grid rows page by page; only the default public view hides unfinished entries. */
+export function browsePageRows(pages: readonly DestinationPage[], filters: BrowseFilters): Destination[][] {
+  const rows = distinctPageRows(pages);
+  return filters.category === "all" && !filters.search ? rows.map((page) => page.filter((place) => !hiddenFromBrowse(place))) : rows;
 }
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;

@@ -1,7 +1,12 @@
 //! The operator routes (`/v1/admin/moderation/*`, `/v1/admin/disputes/*`,
 //! `/v1/admin/listings/{kind}/{hash}/force-cancel`, `/v1/admin/audit`) over
-//! the local `shop.moderation_flags`, `disputes`, `admin_audit` and
-//! `trade_cancellations`. Bearer `MARKET_ADMIN_TOKEN` (or `_FILE`); unset,
+//! the local `shop.moderation_flags`, `moderated_assets`, `disputes`,
+//! `admin_audit` and `trade_cancellations`. A flag on an asset
+//! (`/v1/admin/moderation/assets/*`, `super::moderation`) hides every open
+//! position on it and stops the help to buy it. An Estate is an asset of its
+//! own, a token of the Estate registry with its own flag: one on a parcel
+//! covers the parcel, one on the Estate covers the Estate.
+//! Bearer `MARKET_ADMIN_TOKEN` (or `_FILE`); unset,
 //! every admin route answers 403 "admin controls disabled". The targets are
 //! v2's own listings, `shop.trades.hashed_signature`, and the market
 //! federation's log (`fed_actions`, the old `market_*_local` the old routes
@@ -22,7 +27,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
-use super::{MarketplaceState, SharedState};
+use super::chain_walk::{self, ChainNet};
+use super::{MarketplaceState, SharedState, Source, moderation, unavailable};
+use crate::types::{EvmAddress, parse_decimal};
 
 pub const ADMIN_TOKEN_ENV: &str = "MARKET_ADMIN_TOKEN";
 const ACTOR: &str = "admin-token";
@@ -217,6 +224,7 @@ pub async fn set_flag(
         );
     }
     let reason = b.reason.unwrap_or_default();
+    let hash = hash.to_lowercase();
     match target_exists(&state, &kind, &hash).await {
         Ok(true) => {}
         Ok(false) => return err(StatusCode::NOT_FOUND, "target not found in local log"),
@@ -263,14 +271,16 @@ pub async fn clear_flag(
     if !valid_target_kind(&kind) {
         return err(StatusCode::BAD_REQUEST, "kind must be bid|order|trade");
     }
-    let removed = match sqlx::query("DELETE FROM shop.moderation_flags WHERE target_hash = $1")
-        .bind(&hash)
-        .execute(&state.pool)
-        .await
-    {
-        Ok(r) => r.rows_affected() > 0,
-        Err(e) => return db_error("clear_flag delete", e),
-    };
+    let hash = hash.to_lowercase();
+    let removed =
+        match sqlx::query("DELETE FROM shop.moderation_flags WHERE lower(target_hash) = $1")
+            .bind(&hash)
+            .execute(&state.pool)
+            .await
+        {
+            Ok(r) => r.rows_affected() > 0,
+            Err(e) => return db_error("clear_flag delete", e),
+        };
     if removed {
         write_audit(&state, &actor, "flag.clear", &kind, &hash, json!({})).await;
     }
@@ -332,6 +342,246 @@ pub async fn list_flags(
                 .collect(),
         ),
         Err(e) => db_error("list_flags", e),
+    }
+}
+
+/// `{network}/{contract}/{kind}/{id}`: `ethereum` or `matic`, the contract's
+/// address, `token` or `item`, and the decimal token or item id.
+type AssetPath = Path<(String, String, String, String)>;
+
+/// An asset path in the form `shop.moderated_assets` keeps, or its refusal.
+fn asset_key(Path((network, contract, kind, id)): AssetPath) -> Result<[String; 4], Response> {
+    let network = network.to_lowercase();
+    if !matches!(network.as_str(), "ethereum" | "matic") {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "network must be ethereum|matic",
+        ));
+    }
+    if !matches!(kind.as_str(), "token" | "item") {
+        return Err(err(StatusCode::BAD_REQUEST, "kind must be token|item"));
+    }
+    let contract = EvmAddress::parse(&contract.to_lowercase())
+        .map_err(|_| err(StatusCode::BAD_REQUEST, "contract must be an address"))?;
+    let id =
+        parse_decimal(&id).map_err(|_| err(StatusCode::BAD_REQUEST, "id must be a decimal id"))?;
+    Ok([network, contract.to_string(), kind, id.to_string()])
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetFlagBody {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// An asset this node holds: a token of the nft index, a parcel or an Estate
+/// of the LAND index, or an item of the catalogue with, on Ethereum, the name
+/// its copies carry.
+const FLAG_ASSET_SQL: &str = "WITH known AS ( \
+       SELECT NULL::text AS wearable_id FROM shop.nft n \
+       WHERE $3 = 'token' AND n.network = $1 AND n.contract_address = $2 AND n.token_id = $4::numeric \
+       UNION \
+       SELECT NULL FROM land_authz.token_right l \
+       WHERE $3 = 'token' AND $1 = 'ethereum' AND l.token_address = $2 AND l.token_id = $4::numeric \
+       UNION \
+       SELECT CASE WHEN i.network = 'ethereum' THEN substr(i.urn, length(c.urn) + 2) END \
+       FROM shop.items i JOIN shop.collections c ON c.network = i.network AND c.contract_address = i.contract_address \
+       WHERE $3 = 'item' AND i.network = $1 AND i.contract_address = $2 AND i.item_id = $4::numeric \
+     ) \
+     INSERT INTO shop.moderated_assets \
+       (network, contract_address, kind, asset_id, wearable_id, reason, flagged_by, flagged_at) \
+     SELECT $1, $2, $3, $4::numeric, wearable_id, $5, $6, timezone('UTC', now()) FROM known \
+     ON CONFLICT (network, contract_address, kind, asset_id) DO UPDATE \
+       SET wearable_id = EXCLUDED.wearable_id, reason = EXCLUDED.reason, \
+           flagged_by = EXCLUDED.flagged_by, flagged_at = EXCLUDED.flagged_at";
+
+/// Whether the nft index is published for `network`. It alone holds the
+/// tokens of a collection, and says which are copies of an Ethereum item.
+async fn nft_index_published(state: &MarketplaceState, network: &str) -> sqlx::Result<bool> {
+    let Some(net) = ChainNet::parse(network) else {
+        return Ok(false);
+    };
+    let chain_id = state.settings.market.indexes.chain_id(net);
+    let block = chain_walk::published_block(
+        &state.pool,
+        chain_walk::INDEXER_NFT,
+        net,
+        chain_id,
+        chrono::Utc::now(),
+    );
+    Ok(block.await?.is_some())
+}
+
+/// `PUT /v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}`. A flag
+/// on an item covers every copy of it, so one on an Ethereum item is refused
+/// (503) while the nft index is not published; so is one on a token that this
+/// node can't look up without it. A flag on a parcel does not cover the Estate
+/// that holds it, nor one on an Estate its parcels: each has its own.
+pub async fn set_asset_flag(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    path: AssetPath,
+    body: Option<Json<AssetFlagBody>>,
+) -> Response {
+    let actor = match require_admin(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let [network, contract, kind, id] = match asset_key(path) {
+        Ok(key) => key,
+        Err(r) => return r,
+    };
+    let reason = body.and_then(|Json(b)| b.reason).unwrap_or_default();
+    if kind == "item" && network == "ethereum" {
+        match nft_index_published(&state, &network).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return unavailable(
+                    Source::NftIndex,
+                    "The nft index is not published for ethereum, so the copies of this item can't be found. Nothing was flagged.",
+                );
+            }
+            Err(e) => return db_error("set_asset_flag nft index", e),
+        }
+    }
+    let written = sqlx::query(FLAG_ASSET_SQL)
+        .bind(&network)
+        .bind(&contract)
+        .bind(&kind)
+        .bind(&id)
+        .bind(&reason)
+        .bind(&actor)
+        .execute(&state.pool)
+        .await;
+    match written {
+        Ok(r) if r.rows_affected() == 0 => {
+            return match nft_index_published(&state, &network).await {
+                Ok(false) if kind == "token" => unavailable(
+                    Source::NftIndex,
+                    &format!(
+                        "The nft index is not published for {network}, so this token can't be found. Nothing was flagged."
+                    ),
+                ),
+                Ok(_) => err(StatusCode::NOT_FOUND, "this node holds no such asset"),
+                Err(e) => db_error("set_asset_flag nft index", e),
+            };
+        }
+        Ok(_) => {}
+        Err(e) => return db_error("set_asset_flag upsert", e),
+    }
+    asset_flags_changed(&state);
+    write_audit(
+        &state,
+        &actor,
+        "asset_flag.set",
+        &kind,
+        &format!("{network}:{contract}:{id}"),
+        json!({ "reason": reason }),
+    )
+    .await;
+    Json(json!({ "ok": true, "network": network, "contract_address": contract, "kind": kind, "asset_id": id }))
+        .into_response()
+}
+
+/// `DELETE /v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}`.
+pub async fn clear_asset_flag(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    path: AssetPath,
+) -> Response {
+    let actor = match require_admin(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let [network, contract, kind, id] = match asset_key(path) {
+        Ok(key) => key,
+        Err(r) => return r,
+    };
+    let removed = match sqlx::query(
+        "DELETE FROM shop.moderated_assets \
+         WHERE network = $1 AND contract_address = $2 AND kind = $3 AND asset_id = $4::numeric",
+    )
+    .bind(&network)
+    .bind(&contract)
+    .bind(&kind)
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    {
+        Ok(r) => r.rows_affected() > 0,
+        Err(e) => return db_error("clear_asset_flag delete", e),
+    };
+    if removed {
+        asset_flags_changed(&state);
+        write_audit(
+            &state,
+            &actor,
+            "asset_flag.clear",
+            &kind,
+            &format!("{network}:{contract}:{id}"),
+            json!({}),
+        )
+        .await;
+    }
+    Json(json!({ "ok": true, "network": network, "contract_address": contract, "kind": kind, "asset_id": id, "removed": removed }))
+        .into_response()
+}
+
+fn asset_flags_changed(state: &MarketplaceState) {
+    moderation::changed(&state.pool);
+    state.catalog_cache.invalidate();
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListAssetFlagsQuery {
+    #[serde(default)]
+    pub contract: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetFlagEntry {
+    pub network: String,
+    pub contract_address: String,
+    pub kind: String,
+    pub asset_id: String,
+    pub reason: String,
+    pub flagged_by: String,
+    pub flagged_at: i64,
+}
+
+/// `GET /v1/admin/moderation/assets[?contract=]`, newest first.
+pub async fn list_asset_flags(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Query(q): Query<ListAssetFlagsQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&state, &headers) {
+        return r;
+    }
+    let rows = sqlx::query(
+        "SELECT network, contract_address, kind, asset_id::text AS asset_id, reason, flagged_by, flagged_at \
+         FROM shop.moderated_assets WHERE ($1::text IS NULL OR contract_address = lower($1)) \
+         ORDER BY flagged_at DESC, network, contract_address, kind, moderated_assets.asset_id LIMIT $2",
+    )
+    .bind(q.contract.as_deref())
+    .bind(LIST_LIMIT)
+    .fetch_all(&state.pool)
+    .await;
+    match rows {
+        Ok(rows) => list_envelope(
+            rows.iter()
+                .map(|r| AssetFlagEntry {
+                    network: r.get("network"),
+                    contract_address: r.get("contract_address"),
+                    kind: r.get("kind"),
+                    asset_id: r.get("asset_id"),
+                    reason: r.get("reason"),
+                    flagged_by: r.get("flagged_by"),
+                    flagged_at: seconds(r.get("flagged_at")),
+                })
+                .collect(),
+        ),
+        Err(e) => db_error("list_asset_flags", e),
     }
 }
 
