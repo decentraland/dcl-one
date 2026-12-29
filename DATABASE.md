@@ -18787,7 +18787,16 @@ secondary trades by trade ID, in the feed's cheapest-first order. A token
 page can exclude that token from the trade leg alone. Distinct orders
 on the same token count separately. The two legs share no listings.
 
-The count and ordered window read the same eligible keys. Price and
+The count and ordered window read the same eligible keys. The count also
+returns `soleSeller` when all rows have the same known seller. Equal
+minimum and maximum token IDs in a nonempty book mean a single copy,
+even with orders in both sources. The field `singleCopy` is false for
+multiple token IDs and null for no rows or an unknown token. These
+summaries keep the buyer action
+independent of which five rows are shown. Neither
+read takes a viewer address. The catalogue, order, NFT and trade event
+checks use the requested network. The trades mirror is shared.
+Price and
 issue sorts compare numeric values, with unknown values last. Ties
 keep trades first and then each source's original price and identifier
 order. A later request can see later publications. A token's own trade
