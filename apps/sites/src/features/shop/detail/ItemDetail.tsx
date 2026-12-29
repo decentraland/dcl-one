@@ -80,6 +80,7 @@ import { LatestSales } from "./components/TradeHistory";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
+import { ReviewLoading, useReviewer } from "./lib/reviewer";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { fetchItemHides, fetchVrmExportBlocked } from "./lib/wearable-rules";
 import { purchaseIdentity, purchaseReviewKey } from "./lib/purchaseIdentity";
@@ -705,9 +706,11 @@ export default function ItemDetail() {
   const tradesLater = useTradesAfterSignIn(isTokenRoute ? current : null);
   const tradesOnEthereum = tradesNow || tradesLater;
   const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
-  const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
+  // Each belongs to who opened it: another sign-in, from another tab say, never sees it (lib/reviewer.ts).
+  const reviewer = useReviewer();
+  const [buyingOrder, setBuyingOrder] = useState<{ openedBy: string; order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // A resale signed on Ethereum, bought from the wallet in its own dialog, as LAND's is.
-  const [buyingTrade, setBuyingTrade] = useState<{ tradeId: string; tokenId: string; quoted: ManaWei; reviewed: string | null } | null>(null);
+  const [buyingTrade, setBuyingTrade] = useState<{ openedBy: string; tradeId: string; tokenId: string; quoted: ManaWei; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
   const { arm: readOrderAgainOnClose, fire: readIfOrdered } = useReadOnClose(invalidateShopQueries);
@@ -906,7 +909,7 @@ export default function ItemDetail() {
   const onBuy = (method: PaymentMethod) => {
     if (!cartInput) return;
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
-      setBuyingOrder({ order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
+      setBuyingOrder({ openedBy: reviewer, order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
     }
     // A signed resale is bought here, never through the cart: on Polygon over the page as Buy now is, relayed; on Ethereum
@@ -914,7 +917,7 @@ export default function ItemDetail() {
     const { token } = cartInput.asset;
     if (buysInPlace && method === "mana" && token.kind === "token" && listingRef.tradeId && liveBuyLine) {
       if (isPolygon(current.chainId)) setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey });
-      else if (orderQuote?.method === "mana") setBuyingTrade({ tradeId: listingRef.tradeId, tokenId: token.tokenId, quoted: orderQuote.amount, reviewed: reviewKey });
+      else if (orderQuote?.method === "mana") setBuyingTrade({ openedBy: reviewer, tradeId: listingRef.tradeId, tokenId: token.tokenId, quoted: orderQuote.amount, reviewed: reviewKey });
       return;
     }
     launch({ line: cartInput, method, offer }, (to) => navigate(to));
@@ -1464,7 +1467,7 @@ export default function ItemDetail() {
           closeOrderBuy();
         }}
       >
-        <Suspense fallback={null}>
+        <Suspense fallback={<ReviewLoading openedBy={(buyingOrder ?? buyingTrade)?.openedBy} onClose={closeOrderBuy} />}>
           {buyNow && (buyNow.line || (inPlace && liveBuyLine)) ? (
             <BuyModal
               line={buyNow.line ?? liveBuyLine!}
@@ -1489,6 +1492,7 @@ export default function ItemDetail() {
               tokenId={routeTokenId}
               order={buyingOrder.order}
               quoted={buyingOrder.quoted}
+              openedBy={buyingOrder.openedBy}
               changed={buyingOrder.reviewed !== reviewKey}
               reported={reported}
               onClose={closeOrderBuy}
@@ -1503,6 +1507,7 @@ export default function ItemDetail() {
               tradeId={buyingTrade.tradeId}
               quoted={buyingTrade.quoted}
               land={{ contractAddress, tokenId: buyingTrade.tokenId }}
+              openedBy={buyingTrade.openedBy}
               changed={buyingTrade.reviewed !== reviewKey}
               reported={reported}
               onClose={closeOrderBuy}

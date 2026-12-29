@@ -2,6 +2,8 @@
 import "../test-setup";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bid } from "../market/fixtures";
 import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../market/store/cancelledOffers";
@@ -1512,6 +1514,71 @@ describe("the token route (one existing copy)", () => {
         expect(screen.queryByRole("dialog")).toBeNull();
         expect(asked.filter((method) => !["eth_accounts", "eth_chainId"].includes(method))).toEqual([]);
       });
+    });
+  });
+
+  // A review paid from a wallet belongs to who opened it: another tab can sign someone else in while it is open.
+  describe.each<[string, string | null]>([
+    ["a signed listing", "trade-eth-42"],
+    ["an older order", null],
+  ])("the review of %s on Ethereum, opened from a wallet", (_kind, tradeId) => {
+    const PRICE = 12n * 10n ** 18n;
+    const dialog = tradeId ? "land-trade-buy" : "legacy-order-buy";
+    it.each<[string, ReturnType<typeof fixtureHost>]>([
+      ["an email account signs in", fixtureHost("web2", BOOK.reseller)],
+      ["the same address signs in with an email", fixtureHost("web2")],
+      ["nobody knows how it signed in", fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => null, onSignIn: vi.fn() })],
+      ["another wallet signs in", fixtureHost("web3", BOOK.reseller)],
+    ])("is gone at once when %s, and doesn't come back on its own", async (_when, next) => {
+      onTestFinished(marketplaceOn());
+      const asked: string[] = [];
+      const provider = {
+        request: async ({ method }: { method: string }) => {
+          asked.push(method);
+          return method === "eth_accounts" ? [BOOK.buyer] : method === "eth_chainId" ? "0x89" : null;
+        },
+        on: () => {},
+        removeListener: () => {},
+      };
+      const wallet = fixtureHost("web3", undefined, { web3Usable: true, provider: () => provider as never });
+      const row = catalogFixtures.tokenNft();
+      const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: PRICE.toString(), chainId: 1, tradeId, owner: row.nft.owner };
+      const client = catalogClient("ok", {
+        "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM" }, order }], total: 1 } : { data: [], total: 0 }),
+      });
+      const asset = tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID);
+      const offers: OfferSource = async (queries, session) => {
+        const offer = serverOffer({ asset, kind: "wearable", sale: "secondary", price: { manaWei: PRICE as ManaWei }, venues: { mana: BOOK.ethMarketplace }, call: tradeId ? { kind: "accept" } : { kind: "one", asset } } as never, session)!;
+        return Object.fromEntries(queries.map((q) => [q.key, offer]));
+      };
+      let signIn!: (host: ReturnType<typeof fixtureHost>) => void;
+      const Page = () => {
+        const [host, setHost] = useState(wallet);
+        signIn = setHost;
+        return (
+          <ShopWalletProvider host={host}>
+            <ItemDetailRoute />
+          </ShopWalletProvider>
+        );
+      };
+      render(
+        <ShopManaHeldContext.Provider value={true}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} host={wallet} client={client} offers={offers}>
+            <Page />
+          </ShopHarness>
+        </ShopManaHeldContext.Provider>,
+      );
+      const buy = await screen.findByTestId("cta-buy");
+      await waitFor(() => expect(buy).toBeEnabled());
+      fireEvent.click(buy);
+      expect(await screen.findByTestId(dialog)).toBeInTheDocument();
+      act(() => signIn(next));
+      expect(screen.queryByTestId(dialog)).toBeNull();
+      expect(document.body).not.toHaveTextContent(/web3 wallet|your wallet|switch to/i);
+      act(() => signIn(wallet));
+      await screen.findByTestId("cta-buy");
+      expect(screen.queryByTestId(dialog)).toBeNull();
+      expect(asked.filter((method) => !["eth_accounts", "eth_chainId"].includes(method))).toEqual([]);
     });
   });
 

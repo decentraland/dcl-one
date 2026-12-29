@@ -56,6 +56,7 @@ import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import LegacyOrderBuy from "./LegacyOrderBuy";
+import { useReviewer } from "../lib/reviewer";
 import LandAtlas from "./LandAtlas";
 import LandTradeBuy from "./LandTradeBuy";
 import LandNearby from "./LandNearby";
@@ -732,6 +733,13 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
   // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
   const [buyingFor, setBuyingFor] = useState<string | null>(null);
+  // And who opened it: another sign-in never sees it (lib/reviewer.ts).
+  const reviewer = useReviewer();
+  const [openedBy, setOpenedBy] = useState<string | undefined>(undefined);
+  const openBuy = () => {
+    setOpenedBy(reviewer);
+    setBuyingFor(orderReviewKey);
+  };
   const buying = buyingFor !== null;
   // A sale that went out (confirmed, or still confirming) has this LAND and its order read again once its dialog
   // closes, or this box unmounts, not while it shows (refetch drops the token and would take the dialog with it).
@@ -853,7 +861,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                       className="shop-landtoken__wide"
                       contentLayout="center"
                       startIcon={<ShopManaMark size={24} network="ethereum" />}
-                      onClick={!web3 ? onEthereum.open : () => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())}
+                      onClick={!web3 ? onEthereum.open : () => (account ? openBuy() : onSignIn?.())}
                       data-testid="land-buy"
                     >
                       {onEthereum.underWay ? "View purchase" : "Buy with MANA"}
@@ -934,6 +942,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           quoted={priceWei as ManaWei}
           land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
           parcels={land.kind === "estate" ? land.parcels : undefined}
+          openedBy={openedBy}
           changed={buyChanged}
           reported={reported}
           onClose={closeBuy}
@@ -950,6 +959,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
           order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}
           quoted={priceWei as ManaWei}
           parcels={land.kind === "estate" ? land.parcels : undefined}
+          openedBy={openedBy}
           changed={buyChanged}
           reported={reported}
           onClose={closeBuy}
