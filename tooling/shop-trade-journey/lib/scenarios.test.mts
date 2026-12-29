@@ -4,7 +4,7 @@ import { CASES } from "./cases.mts";
 import { SEPOLIA_LAND } from "./contracts.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
+import { eachOf, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -111,6 +111,20 @@ describe("the use cases that wait for something", () => {
   });
   it("have a window for each person who acts before the block", () => {
     for (const s of CASES.filter((c) => !startsBlocked(c))) assert.ok(s.roles.a ?? s.roles.b, s.id);
+  });
+});
+
+describe("what a purchase of several items minted", () => {
+  const [first, second] = ["1", "2"].map((itemId) => ({ contract: "0xAA", itemId }));
+  const minted = (...items: { contract: string; itemId: string }[]) => items.map((i) => ({ ...i, contract: i.contract.toLowerCase() }));
+  it("is each of them, in any order, as many times as it is there", () => {
+    eachOf(minted(second!, first!), [first!, second!]);
+    eachOf(minted(first!, first!), [first!, first!]);
+  });
+  it("is not two copies of one in place of the other, nor another collection's", () => {
+    assert.throws(() => eachOf(minted(first!, first!), [first!, second!]), /minted items 1, 1, and it was of 1, 2/);
+    assert.throws(() => eachOf(minted(first!), [first!, second!]), /minted items 1,/);
+    assert.throws(() => eachOf(minted(first!, { ...second!, contract: "0xbb" }), [first!, second!]), /minted items/);
   });
 });
 

@@ -85,9 +85,12 @@ async function payOnlyWith(page: Page, method: Method): Promise<boolean> {
   return (await chosen.isChecked()) && !(await other.isChecked()) && !(await partOnly.isVisible());
 }
 
+/** Told the price that the screen shows, before the press that pays it. */
+export type Priced = (amount: string) => void;
 /** Buys one unit of an item from its creator, the whole price paid one way, and returns that price as the dialog shows it. */
-export async function buyItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools): Promise<string> {
+export async function buyItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools, priced: Priced = () => {}): Promise<string> {
   const amount = await reviewItem(page, sites, item, method, tools);
+  priced(amount);
   await payButton(page).click({ timeout: PAGE_MS });
   await followPurchase(page, tools);
   return amount;
@@ -97,6 +100,12 @@ export async function buyItem(page: Page, sites: string, item: Item, method: Met
 export const payButton = (page: Page) => page.locator('[data-testid="confirm-payment"]:not([disabled]), [data-testid="buy-modal-buy"]:not([disabled])');
 /** The first number of what the Shop shows. */
 export const figure = (shown: string): number => Number(shown.match(/\d[\d.,]*/)?.[0]?.replace(/,/g, ""));
+/** That number of a price. It throws where there is none, or it is zero: a check against it would check nothing. */
+export function priceIn(shown: string): number {
+  const price = figure(shown);
+  if (!(price > 0 && Number.isFinite(price))) throw new Error(`the Shop shows no price where it says “${shown}”`);
+  return price;
+}
 
 /** Opens an item's purchase from its page, up to the press on Buy, and returns the price as the dialog shows it. */
 export async function reviewItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools): Promise<string> {
@@ -329,11 +338,12 @@ export async function fillCart(page: Page, sites: string, items: Item[], tools: 
 }
 
 /** Pays the open cart one way, whole, ends on the purchase's own page, and returns the price on the button. */
-export async function payCart(page: Page, method: Method, tools: StepTools): Promise<string> {
+export async function payCart(page: Page, method: Method, tools: StepTools, priced: Priced = () => {}): Promise<string> {
   const pay = page.locator(`[data-testid="pay-with-${method}"]:not([disabled])`);
   await appears(page, tools, pay);
   await tools.shot("the cart, before paying");
   const amount = await text(page, `pay-with-${method}`);
+  priced(amount);
   await pay.click();
   await followPurchase(page, tools, "success-done");
   return amount;

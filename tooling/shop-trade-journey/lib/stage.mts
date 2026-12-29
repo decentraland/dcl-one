@@ -4,6 +4,7 @@ import type { Page, Route } from "playwright-core";
 import { encodeFunctionData, erc20Abi, erc721Abi, pad, toHex, type Hex } from "viem";
 import { guarded } from "./browser.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
+import { CREDIT, issued } from "./credits.mts";
 import { AMOY, type Place } from "./places.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
@@ -135,8 +136,6 @@ export async function seesMana(page: Page, who: Hex, wei: bigint, at: Place = AM
   }));
 }
 
-/** What a Credit is worth, in cents. */
-const CREDIT = 10;
 /** The page of `x` sees that it has this many Credits, whatever it has. */
 export const seesCredits = async (x: Person, credits: number): Promise<void> =>
   void (await stage(x.page, (url) => url.pathname.toLowerCase().endsWith(`/users/${x.address.toLowerCase()}/credits`), (body) => ({ ...body, usd: { balanceCents: credits * CREDIT } })));
@@ -157,7 +156,10 @@ export async function fakeCredits(x: Person, price: bigint): Promise<void> {
     const paid = lines.map((l) => ({ all: l.usdPriceCents, credits: l.creditsCents ?? l.usdPriceCents }));
     const wei = String(paid.reduce((sum, { all, credits }) => sum + (price * BigInt(credits)) / BigInt(all), 0n));
     const credit = { id: toHex(crypto.getRandomValues(new Uint8Array(32))), amount: wei, availableAmount: wei, expiresAt: Math.floor(Date.now() / 1000) + 300, signature: toHex(0, { size: 65 }), contract: AMOY_CREDITS_MANAGER };
-    return route.fulfill({ json: { credit, maxCreditedValue: wei, usdCents: paid.reduce((sum, { credits }) => sum + credits, 0), oracleRate: "0", lines } });
+    // As the site charges for each: whole Credits, rounded up.
+    const json = { credit, maxCreditedValue: wei, usdCents: paid.reduce((sum, { credits }) => sum + Math.ceil(credits / CREDIT) * CREDIT, 0), oracleRate: "0", lines };
+    x.wallet.credits.push(Promise.resolve(issued(body, json)));
+    return route.fulfill({ json });
   }));
 }
 

@@ -3,9 +3,9 @@ import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
 import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits } from "./case.mts";
-import { mintsIn, succeeded } from "./chain.mts";
-import { CHAIN_MS, CREATOR_NOTICE, creditsDown, hasCredits, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { appears, catalogue, figure, fillCart, followPurchase, itemsAt, payCart, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { mintsIn, succeeded, type Minted } from "./chain.mts";
+import { CHAIN_MS, CREATOR_NOTICE, creditsDown, eachOf, hasCredits, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { appears, catalogue, figure, fillCart, followPurchase, itemsAt, payCart, priceIn, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import type { Stops, StepTools } from "./evidence.mts";
 import { asksForCredits, holdsCredits, STAGED_CREDIT, STAGED_CREDITS } from "./cases-credits.mts";
 import { creditsOff, mockCardProblem } from "./credits.mts";
@@ -37,7 +37,7 @@ const filled = (c: Context, x: Person, got: (items: Item[]) => void, count = 2):
 
 /** Pays the open cart for `items`, all from the Collection Store. */
 const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): Step[] => {
-  let minted: Token[] = [];
+  let minted: Minted[] = [];
   const bar = topBar(c, x);
   const total = () => formatEther(parseEther(c.price) * BigInt(items().length));
   const permission: Stops = (asked) => letsSpendMana(STORE, total())(asked);
@@ -51,6 +51,7 @@ const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): St
       async run(s) {
         const bought = await purchase(c, s, items().length, () => bar.during(async () => void (await payCart(x.page, "mana", s))), x);
         minted = bought.minted;
+        eachOf(minted, items());
         if (new Set(bought.minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
         if (bought.spent !== parseEther(total())) throw new Error(`${x.name} paid ${formatEther(bought.spent)} MANA, not ${total()}`);
         if (s.permissions() !== (first ? 1 : 0)) throw new Error(`the Shop asked for ${s.permissions()} permissions`);
@@ -66,8 +67,8 @@ const paysAll = (c: Context, x: Person, items: () => Item[], first: boolean): St
 const paysWithCredits = (c: Context, has: (got: (credits: number) => void) => Step): Step[] => {
   let [had, total] = [NaN, NaN];
   let items!: Item[];
-  let minted: Token[] = [];
-  const pays: Stops = (asked) => buysWithCredits(c.a.address, items.map((item) => ({ item, price: c.price })))(asked);
+  let minted: Minted[] = [];
+  const pays: Stops = (asked) => buysWithCredits(c.a.address, items.map((item) => ({ item, price: c.price })), () => total)(asked);
   return [
     has((credits) => (had = credits)),
     filled(c, c.a, (i) => (items = i)),
@@ -77,8 +78,9 @@ const paysWithCredits = (c: Context, has: (got: (credits: number) => void) => St
       stops: pays,
       async run(s) {
         await asksForCredits(c, c.a);
-        const bought = await purchase(c, s, items.length, async () => void (total = figure(await payCart(c.a.page, "credits", s))));
+        const bought = await purchase(c, s, items.length, async () => void (await payCart(c.a.page, "credits", s, (amount) => (total = priceIn(amount)))));
         minted = bought.minted;
+        eachOf(minted, items);
         if (new Set(bought.minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
         if (bought.spent) throw new Error(`A paid ${formatEther(bought.spent)} MANA too`);
         return `Paid ${total} Credits in one transaction`;

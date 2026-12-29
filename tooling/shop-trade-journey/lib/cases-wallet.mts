@@ -145,9 +145,8 @@ const elsewhere = (v: string, title: string, action: Action): Variant => ({
         async run(s) {
           await finds(c, action, token);
           await s.shot("the page, before switching the account");
-          await switchAccount(c.a, c.b.address);
           // Nothing asks to sign in with it there, so a request to would be one too many.
-          if (action.signedInOnly) delete c.a.wallet.signsIn;
+          await switchAccount(c.a, c.b.address, { signsIn: !action.signedInOnly });
         },
       },
       ...(action.signedInOnly ? [outAt(c, action, () => token)] : [

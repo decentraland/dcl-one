@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Page } from "playwright-core";
 import type { StepTools } from "./evidence.mts";
-import { figure, followPurchase } from "./shop.mts";
+import { figure, priceIn, followPurchase } from "./shop.mts";
 
 /** Something a page shows. `off`: how a button says that it can't be pressed. */
 type Shown = { id: string; words?: string; off?: "disabled" | "aria-disabled"; pressed?: () => void };
@@ -51,5 +51,9 @@ describe("a figure that the Shop shows", () => {
   it("is the first number, whole, whatever is around it", () => {
     assert.deepEqual(["Buy with Credits 6 6 Credits", "1,234 Credits", "0.87"].map(figure), [6, 1234, 0.87]);
     assert.ok(Number.isNaN(figure("—")));
+  });
+  it("is a price only when there is one, over zero", () => {
+    assert.deepEqual(["Buy with Credits 6 6 Credits", "0.87"].map(priceIn), [6, 0.87]);
+    for (const none of ["—", "", "0 Credits"]) assert.throws(() => priceIn(none), /shows no price/);
   });
 });

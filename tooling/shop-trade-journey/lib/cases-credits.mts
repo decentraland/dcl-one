@@ -3,10 +3,10 @@ import { formatEther, parseEther } from "viem";
 import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { creditsOf, creditsOff, purchasesOf } from "./credits.mts";
+import { creditsOf, creditsOff, endOf, purchasesOf, settledOrBack } from "./credits.mts";
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { appears, buyButton, figure, followPurchase, itemUrl, payButton, reviewItem, text, type Token } from "./shop.mts";
+import { appears, buyButton, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
 import { fakeCredits, fakeRelay, seesCredits } from "./stage.mts";
 import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
@@ -25,23 +25,24 @@ export const holdsCredits = (c: Context, x: Person, credits: number): Step => ({
 export const asksForCredits = async (c: Context, x: Person): Promise<void> => void (c.gas || (await fakeCredits(x, parseEther(c.price))));
 
 const one = "buys the item";
-const pays = (c: Context) => (gas: boolean): Stops => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], { gas });
+const pays = (c: Context, shown: () => number) => (gas: boolean): Stops => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], shown, { gas });
 /** A buys an item with Credits, which `has` says it has. */
 const buys = (c: Context, has: (got: (credits: number) => void) => Step, relayIsDown = false): Step[] => {
   let [had, price] = [NaN, NaN];
   let token!: Token;
+  const paid = pays(c, () => price);
   return [
     has((credits) => (had = credits)),
     {
       name: `A buys the item with Credits${relayIsDown ? ", and the relay refuses to send it" : ""}`, part: "when",
       actor: "A",
-      stops: pays(c)(relayIsDown),
-      asks: relayIsDown ? whenRelayIsDown(pays(c)) : [pays(c)(false)],
+      stops: paid(relayIsDown),
+      asks: relayIsDown ? whenRelayIsDown(paid) : [paid(false)],
       async run(s) {
         await asksForCredits(c, c.a);
         if (relayIsDown) await fakeRelay(c.a, "refuses");
-        const bought = await buyOne(c, s, "credits");
-        [token, price] = [bought.token, figure(bought.amount)];
+        const bought = await buyOne(c, s, "credits", undefined, undefined, undefined, (amount) => (price = priceIn(amount)));
+        token = bought.token;
         return bought.detail;
       },
     },
@@ -98,20 +99,21 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
     v: "d", title: "A leaves after signing, and the Credits are on hold", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone", pending: creditsOff,
     steps(c) {
       let [had, price] = [NaN, NaN];
-      let known: string[];
+      let salt: string;
       let since: bigint;
-      const purchases = () => purchasesOf(c.a.key, c.a.address, c.sites);
       return [
         hasCredits(c, c.a, (credits) => (had = credits)),
         {
           name: "A signs the purchase, and leaves the page before an answer comes", part: "when",
           actor: "A",
-          asks: [pays(c)(false)],
+          asks: [pays(c, () => price)(false)],
           async run(s) {
-            [known, since] = [(await purchases()).map((p) => p.id), await c.chain.getBlockNumber()];
-            price = figure(await reviewItem(c.a.page, c.sites, c.item, "credits", s));
+            since = await c.chain.getBlockNumber();
+            price = priceIn(await reviewItem(c.a.page, c.sites, c.item, "credits", s));
             const sent = c.a.page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/transactions"), { timeout: 2 * PAGE_MS });
             await Promise.all([sent, payButton(c.a.page).click({ timeout: PAGE_MS })]);
+            // The wallet signed for no other: this is the purchase to follow.
+            salt = (await c.a.wallet.credits[0])!.salt;
             await c.a.page.goto(`${c.sites}/shop`);
             await s.shot("the Shop, right after leaving");
           },
@@ -120,14 +122,11 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
           name: "The Credits are spent and A has the item, or they are back and it doesn't", part: "then",
           actor: "A",
           async run(s) {
-            const end = await s.wait("the site to know how it ended", async () => (await purchases()).find((p) => !known.includes(p.id) && p.status !== "PENDING"), HELD_MS);
-            const spent = end.status === "SETTLED";
+            const end = await s.wait("the site to know how it ended", async () => endOf(await purchasesOf(c.a.key, c.a.address, c.sites), salt), HELD_MS);
             // From the chain: the site names no transaction for a purchase whose Credits it gave back.
-            const minted = async () => (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).length;
-            const got = spent ? await s.wait("the item to be A's on the chain too", async () => (await minted()) || undefined, PAGE_MS) : await minted();
-            const left = await creditsOf(c.a.key, c.a.address, c.sites);
-            if (got !== (spent ? 1 : 0) || Math.abs(had - left - (spent ? price : 0)) > 0.01) throw new Error(`the site says ${end.status}, A got ${got} of the item, and its Credits went from ${had} to ${left}, at a price of ${price}`);
-            return spent ? `Spent: from ${had} to ${left}, and A has the item` : `Back: A has its ${left} Credits, and no item`;
+            const minted = async () => (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).filter((t) => t.itemId === c.item.itemId);
+            const got = end[0]!.status === "SETTLED" ? await s.wait("the item to be A's on the chain too", async () => ((await minted()).length ? minted() : undefined), PAGE_MS) : await minted();
+            return settledOrBack(end, c.item, got, { had, left: await creditsOf(c.a.key, c.a.address, c.sites), price });
           },
         },
       ];
@@ -186,7 +185,7 @@ export const WITH_BOTH: readonly Scenario[] = variants("UC-03", "Pay with Credit
         {
           name: "A pays with all its Credits, and the rest in MANA", part: "when",
           actor: "A",
-          stops: (asked) => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], { mana })(asked),
+          stops: (asked) => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], () => 1, { mana })(asked),
           async run(s) {
             await asksForCredits(c, c.a);
             // From the dialog that is open: another one would be left with a single way to pay.
