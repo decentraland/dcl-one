@@ -324,7 +324,7 @@ function CartScreen() {
         mana: co.railManaBalance as ManaWei | null,
       }
     : co.running
-      ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: paymentUnderWay(co.checkout?.groups ?? []) }
+      ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: co.settling ? null : paymentUnderWay(co.checkout?.groups ?? []) }
       : failure
         ? { kind: "error", message: failure.message }
         : co.topUp && (topUpOpen || executorTopUp)

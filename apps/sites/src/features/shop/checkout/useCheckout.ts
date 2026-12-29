@@ -145,6 +145,9 @@ export type PendingApproval = {
   resolve(granted: boolean): void;
 };
 
+/** A payment of the interrupted checkout that isn't sent yet. `held`: the buyer's Credits or MANA don't let a resume take it now. */
+export type UnpaidGroup = CartGroup & { held: boolean };
+
 export type CheckoutView = {
   wallet: ShopWalletState;
   session: Session;
@@ -185,8 +188,10 @@ export type CheckoutView = {
   blocks: Blocker[];
   canConfirm: boolean;
   canResume: boolean;
-  /** The interrupted checkout's payments not sent yet, on their stored method and priced now: what a resume charges. */
-  unpaid: CartGroup[];
+  /** The interrupted checkout's payments not sent yet, on their stored method and priced now, with what holds each one. */
+  unpaid: UnpaidGroup[];
+  /** A confirmation is checking the last prices: `checkout` is still the one before it. */
+  settling: boolean;
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
   setMethod(lineId: string, method: PaymentMethod | null): void;
   setQuantity(lineId: string, quantity: number): void;
@@ -440,6 +445,7 @@ export function useCheckout(
 
   const [results, setResults] = useState<Record<string, GroupResult>>({});
   const [running, setRunning] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [topUp, setTopUp] = useState<{ shortCents: UsdCents } | null>(null);
   const [approval, setApproval] = useState<PendingApproval | null>(null);
   const [settlementIssues, setSettlementIssues] = useState<CheckoutView["settlementIssues"]>(null);
@@ -531,7 +537,11 @@ export function useCheckout(
     () => (session.kind === "web3" || manaCovers(manaGroups) ? [] : manaGroups.map((g) => g.keyId)),
     [session.kind, manaGroups, manaCovers],
   );
-  // A resume sends only the interrupted checkout's unfinished groups: its MANA is counted on those alone.
+  // A resume sends only the interrupted checkout's unfinished groups: its Credits and its MANA are counted on those alone.
+  const resumeCreditsCovered = useMemo(
+    () => creditsBalance === null || resumeGroups.reduce((sum, g) => sum + (g.total.method === "credits" ? g.total.charged : 0), 0) <= creditsBalance,
+    [creditsBalance, resumeGroups],
+  );
   const resumeManaCovered = useMemo(
     () => session.kind === "web3" || manaCovers(resumeGroups.filter((g) => g.key.method === "mana" && !needsWallet(g))),
     [session.kind, resumeGroups, needsWallet, manaCovers],
@@ -586,8 +596,13 @@ export function useCheckout(
   const canResume =
     review.kind === "current" &&
     !wallet.accountMismatch &&
-    blocks.every((b) => b.kind === "inFlight" || b.kind === "running" || (b.kind === "manaHeld" && resumeManaCovered)) &&
+    blocks.every((b) => b.kind === "inFlight" || b.kind === "running" || b.kind === "creditsShort" || (b.kind === "manaHeld" && resumeManaCovered)) &&
+    resumeCreditsCovered &&
     resumableGroups.length > 0;
+  const unpaid = useMemo(
+    () => resumeGroups.map((g): UnpaidGroup => ({ ...g, held: g.key.method === "credits" ? !resumeCreditsCovered : !manaReading && !resumableGroups.includes(g) })),
+    [resumeGroups, resumableGroups, resumeCreditsCovered, manaReading],
+  );
 
   // A confirmation's run signs its purchases only as the buyer confirmed them (`intent`, from what the review showed).
   const railContext = useCallback((review: ReviewToken, intent?: PurchaseIntent): RailContext | null => {
@@ -842,6 +857,7 @@ export function useCheckout(
     reviewedCart.current = reviewOf(payableGroups);
     confirming.current = true;
     setRunning(true);
+    setSettling(true);
     setTopUp(null);
     try {
       const resolved = await settle(payableGroups);
@@ -877,6 +893,7 @@ export function useCheckout(
       }
       const begun = services.cart.getSnapshot().checkout;
       if (begun) setResults((prev) => resultsOf(prev, begun));
+      setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
@@ -890,6 +907,7 @@ export function useCheckout(
       reviewedCart.current = null;
       confirming.current = false;
       setRunning(false);
+      setSettling(false);
     }
   }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms]);
 
@@ -1110,7 +1128,8 @@ export function useCheckout(
     blocks,
     canConfirm,
     canResume,
-    unpaid: resumeGroups,
+    unpaid,
+    settling,
     setMethod: (lineId, method) => services.cart.setMethod(lineId, method),
     setQuantity: (lineId, quantity) => {
       const available = offers[lineId]?.available ?? null;
