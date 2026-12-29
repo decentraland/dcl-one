@@ -196,8 +196,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         rule = "${{ fromJSON(needs.changes.outputs.split-rust == 'true' && '"
         self.assertTrue(include.startswith(rule) and include.endswith("' || '[]') }}"))
         added = json.loads(include[len(rule):-len("' || '[]') }}")])
-        self.assertEqual(added, [{'os': 'ubuntu-26.04', 'shard': i} for i in range(4, 7)])
-        self.assertIn("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && 6 || 3 }}", rust.splitlines())
+        self.assertEqual(added, [{'os': 'ubuntu-26.04', 'shard': i} for i in range(4, 9)])
+        self.assertIn("      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && 8 || 3 }}", rust.splitlines())
         self.assertIn("      CATALYST_TEST_JOBS: ${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && '2' || '' }}", rust.splitlines())
         # One of those shards runs the provisioned Archipelago tests; tooling/dev-regressions.py reads the setting.
         self.assertIn("      CATALYST_TEST_PROVISIONED_SHARD: '1'\n", rust)
