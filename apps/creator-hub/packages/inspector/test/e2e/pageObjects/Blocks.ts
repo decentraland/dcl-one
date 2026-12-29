@@ -62,7 +62,7 @@ class BlocksPageObject {
   ) {
     await this.tool(shape);
     await this.drag(from, to);
-    await page.mouse.move(to.x, to.y - rise, { steps: 10 });
+    await page.mouse.move(to.x, to.y - rise, { steps: 4 });
     await page.mouse.down();
     await page.mouse.up();
     await this.button('Duplicate').waitFor({ state: 'visible' });
@@ -71,7 +71,7 @@ class BlocksPageObject {
   async drag(from: Point, to: Point) {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
-    await page.mouse.move(to.x, to.y, { steps: 15 });
+    await page.mouse.move(to.x, to.y, { steps: 5 });
     await page.mouse.up();
   }
 
@@ -96,12 +96,14 @@ class BlocksPageObject {
   /** How much of one of the budget's counts the scene uses, from the list the gauge opens. */
   async count(name: string) {
     const gauge = this.button(/^Scene budget/);
-    await gauge.click();
+    // Not a mouse click: that waits for several frames, which CI draws without a GPU, and the
+    // specs read these counts dozens of times.
+    await gauge.dispatchEvent('click');
     const row = panel()
       .locator('dl > div')
       .filter({ has: page.locator('dt', { hasText: new RegExp(`^${name}`) }) });
     const text = await row.locator('dd').innerText();
-    await gauge.click();
+    await gauge.dispatchEvent('click');
     return Number(text.split('/')[0].replace(/\D/g, ''));
   }
 }

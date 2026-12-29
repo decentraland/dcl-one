@@ -8,17 +8,17 @@ import { expect, navUrl, test } from './fixtures';
 /** A box's triangles: 12 drawn and 12 in its collider. */
 const BOX = 24;
 
+test.afterAll(async () => {
+  // Whatever a failure here left, later specs get a fresh scene.
+  await page.goto(navUrl, { timeout: 90_000 });
+  await App.waitUntilReady();
+});
+
 test.describe('Blocks', () => {
   test.beforeAll(async () => {
     // Specs share one page: start from the scene and camera a fresh load gives. Only this
     // spec turns the experimental tool on; every other spec runs as creators have it today.
     await page.goto(`${navUrl}&experimentalTools=dcl.blocks`, { timeout: 90_000 });
-    await App.waitUntilReady();
-  });
-
-  test.afterAll(async () => {
-    // Whatever a failure here left, later specs get a fresh scene.
-    await page.goto(navUrl, { timeout: 90_000 });
     await App.waitUntilReady();
   });
 
@@ -170,11 +170,6 @@ test.describe('Blocks on a terrain', () => {
     await Terrain.open();
     await Terrain.create();
     await Terrain.fill(4);
-  });
-
-  test.afterAll(async () => {
-    await page.goto(navUrl, { timeout: 90_000 });
-    await App.waitUntilReady();
   });
 
   test('draw a box on the raised ground, straight from the terrain tool', async () => {
