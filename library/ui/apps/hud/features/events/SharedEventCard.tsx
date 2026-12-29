@@ -75,6 +75,9 @@ function CardActions({ event, size, actions }: { event: EventData; size: EventCa
   )
 }
 
+/** Tells the cards of one event apart: a repeating one has a card for each date. */
+export const eventKey = (event: EventData): string => `${event.id} ${event.next_start_at}`
+
 /** One event of a calendar column (`small` or `big`) or of a day's grid (`big`). */
 export function CalendarEventCard({ event, size, context }: { event: EventData; size: EventCardSize; context: EventCardContext }): React.JSX.Element {
   const common = {

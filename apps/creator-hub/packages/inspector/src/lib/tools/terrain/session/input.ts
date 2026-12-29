@@ -12,15 +12,13 @@ import {
   MIN_BRUSH_STRENGTH,
   RADIUS_STEP,
   STRENGTH_STEP,
+  NO_TERRAIN_HINT,
 } from './state';
 import type { Shared } from './shared';
 
 /** The terrain session's pointer and keyboard input. */
 export function installInput(shared: Shared): void {
   const { ctx } = shared;
-  const NO_TERRAIN_HINT =
-    'This parcel has no terrain yet. Fit to the parcels to spread the terrain over it.';
-
   /** Whether `point` is over a parcel the scene gained since the terrain was made. */
   const bareParcelAt = (point: { x: number; z: number }) => {
     if (!shared.field || !shared.state.layoutChanged) return false;
@@ -284,5 +282,10 @@ export function installInput(shared: Shared): void {
     return true;
   };
 
-  Object.assign(shared, { onPointer, onKey, readStrokeMasks } satisfies Partial<Shared>);
+  Object.assign(shared, {
+    bareParcelAt,
+    onPointer,
+    onKey,
+    readStrokeMasks,
+  } satisfies Partial<Shared>);
 }

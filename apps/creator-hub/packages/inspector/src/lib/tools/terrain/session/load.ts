@@ -29,6 +29,8 @@ import {
   parcelOfChunkPath,
   sourcePath,
 } from '../codec';
+import { bakeField } from '../bake';
+import { moveDryPoints } from './water-points';
 import type { GltfValue, TerrainScatterView, TerrainWaterView, LayerImage } from './state';
 import {
   GLTF,
@@ -374,6 +376,7 @@ export function installLoad(shared: Shared): void {
     const settingsBytes = await readListed(SETTINGS_PATH, baked.ground.size > 0);
     shared.settingsText = textOf(settingsBytes);
     shared.settings = decodeSettings(settingsBytes);
+    shared.waterMoves = new Map();
     await loadLayers();
     shared.chunks = baked.ground;
     shared.scatterEntities = baked.scatter;
@@ -409,6 +412,17 @@ export function installLoad(shared: Shared): void {
     shared.root = transform?.parent ?? null;
     const loaded = await loadField(layout);
     clampPaint(loaded.field, shared.settings.layers.length);
+    // The ground in the files, before the edits not saved yet are made on it again: each one's
+    // save then moves the water points from the ground it changed.
+    const settled = bakeField(loaded.field, shared.settings).clone();
+    const lost = [...shared.chunks.values()].map(c => c.parcel);
+    if (shared.settings.water.length > 0 && lost.some(p => !loaded.field.isOwned(p))) {
+      // Water may fill from a parcel the scene lost: find what it covered with that one there.
+      const parcels = [...layout.parcels, ...lost.filter(p => !loaded.field.isOwned(p))];
+      const whole = (await loadField({ base: layout.base, parcels })).field;
+      clampPaint(whole, shared.settings.layers.length);
+      moveDryPoints(shared, settled, bakeField(whole, shared.settings));
+    }
     const copies: ScatterCopies = new Map();
     await Promise.all(
       layout.parcels.map(async parcel => {
@@ -427,6 +441,7 @@ export function installLoad(shared: Shared): void {
       }),
     );
     shared.chunkTriangles.clear();
+    shared.settled = settled;
     shared.takeGround(loaded.field, copies);
     shared.setState({
       status: 'ready',

@@ -450,6 +450,13 @@ describe('the terrain session with model previews', () => {
   };
   const srcsMatching = (pattern: RegExp) => [...chunkSrcs()].filter(src => pattern.test(src));
 
+  const settings = () => decodeSettings(files.get(SETTINGS_PATH) ?? null);
+  const savedField = () => {
+    const field = new TerrainField({ base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] });
+    decodeParcelInto(field, { x: 0, y: 0 }, files.get(sourcePath({ x: 0, y: 0 }))!);
+    return field;
+  };
+
   /** Open the tool again on the scene as it is, as after a relaunch. */
   const reopen = async () => {
     const ctx = createToolContext({
@@ -709,7 +716,7 @@ describe('the terrain session with model previews', () => {
     pointer('move', 8, 8);
     // Before the click: the level it would fill to, and its shoreline drawn around the hollow.
     const hover = session.getState().waterHover;
-    expect(typeof hover).toBe('number');
+    expect(hover?.open).toBe(false);
     const shapes = vi.mocked(surface.setOverlay).mock.lastCall![1]!;
     const shore = shapes.find(shape => shape.kind === 'polyline')!;
     expect(shore.kind === 'polyline' && shore.points.length).toBeGreaterThan(8);
@@ -718,7 +725,8 @@ describe('the terrain session with model previews', () => {
     await until(() => dataLayer.importAsset.mock.calls.length > commits);
     await until(() => !session.getState().saving);
     const [body] = session.getState().water;
-    expect(body.level).toBe(hover);
+    expect(body.id).toBe('pond');
+    expect(body.level).toBe(hover?.level);
     expect(body.level).toBeGreaterThan(0.5);
     expect(body.empty).toBe(false);
     expect(srcsMatching(/water-pond\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
@@ -729,27 +737,161 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
-  it('should say why water will not stay on open ground', async () => {
+  it('should cover open ground with water up to the scene edge', async () => {
     const session = await start();
     await session.perform({ type: 'setMode', mode: 'water' });
+    const commits = dataLayer.importAsset.mock.calls.length;
     pointer('move', 8, 8);
-    expect(session.getState().waterHover).toBe('runs-off');
+    expect(session.getState().waterHover).toEqual({ level: 0.5, open: true });
+    // Flat ground has no shoreline: the scene's border is drawn instead.
+    const shapes = vi.mocked(surface.setOverlay).mock.lastCall![1]!;
+    const border = shapes.filter(s => s.kind === 'polyline' && s.points.length === 2);
+    expect(border.length).toBeGreaterThanOrEqual(4);
     pointer('down', 8, 8);
-    expect(session.getState().hint).toMatch(/run off/);
+    pointer('up', 8, 8);
+    await until(() => dataLayer.importAsset.mock.calls.length > commits);
+    await until(() => !session.getState().saving);
+    expect(session.getState().hint).toBeNull();
+    expect(session.getState().water).toMatchObject([{ id: 'sea', level: 0.5, empty: false }]);
+    expect(srcsMatching(/water-sea\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
+    // Another click on it adds no second sheet over the first.
+    pointer('down', 4, 4);
+    pointer('up', 4, 4);
+    expect(session.getState().hint).toMatch(/already here/);
+    expect(session.getState().water).toHaveLength(1);
+    session.dispose();
+  });
+
+  /** Click with Water and wait for the save it makes. */
+  const placeWater = async (session: Awaited<ReturnType<typeof start>>, x: number, z: number) => {
+    await session.perform({ type: 'setMode', mode: 'water' });
+    const commits = dataLayer.importAsset.mock.calls.length;
+    pointer('move', x, z);
+    pointer('down', x, z);
+    pointer('up', x, z);
+    await until(() => dataLayer.importAsset.mock.calls.length > commits);
+    await until(() => !session.getState().saving);
+  };
+
+  it('should keep the sea when an island is raised where it was clicked', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    const [before] = srcsMatching(/water-sea/);
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    const field = savedField();
+    expect(field.sample(8, 8)).toBeGreaterThan(0.5);
+    // The sea is baked again around the island, and saved with a point that is under water.
+    const srcs = srcsMatching(/water-sea/);
+    expect(srcs).toHaveLength(1);
+    expect(srcs[0]).not.toBe(before);
+    const [body] = settings().water;
+    expect(body).toMatchObject({ id: 'sea', level: 0.5 });
+    expect(field.sample(body.x, body.z)).toBeLessThan(0.5);
+    session.dispose();
+  });
+
+  it('should add one sea for two clicks while a save runs', async () => {
+    const session = await start();
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('down', 8, 8);
+    pointer('up', 8, 8);
+    pointer('down', 4, 4);
+    pointer('up', 4, 4);
+    await until(() => /already here/.test(session.getState().hint ?? ''));
+    await until(() => !session.getState().saving);
+    expect(settings().water.map(w => w.id)).toEqual(['sea']);
+    expect(srcsMatching(/water-/)).toHaveLength(1);
+    session.dispose();
+  });
+
+  it('should add no second sheet under or over a sea at another level', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    for (const level of [2, 0.2]) {
+      await session.perform({ type: 'setWater', id: 'sea', level });
+      pointer('move', 4, 4);
+      expect(session.getState().waterHover).toBeNull();
+      pointer('down', 4, 4);
+      pointer('up', 4, 4);
+      expect(session.getState().hint).toMatch(/already here/);
+      expect(session.getState().water).toHaveLength(1);
+    }
+    session.dispose();
+  });
+
+  it('should put no water on a parcel that has no terrain yet', async () => {
+    const first = await start();
+    await first.dispose();
+    createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, {
+      layout: {
+        base: { x: 0, y: 0 },
+        parcels: [
+          { x: 0, y: 0 },
+          { x: 1, y: 0 },
+        ],
+      },
+    } as any);
+    const session = await reopen();
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 24, 8);
+    expect(session.getState().waterHover).toBeNull();
+    pointer('down', 24, 8);
+    pointer('up', 24, 8);
+    expect(session.getState().hint).toMatch(/no terrain yet/);
     expect(session.getState().water).toEqual([]);
     session.dispose();
   });
 
-  it('should keep a hint through the panel syncing and drop it at the next action', async () => {
+  const setParcels = (...xs: number[]) =>
+    createEditorComponents(engine).Scene.createOrReplace(engine.RootEntity, {
+      layout: { base: { x: 0, y: 0 }, parcels: xs.map(x => ({ x, y: 0 })) },
+    } as any);
+
+  /** Hold the next save of the scene until `release`, which may refuse it. */
+  const holdSave = () => {
+    let release: (error?: Error) => void = () => {};
+    const gate = new Promise<void>((resolve, reject) => {
+      release = error => (error ? reject(error) : resolve());
+    });
+    dataLayer.importAsset.mockImplementationOnce(
+      async ({ content }: { content: Map<string, Uint8Array> }) => {
+        await gate;
+        for (const [path, bytes] of content) write(path, bytes);
+        return {};
+      },
+    );
+    return { release };
+  };
+
+  /** Raise an island without waiting for its save. */
+  const raiseIsland = async (session: Awaited<ReturnType<typeof start>>, x: number, z: number) => {
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await session.perform({ type: 'setBrush', brush: { kind: 'raise', radius: 3, strength: 1 } });
+    pointer('move', x, z);
+    pointer('down', x, z);
+    await new Promise(r => setTimeout(r, 400));
+    pointer('up', x, z);
+  };
+
+  const expectSeaAroundIsland = () => {
+    const field = savedField();
+    expect(field.sample(8, 8)).toBeGreaterThan(0.5);
+    const [body] = settings().water;
+    expect(field.sample(body.x, body.z)).toBeLessThan(body.level);
+    expect(srcsMatching(/water-sea/)).toHaveLength(1);
+  };
+
+  it('should keep the sea when a layer cover lifts the ground over its point', async () => {
     const session = await start();
-    await session.perform({ type: 'setMode', mode: 'water' });
-    pointer('move', 8, 8);
-    pointer('down', 8, 8);
-    expect(session.getState().hint).toMatch(/run off/);
-    await session.perform({ type: 'sync' });
-    expect(session.getState().hint).toMatch(/run off/);
-    await session.perform({ type: 'setBrush', brush: { radius: 3 } });
-    expect(session.getState().hint).toBeNull();
+    await placeWater(session, 8, 8);
+    await session.perform({ type: 'setLayerCover', index: 0, preset: 'snow' });
+    // 0.4 m of ground is under the sea's 0.5 m, but not with 0.15 m of snow on it.
+    await session.perform({ type: 'fill', height: 0.4 });
+    expect(srcsMatching(/water-sea/)).toHaveLength(1);
+    const [body] = settings().water;
+    expect([body.x, body.z]).not.toEqual([8, 8]);
     session.dispose();
   });
 
@@ -765,6 +907,165 @@ describe('the terrain session with model previews', () => {
         material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
       },
     ]);
+
+  it('should keep the moved point when a biome was being prepared meanwhile', async () => {
+    let bring: () => void = () => {};
+    const gate = new Promise<void>(resolve => (bring = resolve));
+    const importModel = vi.fn(async (id: string) => {
+      await gate;
+      const path = `assets/asset-packs/${id}/model.glb`;
+      files.set(path, bush());
+      return path;
+    });
+    const session = await start(undefined, {
+      models: async () => [{ id: 'm', name: 'Shore Grass', category: 'nature', thumbnail: '' }],
+      importModel,
+    });
+    await placeWater(session, 8, 8);
+    const biome = session.perform({ type: 'prepareBiome', biome: 'swamp' });
+    await until(() => importModel.mock.calls.length > 0);
+    await raiseIsland(session, 8, 8);
+    bring();
+    await biome;
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expectSeaAroundIsland();
+    // The next save of the ground bakes the sea from its saved point.
+    await stroke(session, 3, 3, 100);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should keep the moved point when the save before it fails', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    const held = holdSave();
+    const failing = session.perform({ type: 'setWater', id: 'sea', style: 'swamp' });
+    await until(() => session.getState().saving);
+    await raiseIsland(session, 8, 8);
+    held.release(new Error('The disk is full'));
+    await failing;
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should keep the moved point when the stroke before it fails', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    const held = holdSave();
+    await raiseIsland(session, 3, 3);
+    await until(() => session.getState().saving);
+    await raiseIsland(session, 8, 8);
+    held.release(new Error('The disk is full'));
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expect(savedField().sample(3, 3)).toBe(0);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should put the sea’s point back when the island that moved it fails to save', async () => {
+    const session = await start();
+    await placeWater(session, 8, 8);
+    const point = settings().water[0];
+    const held = holdSave();
+    await raiseIsland(session, 8, 8);
+    await until(() => session.getState().saving);
+    await raiseIsland(session, 3, 3);
+    held.release(new Error('The disk is full'));
+    await until(() => !session.getState().saving && savedField().sample(3, 3) > 0.5);
+    expect(savedField().sample(8, 8)).toBe(0);
+    expect(settings().water).toEqual([point]);
+    session.dispose();
+  });
+
+  it('should add no second sea when the clicked ground rose while the click waited', async () => {
+    const session = await start();
+    const held = holdSave();
+    const waiting = session.perform({ type: 'setLayerEdge', index: 0, edge: 1 });
+    await session.perform({ type: 'setMode', mode: 'water' });
+    for (const at of [3, 8]) {
+      pointer('down', at, at);
+      pointer('up', at, at);
+    }
+    await raiseIsland(session, 8, 8);
+    held.release();
+    await waiting;
+    await until(() => !session.getState().saving && savedField().sample(8, 8) > 0.5);
+    expect(settings().water.map(w => w.id)).toEqual(['sea']);
+    expectSeaAroundIsland();
+    session.dispose();
+  });
+
+  it('should spread the sea over a parcel the terrain is fitted to', async () => {
+    const first = await start();
+    await placeWater(first, 8, 8);
+    await first.dispose();
+    const [before] = srcsMatching(/water-sea/);
+    setParcels(0, 1);
+    const session = await reopen();
+    await session.perform({ type: 'sync' });
+    const [after] = srcsMatching(/water-sea/);
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
+    session.dispose();
+  });
+
+  it('should keep the sea when the scene loses the parcel it was clicked on', async () => {
+    setParcels(0, 1);
+    const first = await start();
+    await placeWater(first, 24, 8);
+    await first.dispose();
+    setParcels(0);
+    const session = await reopen();
+    await session.perform({ type: 'sync' });
+    await stroke(session, 8, 8, 100);
+    expect(srcsMatching(/water-sea/)).toHaveLength(1);
+    expect(settings().water[0].x).toBeLessThanOrEqual(16);
+    session.dispose();
+  });
+
+  it('should not move a pond to ground it never covered when the base rises to the limit', async () => {
+    const session = await start();
+    const top = session.getState().maxHeight;
+    await session.perform({ type: 'fill', height: top - 1 });
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 100);
+    await placeWater(session, 8, 8);
+    const [pond] = settings().water;
+    expect(pond.id).toBe('pond');
+    // The hollow and the pond both end up at the limit; the scene's edges stay at 0.
+    await session.perform({ type: 'raiseBase', amount: 30, moveItems: false });
+    expect(settings().water[0]).toMatchObject({ x: pond.x, z: pond.z, level: top });
+    expect(srcsMatching(/water-pond/)).toEqual([]);
+    session.dispose();
+  });
+
+  it('should say why no water fits on ground at the height limit', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: session.getState().maxHeight });
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 8, 8);
+    expect(session.getState().waterHover).toBeNull();
+    pointer('down', 8, 8);
+    expect(session.getState().hint).toMatch(/height limit/);
+    expect(session.getState().water).toEqual([]);
+    session.dispose();
+  });
+
+  it('should keep a hint through the panel syncing and drop it at the next action', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: session.getState().maxHeight });
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    expect(session.getState().hint).toMatch(/height limit/);
+    await session.perform({ type: 'sync' });
+    expect(session.getState().hint).toMatch(/height limit/);
+    await session.perform({ type: 'setBrush', brush: { radius: 3 } });
+    expect(session.getState().hint).toBeNull();
+    session.dispose();
+  });
 
   describe('when scattering', () => {
     it('should paint a biome with one stroke: its layer, its models, one undo step', async () => {
@@ -1032,7 +1333,6 @@ describe('the terrain session with model previews', () => {
   });
 
   describe('when editing paint layers', () => {
-    const settings = () => decodeSettings(files.get(SETTINGS_PATH) ?? null);
     const committed = () =>
       dataLayer.importAsset.mock.calls.map(([{ content }]) => [
         ...(content as Map<string, Uint8Array>).keys(),
@@ -1048,11 +1348,6 @@ describe('the terrain session with model previews', () => {
       pointer('up', 8, 8);
       await until(() => dataLayer.importAsset.mock.calls.length > before);
       await until(() => !session.getState().saving);
-    };
-    const savedField = () => {
-      const field = new TerrainField({ base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] });
-      decodeParcelInto(field, { x: 0, y: 0 }, files.get(sourcePath({ x: 0, y: 0 }))!);
-      return field;
     };
 
     it('should paint a stroke pressed off the ground once it reaches the ground', async () => {

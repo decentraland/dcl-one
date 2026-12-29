@@ -32,6 +32,7 @@ import type {
   LayerImage,
   LayerTexture,
 } from './state';
+import type { WaterMoves } from './water-points';
 
 export type SaveWhat = {
   ground?: boolean;
@@ -40,6 +41,8 @@ export type SaveWhat = {
   scatter?: boolean;
   /** Bake only these models' copies, by parcel key; absent: every model's. */
   scatterModels?: ReadonlyMap<string, ReadonlySet<number>>;
+  /** The bodies as they lay before the edit, when it changes their levels too. */
+  waterWas?: readonly WaterBody[];
 };
 
 export type SaveSnapshot = {
@@ -50,6 +53,8 @@ export type SaveSnapshot = {
   edits: ReadonlySet<GroundEdit>;
   /** The stroke still held then: the ground had only its first part. */
   held: GroundEdit | null;
+  /** The session's moves of water points, and a copy of them as this save found them. */
+  moves: { of: WaterMoves; copy: WaterMoves };
 };
 
 /**
@@ -78,6 +83,13 @@ export interface Shared {
   ) => Promise<EngineReply[K]>;
   /** The field as the bake reads it now (`bakeField`), without working out all of it again. */
   bakedNow: () => TerrainField;
+  /**
+   * The ground as last loaded or saved, as the bake reads it: what the water filled before
+   * the edit under way.
+   */
+  settled: TerrainField | null;
+  /** Where bodies' points went since the last load. */
+  waterMoves: WaterMoves;
   countsTimer: ReturnType<typeof setTimeout> | null;
   /** Show the triangle and scatter counts soon: a stroke changes them every frame. */
   showCountsSoon: () => void;
@@ -355,11 +367,25 @@ export interface Shared {
   commit: (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => Promise<void>;
   /** The sculpt brush the modifier keys make of the chosen one: Ctrl smooths, Shift inverts. */
   sculptKind: () => SculptKind;
-  /** What water put at `point` would fill: its level, area and shoreline; null where it runs off. */
-  waterAt: (point: {
-    x: number;
-    z: number;
-  }) => { level: number; region: Uint8Array; lines: { x: number; z: number }[][] } | null;
+  /**
+   * What water put at `point` would fill: its level, area and outline, and whether it is open
+   * (no hollow holds it, so it spreads to the scene's edge). Null where no water fits.
+   */
+  waterAt: (point: { x: number; z: number }) => {
+    level: number;
+    open: boolean;
+    region: Uint8Array;
+    lines: { x: number; z: number }[][];
+  } | null;
+  /** Why a click at `point` puts no water there, for the panel to say; null when it does. */
+  waterBlock: (
+    point: { x: number; z: number },
+    water: { level: number; open: boolean } | null,
+    /** Where the water would fill from, when that is not the click. */
+    from?: { x: number; z: number },
+  ) => string | null;
+  /** Whether `point` is over a parcel the scene gained since the terrain was made. */
+  bareParcelAt: (point: { x: number; z: number }) => boolean;
   drawCursor: () => void;
   /** Where the brush last went down this stroke, which the next frame continues from. */
   lastApplied: { x: number; z: number } | null;

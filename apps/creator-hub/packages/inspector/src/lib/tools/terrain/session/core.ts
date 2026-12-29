@@ -111,6 +111,10 @@ export function installCore(shared: Shared): void {
 
   shared.field = null;
 
+  shared.settled = null;
+
+  shared.waterMoves = new Map();
+
   shared.root = null;
 
   // The heavy work (preview geometry, bakes, counts) runs in the terrain engine, a worker

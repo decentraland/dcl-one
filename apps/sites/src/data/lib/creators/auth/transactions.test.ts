@@ -19,9 +19,10 @@ import {
   waitForTransaction,
   type TypedDataTypes
 } from '.'
-import { relayUrl, waitForReceipt, watchTransaction } from './transactions'
+import { relayUrl, settleTransaction, waitForReceipt, watchTransaction } from './transactions'
 import { OFFCHAIN_MARKETPLACE_TYPES, getTradeDomain } from '../trades'
 import { typedDataDigest } from '../test/chain'
+import { minedThrough } from '@web-core/shop-rpc'
 
 vi.mock('decentraland-connect', () => ({ getRpcUrls: () => ({ 80002: 'https://rpc.example.com' }) }))
 
@@ -689,6 +690,19 @@ describe('when watching a transaction until it settles', () => {
     await expect(watchTransaction(unknown.reader, HASH, { ...options, ...unknown.clock })).resolves.toBe('pending')
     const down = chain({ fail: true })
     await expect(watchTransaction(down.reader, HASH, { ...options, ...down.clock })).resolves.toBe('pending')
+  })
+})
+
+describe('when a publish has been mined', () => {
+  // The site header's MANA balance is read again after it, at this block or later.
+  it.each([
+    ['a collection', 80002, () => waitForTransaction(80002, HASH), true],
+    ['linked items', 137, () => settleTransaction(137, HASH), 'mined']
+  ] as const)('should keep the block its receipt names: %s', async (_, chainId, wait, outcome) => {
+    readNode({ eth_getTransactionReceipt: { transactionHash: HASH, status: '0x1', blockNumber: '0x20', logs: [] } })
+    expect(minedThrough(chainId)).not.toBe(32n)
+    await expect(wait()).resolves.toBe(outcome)
+    expect(minedThrough(chainId)).toBe(32n)
   })
 })
 

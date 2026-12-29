@@ -33,12 +33,28 @@ function findComponentFn(program: AstNode, componentName: string): AstNode | und
   for (const stmt of (program.body ?? []) as AstNode[]) {
     const decl = declOf(stmt);
     if (decl?.type === 'FunctionDeclaration' && decl.id?.name === componentName) return decl;
+    // A hand-written UI file often declares its component as `const Name = () => …`.
+    if (decl?.type !== 'VariableDeclaration') continue;
+    for (const d of (decl.declarations ?? []) as AstNode[]) {
+      const init = d.init as AstNode | undefined;
+      if (
+        d.id?.name === componentName &&
+        (init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression')
+      )
+        return init;
+    }
   }
   return undefined;
 }
 
-function findPropsTypeLiteral(fn: AstNode | undefined): AstNode | undefined {
+/** The component's first parameter, without the default value it may carry. */
+function firstParam(fn: AstNode | undefined): AstNode | undefined {
   const param = (fn?.params ?? [])[0] as AstNode | undefined;
+  return param?.type === 'AssignmentPattern' ? (param.left as AstNode) : param;
+}
+
+function findPropsTypeLiteral(fn: AstNode | undefined): AstNode | undefined {
+  const param = firstParam(fn);
   const ann = param?.typeAnnotation?.typeAnnotation as AstNode | undefined;
   return ann?.type === 'TSTypeLiteral' ? ann : undefined;
 }
@@ -56,7 +72,7 @@ export function readPropsVariables(program: AstNode, componentName: string): Pro
   return vars;
 }
 
-/** Ensure the component has a `props` parameter (seed an empty `props: {}` when it has none); null when it already has one or isn't found. */
+/** Ensure the component has a `props` parameter (seed an empty, optional one when it has none: `setUiRenderer` takes only a component it can call with no arguments); null when it already has one or isn't found. */
 export function ensurePropsParamEdit(
   program: AstNode,
   source: string,
@@ -67,7 +83,15 @@ export function ensurePropsParamEdit(
   if ((fn.params ?? []).length > 0) return null;
   const parens = paramParens(fn, source);
   if (!parens) return null;
-  return { start: parens.open + 1, end: parens.close, text: 'props: {}' };
+  return { start: parens.open + 1, end: parens.close, text: 'props: {} = {}' };
+}
+
+/** Whether code in `componentName` can use `props`: its first parameter has that name, or it has none and `ensurePropsParamEdit` adds it. */
+export function canUseProps(program: AstNode, componentName: string): boolean {
+  const fn = findComponentFn(program, componentName);
+  if (!fn) return false;
+  const param = firstParam(fn);
+  return !param || (param.type === 'Identifier' && param.name === 'props');
 }
 
 function paramParens(fn: AstNode, source: string): { open: number; close: number } | null {
@@ -101,7 +125,7 @@ export function addPropsProperty(
   if ((fn.params ?? []).length > 0) return [];
   const parens = paramParens(fn, source);
   if (!parens) return [];
-  return [{ start: parens.open + 1, end: parens.close, text: `props: { ${name}?: ${type} }` }];
+  return [{ start: parens.open + 1, end: parens.close, text: `props: { ${name}?: ${type} } = {}` }];
 }
 
 function memberByName(lit: AstNode, name: string): { members: AstNode[]; index: number } {

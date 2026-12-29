@@ -18,6 +18,8 @@ import { NO_MASK, strokeMask } from '../masks';
 import { applyStamp, isPresetStamp, presetStamp } from '../stamps';
 import type { GreyImage } from '../generate';
 import { eraseCopies } from '../scatter';
+import { keepWet, vertexAt } from '../water';
+import { forgetMoves } from './water-points';
 import { SETTINGS_PATH, encodeSettings } from '../codec';
 import {
   MAX_SUBSTEPS,
@@ -359,26 +361,36 @@ export function installStroke(shared: Shared): void {
 
   const addWaterAt = (point: { x: number; z: number }) => {
     if (!shared.field) return;
-    const level = shared.waterAt(point)?.level ?? null;
-    if (level === null) {
-      shared.setState({
-        hint: 'Water would run off the scene from here. Dig a hollow, or raise the ground around it, then click inside it.',
-      });
-      return;
-    }
-    shared.setState({ hint: null });
+    const water = shared.waterAt(point);
+    const hint = shared.waterBlock(point, water);
+    shared.setState({ hint });
+    if (hint !== null || !water) return;
+    const grid = shared.bakedNow();
     void shared.enqueue(async () => {
       if (!shared.field || shared.root === null) return;
+      // Another click or a stroke may have been saved while this one waited its turn.
+      const ground = shared.bakedNow();
+      const clicked = { x: point.x, z: point.z, level: Math.round(water.level * 100) / 100 };
+      const spot = keepWet(ground, clicked, grid, () => water.region);
+      const { x, z, level } = spot;
+      const at = vertexAt(ground, x, z);
+      const dry = at < 0 || ground.heights[at] >= level;
+      const late = shared.waterBlock(point, dry ? null : water, spot);
+      if (late !== null) {
+        shared.setState({ hint: late });
+        return;
+      }
       const body: WaterBody = {
         id: freshId(
-          'pond',
+          water.open ? 'sea' : 'pond',
           shared.settings.water.map(w => w.id),
         ),
-        x: point.x,
-        z: point.z,
-        level: Math.round(level * 100) / 100,
+        x,
+        z,
+        level,
         style: shared.state.brush.waterStyle,
       };
+      forgetMoves(shared.waterMoves, body.id);
       shared.settings = { ...shared.settings, water: [...shared.settings.water, body] };
       const files: Record<string, Uint8Array> = {
         [SETTINGS_PATH]: encodeSettings(shared.settings),
@@ -388,6 +400,7 @@ export function installStroke(shared: Shared): void {
       await shared.saveAroundWater([body], files, ecs);
       await shared.commit({ files, ecs });
       shared.showLists();
+      shared.drawCursor();
     });
   };
 

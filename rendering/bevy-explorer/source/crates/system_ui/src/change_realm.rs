@@ -144,7 +144,8 @@ fn update_server_list(
                                     "onclick",
                                     On::<Click>::new(move |mut commands: Commands, mut e: EventWriter<ChangeRealmEvent>| {
                                         commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
-                                        e.write(ChangeRealmEvent {
+                                        e.write(ChangeRealmEvent::Request {
+                                            target: ipfs::RealmInitialLocation::None,
                                             new_realm: server.url.clone(),
                                             content_server_override: None,
                                             response: Default::default(),

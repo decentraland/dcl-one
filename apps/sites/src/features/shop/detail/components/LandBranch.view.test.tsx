@@ -11,7 +11,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { bid as bidRow } from "../../market/fixtures";
 import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
-import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
+import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { textWithoutHidden } from "../../../test-utils/visible-text";
 import LandBranch, { LandTokenDetails } from "./LandBranch";
@@ -84,8 +84,8 @@ function atlasFetch() {
   );
 }
 
-function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account, chains }: { nft?: { nft: object; order: object | null; rental: unknown }; answers?: CatalogAnswers; account?: EvmAddress; chains?: CurrencyTipChains } = {}) {
-  const client = catalogClient("ok", { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
+function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account, chains, scenario = "ok" }: { nft?: { nft: object; order: object | null; rental: unknown }; answers?: CatalogAnswers; account?: EvmAddress; chains?: CurrencyTipChains; scenario?: CatalogScenario } = {}) {
+  const client = catalogClient(scenario, { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
   const page = (
     <ShopHarness session="web3" client={client} host={account ? fixtureHost("web3", account) : undefined}>
       <QueryClientProvider client={new QueryClient()}>
@@ -758,6 +758,16 @@ describe("the LAND page", () => {
       expect(await within(sales).findByText("The sales could not be loaded")).toBeInTheDocument();
       expect(within(sales).getByRole("button", { name: "Try again" })).toBeInTheDocument();
     });
+  });
+
+  it.each([
+    ["the index is behind", "outage", "This LAND cannot be shown right now. This is a delay in our index.", "warning"],
+    ["the read failed", "error", "This LAND could not be loaded.", "error"],
+  ] as const)("says that it can't be shown when %s, without the server's own reason", async (_, scenario, text, tone) => {
+    renderLand({ scenario });
+    const notice = (await screen.findByText(text)).closest("[role=alert]");
+    expect(notice).toHaveAttribute("data-tone", tone);
+    expect(notice).toHaveTextContent(new RegExp(`^${text.replaceAll(".", "\\.")}\\s*Try again$`));
   });
 
   it("loads in the page's own layout: the breadcrumb, the preview and land-info placeholders", async () => {
