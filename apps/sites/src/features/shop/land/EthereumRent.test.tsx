@@ -445,12 +445,22 @@ describe("an email account's rent on Ethereum", () => {
     const records = memoryRecords();
     const rental = rentalListing();
     const sent = { kind: "rent", rental, index: 1, days: 30, item: { name: "", kind: "" } } as const;
-    const record = { purchase: purchaseKey(sent, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() } as const;
+    // Sent at the test's own clock, which each test sets.
+    const record = () => ({ purchase: purchaseKey(sent, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now() }) as const;
     beforeEach(() => records.write(TENANT, []));
+
+    it("should count the days of the rent from when it was sent, not from when the page sees it went through", async () => {
+      const sentAt = Date.now() - 3 * 86_400_000;
+      records.write(TENANT, [{ ...record(), sentAt, days: "45" }]);
+      show({ review: null, done: { kind: "rented", steps: [{ step: "rent", state: "confirmed" }] }, txUrl: "https://etherscan.io/tx/0xb" });
+      open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
+      expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
+      expect(screen.getByText(`You're renting this LAND until ${shortDateText(sentAt + 45 * 86_400_000)}.`)).toBeInTheDocument();
+    });
 
     it("should end on LAND rented, until the days its rent was sent for", async () => {
       // 45 days: no period the listing offers now.
-      records.write(TENANT, [{ ...record, days: "45" }]);
+      records.write(TENANT, [{ ...record(), days: "45" }]);
       show({ review: null, done: { kind: "rented", steps: [{ step: "rent", state: "confirmed" }] }, txUrl: "https://etherscan.io/tx/0xb" });
       open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
       expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
@@ -461,7 +471,7 @@ describe("an email account's rent on Ethereum", () => {
     });
 
     it("should let a lost one be put away, so the page stops opening on it", async () => {
-      records.write(TENANT, [record]);
+      records.write(TENANT, [record()]);
       const dismiss = vi.fn(async () => {});
       show({ review: null, send: { kind: "unconfirmed" }, dismiss, tryAgain: null, txUrl: "https://etherscan.io/tx/0xb" });
       open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
@@ -473,7 +483,7 @@ describe("an email account's rent on Ethereum", () => {
     });
 
     it("should say so when a lost one couldn't be put away, and stay open", async () => {
-      records.write(TENANT, [record]);
+      records.write(TENANT, [record()]);
       show({ review: null, send: { kind: "unconfirmed" }, dismiss: vi.fn(async () => Promise.reject(new Error("quota"))), tryAgain: null });
       open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
       fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Dismiss" }));
@@ -481,7 +491,7 @@ describe("an email account's rent on Ethereum", () => {
     });
 
     it("should offer a new try, not Dismiss, for a lost rent it can send again", async () => {
-      records.write(TENANT, [record]);
+      records.write(TENANT, [record()]);
       show({ review: null, send: { kind: "unconfirmed" }, dismiss: vi.fn(async () => {}), tryAgain: vi.fn() });
       open(parcelResult({ rental }), { chainId: 1, records } as unknown as EthereumPurchaseEnv);
       const dialog = await screen.findByRole("dialog");

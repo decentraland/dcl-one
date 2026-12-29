@@ -58,8 +58,14 @@ export function keptRent(
  * at its nonce: that one rented nothing. Null when no record says.
  */
 export function rentedDays(account: string, key: string, records: RecordStore = pageRecords): number | null {
+  return rentSent(account, key, records)?.days ?? null;
+}
+
+/** The same rent's days, with when it was sent (`sentAt`, epoch ms): until the index has the rental, its end counts from then. */
+export function rentSent(account: string, key: string, records: RecordStore = pageRecords): { days: number; sentAt: number } | null {
   const mine = withDays(recordsOf(records.show(account), key));
-  return daysOf(newestOf(mine.filter((r) => r.outcome === "success")) ?? newestOf(mine.filter((r) => r.outcome === undefined)));
+  const sent = newestOf(mine.filter((r) => r.outcome === "success")) ?? newestOf(mine.filter((r) => r.outcome === undefined));
+  return sent ? { days: daysOf(sent)!, sentAt: sent.sentAt } : null;
 }
 
 /** A rent's steps that carry the days they were sent for (only its rent step does). */
