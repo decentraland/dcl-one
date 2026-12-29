@@ -6,7 +6,7 @@ import type { Asked } from "./asked.mts";
 import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
 import { AMOY_OLD_BIDS } from "./contracts.mts";
-import { moveToken, permitOnly, sendMana } from "./direct.mts";
+import { manaBack, moveToken, permitOnly, sendMana } from "./direct.mts";
 import { Held, Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, otherThan, sale, sellPermission } from "./given.mts";
@@ -14,7 +14,7 @@ import { aboutNow, accepted, CHAIN_MS, checkSale, givenBy, holdsOffer, INDEXED_M
 import { isStillIts, makes, older, takesAway, type Older } from "./older.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { duration } from "./report.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, offersOn, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, bidsOf, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, saleOf, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, stage } from "./stage.mts";
 import { onlyOf, showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, acceptsTheOldWay, cancels, cancelsTheOldWay, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
@@ -654,9 +654,9 @@ const EDIT = [
             old = older("listing", c.a, its(), c.price);
             await makes(c, s, old);
             await onceRead(s, "a listing on the older marketplace", async () => {
-              const now = await tokenRecord(c.sites, its());
-              if (now?.order && now.order.price !== String(parseEther(c.price))) throw new Error(`the Shop shows it at ${now.order.price} wei, and it was listed at ${c.price} MANA`);
-              return now && now.order?.status === "open";
+              const wei = await saleOf(c.sites, its());
+              if (wei && wei !== String(parseEther(c.price))) throw new Error(`the Shop shows it at ${wei} wei, and it was listed at ${c.price} MANA`);
+              return wei === undefined ? undefined : wei !== null;
             });
             return `For ${c.price} MANA. It was made for this run, with a call to that contract: the Shop no longer makes them`;
           },
@@ -1046,8 +1046,8 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
           old = older("offer", c.b, its(), c.price);
           await makes(c, s, old);
           await onceRead(s, "an offer on the older contract", async () => {
-            const offers = (await offersOn(c.sites, its()))?.filter((o) => lower(o.bidder) === lower(c.b.address));
-            if (offers?.some((o) => o.price !== String(parseEther(c.price)))) throw new Error(`the Shop shows an offer of B's at another price than ${c.price} MANA`);
+            const offers = await bidsOf(c.sites, its(), c.b.address);
+            if (offers?.some((wei) => wei !== String(parseEther(c.price)))) throw new Error(`the Shop shows an offer of B's at another price than ${c.price} MANA`);
             return offers && offers.length > 0;
           });
           return `Of ${c.price} MANA. It was made for this run, with a call to that contract: the Shop no longer makes them`;
@@ -1185,11 +1185,7 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
           name: "A gives B its MANA back", part: "after", always: true,
           actor: "Chain",
           onFailure: "goes on",
-          async run() {
-            const { mana } = await fundsOf(c.chain, c.b.address);
-            if (mana >= had) return "B still has it";
-            await sendMana(c, c.a, had - mana, c.b.address);
-          },
+          run: () => manaBack(c, c.b, c.a, had),
         } satisfies Step] : []),
       ];
     },

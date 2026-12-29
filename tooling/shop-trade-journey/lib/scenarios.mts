@@ -9,6 +9,7 @@ import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } 
 import type { ChainClient } from "./funding.mts";
 import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
 import { placeOf, type Place } from "./places.mts";
+import { allKnown } from "./direct.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
 import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCart, priceIn, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Priced, type Token } from "./shop.mts";
@@ -381,6 +382,7 @@ export const permissionsOff = (c: Context, x: Person): Step => ({
   actor: x.name,
   onFailure: "aside",
   async run(s) {
+    await allKnown(c);
     const { told, stuck } = await turnOff(c, s, x);
     if (stuck.length) throw new Error(`the page went on showing ${stuck.length} of them as on, until a reload: ${stuck.join("; ")}. The chain holds none`);
     return told;

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, decodeFunctionResult, erc20Abi, parseAbi, parseEther, type Abi, type Hex } from "viem";
+import { decodeFunctionData, decodeFunctionResult, encodeAbiParameters, encodeEventTopics, encodeFunctionData, erc20Abi, pad, toHex, parseAbi, parseAbiParameters, parseEther, type Abi, type Hex } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { onceRead } from "./cases-trade.mts";
-import { AMOY_MANA } from "./contracts.mts";
+import { AMOY_MANA, AMOY_OLD_BIDS, AMOY_OLD_MARKET } from "./contracts.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { isStillIts, makes, older, takesAway } from "./older.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -14,20 +14,24 @@ const WRITES = parseAbi([
   "function createOrder(address, uint256, uint256, uint256)", "function cancelOrder(address, uint256)", "function placeBid(address, uint256, uint256, uint256)", "function cancelBid(address, uint256)",
   "function setApprovalForAll(address, bool)",
 ]);
+const EVENTS = parseAbi([
+  "event OrderCreated(bytes32 id, uint256 indexed assetId, address indexed seller, address nftAddress, uint256 priceInWei, uint256 expiresAt)",
+  "event BidCreated(bytes32 _id, address indexed _tokenAddress, uint256 indexed _tokenId, address indexed _bidder, uint256 _price, uint256 _expiresAt, bytes _fingerprint)",
+]);
 type Row = { id: bigint; by: Hex; wei: bigint };
 /** The older contracts on a chain that keeps each block. `acts`: what a call does instead of being mined at once. */
 function chain(orders: Row[] = [], bids: Row[] = []) {
   const blocks: { orders: Row[]; bids: Row[] }[] = [{ orders, bids }];
-  const mined = new Map<Hex, { status: string; blockNumber: bigint }>();
+  const mined = new Map<Hex, object>();
   const calls: string[] = [];
   let ids = 100n;
   let behind = 0;
   const now = () => blocks.at(-1)!;
-  const mine = (hash: Hex, next: { orders: Row[]; bids: Row[] }, status = "success") => {
+  const mine = (hash: Hex, next: { orders: Row[]; bids: Row[] }, logs: object[] = [], status = "success") => {
     blocks.push(next);
-    mined.set(hash, { status, blockNumber: BigInt(blocks.length - 1) });
+    mined.set(hash, { status, logs, transactionHash: hash, blockNumber: BigInt(blocks.length - 1) });
   };
-  const at = { acts: undefined as undefined | ((mineIt: () => void, name: string) => void) };
+  const at = { acts: undefined as undefined | ((mineIt: (status?: "reverted") => void, name: string) => void), /** What there is at the end of the block of a call. */ mined: undefined as undefined | ((next: { orders: Row[]; bids: Row[] }) => { orders: Row[]; bids: Row[] }) };
   const person = (name: string, address: Hex) => {
     const wallet = {
       address, sent: [] as Hex[], wanted: [], lost: 0,
@@ -37,11 +41,14 @@ function chain(orders: Row[] = [], bids: Row[] = []) {
         const hash = `0x${String(calls.length).padStart(64, "0")}` as Hex;
         const { orders, bids } = now();
         const wei = args![2] as bigint;
+        const id = pad(toHex(ids), { size: 32 });
+        const logs = name === "createOrder" ? [{ address: AMOY_OLD_MARKET, topics: encodeEventTopics({ abi: EVENTS, eventName: "OrderCreated", args: { assetId: 7n, seller: address } }), data: encodeAbiParameters(parseAbiParameters("bytes32, address, uint256, uint256"), [id, ITEMS, wei, 0n]) }]
+          : name === "placeBid" ? [{ address: AMOY_OLD_BIDS, topics: encodeEventTopics({ abi: EVENTS, eventName: "BidCreated", args: { _tokenAddress: ITEMS, _tokenId: 7n, _bidder: address } }), data: encodeAbiParameters(parseAbiParameters("bytes32, uint256, uint256, bytes"), [id, wei, 0n, "0x"]) }] : [];
         const next = name === "createOrder" ? { orders: [{ id: ids++, by: address, wei }], bids } : name === "cancelOrder" ? { orders: [], bids }
           : name === "placeBid" ? { orders, bids: [...bids.filter((b) => b.by !== address), { id: ids++, by: address, wei }] } : name === "cancelBid" ? { orders, bids: bids.filter((b) => b.by !== address) } : now();
         wallet.sent.push(hash);
-        if (at.acts) at.acts(() => mine(hash, next), name);
-        else mine(hash, next);
+        if (at.acts) at.acts((status) => mine(hash, status === "reverted" ? now() : at.mined?.(next) ?? next, logs, status), name);
+        else mine(hash, at.mined?.(next) ?? next, logs);
         return hash;
       },
     };
@@ -117,7 +124,7 @@ for (const [kind, creates, cancels] of KINDS) describe(`${kind === "listing" ? "
   });
   it("is taken away when it was mined after its step gave up on it", async () => {
     const { c, o, at, has } = start(kind);
-    let later!: () => void;
+    let later!: (status?: "reverted") => void;
     at.acts = (mineIt, name) => (name === creates ? (later = mineIt) : mineIt());
     await assert.rejects(makes(c, s, o), /Timed out/);
     // Nobody knows yet.
@@ -125,6 +132,37 @@ for (const [kind, creates, cancels] of KINDS) describe(`${kind === "listing" ? "
     later();
     assert.match(await takesAway(c, s, o), /cancelled it/);
     assert.deepEqual(has(), []);
+  });
+  it("isn't cancelled again while what may close it is still on its way", async () => {
+    for (const how of ["pending", "no hash", "reverted", "mined"]) {
+      const { c, a, o, at, calls, has } = start(kind);
+      await makes(c, s, o);
+      // The page's own: A takes its listing down, or A accepts B's offer.
+      let lands!: (status?: "reverted") => void;
+      at.acts = (mineIt) => void (lands = mineIt);
+      if (how === "no hash") Object.assign(a.wallet, { lost: 1 });
+      else await a.wallet.sendOwn({ to: AMOY_OLD_MARKET, data: encodeFunctionData({ abi: WRITES, functionName: "cancelOrder", args: [ITEMS, 7n] }) });
+      at.acts = undefined;
+      const sent = calls.length;
+      if (how === "pending" || how === "no hash") {
+        await assert.rejects(takesAway(c, s, o), /is still open, and nobody knows what became of.*nothing else is sent/);
+        assert.deepEqual([calls.length, has().length], [sent, 1], how);
+      } else {
+        lands(how === "reverted" ? "reverted" : undefined);
+        // One that failed for sure leaves it open, and it is cancelled.
+        const gone = how === "mined" && kind === "listing";
+        assert.match(await takesAway(c, s, o), gone ? /no longer there/ : /cancelled it/);
+        assert.deepEqual([calls.length, has().length], [gone ? sent : sent + 1, 0], how);
+      }
+    }
+  });
+  it("isn't taken for another one of the same account and price that is there at the end of its block", async () => {
+    const { c, o, at, calls, has } = start(kind);
+    const another = { id: 999n, by: mine, wei };
+    at.mined = (next) => (kind === "listing" ? { ...next, orders: [another] } : { ...next, bids: [another] });
+    await assert.rejects(makes(c, s, o), /doesn't hold/);
+    await assert.rejects(takesAway(c, s, o), /doesn't hold/);
+    assert.deepEqual([calls.includes(cancels), has()], [false, [another]]);
   });
   it("is read once the node has got to what the run sent", async () => {
     const { c, o, has, goes } = start(kind);

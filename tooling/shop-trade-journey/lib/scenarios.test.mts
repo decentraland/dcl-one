@@ -205,6 +205,18 @@ describe("shownAsOwner", () => {
       assert.match(told.message, says);
     }
   });
+  it("fails at an answer that doesn't say how far, whatever else it says", async (t) => {
+    for (const bad of [{}, { cursor: {} }, { cursor: "100" }, { cursor: { foldedBlock: "99" } }, { cursor: { foldedBlock: -1 } }, []]) {
+      t.mock.method(globalThis, "fetch", async (url: string) => (url.includes("land-authz") ? Response.json(bad) : Response.json({ data: [{ nft: { name: "", owner: other }, order: null }] })));
+      const wait = async (_: string, probe: () => Promise<unknown>) => (await probe()) ?? Promise.reject(new Error("timed out"));
+      const e = await shownAsOwner({ sites: "https://testnet.example.com", chain: { getBlockNumber: async () => 100n } } as never, { wait } as never, land, b).catch((x: Error) => x);
+      assert.ok(e instanceof Error && !(e instanceof Waiting), JSON.stringify(bad));
+      assert.match(e.message, /has no “|is no block/);
+    }
+    t.mock.method(globalThis, "fetch", async (url: string) => (url.includes("land-authz") ? Response.json({ cursor: null }) : Response.json({ data: [{ nft: { name: "", owner: other }, order: null }] })));
+    const none = await shownAsOwner({ sites: "https://testnet.example.com", chain: { getBlockNumber: async () => 100n } } as never, { wait: async (_: string, probe: () => Promise<unknown>) => (await probe()) ?? Promise.reject(new Error("timed out")) } as never, land, b).catch((x: Error) => x);
+    assert.ok(none instanceof Waiting);
+  });
   it("fails when the site doesn't answer how far it has read", async (t) => {
     const { told } = await shows(t, other, undefined);
     assert.ok(told instanceof Error && !(told instanceof Waiting));

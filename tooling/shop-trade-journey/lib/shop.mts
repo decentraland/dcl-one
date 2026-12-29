@@ -357,11 +357,47 @@ async function answer<T>(url: string): Promise<T | undefined> {
   return undefined;
 }
 export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/shop-api/v1/${path}`);
+/** A field that the site always gives, null included: an answer without it says nothing, not even that there is none. */
+function fieldOf(x: unknown, name: string): unknown {
+  if (typeof x !== "object" || x === null || !(name in x)) throw new Error(`the site's answer has no “${name}”`);
+  return (x as Record<string, unknown>)[name];
+}
+const listOf = (x: unknown, name: string): unknown[] => {
+  const list = fieldOf(x, name);
+  if (!Array.isArray(list)) throw new Error(`the site's answer has no list of “${name}”`);
+  return list;
+};
+/** The price in wei of an open order or offer. */
+function openPrice(x: unknown): string {
+  const [price, status] = [fieldOf(x, "price"), fieldOf(x, "status")];
+  if (status !== "open" || typeof price !== "string" || !/^\d+$/.test(price)) throw new Error(`the site shows as open one that is “${String(status)}”, at “${String(price)}”`);
+  return price;
+}
+/** At how much a token is on sale, in wei, or null when the Shop says that it isn't. Undefined while it doesn't answer or doesn't know
+ * the token. It throws at an answer that says neither. */
+export async function saleOf(sites: string, t: Token): Promise<string | null | undefined> {
+  const said = await shopApi<unknown>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`);
+  const row = said === undefined ? undefined : listOf(said, "data")[0];
+  if (row === undefined) return undefined;
+  const nft = fieldOf(row, "nft");
+  if (String(fieldOf(nft, "contractAddress")).toLowerCase() !== t.contract.toLowerCase() || fieldOf(nft, "tokenId") !== t.tokenId) throw new Error("the site answers about another token");
+  const order = fieldOf(row, "order");
+  return order === null ? null : openPrice(order);
+}
+/** How much `bidder` offers for a token, in wei, one for each open offer. The same way. */
+export async function bidsOf(sites: string, t: Token, bidder: string): Promise<string[] | undefined> {
+  const said = await shopApi<unknown>(sites, `bids?contractAddress=${t.contract}&tokenId=${t.tokenId}&status=open&limit=100`);
+  return said === undefined ? undefined : listOf(fieldOf(said, "data"), "results").filter((o) => String(fieldOf(o, "bidder")).toLowerCase() === bidder.toLowerCase()).map(openPrice);
+}
 /** The last block whose LAND and Estate owners the site shows: null when it says that it shows none yet, and undefined while it
  * doesn't answer. */
 export const landReadTo = async (sites: string): Promise<number | null | undefined> => {
-  const status = await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`);
-  return status && (status.cursor?.foldedBlock ?? null);
+  const status = await answer<unknown>(`${sites}/lambdas/land-authz/status`);
+  if (status === undefined) return undefined;
+  const cursor = fieldOf(status, "cursor");
+  const read = cursor === null ? null : fieldOf(cursor, "foldedBlock");
+  if (read !== null && !(Number.isSafeInteger(read) && (read as number) >= 0)) throw new Error(`the site says that it has read who owns each LAND up to “${String(read)}”, which is no block`);
+  return read as number | null;
 };
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
