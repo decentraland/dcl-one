@@ -21,8 +21,9 @@ had to find its paragraphs among those of the others.
 - Root `AGENTS.md` "Ownership" keeps one line per area file, the rule that says when to read
   them, and the rules that hold in every area.
 - A contract between two areas can sit in either one's file. A search of the folder for the
-  table, trigger, job or adapter finds the contracts written down so far. An edge in
-  `docs/table-edges.toml` that the search misses has no written contract yet.
+  table, trigger, job or adapter finds most of what is written down. It misses a table that
+  is named by a pattern, such as `social.livekit_webhook_*`, and an edge without a written
+  contract, so a miss is checked against `docs/table-edges.toml`.
 
 ## Consequences
 
@@ -30,6 +31,7 @@ had to find its paragraphs among those of the others.
 - A change that affects a contract updates the area file, not root `AGENTS.md`. The index
   changes when an area's subjects do.
 - Nothing checks that a reader opened the right file. The index line and the folder search
-  are what lead there, so an index line names every subject its file covers.
+  are what lead there, so an index line names the main subjects of its file, and the rules
+  other areas must not break.
 - `content`, `camera_reel`, `land_authz`, `price` and `chain_index` have no file yet. What is
   written about their tables is in the files of the areas that use them.
