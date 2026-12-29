@@ -76,14 +76,17 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
     setChangedNow = set;
     return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} reported={opts.reported} onSent={opts.onSent} />;
   }
-  const dialog = (
-    <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
+  const dialogOf = (host: typeof demo.host) => (
+    <DemoShell demo={{ ...demo, host }} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
       <Dialog />
     </DemoShell>
   );
-  const holding = opts.item ? <ShopManaHeldContext.Provider value={true}>{dialog}</ShopManaHeldContext.Provider> : dialog;
-  const view = render(opts.strict ? <StrictMode>{holding}</StrictMode> : holding);
-  return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, line, setChanged: (next: boolean) => act(() => setChangedNow(next)) };
+  const treeOf = (host: typeof demo.host) => {
+    const holding = opts.item ? <ShopManaHeldContext.Provider value={true}>{dialogOf(host)}</ShopManaHeldContext.Provider> : dialogOf(host);
+    return opts.strict ? <StrictMode>{holding}</StrictMode> : holding;
+  };
+  const view = render(treeOf(demo.host));
+  return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, setHost: (host: Partial<typeof demo.host>) => view.rerender(treeOf({ ...demo.host, ...host })), line, setChanged: (next: boolean) => act(() => setChangedNow(next)) };
 }
 
 const holdMana = (wei: bigint) => (d: ReturnType<typeof createDemo>) => void d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
@@ -1740,6 +1743,41 @@ describe("Buy now's dialog", () => {
     expect(authorizations(demo)).toHaveLength(0);
     expect(within(dialog).queryByTestId("buy-modal-sign-in")).toBeNull();
     await act(async () => answer());
+    await waitFor(() => expect(authorizations(demo)).toHaveLength(1));
+  });
+
+  it.each([
+    ["can't be read", () => Promise.reject(new Error("locked")), true],
+    ["says nothing", () => new Promise<string[]>(() => {}), false],
+  ])("one nobody knows how it signed in, whose wallet gives way to one that %s: the first one's answer isn't the second's, so the purchase queued isn't authorized", async (_what, accounts, asked) => {
+    let price!: () => void;
+    const priced = new Promise<void>((r) => (price = r));
+    const { demo, setHost } = renderBuy(
+      { session: "web3" },
+      {
+        resume: { credits: 12 },
+        tweak: (d) => {
+          const fetchOffers = d.services.fetchOffers!;
+          d.services.fetchOffers = async (...args) => {
+            await priced;
+            return fetchOffers(...args);
+          };
+          Object.assign(d.host, { web3Usable: false, onSignIn: vi.fn() });
+        },
+      },
+    );
+    await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_accounts")).toBe(true));
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    const other = { ...demo.wallet, request: (call: Parameters<typeof demo.wallet.request>[0]) => (call.method === "eth_accounts" ? accounts() : demo.wallet.request(call)) } as typeof demo.wallet;
+    setHost({ provider: () => other });
+    await act(async () => price());
+    const dialog = await settledDialog();
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    if (asked) expect(await within(dialog).findByTestId("buy-modal-sign-in")).toBeEnabled();
+    else expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
+    expect(authorizations(demo)).toHaveLength(0);
+    // It is bought once a wallet here says that it is that account.
+    setHost({});
     await waitFor(() => expect(authorizations(demo)).toHaveLength(1));
   });
 

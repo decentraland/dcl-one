@@ -24,45 +24,41 @@ export function useWalletAccount(provider: Eip1193Provider | null): string | nul
   return useWalletAccountRead(provider).account;
 }
 
-/** The account `provider` is on, and whether it has said: one that fails to, or takes too long, has, with none. */
+/**
+ * The account `provider` is on, and whether it has said: one that fails to, or takes too long, has, with none. An answer is
+ * only ever its own provider's, and ends when that one is let go.
+ */
 function useWalletAccountRead(provider: Eip1193Provider | null): { account: string | null; read: boolean } {
-  const [account, setAccount] = useState<string | null>(null);
-  const [readFrom, setReadFrom] = useState<Eip1193Provider | null>(null);
+  const [answer, setAnswer] = useState<{ from: Eip1193Provider; account: string | null } | null>(null);
   useEffect(() => {
-    if (!provider) {
-      setAccount(null);
-      return;
-    }
+    if (!provider) return;
     let live = true;
     let receivedAccountChange = false;
-    const answered = () => {
+    const answered = (account: string | null) => {
       clearTimeout(late);
-      if (live) setReadFrom(provider);
+      if (live && !receivedAccountChange) setAnswer({ from: provider, account });
     };
-    const late = setTimeout(answered, READ_TIMEOUT_MS);
+    const late = setTimeout(() => answered(null), READ_TIMEOUT_MS);
     const off = subscribeWallet(provider, {
       onAccountsChanged: (next) => {
+        clearTimeout(late);
         receivedAccountChange = true;
-        setAccount(next);
-        answered();
+        setAnswer({ from: provider, account: next });
       },
     });
     provider.request({ method: "eth_accounts" }).then(
-      (list) => {
-        if (live && !receivedAccountChange) {
-          setAccount((list as string[] | undefined)?.[0]?.toLowerCase() ?? null);
-        }
-        answered();
-      },
-      answered,
+      (list) => answered((list as string[] | undefined)?.[0]?.toLowerCase() ?? null),
+      () => answered(null),
     );
     return () => {
       live = false;
       clearTimeout(late);
       off();
+      setAnswer(null);
     };
   }, [provider]);
-  return { account, read: provider !== null && readFrom === provider };
+  const own = answer !== null && answer.from === provider ? answer : null;
+  return { account: own?.account ?? null, read: own !== null };
 }
 
 export type WalletChain = {

@@ -276,14 +276,18 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const rowsRef = useRef<HTMLFieldSetElement>(null);
   const creditsBlocked = !canPay("credits");
   const manaBlocked = !canPay("mana");
-  const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
+  // One nobody knows how it signed in, whose wallet here isn't known to be its own: it signs in again, and that wallet is
+  // asked for nothing, not even another network. Buy waits while the wallet hasn't said.
+  const signsInAgain = wallet.signInUnknown && wallet.accountMismatch;
+  const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.walletUnread && !signsInAgain && !wallet.onChain(ethChain);
 
   const chosenReady =
-    rail === "credits"
+    !wallet.walletUnread &&
+    (rail === "credits"
       ? creditsState?.kind === "ready"
       : rail === "mana"
         ? manaOpt?.state.kind === "ready" && !wrongNetwork
-        : !!mixed && !!wallet.provider && !!wallet.signer;
+        : !!mixed && !!wallet.provider && (!!wallet.signer || signsInAgain));
 
   // Buy Credits: the node's packs in its order, read while the step or its order is up, and the first that covers the
   // shortfall picked until the buyer picks another (none when none covers it).
@@ -444,7 +448,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : out.status);
       } else {
-        if (wallet.signInUnknown && wallet.accountMismatch) throw new NoSignerError("signIn", "Sign in again to continue.");
+        if (signsInAgain) throw new NoSignerError("signIn", "Sign in again to continue.");
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
         const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;
