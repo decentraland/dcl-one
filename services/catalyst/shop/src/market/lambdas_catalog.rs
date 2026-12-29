@@ -1542,8 +1542,10 @@ async fn sanitize_outfits(
     let owned_third_party: HashSet<String> = if worn_third_party.is_empty() {
         HashSet::new()
     } else {
-        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party)
+        let refused = super::third_party::Unchecked::Refused;
+        super::third_party::sanitize_third_party_urns(state, address, &worn_third_party, refused)
             .await
+            .and_then(|checked| checked.unanswered.map_or(Ok(checked.kept), Err))
             .map_err(|e| {
                 tracing::warn!(error = %e, address, "outfits: third-party items could not be checked");
                 super::lambdas_internal_error()

@@ -172,7 +172,7 @@ export function Card(props: { n: number }) {
     expect(next).toContain('function onClick({ state, props, value }: UiAction)');
     expect(next).toContain('onMouseDown={() => onClick({ state, props })}');
     expect(next).toContain(
-      'type UiAction = { state: State; props: Parameters<typeof Card>[0]; value?: unknown }',
+      'type UiAction = { state: State; props: NonNullable<Parameters<typeof Card>[0]>; value?: unknown }',
     );
     expect(parseSync('S.tsx', next).errors).toHaveLength(0);
   });
@@ -202,7 +202,7 @@ export function Card() {
       noProps,
       migrateActionsToArgsObject(program, comments, noProps, 'Card'),
     );
-    expect(next).toContain('export function Card(props: {})');
+    expect(next).toContain('export function Card(props: {} = {})');
     expect(next).toContain('function onClick({ state, props, value }: UiAction)');
     expect(parseSync('S.tsx', next).errors).toHaveLength(0);
   });

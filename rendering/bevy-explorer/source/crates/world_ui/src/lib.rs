@@ -38,6 +38,8 @@ pub fn spawn_world_ui_view(
     let camera = commands
         .spawn((
             Camera2d,
+            // The UI pass draws into the single-sampled target after the empty 2D passes.
+            Msaa::Off,
             // this camera only renders ui; keep world entities out of its visibility pass
             RenderLayers::none(),
             Camera {

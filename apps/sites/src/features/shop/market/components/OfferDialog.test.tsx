@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -12,8 +12,8 @@ import { OfferDialog } from "./OfferDialog";
 
 /** The dialog for an account the page has no signer for, on a token of `chainId`. */
 function withNoSigner(chainId: 1 | 137, { session = "web3", connects = true }: { session?: "web2" | "web3"; connects?: boolean } = {}) {
-  const onConnectWallet = vi.fn();
-  const host = { ...fixtureHost(session), provider: null, onConnectWallet: connects ? onConnectWallet : undefined };
+  const [onConnectWallet, onSignIn] = [vi.fn(), vi.fn()];
+  const host = { ...fixtureHost(session), provider: null, onSignIn, onConnectWallet: connects ? onConnectWallet : undefined };
   const target = { chainId, contractAddress: chainId === 1 ? landNetwork(1).land : COLLECTION, tokenId: TOKEN_ID } as const;
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -24,7 +24,7 @@ function withNoSigner(chainId: 1 | 137, { session = "web3", connects = true }: {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return { dialog: screen.getByRole("dialog", { name: "Make an offer" }), onConnectWallet };
+  return { dialog: screen.getByRole("dialog", { name: "Make an offer" }), onConnectWallet, onSignIn };
 }
 
 describe("the offer dialog when the account can't sign one here", () => {
@@ -52,11 +52,17 @@ describe("the offer dialog when the account can't sign one here", () => {
     expect(within(dialog).queryByRole("button", { name: "Connect a wallet" })).toBeNull();
   });
 
-  it("on Polygon, where an email account offers too, only says that a wallet has to sign", () => {
-    const { dialog, onConnectWallet } = withNoSigner(137, { session: "web2" });
-    expect(within(dialog).queryByTestId("shop-offer-needs-wallet")).toBeNull();
-    expect(within(dialog).getByTestId("shop-wallet-required")).toHaveTextContent(/^Making an offer needs a web3 wallet to sign for 0x/);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Connect a wallet" }));
-    expect(onConnectWallet).toHaveBeenCalledTimes(1);
+  it("on Polygon, where an email account offers too, asks it to sign in again, and a web3 one to connect its wallet", () => {
+    const email = withNoSigner(137, { session: "web2" });
+    expect(within(email.dialog).queryByTestId("shop-offer-needs-wallet")).toBeNull();
+    expect(within(email.dialog).getByTestId("shop-wallet-required")).toHaveTextContent(/^Sign in again to continue\.Sign in$/);
+    expect(within(email.dialog).getByRole("status")).toHaveAttribute("data-tone", "warning");
+    fireEvent.click(within(email.dialog).getByRole("button", { name: "Sign in" }));
+    expect([email.onSignIn.mock.calls.length, email.onConnectWallet.mock.calls.length]).toEqual([1, 0]);
+    cleanup();
+    const web3 = withNoSigner(137);
+    expect(within(web3.dialog).getByTestId("shop-wallet-required")).toHaveTextContent(/^Making an offer needs a web3 wallet to sign for 0x/);
+    fireEvent.click(within(web3.dialog).getByRole("button", { name: "Connect a wallet" }));
+    expect(web3.onConnectWallet).toHaveBeenCalledTimes(1);
   });
 });

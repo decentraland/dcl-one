@@ -1214,6 +1214,72 @@ pub async fn top_rows(
     read_top(state, network, url, ttl, p, want.min(DEEP_WINDOW)).await
 }
 
+/// What each of `sources` contributes to a page merged across them, its first
+/// `window` rows of `p`'s order ([`top_rows`]) without the open positions on a
+/// flagged asset (`moderation`), and how many rows were left out. A source
+/// that lost rows to a flag is read on, in pages of 1000 that the next pages
+/// of the list share, until it gives `window` rows or ends, or to
+/// [`DEEP_WINDOW`]: at most 25 more requests. So a flag leaves a page short
+/// only where the next one has nothing to add; a row that expired since the
+/// subgraph's filter is dropped without reading on. With none flagged each
+/// source is read once, and the flags of all are asked together.
+pub(super) async fn shown_rows<T>(
+    state: &MarketplaceState,
+    route: &str,
+    sources: &[(Network, &str)],
+    p: &GraphPage<'_>,
+    window: i64,
+    read: impl Fn(Network, &Value) -> Option<T>,
+    open: impl Fn(&T) -> Option<(&'static str, String, String)>,
+) -> Result<(Vec<T>, i64), Response> {
+    use super::casts::len_i64;
+    let size = super::graph::THE_GRAPH_PAGE_SIZE;
+    let (mut shown, mut left_out) = (Vec::new(), 0);
+    let mut reading: Vec<(Network, &str, i64)> =
+        sources.iter().map(|&(n, url)| (n, url, window)).collect();
+    while !reading.is_empty() {
+        let (mut rows, mut full) = (Vec::new(), Vec::new());
+        for (i, &(network, url, want)) in reading.iter().enumerate() {
+            let raw = top_rows(state, network, url, Ttl::S30, p, want)
+                .await
+                .map_err(|e| upstream_failed(route, &e))?;
+            full.push(len_i64(raw.len()) >= want);
+            rows.extend(raw.iter().filter_map(|row| Some((i, read(network, row)?))));
+        }
+        let flagged = super::moderation::on_flagged(&state.pool, rows.iter().map(|r| open(&r.1)))
+            .await
+            .map_err(index_read_error)?;
+        let mut lost = vec![0; reading.len()];
+        for n in &flagged {
+            lost[rows[*n].0] += 1;
+        }
+        let reads_on = |i: usize| {
+            let want = reading[i].2;
+            full[i] && want < DEEP_WINDOW && want - lost[i] < window
+        };
+        for (n, (i, row)) in rows.into_iter().enumerate() {
+            if !reads_on(i) && !flagged.contains(&n) {
+                shown.push(row);
+            }
+        }
+        let mut next = Vec::new();
+        for (i, &(network, url, want)) in reading.iter().enumerate() {
+            if reads_on(i) {
+                // Past the first page of 1000 twice as far each time, so a
+                // long run of flagged rows takes few rounds.
+                let past = if want < size { 0 } else { 2 * want };
+                let to = past.max(window + lost[i]) + size - 1;
+                let to = to - to.rem_euclid(size);
+                next.push((network, url, to.min(DEEP_WINDOW)));
+            } else {
+                left_out += lost[i];
+            }
+        }
+        reading = next;
+    }
+    Ok((shown, left_out))
+}
+
 async fn read_top(
     state: &MarketplaceState,
     network: Network,

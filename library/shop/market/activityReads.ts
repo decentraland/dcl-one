@@ -58,15 +58,12 @@ export async function fetchOwnsItem(owner: string, contractAddress: string, item
   return (body?.total ?? body?.data?.length ?? 0) > 0;
 }
 
-/** One entry of the signed wallet activity feed (`GET /shop-api/v1/activity`, marketplace FETCH_USER_ACTIVITY_REQUEST). */
+/** What the page reads of an entry of the signed wallet activity feed (`GET /shop-api/v1/activity`): one with a hash is on chain. */
 export type WalletActivity = {
-  id?: string;
-  type?: string;
+  id: string;
+  type: string;
+  network: string;
   txHash?: string;
-  chainId?: number;
-  status?: string;
-  timestamp?: number;
-  [key: string]: unknown;
 };
 
 /** The connected wallet's activity. Signed with the marketplace signer metadata. */
