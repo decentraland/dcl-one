@@ -105,12 +105,17 @@ export async function shownAsOwner(c: Context, s: StepTools, token: Token, x: Pe
   await s.wait(what, shown, PAGE_MS);
 }
 /** Waits until the site has read who owns each LAND up to `block`, by when `x` got one, or until `sooner` tells enough. A site
- * that is behind has failed nothing: the run is blocked. */
+ * that says it is behind has failed nothing: the run is blocked. One that doesn't answer, or not as it should, has failed. */
 async function landsRead(c: Context, s: Pick<StepTools, "wait">, block: number, x: Person, sooner: () => Promise<true | undefined> = async () => undefined): Promise<void> {
-  let read: number | undefined;
-  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (await sooner()) ?? ((read = await landReadTo(c.sites)) !== undefined && read >= block ? true : undefined), LAND_MS).catch((e) => {
-    if (e instanceof Held) throw e;
-    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === undefined ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
+  let [read, broke]: [number | null | undefined, boolean] = [undefined, false];
+  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => {
+    broke = true;
+    const done = (await sooner()) ?? ((read = await landReadTo(c.sites)) != null && read >= block ? true : undefined);
+    broke = false;
+    return done;
+  }, LAND_MS).catch((e) => {
+    if (e instanceof Held || broke || read === undefined) throw e;
+    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === null ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
   });
 }
 const mana = (wei: bigint) => `${formatEther(wei)} MANA`;
@@ -222,8 +227,8 @@ export type Sides = { from: Person; to: Person };
 /** Who sells and who buys, when nothing else is said. */
 const sides = (c: Context): Sides => ({ from: c.a, to: c.b });
 /** The sale in `sent`'s receipts: the buyer paid exactly the price, and the seller received its share of it. */
-export async function checkSale(c: Context, s: StepTools, token: Token, sent: () => Hex[], { from, to } = sides(c)): Promise<string> {
-  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.chain, sent()), token, from.address, to.address, placeOf(c.chain.chain.id).mana), CHAIN_MS);
+export async function checkSale(c: Context, s: StepTools, token: Token, sent: () => Hex[], { from, to, via }: Sides & { via?: string } = sides(c)): Promise<string> {
+  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.chain, sent()), token, from.address, to.address, placeOf(c.chain.chain.id).mana, via), CHAIN_MS);
   const price = parseEther(c.price);
   if (sale.paid !== price) throw new Error(`${to.name} paid ${mana(sale.paid)}, not ${c.price}`);
   // The Marketplace's fee and the creator's royalty come out of the price.

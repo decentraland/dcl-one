@@ -357,8 +357,12 @@ async function answer<T>(url: string): Promise<T | undefined> {
   return undefined;
 }
 export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/shop-api/v1/${path}`);
-/** The last block whose LAND and Estate owners the site shows, or undefined while it doesn't say. */
-export const landReadTo = async (sites: string) => (await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`))?.cursor?.foldedBlock ?? undefined;
+/** The last block whose LAND and Estate owners the site shows: null when it says that it shows none yet, and undefined while it
+ * doesn't answer. */
+export const landReadTo = async (sites: string): Promise<number | null | undefined> => {
+  const status = await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`);
+  return status && (status.cursor?.foldedBlock ?? null);
+};
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
 type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string; data?: { estate?: { size?: number } } }; order?: TokenRecord["order"]; rental?: { status?: string } | null };

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, decodeFunctionResult, erc20Abi, maxUint256, verifyTypedData, type Abi, type Hex } from "viem";
+import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
-import { AMOY_MANA, AMOY_OLD_BIDS, AMOY_OLD_MARKET, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack, unbidsTheOldWay, unlistsTheOldWay } from "./direct.mts";
+import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -136,6 +136,31 @@ describe("permissions", () => {
     assert.deepEqual((await after(late as Hex))[0]!.left, ["A's permissions may not stay as they were: a transaction of the batch may still be mined"]);
     assert.deepEqual((await after(slow, null, late as Hex))[0]!.left, ["A's permissions may not stay as they were: 2 transactions of the batch may still be mined"]);
     assert.equal(x.name, "A");
+  });
+  it("are read once the node has got to what the batch sent, and may be wrong when it never does", async (t) => {
+    const { c, on, calls, wallet } = chain();
+    const back = await permissionsNow(c, "A", wallet as never);
+    // Mined at block 9. A node at an earlier one still tells of the wallet as it was.
+    on.set(STORE, 900n);
+    let head = 8n;
+    Object.assign(c.chain, {
+      waitForTransactionReceipt: async () => ({ status: "success", blockNumber: 9n }),
+      getBlockNumber: async () => head++,
+      readContract: async ({ functionName, args, blockNumber }: { functionName: string; args: string[]; blockNumber?: bigint }) => (functionName === "allowance" ? ((blockNumber ?? 8n) >= 9n && on.get(args[1]!.toLowerCase())) || 0n : false),
+    });
+    const told: { said: string; left: string[] }[] = [];
+    const sent = [`0x${"5".repeat(64)}` as Hex];
+    await putBack([{ chain: c.chain, sent, back }], (b) => void told.push(b));
+    assert.deepEqual([told, calls.length], [[{ said: "A's permissions: 1 put back", left: [] }], 1]);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    Object.assign(c.chain, { getBlockNumber: async () => 8n });
+    const late = putBack([{ chain: c.chain, sent, back }], (b) => void told.push(b));
+    for (let n = 0; n < 40; n++) {
+      await new Promise((done) => setImmediate(done));
+      t.mock.timers.tick(1000);
+    }
+    await late;
+    assert.deepEqual(told[1]!.left, ["A's permissions may not be as they were: the node didn't get to block 9"]);
   });
   it("of each wallet wait for what it sent, all at the same time, and only one's own are in doubt", async () => {
     const steps: string[] = [];
@@ -371,28 +396,5 @@ describe("givenBack", () => {
     assert.match(String((await asks({ owners: { 0: A }, a: [{ hash: "0xout" }] }))[0]), /^fails: A has it, .*it may still move$/);
     assert.deepEqual(await asks({ owners: { 0: OTHER } }), ["fails: neither A nor B has it", 0]);
     assert.deepEqual(await asks({ owners: { 0: B }, back: false }), ["fails: gave up on ownerOf to be A, after B sent it back", 1]);
-  });
-});
-
-describe("what a run left on the older contracts", () => {
-  const token = { contract: ITEMS, tokenId: "7" };
-  const other = `0x${"dd".repeat(20)}`;
-  /** `seller`: whose the listing is. `bidders`: who has an offer. */
-  const old = (seller: string, bidders: string[]) => {
-    const { wallet, calls, c } = chain();
-    // What the contracts on Amoy answer, read as the code that asks says.
-    const word = (x: string | bigint) => (typeof x === "bigint" ? x.toString(16) : x.slice(2)).padStart(64, "0");
-    const readContract = async ({ abi, functionName, args }: { abi: Abi; functionName: string; args: unknown[] }) => {
-      const words = functionName === "orderByAssetId" ? [ZEROS, seller, ITEMS, 1n, 0n] : functionName === "bidCounterByToken" ? [BigInt(bidders.length)] : [BigInt(args[2] as bigint) + 1n, bidders[Number(args[2])]!, 1n, 0n];
-      return decodeFunctionResult({ abi, functionName, data: `0x${words.map(word).join("")}` });
-    };
-    return { c: { ...c, chain: { ...c.chain, readContract } } as unknown as Context, x: { name: "A", address: SIGNER, wallet } as unknown as Person, calls };
-  };
-  it("is taken away when it is its own, and nothing is sent for another's", async () => {
-    const own = old(SIGNER, [other, SIGNER]);
-    assert.deepEqual([await unlistsTheOldWay(own.c, own.x, token), await unbidsTheOldWay(own.c, own.x, token)], ["A took it down", "A cancelled it"]);
-    assert.deepEqual(own.calls.map((r) => r.to), [AMOY_OLD_MARKET, AMOY_OLD_BIDS]);
-    const gone = old(other, [other]);
-    assert.deepEqual([await unlistsTheOldWay(gone.c, gone.x, token), await unbidsTheOldWay(gone.c, gone.x, token), gone.calls.length], ["It is no longer there", "It is no longer there", 0]);
   });
 });

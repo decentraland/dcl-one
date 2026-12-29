@@ -112,6 +112,23 @@ describe("Evidence", () => {
     assert.deepEqual(evidence.run.steps.map((s) => [s.name, s.ok]), [["one", false], ["gives back", false], ["cancels", false], ["closes", true]]);
     await assert.rejects(evidence.cleanUp([does("unknown")]), /is not planned/);
   });
+  it("says that a clean-up failed when it breaks after its work, and still takes the next one", async () => {
+    const evidence = new Evidence(newFolder(join(root, "clean-up-breaks")), record(["one", "two"]), priced(0), 0.2);
+    const taken: string[] = [];
+    const save = evidence.save.bind(evidence);
+    let breaks = true;
+    evidence.save = () => {
+      if (breaks && evidence.run.steps[0]?.ok) {
+        breaks = false;
+        throw new Error("the disk is full");
+      }
+      return save();
+    };
+    const does = (name: string) => ({ name, actor: "A", onFailure: "goes on" as const, run: async () => void taken.push(name) });
+    await evidence.cleanUp([does("one"), does("two")]);
+    assert.deepEqual(taken, ["one", "two"]);
+    assert.deepEqual(evidence.run.steps.map((s) => [s.ok, s.error]), [[false, "the disk is full"], [true, undefined]]);
+  });
   /** Two windows whose dialogs show what `shows` says, and that count their pictures. */
   const filmed = async (folder: string, shows: Record<string, string | null>) => {
     const run = record(["one"]);

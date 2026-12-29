@@ -33,13 +33,14 @@ export type Price = { gwei: number; how: "usual" | "high" };
 
 /** What each contract can be allowed: the Collection Store and Marketplace V3 to take MANA, the marketplace to move the
  * collection's items or the LANDs, and Rentals to take MANA and to hold LANDs. */
-type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates" | "sellsWearables" | "sellsNames";
+type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates" | "sellsWearables" | "sellsNames" | "olderMarket" | "olderBids";
 /** Those that are for tokens, and not for MANA. */
-const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates", "sellsWearables", "sellsNames"];
+const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates", "sellsWearables", "sellsNames", "olderMarket"];
 const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
   holdsEstates: "the Rentals contract hold its Estates", sellsWearables: "the marketplace sell its wearables there", sellsNames: "the marketplace sell its NAMEs",
+  olderMarket: "the older marketplace sell its items", olderBids: "the older bids contract take its MANA",
 };
 /** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
  * `estates`, `wearables`, `names`: how many Estates, wearables on Sepolia and NAMEs it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
@@ -118,8 +119,13 @@ class Pages {
     // An exact amount is used up by the payment that follows.
     this.#at[x].allows[what] = !exactly;
   }
+  /** How a permission is left by what was already counted. */
+  setsTo(x: Who, what: Allowed, on: boolean) {
+    this.#at[x].allows[what] = on;
+  }
   /** Every permission it has besides those three is turned off first. */
   noOthers(x: Who) {
+    for (const what of ["olderMarket", "olderBids"] as const) this.given(x, what, false);
     for (let n = 1; n <= (this.#at[x].others ?? 0); n++) this.send("setup", x, `Turns off another permission it has (${n})`, "disallow");
     this.#at[x].others = 0;
   }
@@ -386,10 +392,9 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-15b": listedBy("A", (p) => p.cancels("A", { relay: false })),
   "UC-15d": (p) => {
     p.has("A");
-    p.send("setup", "A", "Lets the older marketplace sell its items", "allow items");
+    p.given("A", "olderMarket", true);
     p.send("setup", "A", "Puts a token on sale on the older marketplace for 1 MANA", "list the old way");
     p.send("use case", "A", "Takes that listing down", "cancel");
-    p.send("cleanup", "A", "Stops letting the older marketplace sell its items", "disallow");
   },
   "UC-16a": (p) => {
     p.has("B");
@@ -417,7 +422,9 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   }),
   "UC-18e": (p) => {
     p.has("A");
+    // To that amount whatever it was, and the offer that is accepted uses it up.
     p.send("setup", "B", "Lets the older bids contract take 1 MANA", "allow MANA");
+    p.setsTo("B", "olderBids", false);
     p.send("setup", "B", "Offers 1 MANA for A's token on the older bids contract", "offer the old way");
     p.send("use case", "A", "Accepts that offer", "take an old offer");
     p.sold("A");

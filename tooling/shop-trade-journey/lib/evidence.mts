@@ -412,13 +412,15 @@ export class Evidence {
   }
 
   /** Takes each of these steps, all that a run that broke still has to do. Each says in the report why it failed, and keeps none
-   * after it from being taken. */
+   * after it from being taken. One that did its work and then broke, as when its record isn't kept, has failed too. */
   async cleanUp(steps: readonly { name: string; actor: string; run: (tools: StepTools) => Promise<string | void>; onFailure?: OnFailure }[]): Promise<void> {
     for (const { name, actor, run, onFailure } of steps) {
       this.goTo(name);
       const taken = this.run.steps.length;
       await this.step(name, actor, run, onFailure).catch((e) => {
-        if (this.run.steps.length === taken) throw e;
+        const record = this.run.steps[taken];
+        if (!record) throw e;
+        if (record.ok) Object.assign(record, { ok: false, error: plainError(e) });
       });
     }
   }

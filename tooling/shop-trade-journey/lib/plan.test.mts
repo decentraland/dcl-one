@@ -164,6 +164,15 @@ describe("the plan", () => {
     const market = (on: boolean) => sent("UC-25c", both({ allows: { items: true } }, { allows: { market: on } })).filter((t) => t.includes("B, disallow")).length;
     assert.deepEqual([market(true), market(false)], [2, 1]);
   });
+  it("sets the older contracts' permissions from what they were, and leaves them so", () => {
+    const allows = (ids: string, start?: Start) => sent(ids, start).filter((t) => /allow/.test(t)).map((t) => t.replace(/^.*?(setup|cleanup)/, "$1"));
+    const listed = both({ allows: { olderMarket: true } });
+    assert.deepEqual([allows("UC-15d"), allows("UC-15d", listed)], [["setup: A, allow items", "cleanup: A, disallow"], []]);
+    // The offer that is accepted uses up what it was for.
+    assert.deepEqual(allows("UC-18e"), ["setup: B, allow MANA"]);
+    for (const was of [true, "partly"] as const) assert.deepEqual(allows("UC-18e", both({}, { allows: { olderBids: was } })), ["setup: B, allow MANA", "cleanup: B, allow MANA"]);
+    assert.deepEqual(allows("UC-15d UC-18e UC-15d", both({}, { allows: { olderBids: true } })), ["setup: A, allow items", "setup: B, allow MANA", "cleanup: A, disallow", "cleanup: B, allow MANA"]);
+  });
   it("turns off every other permission, and puts them back", () => {
     const allows = { store: true, market: true, items: true };
     assert.deepEqual(sent("UC-21a", both({ allows, others: 2 })).filter((t) => /A, (dis)?allow/.test(t)).length, 2 + 2 + 3);

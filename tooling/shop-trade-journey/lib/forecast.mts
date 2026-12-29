@@ -4,7 +4,7 @@ import { formatEther, type Hex } from "viem";
 import { permissionsOf } from "./direct.mts";
 import { gweiLimit, gweiNow } from "./fees.mts";
 import { fundsOf, TREASURY_GAS, type ChainClient, type Funds } from "./funding.mts";
-import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_OLD_BIDS, AMOY_OLD_MARKET, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { overRentals } from "./land.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
 import { LEAST_RELAY_POL, relayShort, tooDear } from "./mode.mts";
@@ -39,7 +39,7 @@ async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex
   };
   const allows = {
     market: allowed("MANA", place.marketplace), items: allowed("items", place.marketplace),
-    ...(place === AMOY ? { store: allowed("MANA", STORE) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS), holdsEstates: allowed("items", SEPOLIA_RENTALS, SEPOLIA_ESTATES), sellsWearables: allowed("items", place.marketplace, SEPOLIA_MASKS), sellsNames: allowed("items", place.marketplace, SEPOLIA_NAMES) }),
+    ...(place === AMOY ? { store: allowed("MANA", STORE), olderMarket: allowed("items", AMOY_OLD_MARKET), olderBids: allowed("MANA", AMOY_OLD_BIDS) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS), holdsEstates: allowed("items", SEPOLIA_RENTALS, SEPOLIA_ESTATES), sellsWearables: allowed("items", place.marketplace, SEPOLIA_MASKS), sellsNames: allowed("items", place.marketplace, SEPOLIA_NAMES) }),
   };
   return { ...number(funds), tokens, ...(estates === undefined ? {} : { estates }), ...(wearables === undefined ? {} : { wearables }), ...(names === undefined ? {} : { names }), ended: ended.length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
 }

@@ -5,12 +5,14 @@ import { parseAbi, parseEther, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { guarded } from "./browser.mts";
 import { signedBySite } from "./email.mts";
-import { untraced } from "./evidence.mts";
+import { untraced, type Stops } from "./evidence.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
 import { placeOf, SEPOLIA, type Place } from "./places.mts";
 import { lower, type Context, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 import { isToken, nftsAsHeld, stage } from "./stage.mts";
+import { onlyThe } from "./stops.mts";
+import type { SignedTrade } from "./wallet.mts";
 
 const HOUR = 3_600_000;
 const INDEXES = parseAbi(["function contractSignatureIndex() view returns (uint256)", "function signerSignatureIndex(address) view returns (uint256)"]);
@@ -31,6 +33,19 @@ type Json = Record<string, unknown>;
 /** `at`: the testnet it is on. `shown`: how many of the site's answers have named it. */
 export type Staged = { at: Place; shown: number; kind: "listing" | "offer"; id: string; token: Token; by: string; owner: string; price: string; expiresAt: number; trade: Json };
 
+/** The trades that were staged as signed by each wallet. */
+const staged = new WeakMap<object, SignedTrade[]>();
+/** The last listing or offer about `token` that `x` signed in this run, or that was staged as its own. */
+export const lastOf = (x: Person, token: Token): { signer: Hex; trade: SignedTrade } | undefined => {
+  const about = ({ message }: SignedTrade) => [message.sent, message.received].flat().some((a) => {
+    const { assetType, contractAddress, value } = a as { assetType: unknown; contractAddress: string; value: unknown };
+    return Number(assetType) === 3 && lower(contractAddress) === lower(token.contract) && String(value) === token.tokenId;
+  });
+  const trade = [...(staged.get(x.wallet) ?? []), ...x.wallet.signed].findLast(about);
+  return trade && { signer: x.address as Hex, trade };
+};
+/** What `stops` takes, and only about the last trade of `token` that is `x`'s own. */
+export const onlyOf = (x: Person, token: Token, stops: Stops): Stops => onlyThe(() => lastOf(x, token), stops);
 /** `x`'s listing of `token` for `price` MANA, or its offer for it. `owner`: whose token it is. `ended`: its hour is over. */
 export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, token: Token, price: string, { owner = x.address, ended = false }: { owner?: string; ended?: boolean } = {}): Promise<Staged> {
   // Its signature is real, so a wallet that sends could settle it.
@@ -61,6 +76,7 @@ export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, t
     },
   } as const;
   const signature = x.mail ? await signedBySite(x.page, x.address, data, chainId) : await privateKeyToAccount(x.key).signTypedData(data);
+  if (x.wallet) staged.set(x.wallet, [...(staged.get(x.wallet) ?? []), { what: `to sign a staged ${kind}`, contract: marketplace, signature, message: data.message }]);
   const asset = (a: typeof gives) => ({ assetType: a.assetType, contractAddress: a.contractAddress, extra: "", ...(a.assetType === 1 ? { amount: String(a.value) } : { tokenId: String(a.value) }) });
   const id = crypto.randomUUID();
   return {

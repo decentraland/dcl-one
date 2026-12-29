@@ -5,15 +5,18 @@ import { passLogin, sentFromNow } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
-import { bidsTheOldWay, listsTheOldWay, moveToken, oldBidOf, permitOnly, sendMana, unbidsTheOldWay, unlistsTheOldWay } from "./direct.mts";
+import { AMOY_OLD_BIDS } from "./contracts.mts";
+import { moveToken, permitOnly, sendMana } from "./direct.mts";
 import { Held, Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, otherThan, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, CHAIN_MS, checkSale, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { isStillIts, makes, older, takesAway, type Older } from "./older.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { duration } from "./report.mts";
+import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, offersOn, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, stage } from "./stage.mts";
-import { showStaged, stagedTrade, type Staged } from "./staged.mts";
+import { onlyOf, showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, acceptsTheOldWay, cancels, cancelsTheOldWay, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
 const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
@@ -25,11 +28,19 @@ const STAGED_RELAY = "Staged: the relay's answer. The site's own relay is never 
 /** One that can't be staged, so only a run that sends can do it: `real` are its steps there. */
 const onlyForReal = (waiting: Variant, real: (c: Context) => Step[]): Variant => ({ ...waiting, sends: "both", steps: (c) => (c.gas ? real(c) : waiting.steps(c)) });
 
-/** What was made on an older contract, once the site shows it. One that doesn't read that contract has failed nothing: the use case waits. */
-const onceRead = (what: string, shown: Promise<unknown>): Promise<unknown> => shown.catch((e) => {
-  if (e instanceof Held) throw e;
-  throw new Waiting(`The site didn't show ${what} in the time that a run gives it`);
-});
+/** Waits until the site shows what was made on an older contract. `shows`: whether it does, or undefined while it doesn't answer; it
+ * throws when it shows something else. A site that says to the end that there is nothing doesn't read that contract, and has failed
+ * nothing: the use case waits. */
+export async function onceRead(s: Pick<StepTools, "wait">, what: string, shows: () => Promise<boolean | undefined>): Promise<void> {
+  let last: boolean | undefined;
+  await s.wait(`the Shop to show ${what}`, async () => {
+    last = undefined;
+    return (last = await shows()) || undefined;
+  }, INDEXED_MS).catch((e) => {
+    if (e instanceof Held || last !== false) throw e;
+    throw new Waiting(`The site says that there isn't ${what}, ${duration(INDEXED_MS)} after it was made`);
+  });
+}
 
 const [buys, sells, offers] = ["buys it", "sells it", "makes the offer"];
 
@@ -39,7 +50,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
   const first = (c: Context, gasless = false): Step[] => {
     let token!: Token;
     const gas = noGas(c.a);
-    const pays = (paid: boolean): Stops => (asked) => accepts("listing", [{ asset: token, price: c.price }], paid)(asked);
+    const pays = (paid: boolean): Stops => (asked) => onlyOf(c.b, token, accepts("listing", [{ asset: token, price: c.price }], paid))(asked);
     return [
       holds(c, c.b, (t) => (token = t)),
       ...onSale(c, c.b, () => token, c.price),
@@ -69,7 +80,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
           allowsMarketplace(c, c.b, true),
           ...sale(c, { from: c.a, to: c.b }, () => token, {
             name: "B buys it from its page, with no permission asked", by: c.b,
-            stops: (asked) => accepts("listing", [{ asset: token, price: c.price }], false)(asked),
+            stops: (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], false))(asked),
             async run(s) {
               await bar.during(() => buyTokenWithMana(c.b.page, c.sites, token, c.price, s));
               if (s.permissions()) throw new Error(`the Shop asked for ${s.permissions()} permissions, not none`);
@@ -166,8 +177,8 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
           allowsMarketplace(c, c.b, true),
           ...sale(c, { from: c.a, to: c.b }, () => token, {
             name: "B buys it, and the relay refuses to send it", by: c.b,
-            stops: (asked) => accepts("listing", [{ asset: token, price: c.price }], true)(asked),
-            asks: whenRelayIsDown((gas) => (asked) => accepts("listing", [{ asset: token, price: c.price }], gas)(asked)),
+            stops: (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], true))(asked),
+            asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], gas))(asked)),
             async run(s) {
               await fakeRelay(c.b, "refuses");
               await buyTokenWithMana(c.b.page, c.sites, token, c.price, s);
@@ -305,7 +316,7 @@ const DEAD = variants("UC-12", "A token that can't be bought", [
         c.gas ? {
           name: v === "c" ? "A takes it down" : "A changes its price", part: "when",
           actor: "A",
-          asks: [(asked) => cancels(token)(asked), ...(v === "d" ? [(asked: Asked) => signs("listing", token, changed)(asked)] : [])],
+          asks: [(asked) => onlyOf(c.a, token, cancels(token))(asked), ...(v === "d" ? [(asked: Asked) => signs("listing", token, changed)(asked)] : [])],
           async run(s) {
             await ownerAction(c.a.page, c.sites, token, v === "c" ? "owner-remove" : "owner-edit-price", s);
             await (v === "c" ? removeListing(c.a.page, s) : listToken(c.a.page, changed, s));
@@ -543,8 +554,8 @@ function anotherPrice(c: Context): Step[] {
     {
       name: "A sets another price, and takes the old listing down first", part: "when",
       actor: "A",
-      stops: (asked) => cancels(token)(asked),
-      asks: [(asked) => cancels(token)(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
+      stops: (asked) => onlyOf(c.a, token, cancels(token))(asked),
+      asks: [(asked) => onlyOf(c.a, token, cancels(token))(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
       async run(s) {
         await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
         await listToken(c.a.page, NEW_PRICE, s);
@@ -562,7 +573,7 @@ function takesDown(c: Context): Step[] {
     {
       name: "A takes it down", part: "when",
       actor: "A",
-      stops: (asked) => cancels(token)(asked),
+      stops: (asked) => onlyOf(c.a, token, cancels(token))(asked),
       async run(s) {
         await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
         await removeListing(c.a.page, s);
@@ -586,8 +597,8 @@ const EDIT = [
           {
             name: "A sets another price, the relay refuses, and A chooses to pay the fee", part: "when",
             actor: "A",
-            stops: (asked) => cancels(token, true)(asked),
-            asks: [...whenRelayIsDown((gas) => (asked) => cancels(token, gas)(asked)), (asked) => signs("listing", token, NEW_PRICE)(asked)],
+            stops: (asked) => onlyOf(c.a, token, cancels(token, true))(asked),
+            asks: [...whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, cancels(token, gas))(asked)), (asked) => signs("listing", token, NEW_PRICE)(asked)],
             async run(s) {
               await fakeRelay(c.a, "refuses");
               await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
@@ -616,8 +627,8 @@ const EDIT = [
           {
             name: "A takes it down, the relay refuses, and A chooses to pay the fee", part: "when",
             actor: "A",
-            stops: (asked) => cancels(token, true)(asked),
-            asks: whenRelayIsDown((gas) => (asked) => cancels(token, gas)(asked)),
+            stops: (asked) => onlyOf(c.a, token, cancels(token, true))(asked),
+            asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.a, token, cancels(token, gas))(asked)),
             async run(s) {
               await fakeRelay(c.a, "refuses");
               await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
@@ -632,6 +643,7 @@ const EDIT = [
     { v: "c", title: "an email account", roles: { a: `${sells} with an email account` }, email: true, staged: `${STAGED_OWNER} ${STAGED_LISTING}`, steps: (c) => takesDown(c) },
     onlyForReal(waits("d", "a listing from before the marketplace of today", OLD_LISTINGS, "A put a token on sale long ago", "A takes it down, and its wallet pays", "It can't be bought any more", { a: sells }), (c) => {
       let token: Token | undefined;
+      let old: Older | undefined;
       const its = () => token!;
       return [
         holds(c, c.a, (t) => (token = t)),
@@ -639,8 +651,13 @@ const EDIT = [
           name: "A put it on sale on the older marketplace", part: "given",
           actor: "Chain",
           async run(s) {
-            await listsTheOldWay(c, c.a, its(), parseEther(c.price));
-            await onceRead("a listing on the older marketplace", listedAt(c, s, its(), parseEther(c.price)));
+            old = older("listing", c.a, its(), c.price);
+            await makes(c, s, old);
+            await onceRead(s, "a listing on the older marketplace", async () => {
+              const now = await tokenRecord(c.sites, its());
+              if (now?.order && now.order.price !== String(parseEther(c.price))) throw new Error(`the Shop shows it at ${now.order.price} wei, and it was listed at ${c.price} MANA`);
+              return now && now.order?.status === "open";
+            });
             return `For ${c.price} MANA. It was made for this run, with a call to that contract: the Shop no longer makes them`;
           },
         },
@@ -649,12 +666,13 @@ const EDIT = [
           actor: "A",
           stops: (asked) => cancelsTheOldWay(its())(asked),
           async run(s) {
+            await isStillIts(c, s, old!);
             await ownerAction(c.a.page, c.sites, its(), "owner-remove", s);
             await removeListing(c.a.page, s);
           },
         },
         cantBuy(c, c.b, its),
-        { name: "No listing of the run is left there", part: "after", always: true, actor: "Chain", onFailure: "goes on", run: async () => (token ? unlistsTheOldWay(c, c.a, token) : "It made none") },
+        { name: "No listing of the run is left there", part: "after", always: true, actor: "Chain", onFailure: "goes on", run: (s) => takesAway(c, s, old) },
       ];
     }),
   ]),
@@ -779,7 +797,7 @@ const OFFER = variants("UC-16", "Make an offer", [
         {
           name: "B cancels the one it has from there", part: "when",
           actor: "B",
-          stops: (asked) => cancels(token)(asked),
+          stops: (asked) => onlyOf(c.b, token, cancels(token))(asked),
           async run(s) {
             await c.b.page.getByRole("dialog").getByRole("button", { name: /^Cancel it$/ }).click();
             await confirmCancelling(c.b.page, s);
@@ -913,7 +931,7 @@ function cancelsIt(c: Context, x: Person): Step[] {
   return [
     holds(c, owner, (t) => (token = t)),
     ...offered(c, x, owner, () => token, c.price),
-    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => cancels(token)(asked), run: (s) => cancelOffer(x.page, c.sites, token, s) },
+    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => onlyOf(x, token, cancels(token))(asked), run: (s) => cancelOffer(x.page, c.sites, token, s) },
     noOfferToAccept(c, () => token, owner),
   ];
 }
@@ -932,8 +950,8 @@ const CANCEL = variants("UC-17", "Cancel an offer", [
         {
           name: "B cancels it, the relay refuses, and B chooses to pay the fee", part: "when",
           actor: "B",
-          stops: (asked) => cancels(token, true)(asked),
-          asks: whenRelayIsDown((gas) => (asked) => cancels(token, gas)(asked)),
+          stops: (asked) => onlyOf(c.b, token, cancels(token, true))(asked),
+          asks: whenRelayIsDown((gas) => (asked) => onlyOf(c.b, token, cancels(token, gas))(asked)),
           async run(s) {
             await fakeRelay(c.b, "refuses");
             await cancelOffer(c.b.page, c.sites, token, s).catch(() => {});
@@ -956,7 +974,7 @@ function acceptsIt(c: Context, lets: Step, gas: boolean): Step[] {
     ...offered(c, c.b, c.a, () => token, c.price),
     ...sale(c, { from: c.a, to: c.b }, () => token, {
       name: "A reviews it, types its amount and accepts it", by: c.a,
-      stops: (asked) => accepts("offer", [{ asset: token, price: c.price }], gas)(asked),
+      stops: (asked) => onlyOf(c.b, token, accepts("offer", [{ asset: token, price: c.price }], gas))(asked),
       run: (s) => acceptOffer(c.a.page, c.sites, token, c.price, s),
     }),
     notified(c, c.b, "the offer was accepted", accepted(() => token)),
@@ -976,7 +994,7 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
       ...sale(c, { from: c.b, to: c.a }, () => token, {
         name: "B accepts it, and is asked for a permission first", by: c.b,
         stops: letsSell(c.item.contract),
-        asks: [letsSell(c.item.contract), (asked) => accepts("offer", [{ asset: token, price: c.price }], true)(asked)],
+        asks: [letsSell(c.item.contract), (asked) => onlyOf(c.a, token, accepts("offer", [{ asset: token, price: c.price }], true))(asked)],
         run: (s) => acceptOffer(c.b.page, c.sites, token, c.price, s),
       }),
       notified(c, c.a, "the offer was accepted", accepted(() => token)),
@@ -1017,7 +1035,7 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
   },
   onlyForReal(waits("e", "an offer from before the marketplace of today", OLD_OFFERS, "Someone made an offer on A's token long ago", "A accepts it, and its wallet pays", "The one who made it owns the token", { a: "accepts the offer" }), (c) => {
     let token: Token | undefined;
-    let bid: string;
+    let old: Older | undefined;
     const its = () => token!;
     return [
       holds(c, c.a, (t) => (token = t)),
@@ -1025,26 +1043,29 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
         name: "B made an offer on it on the older contract", part: "given",
         actor: "Chain",
         async run(s) {
-          await bidsTheOldWay(c, c.b, its(), parseEther(c.price));
-          const id = await oldBidOf(c, c.b, its());
-          if (!id) throw new Error("the contract holds no offer of B's");
-          bid = id;
-          await onceRead("an offer on the older contract", holdsOffer(c, s, c.b, its(), c.price));
+          old = older("offer", c.b, its(), c.price);
+          await makes(c, s, old);
+          await onceRead(s, "an offer on the older contract", async () => {
+            const offers = (await offersOn(c.sites, its()))?.filter((o) => lower(o.bidder) === lower(c.b.address));
+            if (offers?.some((o) => o.price !== String(parseEther(c.price)))) throw new Error(`the Shop shows an offer of B's at another price than ${c.price} MANA`);
+            return offers && offers.length > 0;
+          });
           return `Of ${c.price} MANA. It was made for this run, with a call to that contract: the Shop no longer makes them`;
         },
       },
       {
         name: "A accepts it, and its wallet pays", part: "when",
         actor: "A",
-        stops: (asked) => acceptsTheOldWay(its(), c.a.address, bid)(asked),
+        stops: (asked) => acceptsTheOldWay(its(), c.a.address, old!.made!.id)(asked),
         async run(s) {
+          await isStillIts(c, s, old!);
           const sent = sentFromNow(c.a);
           await acceptOffer(c.a.page, c.sites, its(), c.price, s);
-          return checkSale(c, s, its(), sent, { from: c.a, to: c.b });
+          return checkSale(c, s, its(), sent, { from: c.a, to: c.b, via: AMOY_OLD_BIDS });
         },
       },
       ...ownedAfter(c, its, { from: c.a, to: c.b }),
-      { name: "No offer of the run is left there", part: "after", always: true, actor: "Chain", onFailure: "goes on", run: async () => (token ? unbidsTheOldWay(c, c.b, token) : "It made none") },
+      { name: "No offer of the run is left there", part: "after", always: true, actor: "Chain", onFailure: "goes on", run: (s) => takesAway(c, s, old) },
     ];
   }),
 ]);

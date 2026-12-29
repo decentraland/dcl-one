@@ -14,7 +14,7 @@ import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, cla
 import { AMOY, SEPOLIA } from "./places.mts";
 import { accepted, landReceived, noOffersLeft, notified, listedAt, notForSale, ownedAfter, PAGE_MS, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { acceptOffer, appears, buyButton, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, ownerAction, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
-import { showRental, stagedRental, type StagedRental } from "./staged.mts";
+import { onlyOf, showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
 
@@ -87,7 +87,7 @@ const buysFromA = (c: Context, holding: typeof ownsLand, pages: Pages, before: S
     ...sale(c, { from: c.a, to: c.b }, () => land, {
       name: "B allows the MANA to be spent, and buys it", by: c.b,
       stops: (asked) => (asks as Stops[])[0]!(asked),
-      asks: [...asks, (asked) => accepts("listing", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)] as Asks,
+      asks: [...asks, (asked) => onlyOf(c.a, land, accepts("listing", [{ asset: land, price: c.price }], true, SEPOLIA))(asked)] as Asks,
       run: (s) => buyLand(c, c.b, land, c.price, s),
     }),
     landReceived(c, c.b, () => land),
@@ -402,8 +402,8 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
         {
           name: "A sets another price, and takes the old listing down first", part: "when",
           actor: "A",
-          stops: (asked) => cancels(land, true, SEPOLIA)(asked),
-          asks: [(asked) => cancels(land, true, SEPOLIA)(asked), (asked) => signs("listing", land, NEW_PRICE, SEPOLIA)(asked)],
+          stops: (asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked),
+          asks: [(asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked), (asked) => signs("listing", land, NEW_PRICE, SEPOLIA)(asked)],
           async run(s) {
             await manages(c, c.a, land, "Selling", "Edit listing", s);
             await listToken(c.a.page, NEW_PRICE, s);
@@ -423,7 +423,7 @@ const SELL_LAND = variants("UC-26", "Sell a LAND", [
         {
           name: "A takes it down", part: "when",
           actor: "A",
-          stops: (asked) => cancels(land, true, SEPOLIA)(asked),
+          stops: (asked) => onlyOf(c.a, land, cancels(land, true, SEPOLIA))(asked),
           async run(s) {
             await c.a.page.goto(`${tokenUrl(c.sites, land)}/cancel`);
             await removeListing(c.a.page, s);
@@ -464,7 +464,7 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
         ...sale(c, { from: c.a, to: c.b }, () => land, {
           name: "A accepts it: a permission and the sale, each with its fee", by: c.a,
           stops: letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA),
-          asks: [letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA), (asked) => accepts("offer", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)],
+          asks: [letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA), (asked) => onlyOf(c.b, land, accepts("offer", [{ asset: land, price: c.price }], true, SEPOLIA))(asked)],
           run: (s) => acceptOffer(c.a.page, c.sites, land, c.price, s),
         }),
         notified(c, c.b, "the offer was accepted", accepted(() => land)),
@@ -482,7 +482,7 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
         {
           name: "B cancels it from My items, and pays the fee", part: "when",
           actor: "B",
-          stops: (asked) => cancels(land, true, SEPOLIA)(asked),
+          stops: (asked) => onlyOf(c.b, land, cancels(land, true, SEPOLIA))(asked),
           run: (s) => cancelOffer(c.b.page, c.sites, land, s),
         },
         { name: "Nobody can accept it any more", part: "then", actor: "The Shop", run: (s) => noOffersLeft(c, s, land).then(() => {}) },
@@ -865,7 +865,7 @@ function buysOne(c: Context, { pages, holds: has }: Good): Step[] {
     ...sale(c, { from: c.a, to: c.b }, () => token, {
       name: "B allows the MANA to be spent, and buys it", by: c.b,
       stops: paysMarketplace(c),
-      asks: [paysMarketplace(c), (asked) => accepts("listing", [{ asset: token, price: c.price }], true, SEPOLIA)(asked)],
+      asks: [paysMarketplace(c), (asked) => onlyOf(c.a, token, accepts("listing", [{ asset: token, price: c.price }], true, SEPOLIA))(asked)],
       async run(s) {
         await opensAtPrice(c, c.b, token, c.price);
         await buyButton(c.b.page).waitFor({ timeout: PAGE_MS });
@@ -877,37 +877,41 @@ function buysOne(c: Context, { pages, holds: has }: Good): Step[] {
   ];
 }
 /** A sets another price for what it has on sale, and then takes it down. */
-const repricesOne = (c: Context, token: () => Token): Step[] => [
-  {
-    name: "A sets another price, and takes the old listing down first", part: "when",
-    actor: "A",
-    stops: (asked) => cancels(token(), true, SEPOLIA)(asked),
-    asks: [(asked) => cancels(token(), true, SEPOLIA)(asked), (asked) => signs("listing", token(), NEW_PRICE, SEPOLIA)(asked)],
-    async run(s) {
-      await ownerAction(c.a.page, c.sites, token(), "owner-edit-price", s);
-      await listToken(c.a.page, NEW_PRICE, s);
+const repricesOne = (c: Context, token: () => Token): Step[] => {
+  // The last that A signed: the one at the first price, and then the one at the new price.
+  const takesDown: Stops = (asked) => onlyOf(c.a, token(), cancels(token(), true, SEPOLIA))(asked);
+  return [
+    {
+      name: "A sets another price, and takes the old listing down first", part: "when",
+      actor: "A",
+      stops: takesDown,
+      asks: [takesDown, (asked) => signs("listing", token(), NEW_PRICE, SEPOLIA)(asked)],
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token(), "owner-edit-price", s);
+        await listToken(c.a.page, NEW_PRICE, s);
+      },
     },
-  },
-  seesPrice(c, c.b, token, NEW_PRICE),
-  {
-    name: "A takes it down", part: "when",
-    actor: "A",
-    stops: (asked) => cancels(token(), true, SEPOLIA)(asked),
-    async run(s) {
-      await ownerAction(c.a.page, c.sites, token(), "owner-remove", s);
-      await removeListing(c.a.page, s);
+    seesPrice(c, c.b, token, NEW_PRICE),
+    {
+      name: "A takes it down", part: "when",
+      actor: "A",
+      stops: takesDown,
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token(), "owner-remove", s);
+        await removeListing(c.a.page, s);
+      },
     },
-  },
-  {
-    name: "It isn't on sale any more", part: "then",
-    actor: "B",
-    async run(s) {
-      await listedAt(c, s, token(), null);
-      await c.b.page.goto(tokenUrl(c.sites, token()));
-      await notForSale(c.b);
+    {
+      name: "It isn't on sale any more", part: "then",
+      actor: "B",
+      async run(s) {
+        await listedAt(c, s, token(), null);
+        await c.b.page.goto(tokenUrl(c.sites, token()));
+        await notForSale(c.b);
+      },
     },
-  },
-];
+  ];
+};
 function sellsOne(c: Context, { pages, holds: has }: Good): Step[] {
   let token!: Token;
   const lets = letsSell(pages.of, true, undefined, SEPOLIA);
@@ -1202,7 +1206,7 @@ const WEARABLES = variants("UC-43", "A wearable on Ethereum", [
         ...sale(c, { from: c.a, to: c.b }, () => mask, {
           name: "A accepts it: a permission and the sale, each with its fee", by: c.a,
           stops: letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA),
-          asks: [letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA), (asked) => accepts("offer", [{ asset: mask, price: c.price }], true, SEPOLIA)(asked)],
+          asks: [letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA), (asked) => onlyOf(c.b, mask, accepts("offer", [{ asset: mask, price: c.price }], true, SEPOLIA))(asked)],
           run: (s) => acceptOffer(c.a.page, c.sites, mask, c.price, s),
         }),
         notified(c, c.b, "the offer was accepted", accepted(() => mask)),

@@ -198,12 +198,16 @@ describe("shownAsOwner", () => {
   }
   const other = `0x${"aa".repeat(20)}`;
   it("takes the Shop's word as soon as it names the new owner", async (t) => assert.deepEqual(await shows(t, b.address, undefined), { told: "shown", waited: 2, status: 0 }));
-  it("waits while the site hasn't read that far, or doesn't say how far", async (t) => {
-    for (const [read, says] of [[99, /up to block 99, and B got this one by block 100/], [null, /up to no block that it says/], [undefined, /up to no block that it says/]] as const) {
+  it("waits while the site says that it hasn't read that far, or that it has read nothing", async (t) => {
+    for (const [read, says] of [[99, /up to block 99, and B got this one by block 100/], [null, /up to no block that it says/]] as const) {
       const { told } = await shows(t, other, read);
       assert.ok(told instanceof Waiting);
       assert.match(told.message, says);
     }
+  });
+  it("fails when the site doesn't answer how far it has read", async (t) => {
+    const { told } = await shows(t, other, undefined);
+    assert.ok(told instanceof Error && !(told instanceof Waiting));
   });
   it("fails once the site has read it, and still names another", async (t) => {
     const { told } = await shows(t, other, 100);
