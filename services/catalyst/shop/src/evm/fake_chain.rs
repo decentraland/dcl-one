@@ -603,9 +603,11 @@ mod tests {
         use crate::evm::metrics::GasBalances;
         let reads = Arc::new(AtomicU32::new(0));
         let answered = reads.clone();
+        let key = PrivateKeySigner::random();
+        let wallet = json!([format!("{:#x}", key.address()), "latest"]);
         let (_chain, url) = FakeChain::new(137)
-            .with_calls(move |method, _| {
-                (method == "eth_getBalance").then(|| {
+            .with_calls(move |method, params| {
+                (method == "eth_getBalance" && *params == wallet).then(|| {
                     match answered.fetch_add(1, Ordering::SeqCst) {
                         0 => Ok(json!("0x22b1c8c1227a0000")), // 2.5e18
                         _ => Err("node down".into()),
@@ -625,7 +627,7 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("no {sample}: {}", recorder.handle().render()));
         };
-        let signer = Arc::new(signer_over(&url));
+        let signer = Arc::new(signer_of(&url, &key));
         let balance = "catalyst_relay_gas_balance{network=\"matic\"} 2.5";
 
         let balances = GasBalances::of(vec![("matic", signer.clone())]);

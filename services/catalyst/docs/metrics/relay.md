@@ -27,7 +27,10 @@ Use `sum(rate(catalyst_relay_requests_total{result="rate_limited"}[5m]))`
 for client burst refusals and
 `sum(rate(catalyst_relay_validation_total{reason=~"stale_nonce|future_nonce"}[5m]))`
 for signing races. Address-source errors are
-`sum by (source) (rate(catalyst_relay_refresh_total{result="error"}[5m]))`.
+`sum by (source) (rate(catalyst_relay_refresh_total{source!="gas_balance",result="error"}[5m]))`.
+A balance is read at most once every 5 minutes, so its errors need a longer window:
+`increase(catalyst_relay_refresh_total{source="gas_balance",result="error"}[30m])`.
+They leave the last balance shown, so watch them beside a low balance.
 Dispatch timeouts and errors need investigation of the recorded transaction or
 approval-request state before retrying; metrics cannot establish that a send
 never reached the chain. Configure alerts against measured traffic and the
