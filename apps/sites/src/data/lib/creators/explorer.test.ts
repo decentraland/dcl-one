@@ -5,6 +5,7 @@ import {
   buildCollectionPreviewDeepLink,
   buildCollectionPreviewUrl,
   launchCollectionPreview,
+  nudgeCollectionPreview,
   previewCollection,
   previewCollectionFromDetail
 } from './explorer'
@@ -146,5 +147,27 @@ describe('previewCollectionFromDetail', () => {
     await vi.runAllTimersAsync()
     previewCollectionFromDetail('col-1', 4, 'desktop')
     expect(openProtocolLink).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('nudgeCollectionPreview', () => {
+  const ID = '0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6'
+
+  it('posts only the version and the lowercase collection id on the preview channel', async () => {
+    const heard: unknown[] = []
+    const tab = new BroadcastChannel('dcl-builder-preview')
+    tab.onmessage = (e: MessageEvent) => heard.push(e.data)
+    nudgeCollectionPreview(ID.toUpperCase())
+    await vi.waitFor(() => expect(heard).toEqual([{ v: 1, collectionId: ID }]))
+    tab.close()
+  })
+
+  it('does nothing without BroadcastChannel', () => {
+    vi.stubGlobal('BroadcastChannel', undefined)
+    try {
+      expect(() => nudgeCollectionPreview(ID)).not.toThrow()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

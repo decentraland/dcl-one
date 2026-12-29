@@ -2,7 +2,7 @@
 // nothing the player changes.
 
 import type { PreviewFailureReason } from '@explorer-core/engine/generated'
-import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
+import type { SelfPreviewFailure, SelfPreviewUpdateMessage } from '@explorer-core/engine/protocol'
 
 export interface SelfPreviewState {
   active: boolean
@@ -46,4 +46,23 @@ function failureReason(reason: PreviewFailureReason): string {
     case 'login-expired':
       return 'your sign-in has expired'
   }
+}
+
+/** The key of the toast that says a refresh changed the preview. */
+export const SELF_PREVIEW_UPDATE_TOAST = 'self-preview-update'
+/** The key of the sticky toast that says the preview stopped updating, apart so an update keeps it. */
+export const SELF_PREVIEW_UNREACHABLE_TOAST = 'self-preview-unreachable'
+
+export const SELF_PREVIEW_UNREACHABLE = 'The preview is not updating: the Builder could not be reached.'
+
+/** What the update toast says, or null when it is to come down (the Builder answers again). */
+export function updateNotice(update: Omit<SelfPreviewUpdateMessage, 'kind'>): { text: string; error: boolean } | null {
+  if (update.error === 'unreachable') return { text: SELF_PREVIEW_UNREACHABLE, error: true }
+  const { updated, removed } = update
+  if (updated.length === 1 && removed.length === 0) return { text: `Preview updated: ${updated[0]}`, error: false }
+  if (updated.length > 0 && removed.length === 0) return { text: `Preview updated: ${updated.length} items`, error: false }
+  if (updated.length > 0) return { text: `${updated.length + removed.length} items changed in the preview`, error: false }
+  if (removed.length === 1) return { text: `Removed from the preview: ${removed[0]}`, error: false }
+  if (removed.length > 1) return { text: `${removed.length} items removed from the preview`, error: false }
+  return null
 }

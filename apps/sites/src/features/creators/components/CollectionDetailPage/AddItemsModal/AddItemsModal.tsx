@@ -53,6 +53,7 @@ import { LeaveConfirmModal } from './LeaveConfirmModal'
 import { UploadErrorModal } from './UploadErrorModal'
 import draftModal from '../../ItemDraftModal/ItemDraftModal.module.css'
 import styles from './AddItemsModal.module.css'
+import { nudgeCollectionPreview } from '@/data/lib/creators/explorer'
 
 /** Values decided before the modal opened (the Blender live preview's tuning), applied to every draft. */
 export type AddItemsPrefill = {
@@ -378,6 +379,7 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
           queryClient.invalidateQueries({ queryKey: linkedItemsKey(address, collection.id) }),
           queryClient.invalidateQueries({ queryKey: itemCurationsKey(address, collection.id) })
         ])
+        nudgeCollectionPreview(collection.id)
       }
 
       if (result.failedDraftIds.length > 0) {

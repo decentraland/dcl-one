@@ -1797,6 +1797,11 @@ impl IpfsIo {
         self.private.take_denied()
     }
 
+    /// The URLs of private files that answered 404 since the last call.
+    pub fn take_private_missing(&self) -> Vec<String> {
+        self.private.take_missing()
+    }
+
     /// Serves `bytes` for a file of collection `container` whose hash is `key`, from memory on
     /// every platform. A read from any other collection, such as a scene whose content map names
     /// `key`, gets nothing from memory.

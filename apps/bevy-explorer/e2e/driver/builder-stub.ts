@@ -3,6 +3,7 @@
 // layout is checked and its times read; its signatures are not (the engine's grant vectors and the
 // node's own tests cover them). Every other path is 404.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { listen, type StaticServer } from './serve.ts'
 
@@ -27,7 +28,8 @@ export interface StubRequest {
 export type GrantRefusal = 'expired' | 'invalid'
 
 export interface BuilderStub extends StaticServer {
-  /** The items `GET /v1/collections/<id>/items` lists, or a status to answer instead. */
+  /** The items `GET /v1/collections/<id>/items` lists, or a status to answer instead; called again,
+   *  it changes what the next listing answers. */
   collection(id: string, items: StubItem[] | number): void
   /** `expired`: every token seen so far and the next new one read as expired from now on.
    *  `invalid`: every token reads as invalid, as a device clock far off makes them. */
@@ -48,12 +50,13 @@ const BODY_SHAPES = ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:de
 const MAX_TOKEN = 576
 const HEADER = 174
 
-function hashOf(itemId: string, file: string): string {
-  return `bafystub${Buffer.from(`${itemId}/${file}`).toString('hex').slice(0, 48)}`
+/** From the bytes, as the builder's content hashes are: a file replaced under its name gets a new one. */
+export function hashOf(bytes: Buffer): string {
+  return `bafystub${createHash('sha256').update(bytes).digest('hex').slice(0, 48)}`
 }
 
 function listed(item: StubItem): unknown {
-  const contents = Object.fromEntries(Object.keys(item.files).map((file) => [file, hashOf(item.id, file)]))
+  const contents = Object.fromEntries(Object.entries(item.files).map(([file, bytes]) => [file, hashOf(bytes)]))
   const representations = BODY_SHAPES.map((shape) => ({ bodyShapes: [shape], mainFile: item.mainFile, contents: [item.mainFile] }))
   return {
     id: item.id,
@@ -155,7 +158,7 @@ export async function serveBuilderStub(port: number, options: StubOptions = {}):
     collection: (id, items) => {
       collections.set(id, items)
       if (typeof items === 'number') return
-      for (const item of items) for (const [name, bytes] of Object.entries(item.files)) files.set(hashOf(item.id, name), bytes)
+      for (const item of items) for (const bytes of Object.values(item.files)) files.set(hashOf(bytes), bytes)
     },
     refuseGrants: (how) => {
       if (how === 'invalid') {

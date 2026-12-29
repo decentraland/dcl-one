@@ -2,4 +2,8 @@
 import type { PreviewFailureReason } from "./PreviewFailureReason";
 import type { SelfPreviewEventKind } from "./SelfPreviewEventKind";
 
-export type SelfPreviewEvent = { kind: SelfPreviewEventKind, collectionId: string, reason: PreviewFailureReason | null, };
+export type SelfPreviewEvent = { kind: SelfPreviewEventKind, collectionId: string, reason: PreviewFailureReason | null, 
+/**
+ * The urns of the drafts the engine took out: whoever wears one takes it off.
+ */
+dropped: Array<string>, };

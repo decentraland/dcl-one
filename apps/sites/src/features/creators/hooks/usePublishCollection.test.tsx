@@ -19,9 +19,11 @@ const api = vi.hoisted(() => ({
 const monitoring = vi.hoisted(() => ({ captureError: vi.fn() }))
 vi.mock('@/data/lib/creators/builder', async importOriginal => ({ ...(await importOriginal<object>()), ...api }))
 vi.mock('@/data/lib/creators/monitoring', () => monitoring)
+const preview = vi.hoisted(() => ({ nudgeCollectionPreview: vi.fn() }))
+vi.mock('@/data/lib/creators/explorer', async importOriginal => ({ ...(await importOriginal<object>()), ...preview }))
 
 const { BuilderServerError } = await import('@/data/lib/creators/builder')
-const { minedThenRefreshMana, requestFirstReview, useSyncPublishedItems } = await import('./usePublishCollection')
+const { invalidateCollectionItems, minedThenRefreshMana, requestFirstReview, useSyncPublishedItems } = await import('./usePublishCollection')
 
 const address = '0xme'
 const collection = { id: 'c1', urn: 'urn:decentraland:amoy:collections-v2:0xabc' } as Collection
@@ -182,5 +184,12 @@ describe('useSyncPublishedItems', () => {
     rerender({ current: { ...refetched, updatedAt: refetched.updatedAt + 2 } })
 
     await waitFor(() => expect(api.publishCollectionItems).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('invalidateCollectionItems', () => {
+  it('tells a /play tab previewing the collection that its items changed', () => {
+    invalidateCollectionItems(new QueryClient(), 'col-1')
+    expect(preview.nudgeCollectionPreview).toHaveBeenCalledWith('col-1')
   })
 })

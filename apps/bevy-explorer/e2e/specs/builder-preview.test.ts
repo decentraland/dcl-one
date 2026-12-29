@@ -7,6 +7,7 @@
 // | a draft wearable shows first in its grid and a draft emote is listed                  | New, native only |
 // | a collection that answers 403 adds a line to the notice; the other one loads          | New, native only |
 // | an equipped draft renders, and a read refused as expired is followed by a new token   | New, native only |
+// | an equipped draft edited in the builder reloads, and one deleted comes off the avatar  | New, native only |
 // | a read refused as invalid is signed once more, then fails as unreachable              | New, native only |
 //
 // The builder is `driver/builder-stub.ts` on loopback (`--builder-api`), the one overridden
@@ -15,8 +16,8 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { after, before } from 'node:test'
-import { readTarget, spec, until } from '../driver/index.ts'
-import { serveBuilderStub, stubEmote, stubWearable, type BuilderStub } from '../driver/builder-stub.ts'
+import { readTarget, spec, until, type AvatarReport } from '../driver/index.ts'
+import { hashOf, serveBuilderStub, stubEmote, stubWearable, type BuilderStub } from '../driver/builder-stub.ts'
 import { SCENES_DIR } from '../driver/paths.ts'
 import {
   EQUIP_TIMEOUT_MS,
@@ -62,14 +63,14 @@ function session(collections: string[]) {
   }
 }
 
+const hat = () => stubWearable(HAT, HAT_NAME, path.join(models, 'avocado.glb'))
+const dance = () => stubEmote(DANCE, DANCE_NAME, path.join(animations, 'Top_Seller_emote.glb'))
+
 let stub: BuilderStub | undefined
 before(async () => {
   if (!native) return
   stub = await serveBuilderStub(STUB_PORT)
-  stub.collection(OPEN, [
-    stubWearable(HAT, HAT_NAME, path.join(models, 'avocado.glb')),
-    stubEmote(DANCE, DANCE_NAME, path.join(animations, 'Top_Seller_emote.glb'))
-  ])
+  stub.collection(OPEN, [hat(), dance()])
   stub.collection(REFUSED, 403)
 })
 after(async () => {
@@ -136,6 +137,49 @@ scenario(
     assert.ok(state.privateReads[1] >= 1, 'the refused read should be counted')
     assert.deepEqual(state.collections, [[OPEN, 'registered', 2]])
     assert.doesNotMatch(JSON.stringify(state), TOKEN_LIKE, 'the state should hold no grant')
+  },
+  native ? session([OPEN]) : WEB_TODO
+)
+
+// the bridge lists a collection every 10 s and waits for a second sighting of a new file
+const REFRESH_TIMEOUT_MS = 90_000
+
+scenario(
+  'an equipped draft edited in the builder reloads, and one deleted comes off the avatar',
+  async ({ explorer }) => {
+    assert.ok(stub)
+    const [card] = await waitForCards(explorer, wearableCards)
+    assert.equal(card?.name, HAT_NAME)
+    const start = await startLook(explorer)
+    await equipCard(explorer, card)
+    await commitBackpack(explorer, start, `equipping the draft "${HAT_NAME}"`)
+    const wearing = (avatar: AvatarReport): boolean =>
+      avatar.rendered?.processed === true && avatar.rendered.wearables.some((wearable) => sameUrn(wearable.urn, HAT_URN))
+    await waitForPlayer(explorer, wearing, EQUIP_TIMEOUT_MS * 8, `the engine to render ${HAT_URN}`)
+
+    const edited = stubWearable(HAT, HAT_NAME, path.join(models, 'WoodRoundTable_01.glb'))
+    const editedModel = hashOf(edited.files['model.glb'] ?? Buffer.alloc(0))
+    try {
+      stub.collection(OPEN, [edited, dance()])
+      await until(
+        async () => ({ served: stub?.servedHashes.has(editedModel) ?? false, state: await explorer.json<{ draftUpdates: number }>('/self_preview_state') }),
+        ({ served, state }) => served && state.draftUpdates >= 1,
+        { timeoutMs: REFRESH_TIMEOUT_MS, what: 'the edited model to be read under a new hash' }
+      )
+
+      stub.collection(OPEN, [dance()])
+      await waitForPlayer(
+        explorer,
+        (avatar) => avatar.rendered?.processed === true && !avatar.rendered.wearables.some((wearable) => sameUrn(wearable.urn, HAT_URN)),
+        REFRESH_TIMEOUT_MS,
+        `the deleted ${HAT_URN} to come off the avatar`
+      )
+      const state = await explorer.json<{ draftUpdates: number; collections: Array<[string, string, number]> }>('/self_preview_state')
+      assert.deepEqual(state.collections, [[OPEN, 'registered', 1]])
+      assert.ok(state.draftUpdates >= 2, `the edit and the removal should be counted: ${state.draftUpdates}`)
+    } finally {
+      stub.collection(OPEN, [hat(), dance()])
+    }
   },
   native ? session([OPEN]) : WEB_TODO
 )
