@@ -154,6 +154,20 @@ describe('AvatarDragSurface', () => {
     expect(onScroll).toHaveBeenCalledTimes(1)
   })
 
+  it('prioritizes a category change that coincides with the equipped list', () => {
+    const onZoom = vi.fn()
+    const props = { onZoom, onRotate: vi.fn(), fitClassName: 'fitView' }
+    const view = render(<AvatarDragSurface {...props} framePreview={vi.fn()} lookKey="hat" />)
+    const el = view.getByTestId('avatar-drag-surface')
+    Object.defineProperty(el, 'offsetHeight', { value: 400 })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
+    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    const nextCategory = vi.fn()
+    view.rerender(<AvatarDragSurface {...props} framePreview={nextCategory} lookKey="wings" />)
+    expect(onZoom).toHaveBeenLastCalledWith(1, 0.5)
+    expect(nextCategory).toHaveBeenLastCalledWith(false)
+  })
+
   it('keeps the displayed zoom while Fit waits and after a cancellation', async () => {
     const { el, onZoom, view } = surface()
     const fit = view.getByRole('button', { name: 'Fit avatar in view' })

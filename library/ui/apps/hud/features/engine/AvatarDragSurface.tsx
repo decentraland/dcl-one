@@ -139,13 +139,13 @@ export function AvatarDragSurface({
   // Changing the outfit or category resets framing but preserves rotation.
   useLayoutEffect(() => {
     clearCameraInput()
-    const outfitChanged = lookKey !== previousLook.current
-    const categoryChanged = previousFrame.current !== framePreview
+    // A category change takes precedence if both arrive in the same render.
+    const outfitChanged = lookKey !== previousLook.current && previousFrame.current === framePreview
     previousLook.current = lookKey
     previousFrame.current = framePreview
     // The bridge sees Backpack changes before the resolved item list reaches the HUD.
     // An intervening Fit already belongs to the new look.
-    if (framePreview && outfitChanged && !categoryChanged && (activeFit.current != null || fitting.current != null)) return
+    if (framePreview && outfitChanged && (activeFit.current != null || fitting.current != null)) return
     activeFit.current = null
     fitted.current = false
     zoom.current = 1
