@@ -22,12 +22,12 @@ type PanelTabsBarProps = {
   appearance?: 'default' | 'hud'
   /**
    * By default: `underline`, `compact` (the transparent underline bar), `pill` (rounded filter tabs), `pillIcon`
-   * (a row of the design system's pill-icon-text, space/8 apart) or `plain` (the row of `plain` tabs: no bar, rule or
+   * and `pillText` (a row of the design system's pill-icon-text or pill-text, space/8 apart) or `plain` (the row of `plain` tabs: no bar, rule or
    * inline padding, the tabs space/8 apart, space/4 on a phone). `section`, `shop` and `subtab` exist for
    * `appearance="hud"` only: the default appearance draws them as `underline`. The `hud` appearance has no `compact`,
-   * `pillIcon` or `plain`, and draws them as `pill`, as it does without a variant.
+   * `pillIcon`, `pillText` or `plain`, and draws them as `pill`, as it does without a variant.
    */
-  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'plain' | 'section' | 'shop' | 'subtab'
+  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'pillText' | 'plain' | 'section' | 'shop' | 'subtab'
   /** For `appearance="hud"`: equal-width tabs across the strip, with centred labels. Ignored otherwise. */
   fill?: boolean
   label: string
@@ -151,13 +151,15 @@ function PanelTabsBar({
     appearance === 'hud'
       ? [
           styles[
-            HUD_VARIANT[!variant || variant === 'compact' || variant === 'pillIcon' || variant === 'plain' ? 'pill' : variant]
+            HUD_VARIANT[!variant || variant === 'compact' || variant === 'pillIcon' || variant === 'pillText' || variant === 'plain' ? 'pill' : variant]
           ],
           fill && styles.hudFill
         ]
       : [
           styles[
-            variant === 'compact' || variant === 'pill' || variant === 'pillIcon' || variant === 'plain'
+            variant === 'pillText'
+              ? 'pillIcon'
+              : variant === 'compact' || variant === 'pill' || variant === 'pillIcon' || variant === 'plain'
               ? variant
               : 'underline'
           ]

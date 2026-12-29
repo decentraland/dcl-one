@@ -20,10 +20,11 @@ import {
   marketplaceForTrade,
   type ContractData,
 } from "@shop/market/lib/contracts";
-import { nonceUsed } from "@shop/market/lib/sent";
+import { overBy } from "@shop/market/lib/sent";
 import { MetaTransactionError, readNonce, sendMetaTransaction } from "./metaTx";
+import { BlockFloors, newestBlock, readSince } from "./readSince";
 import { readContract, rpc } from "./rpc";
-import { bounded, chainSalt, declined, isTxPending, isTxReverted, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions } from "./tx";
+import { bounded, chainSalt, declined, isTxPending, isTxReverted, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions, minedBlock, waitForMined } from "./tx";
 import { serialized } from "@web-core/approvalQueue";
 import { shopClient } from "@play/shop/api";
 
@@ -189,7 +190,7 @@ export async function signedBySigner(trade: Trade): Promise<boolean> {
 }
 
 export async function readSignatureIndexes(
-  marketplace: ContractData,
+  marketplace: { chainId: ChainId; address: string },
   signer: string,
 ): Promise<{ contractSignatureIndex: number; signerSignatureIndex: number }> {
   const [contractIndex, signerIndex] = await Promise.all([
@@ -264,18 +265,27 @@ async function draft(
 }
 
 async function sign(provider: Eip1193Provider, signer: string, built: Awaited<ReturnType<typeof draft>>, review: ReviewToken): Promise<TradeCreation> {
+  // The draft's wait: the wallet may have moved while the signature indexes were read.
+  await signerFor(provider, signer);
   const signature = await signTypedData(provider, signer, tradeTypedData(built.trade, built.marketplace), review);
   // The wallet's wait: a confirmation ended while it asked posts nothing.
   assertReviewLive(review);
   return { ...built.trade, signature };
 }
 
+/** The wallet's account, which signs a trade or a discount. `account`, the one that confirmed it: another one on the wallet throws WalletAccountChangedError, unprompted. */
+export async function signerFor(provider: Eip1193Provider, account: string | undefined): Promise<string> {
+  const signer = await walletAccount(provider);
+  if (account && signer !== account.toLowerCase()) throw new WalletAccountChangedError();
+  return signer;
+}
+
 export async function createManaListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; priceWei: bigint; expiresAtMs: number; fingerprint?: string },
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; priceWei: bigint; expiresAtMs: number; fingerprint?: string },
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
   if (opts.priceWei <= 0n) throw new RangeError("A listing needs a positive MANA price");
-  const seller = await walletAccount(opts.provider);
+  const seller = await signerFor(opts.provider, opts.account);
   const built = await draft(
     seller,
     opts.nft.chainId,
@@ -284,32 +294,6 @@ export async function createManaListing(
     opts.expiresAtMs,
     [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
     [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(opts.nft.chainId).address, amount: opts.priceWei.toString(), extra: "", beneficiary: seller }],
-    deps,
-  );
-  return sign(opts.provider, seller, built, opts.review);
-}
-
-export async function createUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; nft: { contractAddress: string; tokenId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; fingerprint?: string },
-  deps: TradeDeps = {},
-): Promise<TradeCreation> {
-  const seller = await walletAccount(opts.provider);
-  const built = await draft(
-    seller,
-    opts.nft.chainId,
-    "public_nft_order",
-    1,
-    opts.expiresAtMs,
-    [{ assetType: TRADE_ASSET.ERC721, contractAddress: opts.nft.contractAddress, tokenId: opts.nft.tokenId, extra: opts.fingerprint ?? "" }],
-    [
-      {
-        assetType: TRADE_ASSET.USD_PEGGED_MANA,
-        contractAddress: manaToken(opts.nft.chainId).address,
-        amount: usdCentsToUsdWei(opts.usdCents),
-        extra: "",
-        beneficiary: seller,
-      },
-    ],
     deps,
   );
   return sign(opts.provider, seller, built, opts.review);
@@ -324,10 +308,10 @@ export function primaryListingUses(uses: number | undefined): number {
 }
 
 export async function createPrimaryUsdPeggedListing(
-  opts: { provider: Eip1193Provider; review: ReviewToken; item: { contractAddress: string; itemId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; uses?: number },
+  opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; item: { contractAddress: string; itemId: string; chainId: ChainId }; usdCents: number; expiresAtMs: number; uses?: number },
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
-  const creator = await walletAccount(opts.provider);
+  const creator = await signerFor(opts.provider, opts.account);
   const uses = primaryListingUses(opts.uses);
   const built = await draft(
     creator,
@@ -354,6 +338,7 @@ export async function createBidTrade(
   opts: {
     provider: Eip1193Provider;
     review: ReviewToken;
+    account?: string;
     asset: { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
     priceWei: bigint;
     expiresAtMs: number;
@@ -362,7 +347,7 @@ export async function createBidTrade(
   deps: TradeDeps = {},
 ): Promise<TradeCreation> {
   if (opts.priceWei <= 0n) throw new RangeError("A bid needs a positive MANA amount");
-  const bidder = await walletAccount(opts.provider);
+  const bidder = await signerFor(opts.provider, opts.account);
   const received: TradeReceivedAsset =
     "tokenId" in opts.asset
       ? { assetType: TRADE_ASSET.ERC721, contractAddress: opts.asset.contractAddress, tokenId: opts.asset.tokenId, extra: opts.fingerprint ?? "", beneficiary: bidder }
@@ -439,7 +424,7 @@ export async function postTrade(trade: TradeCreation, opts: { review?: ReviewTok
   return created;
 }
 
-export async function hasApproval(opts: { contractAddress: string; chainId: ChainId; owner: string; operator?: string }): Promise<boolean> {
+export async function hasApproval(opts: { contractAddress: string; chainId: ChainId; owner: string; operator?: string; block?: bigint }): Promise<boolean> {
   const operator = opts.operator ?? latestOffChainMarketplace(opts.chainId).address;
   return (await readContract({
     chainId: opts.chainId,
@@ -447,6 +432,7 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
     abi: ERC721_ABI,
     functionName: "isApprovedForAll",
     args: [opts.owner, operator],
+    block: opts.block,
   })) as boolean;
 }
 
@@ -470,30 +456,48 @@ const permissionKey = (chainId: ChainId, owner: string, contractAddress: string,
  */
 const LOST_NONCE_TRUST_MS = 120_000;
 
+/**
+ * The newest block at which this page saw each permission confirm. A node behind it still answers that it is missing, and
+ * one asked for on that answer is a second one, with a second fee on Ethereum.
+ */
+const permissionFloors = new BlockFloors();
+
 export function resetPendingPermissionsForTests(): void {
   pendingPermissions.clear();
+  permissionFloors.clear();
 }
 
 /**
  * Whether an earlier permission has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with.
  * One with neither has ended once the owner's transactions all mined at the Shop's node: its pending count is its mined one.
- * That last read is a best effort: a transaction the wallet sent through another node, not yet at the Shop's, reads as
+ * A block that its receipt or its nonce names is the floor of the permission's next read. That last read is a best effort: a transaction the wallet sent through another node, not yet at the Shop's, reads as
  * ended (the permission may be asked for again, a second fee at worst), and any other transaction of the owner's still
  * pending there keeps the permission unknown until it mines.
  */
-async function permissionEnded(chainId: ChainId, owner: string, contract: ContractData, record: PendingPermission, ms: number): Promise<boolean> {
+async function permissionEnded(chainId: ChainId, owner: string, contract: ContractData, key: string, record: PendingPermission, ms: number): Promise<boolean> {
   const { hash } = record;
   if (hash !== undefined) {
     try {
-      const receipt = await bounded(rpc<{ status?: string } | null>(chainId, "eth_getTransactionReceipt", [hash]), ms);
+      const receipt = await bounded(rpc<{ status?: string; blockNumber?: string } | null>(chainId, "eth_getTransactionReceipt", [hash]), ms);
+      if (receipt?.status === "0x1") permissionFloors.raise(key, minedBlock(receipt));
       if (receipt?.status === "0x1" || receipt?.status === "0x0") return true;
     } catch {
       // No answer in time: the nonce may still settle it.
     }
   }
   try {
-    if (record.nonce !== undefined) return (await bounded(readNonce(contract, owner), ms)) > record.nonce;
-    if (hash !== undefined) return await bounded(nonceUsed((method, params) => rpc(chainId, method, params), hash), ms);
+    if (record.nonce !== undefined) {
+      const head = await bounded(newestBlock(chainId), ms);
+      if (head === null) return false;
+      const used = (await bounded(readNonce(contract, owner, head), ms)) > record.nonce;
+      if (used) permissionFloors.raise(key, head);
+      return used;
+    }
+    if (hash !== undefined) {
+      const by = await bounded(overBy((method, params) => rpc(chainId, method, params), hash), ms);
+      permissionFloors.raise(key, by);
+      return by !== null;
+    }
     const count = (tag: string) => bounded(rpc<string>(chainId, "eth_getTransactionCount", [owner, tag]), ms).then(BigInt);
     const [mined, pending] = await Promise.all([count("latest"), count("pending")]);
     return pending === mined;
@@ -516,7 +520,10 @@ export class ApprovalNotShownError extends Error {
  * `account`: the owner who confirmed it. Another account on the wallet is asked nothing. Either way the send is bound to the
  * owner read first: a wallet that switched accounts since signs or sends nothing for it, and nothing is kept under another
  * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
- * `ApprovalNotShownError` instead of being asked for. `beforeAsk`: the permission is missing and is about to be asked for;
+ * `ApprovalNotShownError` instead of being asked for. Once this page saw it confirm, no node behind that block tells that it is
+ * missing (`readSince`): with none past it, the read fails and nothing is asked. `given`: the same, for one whose receipt
+ * named no block, or that a plain read found held: it is read again for a few seconds before it counts as missing. `onMissing`: it is missing, whatever a caller
+ * saw given before; told before `beforeAsk`, which may throw. `beforeAsk`: the permission is missing and is about to be asked for, or shown first;
  * the decision may have waited behind another one, so a caller reads again there what asking depends on, and throws to ask
  * for nothing; it is bounded like a read. `onAsk`: the wallet is about to be asked for it. Each read is bounded
  * (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent. While a permission this page
@@ -537,10 +544,12 @@ export async function ensureApproval(opts: {
   operator?: ContractData;
   wait?: WaitOptions;
   onPosted?: () => void;
+  onMissing?: () => void;
   beforeAsk?: () => Promise<void>;
   onAsk?: () => void;
   account?: string;
   shown?: boolean;
+  given?: boolean;
 }): Promise<string | null> {
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = await bounded(walletAccount(opts.provider), readTimeoutMs);
@@ -552,6 +561,19 @@ export async function ensureApproval(opts: {
   return serialized(key, (release) => decidePermission(opts, owner, operator, key, readTimeoutMs, release));
 }
 
+/** How often a permission that was confirmed is read before it counts as missing, and how far apart. */
+const GIVEN_READS = 5;
+const GIVEN_READ_GAP_MS = 1_000;
+
+/** Whether a permission this page saw confirmed shows, asked again while it doesn't: the node that answers may be behind. */
+async function shows(granted: () => Promise<boolean>, wait?: WaitOptions): Promise<boolean> {
+  const sleep = wait?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let left = GIVEN_READS; ; await sleep(GIVEN_READ_GAP_MS)) {
+    if (await granted()) return true;
+    if (--left === 0) return false;
+  }
+}
+
 async function decidePermission(
   opts: Parameters<typeof ensureApproval>[0],
   owner: string,
@@ -561,7 +583,7 @@ async function decidePermission(
   release: () => void,
 ): Promise<string | null> {
   const bound = { account: owner, readTimeoutMs };
-  const granted = () => bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs);
+  const granted = () => readSince(opts.chainId, permissionFloors.get(key), (block) => hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator, block }), readTimeoutMs, opts.wait?.sleep);
   const collection = collectionV2(opts.chainId, opts.contractAddress);
   const earlier = pendingPermissions.get(key);
   const forget = () => {
@@ -594,7 +616,7 @@ async function decidePermission(
     // Below it for longer than a node is taken to be behind: asked for as any other too, but its nonce is kept until a new
     // record replaces it, since an attempt that ends with nothing sent leaves a later call that may sign at it.
   } else if (earlier) {
-    if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
+    if (!(await permissionEnded(opts.chainId, owner, collection, key, earlier, readTimeoutMs))) {
       // Over once the permission shows, whatever hash gave it.
       if (await granted().catch(() => false)) {
         forget();
@@ -608,13 +630,15 @@ async function decidePermission(
     // Ended: it no longer holds another permission back.
     forget();
   }
-  if (again === undefined && (await granted())) {
+  if (again === undefined && (opts.given && permissionFloors.get(key) === undefined ? await shows(granted, opts.wait) : await granted())) {
     // A lost one kept below its nonce holds nothing back once the permission shows.
     forget();
     return null;
   }
-  if (opts.shown === false) throw new ApprovalNotShownError();
+  opts.onMissing?.();
+  // What rules the sale out is found before its owner is shown what to authorize for it, as before it is asked for.
   if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
+  if (opts.shown === false) throw new ApprovalNotShownError();
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
@@ -669,9 +693,10 @@ async function decidePermission(
   // The next decision on this permission may run now: it finds this one kept, and says so.
   release();
   try {
-    const confirmed = await waitForReceipt(opts.chainId, record.hash, "The approval", opts.wait);
+    const confirmed = await waitForMined(opts.chainId, record.hash, "The approval", opts.wait);
     if (pendingPermissions.get(key) === record) pendingPermissions.delete(key);
-    return confirmed;
+    permissionFloors.raise(key, confirmed.block);
+    return confirmed.hash;
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
     if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
@@ -695,14 +720,14 @@ export async function isMarketplaceMinter(opts: { contractAddress: string; chain
 /**
  * Lets the marketplace mint the collection, unless it already can. `beforeEnable` runs once the write's own read finds
  * that it can't, before anything is signed: a screen that told the user no approval was needed throws there, so the
- * approval is never asked for on a confirmation that didn't show it.
+ * approval is never asked for on a confirmation that didn't show it. `account`: the one that confirmed it, as in `signerFor`.
  */
-export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
+export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; account?: string; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
   if (await isMarketplaceMinter(opts)) return null;
   opts.beforeEnable?.();
   const marketplace = latestOffChainMarketplace(opts.chainId);
   const data = encodeFunctionData({ abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] });
-  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
+  const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, account: opts.account, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
   return waitForReceipt(opts.chainId, hash, "Enabling sales for this collection", opts.wait);
 }
 
@@ -722,7 +747,7 @@ function tradeMarketplace(trade: Trade): ContractData {
 }
 
 /** The relay's transport, telling when it is handed something. */
-const postingWith =
+export const postingWith =
   (onPosted?: () => void): typeof fetch =>
   (...request) => {
     onPosted?.();
@@ -734,7 +759,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
   const { provider, trade, mode = "auto" } = opts;
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const signer = await bounded(walletAccount(provider), readTimeoutMs);
-  if (signer !== trade.signer.toLowerCase()) throw new Error("Only the account that signed this can cancel it.");
+  if (signer !== trade.signer.toLowerCase()) throw new WalletAccountChangedError();
   // Each send is that signer's, read again right before it: a wallet that moves to another account sends nothing.
   const bound = { account: signer, readTimeoutMs };
   const marketplace = tradeMarketplace(trade);
@@ -771,6 +796,9 @@ export async function acceptTrade(opts: {
   onSubmitted?: (hash: string) => void;
   /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
+  /** Both `sendCall`'s. */
+  tellsUnread?: boolean;
+  onAsk?: () => void;
 }): Promise<string> {
   // A bid is held to its row by its own caller (`purchase/bids`); a listing is sent only as a plain sale.
   if (opts.trade.type !== "bid" && !plainListing(opts.trade)) throw new ListingMismatchError();
@@ -783,6 +811,8 @@ export async function acceptTrade(opts: {
     functionName: "accept",
     args: [[onChainTrade(opts.trade, caller)]],
     ...(opts.buyer ? { account: caller, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {}),
+    tellsUnread: opts.tellsUnread,
+    onAsk: opts.onAsk,
   });
   opts.onSubmitted?.(hash);
   return waitForReceipt(opts.trade.chainId, hash, "The trade", opts.wait);

@@ -16,6 +16,7 @@ import {
 } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { askedFor, refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { CHAIN } from "@shop/model/chain";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { createShopContracts } from "@shop/checkout/chain/contracts";
@@ -34,8 +35,9 @@ import {
   relaySignedMetaTransaction,
   SignatureDeclinedError,
 } from "./metatx";
+import { minedThrough, noteMined } from "../../../../../web-core/shop-rpc";
 import { createRpcReader, defaultSleep, waitForReceipt, type ChainReader } from "./rpc";
-import { accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
+import { RefusedBeforeWallet, accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
 
 const FIXTURES = join(__dirname, "../../../../../../services/catalyst/tests/fixtures/shop");
 const read = (p: string) => readFileSync(join(FIXTURES, p), "utf8");
@@ -395,6 +397,24 @@ describe("relaying a meta-transaction", () => {
     expect(posts).toEqual([]);
   });
 
+  it.each<[string, Error]>([
+    ["its own refusal", new RefusedBeforeWallet("Your wallet is on another account.")],
+    ["another error it marks as one", refusedBeforeWallet(new WrongNetworkError(1, 137))],
+  ])("a signature the page refused before the wallet got it is that refusal, as it came, and sends nothing: %s", async (_what, refusal) => {
+    const fetchImpl = vi.fn();
+    const review = reviewAttempt();
+    const guarded = {
+      request: async (args: object) => {
+        expect(askedFor(args)).toEqual({ review });
+        throw refusal;
+      },
+    };
+    await expect(
+      relayMetaTransaction({ review, provider: guarded, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toBe(refusal);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("with an exact nonce, a nonce that reads as any other (behind or ahead) asks the wallet nothing and sends nothing", async () => {
     const asked: string[] = [];
     const provider = {
@@ -572,6 +592,15 @@ describe("the buyer-submitted rail", () => {
     await expect(sendAndConfirm({ review: reviewAttempt(), ...opts, provider: provider(1), reader: fakeReader() })).rejects.toMatchObject({ name: "WrongNetworkError" });
   });
 
+  it("tells whoever guards the wallet what it is for: its review and its network", async () => {
+    const asked: object[] = [];
+    const wallet = provider(137);
+    const review = reviewAttempt();
+    const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n }) });
+    await sendAndConfirm({ review, ...opts, provider: { request: (args) => (asked.push(args), wallet.request(args)) }, reader: ok });
+    expect(asked.map((request) => askedFor(request))).toEqual([undefined, expect.objectContaining({ review, chainId: 137 })]);
+  });
+
   it("reports the broadcast, then resolves only on a successful receipt", async () => {
     const onBroadcast = vi.fn();
     const ok = fakeReader({ receipt: async (_c, h) => ({ transactionHash: h as Hex, status: "success", blockNumber: 1n }) });
@@ -727,6 +756,28 @@ describe("the RPC reader", () => {
     };
     expect(await waits()).toEqual([...Array(30).fill(500), 2_000, 2_000, 2_000]);
     expect(new Set(await waits(5_000))).toEqual(new Set([5_000]));
+  });
+});
+
+describe("the newest block a receipt told this page of", () => {
+  const receiptIn = (blockNumber: string, status = "0x1") =>
+    createRpcReader({ url: () => "http://rpc.test", fetchImpl: (async () => Response.json({ result: { transactionHash: "0x01", status, blockNumber } })) as typeof fetch }).receipt(CHAIN.AMOY, "0x01");
+
+  it("is kept by chain, a revert's too, and never goes back", async () => {
+    expect(minedThrough(CHAIN.AMOY)).toBeUndefined();
+    await receiptIn("0x10");
+    expect(minedThrough(CHAIN.AMOY)).toBe(16n);
+    await receiptIn("0x12", "0x0");
+    await receiptIn("0x11");
+    expect(minedThrough(CHAIN.AMOY)).toBe(18n);
+    expect(minedThrough(CHAIN.SEPOLIA)).toBeUndefined();
+  });
+
+  it("is not taken from what is no block", () => {
+    for (const block of [undefined, null, "", "latest", 7, "7"]) noteMined(CHAIN.SEPOLIA, block);
+    expect(minedThrough(CHAIN.SEPOLIA)).toBeUndefined();
+    noteMined(CHAIN.SEPOLIA, 7n);
+    expect(minedThrough(CHAIN.SEPOLIA)).toBe(7n);
   });
 });
 

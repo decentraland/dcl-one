@@ -21,7 +21,7 @@ use futures::{SinkExt, StreamExt};
 use protocol::{ChannelKind, Control, Resume, TRUNK_MESSAGE_MAX_BYTES, encode_data};
 use rand::RngExt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -170,6 +170,7 @@ struct Channel {
     is_ws: bool,
     reply: Option<oneshot::Sender<Control>>,
     events: mpsc::Sender<ChanEvent>,
+    ended: Arc<AtomicBool>,
 }
 
 enum ChanEvent {
@@ -177,7 +178,6 @@ enum ChanEvent {
         binary: bool,
         payload: Vec<u8>,
     },
-    End,
     Close {
         code: Option<u16>,
         reason: Option<String>,
@@ -465,7 +465,7 @@ async fn handle_agent_control(conn: &AgentConn, text: &str) {
         Some(reply @ (Control::OpenOk { .. } | Control::OpenErr { .. })) => {
             deliver_reply(conn, reply);
         }
-        Some(Control::End { ch }) => route_event(conn, ch, ChanEvent::End).await,
+        Some(Control::End { ch }) => end_response(conn, ch),
         Some(Control::Close { ch, code, reason }) => {
             route_event(conn, ch, ChanEvent::Close { code, reason }).await;
             lock(&conn.channels).remove(&ch);
@@ -496,28 +496,32 @@ fn deliver_reply(conn: &AgentConn, reply: Control) {
     }
 }
 
+/// Every frame of an HTTP response is queued, so its channel closes complete.
+fn end_response(conn: &AgentConn, ch: u32) {
+    let mut channels = lock(&conn.channels);
+    if let Some(chan) = channels.get(&ch)
+        && !chan.is_ws
+    {
+        chan.ended.store(true, Ordering::Release);
+        channels.remove(&ch);
+    }
+}
+
 async fn route_event(conn: &AgentConn, ch: u32, event: ChanEvent) {
-    let Some((events, is_ws)) = lock(&conn.channels)
-        .get(&ch)
-        .map(|c| (c.events.clone(), c.is_ws))
-    else {
+    let Some(events) = lock(&conn.channels).get(&ch).map(|c| c.events.clone()) else {
         return;
     };
-    let is_end = matches!(event, ChanEvent::End);
-    match events.send_timeout(event, EVENT_SEND_TIMEOUT).await {
-        Ok(()) => {
-            if is_end && !is_ws {
-                lock(&conn.channels).remove(&ch);
-            }
-        }
-        Err(_) => {
-            lock(&conn.channels).remove(&ch);
-            let _ = conn.tx.try_send(TrunkOut::Control(Control::Close {
-                ch,
-                code: Some(1013),
-                reason: Some("slow consumer".into()),
-            }));
-        }
+    if events
+        .send_timeout(event, EVENT_SEND_TIMEOUT)
+        .await
+        .is_err()
+    {
+        lock(&conn.channels).remove(&ch);
+        let _ = conn.tx.try_send(TrunkOut::Control(Control::Close {
+            ch,
+            code: Some(1013),
+            reason: Some("slow consumer".into()),
+        }));
     }
 }
 
@@ -672,6 +676,9 @@ struct ChannelSlot {
     conn: AgentConn,
     ch: u32,
     announced: bool,
+    /// Set once the agent sent an HTTP response whole; a channel that closes
+    /// without it was cut short.
+    ended: Arc<AtomicBool>,
     close_code: Option<u16>,
     close_reason: Option<&'static str>,
 }
@@ -719,18 +726,21 @@ fn open_channel(st: &AppState, conn: &AgentConn, is_ws: bool) -> Option<OpenedCh
     let ch = conn.next_ch.fetch_add(1, Ordering::Relaxed) + 1;
     let (reply_tx, reply_rx) = oneshot::channel();
     let (events_tx, events_rx) = mpsc::channel(CHANNEL_EVENT_BUFFER);
+    let ended = Arc::new(AtomicBool::new(false));
     channels.insert(
         ch,
         Channel {
             is_ws,
             reply: Some(reply_tx),
             events: events_tx,
+            ended: ended.clone(),
         },
     );
     let slot = ChannelSlot {
         conn: conn.clone(),
         ch,
         announced: false,
+        ended,
         close_code: is_ws.then_some(1001),
         close_reason: None,
     };
@@ -912,19 +922,19 @@ async fn handle_public_http(
             // The relay's own, whatever the agent sent: a body is only ever
             // the type its response declares.
             builder = builder.header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            // The body owns the slot: a client that goes away frees it.
-            let stream = futures::stream::unfold(
+            // The body owns the slot: a client that goes away frees it. A
+            // response cut short is an error, so the visitor's own ends as cut.
+            let stream = futures::stream::try_unfold(
                 (events_rx, slot),
                 |(mut events_rx, mut slot)| async move {
-                    match events_rx.recv().await {
-                        Some(ChanEvent::Data { payload, .. }) => Some((
-                            Ok::<Bytes, std::io::Error>(Bytes::from(payload)),
-                            (events_rx, slot),
-                        )),
-                        Some(ChanEvent::End | ChanEvent::Close { .. }) | None => {
-                            slot.settle();
-                            None
-                        }
+                    if let Some(ChanEvent::Data { payload, .. }) = events_rx.recv().await {
+                        return Ok(Some((Bytes::from(payload), (events_rx, slot))));
+                    }
+                    slot.settle();
+                    if slot.ended.load(Ordering::Acquire) {
+                        Ok(None)
+                    } else {
+                        Err(std::io::Error::other("the response was cut short"))
                     }
                 },
             );
@@ -1057,7 +1067,6 @@ async fn pump_public_ws(
                     slot.settle();
                     break;
                 }
-                Some(ChanEvent::End) => continue,
                 None => {
                     let _ = sink
                         .send(Message::Close(Some(CloseFrame {
@@ -1339,6 +1348,65 @@ mod tests {
         ));
         assert_eq!(queued_body(&mut one_rx).await, b"abcdefgh");
         relayed.abort();
+    }
+
+    /// The response to a visitor who reads none of it yet, with its channel.
+    async fn unread_response(
+        st: &Arc<AppState>,
+        conn: &AgentConn,
+        rx: &mut mpsc::Receiver<TrunkOut>,
+    ) -> (u32, Response) {
+        let pending = tokio::spawn(handle_public_http(
+            st.clone(),
+            conn.clone(),
+            "/file".into(),
+            upload(None, Body::empty()),
+        ));
+        assert!(queued_body(rx).await.is_empty());
+        let ch = *lock(&conn.channels).keys().next().unwrap();
+        let ok = Control::OpenOk {
+            ch,
+            status: 200,
+            headers: None,
+            subprotocol: None,
+        };
+        handle_agent_control(conn, &ok.encode()).await;
+        (ch, pending.await.unwrap())
+    }
+
+    async fn send_frames(conn: &AgentConn, ch: u32, frames: usize) {
+        for _ in 0..frames {
+            let frame = ChanEvent::Data {
+                binary: true,
+                payload: b"x".to_vec(),
+            };
+            route_event(conn, ch, frame).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_response_takes_no_room_behind_unread_frames() {
+        let st = Arc::new(AppState::new(Config::default()));
+        let (conn, mut rx) = budgeted_agent(&st);
+        let (ch, whole) = unread_response(&st, &conn, &mut rx).await;
+        let began = Instant::now();
+        send_frames(&conn, ch, CHANNEL_EVENT_BUFFER).await;
+        handle_agent_control(&conn, &Control::End { ch }.encode()).await;
+        assert_eq!(began.elapsed(), Duration::ZERO);
+        assert!(lock(&conn.channels).is_empty());
+        let body = axum::body::to_bytes(whole.into_body(), usize::MAX).await;
+        assert_eq!(body.unwrap().len(), CHANNEL_EVENT_BUFFER);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_that_drops_a_frame_for_a_slow_visitor_fails() {
+        let st = Arc::new(AppState::new(Config::default()));
+        let (conn, mut rx) = budgeted_agent(&st);
+        let (ch, cut) = unread_response(&st, &conn, &mut rx).await;
+        send_frames(&conn, ch, CHANNEL_EVENT_BUFFER + 1).await;
+        handle_agent_control(&conn, &Control::End { ch }.encode()).await;
+        let body = axum::body::to_bytes(cut.into_body(), usize::MAX).await;
+        assert!(body.is_err());
     }
 
     /// A body whose first bytes arrive and whose rest never does.

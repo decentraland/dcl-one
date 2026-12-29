@@ -30,7 +30,8 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
+import { PAYS_ALONE } from '@shop/model/payment'
+import { Button, GeneralDecentralandColor, GeneralPolygonMana, GeneralPolygonManaColor, ScrollThumb, ShopManaMark, ShopManaText, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
@@ -41,7 +42,6 @@ import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
-import polygonManaColor from '../assets/modal/polygon-mana-color.svg'
 import priceCredit from '../assets/modal/price-credit.svg'
 import { ShopItemCard } from './ShopItemCard'
 import { ShopNameTile } from './ShopNameTile'
@@ -158,6 +158,8 @@ export type ShopPurchaseStep =
       step: 'authorize'
       venue: string
       network: string
+      /** The mark before `required`: `ethereum` for an allowance on Ethereum, else Polygon's (the relay's and the Credits manager's). */
+      manaNetwork?: 'ethereum'
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
@@ -317,7 +319,7 @@ export function ShopPurchaseDialog({
         ? `Ethereum takes about 15 minutes to confirm it. Then you’ll register ${t.name}.dcl.eth. You can close this window: we keep checking.`
         : `Ethereum takes about 15 minutes to confirm your registration of ${t.name}.dcl.eth. You can close this window: we keep checking.`)
       const etherscan = txLink(t.hash, 'View on Etherscan')
-      // What each choice does, where both are offered: checking again only asks, and ending stops nothing already sent.
+      // What each choice does, where both are offered: checking again only asks, and ending stops no request open in the wallet or already sent.
       const choices = onCheckAgain && onEndCheckout
         ? view.ended ? 'You can check again, or buy this NAME on the web instead.' : 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'
         : null
@@ -516,7 +518,10 @@ export function ShopPurchaseDialog({
           <div className={styles.texts}>
             <p className={styles.text}>
               To buy with MANA, allow <strong>{view.venue}</strong> on {view.network} to spend MANA from your wallet. This purchase needs{' '}
-              <strong>{formatMana(view.required as ManaWei, { group: true })} MANA</strong>.
+              <strong>
+                <ShopManaText network={view.manaNetwork ?? 'polygon'} amount={formatMana(view.required as ManaWei, { group: true })} />
+              </strong>
+              .
             </p>
             {view.allowance === 'exact' ? (
               <p className={styles.text}>
@@ -931,6 +936,12 @@ function MethodStep({
         </p>
       )}
       <PaymentOptions credits={credits} mana={mana} split={split} ticked={ticked} onPick={(m) => setTicked((t) => tick(t, m, split != null))} />
+      {/* Why BUY is off with one option ticked that doesn't pay alone, where the two together do. */}
+      {split && picked && method == null && (
+        <p className={styles.message} role="status">
+          {picked === 'credits' ? PAYS_ALONE.credits : PAYS_ALONE.mana}
+        </p>
+      )}
       {count > 1 && <OrderSummary count={count} credits={method === 'mana' ? null : credits.price} mana={method === 'mana' ? mana.price : null} />}
     </ShopModal>
   )
@@ -1013,7 +1024,7 @@ function PaymentOptions({
         disabled={manaOff}
         short={manaOff && mana.balance < mana.price ? 'Not enough MANA' : undefined}
         onChange={() => onPick?.('mana')}
-        mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <img src={polygonManaColor} alt="" aria-hidden="true" width={32} height={32} />}
+        mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <GeneralPolygonManaColor size={32} aria-hidden="true" />}
         balance={
           <>
             MANA Balance:

@@ -24,10 +24,11 @@ export interface NotificationClickContext {
   selfAddress?: string | null
 }
 
-/** Where an event notice's jump-in link (`…/events?id=…&position=x,y&realm=…`) leads: the World its realm names, else
- *  the parcel at its position. A realm that is not a World's name (an old Genesis City event's catalyst) is never
- *  travelled to, as the Events page's jump; the event's parcel is. */
-export function eventJump(link: unknown): { dest: EventDestination; x: number; y: number } | null {
+/** Where an event notice's jump-in link (`…/events?id=…&position=x,y&realm=…`) leads. `world`, the notice's own word on
+ *  whether its event is in a World, decides as on the Events page: the World the realm names, null when that is not a
+ *  World's name, or the parcel at its position. A notice from before the flag leads to the World its realm names, else
+ *  to the parcel (the realm of an old Genesis City event is a catalyst). */
+export function eventJump(link: unknown, world?: unknown): { dest: EventDestination | null; x: number; y: number } | null {
   if (typeof link !== 'string') return null
   let query: URLSearchParams
   try {
@@ -38,8 +39,9 @@ export function eventJump(link: unknown): { dest: EventDestination; x: number; y
   const [x, y] = (query.get('position') ?? '').split(',').map((v) => (/^\s*-?\d+\s*$/.test(v) ? Number(v) : NaN))
   const realm = query.get('realm')
   const parcel = { world: false, x: x ?? NaN, y: y ?? NaN }
-  const dest = (realm != null ? eventDestination({ ...parcel, world: true, server: realm }) : null) ?? eventDestination(parcel)
-  return dest && { dest, x: parcel.x, y: parcel.y }
+  const named = world === false ? null : eventDestination({ ...parcel, world: true, server: realm })
+  const dest = world === true ? named : (named ?? eventDestination(parcel))
+  return dest == null && world !== true ? null : { dest, x: parcel.x, y: parcel.y }
 }
 
 /** Whether the occurrence a notice is about is over. The end of an event with no length of its own is its start,
@@ -50,14 +52,16 @@ function eventEnded({ startsAt, endsAt }: Record<string, unknown>): boolean {
   return end > Date.parse(startsAt) && end <= Date.now()
 }
 
-/** An event that started travels to it: its World, or its parcel in Genesis City. One that is over says so. */
+/** An event that started travels to it: its World, or its parcel in Genesis City. One that is over, or whose World
+ *  cannot be reached, says so. */
 export function eventStartTarget(n: AppNotification, map?: NotificationClickContext['map'], closeAllPanels?: () => void): (() => void) | undefined {
   if (n.type !== 'events_started' || map == null) return undefined
-  const jump = eventJump(n.metadata.link)
+  const jump = eventJump(n.metadata.link, n.metadata.world)
   if (jump == null) return undefined
   const { dest, x, y } = jump
   return () => {
     if (eventEnded(n.metadata)) return showToast('This event has ended.')
+    if (dest == null) return showToast('This event’s world cannot be reached.', { tone: 'error' })
     const outcome = dest.kind === 'world' ? map.changeRealm(dest.realm) : map.teleportToPlace(dest.x, dest.y)
     if (outcome === 'refused') return
     track('event_jumped_in', { event_id: n.metadata.eventId, event_name: n.metadata.name, event_coords: `(${x}, ${y})`, source: 'notification' })

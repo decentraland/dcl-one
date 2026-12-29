@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000
+Subject: Specialize visible materials without an entity tick
+Date: 2026-12-28T11:56:28+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/material.rs b/crates/bevy_pbr/src/material.rs
+index 5ab665e37bf5657efe26a1e4432ad8d0e140c001..700cc8a97a14216fefaeafae879a6389915755dd 100644
+--- a/crates/bevy_pbr/src/material.rs
++++ b/crates/bevy_pbr/src/material.rs
+@@ -1186,6 +1186,20 @@ impl<M> Default for EntitySpecializationTicks<M> {
+     }
+ }
+ 
++impl<M> EntitySpecializationTicks<M> {
++    pub(crate) fn needs_specialization(
++        &self,
++        entity: &MainEntity,
++        last_specialized: Tick,
++        this_run: Tick,
++    ) -> bool {
++        // A material added after the PostUpdate scan can already be visible at
++        // extraction. Until its first tick arrives, we cannot reuse a cached pipeline.
++        self.get(entity)
++            .is_none_or(|tick| tick.is_newer_than(last_specialized, this_run))
++    }
++}
++
+ /// Stores the [`SpecializedMaterialViewPipelineCache`] for each view.
+ #[derive(Resource, Deref, DerefMut)]
+ pub struct SpecializedMaterialPipelineCache<M> {
+@@ -1306,7 +1320,6 @@ pub fn specialize_material_meshes<M: Material>(
+             else {
+                 continue;
+             };
+-            let entity_tick = entity_specialization_ticks.get(visible_entity).unwrap();
+             // Asset write ticks are a third source of specialization-need:
+             // prepared assets can change render-world-only, with no view or
+             // entity tick to announce it (a fallback material replaced by the
+@@ -1320,7 +1333,11 @@ pub fn specialize_material_meshes<M: Material>(
+                 .get(visible_entity)
+                 .is_none_or(|(tick, _)| {
+                     view_tick.is_newer_than(*tick, ticks.this_run())
+-                        || entity_tick.is_newer_than(*tick, ticks.this_run())
++                        || entity_specialization_ticks.needs_specialization(
++                            visible_entity,
++                            *tick,
++                            ticks.this_run(),
++                        )
+                         || asset_written(render_materials.write_tick(material_asset_id), tick)
+                         || asset_written(
+                             render_meshes.write_tick(mesh_instance.mesh_asset_id),
+@@ -2108,3 +2125,54 @@ mod visible_material_groups {
+             .is_empty());
+     }
+ }
++
++#[cfg(test)]
++mod specialization_tests {
++    use super::*;
++    use bevy_render::MainWorld;
++
++    #[test]
++    fn visible_material_added_after_the_scan_specializes_until_its_tick_arrives() {
++        let mut main = MainWorld::default();
++        main.init_resource::<EntitiesNeedingSpecialization<StandardMaterial>>();
++        let mut scan = Schedule::default();
++        scan.add_systems(check_entities_needing_specialization::<StandardMaterial>);
++        scan.run(&mut main);
++
++        let mesh = main
++            .spawn((
++                Mesh3d::default(),
++                MeshMaterial3d::<StandardMaterial>::default(),
++            ))
++            .id();
++        main.get_mut::<ViewVisibility>(mesh).unwrap().set();
++        let entity = MainEntity::from(mesh);
++        let mut render = World::new();
++        render.insert_resource(main);
++        render.init_resource::<RenderMaterialInstances>();
++        render.init_resource::<EntitySpecializationTicks<StandardMaterial>>();
++        render.init_resource::<SpecializedMaterialPipelineCache<StandardMaterial>>();
++        let mut extract = Schedule::default();
++        extract.add_systems((
++            extract_mesh_materials::<StandardMaterial>,
++            extract_entities_needs_specialization::<StandardMaterial>,
++        ));
++        extract.run(&mut render);
++
++        assert!(render
++            .resource::<RenderMaterialInstances>()
++            .instances
++            .contains_key(&entity));
++        let first_frame = render.increment_change_tick();
++        let ticks = render.resource::<EntitySpecializationTicks<StandardMaterial>>();
++        assert!(!ticks.contains_key(&entity));
++        assert!(ticks.needs_specialization(&entity, first_frame, first_frame));
++
++        scan.run(&mut render.resource_mut::<MainWorld>());
++        extract.run(&mut render);
++        let ticks = render.resource::<EntitySpecializationTicks<StandardMaterial>>();
++        let second_frame = render.read_change_tick();
++        assert!(ticks.needs_specialization(&entity, first_frame, second_frame));
++        assert!(!ticks.needs_specialization(&entity, second_frame, second_frame));
++    }
++}
+diff --git a/crates/bevy_pbr/src/prepass/mod.rs b/crates/bevy_pbr/src/prepass/mod.rs
+index 6b19d543aacb0099b5ea2bedb85c97182b22ded4..1f83e6ddc19b0d0456d59b6ea8952d4763b62597 100644
+--- a/crates/bevy_pbr/src/prepass/mod.rs
++++ b/crates/bevy_pbr/src/prepass/mod.rs
+@@ -956,13 +956,16 @@ pub fn specialize_prepass_material_meshes<M>(
+             else {
+                 continue;
+             };
+-            let entity_tick = entity_specialization_ticks.get(visible_entity).unwrap();
+             let last_specialized_tick = view_specialized_material_pipeline_cache
+                 .get(visible_entity)
+                 .map(|(tick, _)| *tick);
+             let needs_specialization = last_specialized_tick.is_none_or(|tick| {
+                 view_tick.is_newer_than(tick, ticks.this_run())
+-                    || entity_tick.is_newer_than(tick, ticks.this_run())
++                    || entity_specialization_ticks.needs_specialization(
++                        visible_entity,
++                        tick,
++                        ticks.this_run(),
++                    )
+             });
+             if !needs_specialization {
+                 continue;
+diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
+index b42d799b08aaf62001f53e30ce48e7488986f658..b9ae3ef60085ae4518f12a88009809db084cd6b8 100644
+--- a/crates/bevy_pbr/src/render/light.rs
++++ b/crates/bevy_pbr/src/render/light.rs
+@@ -1924,13 +1924,16 @@ pub fn specialize_shadows<M: Material>(
+                 else {
+                     continue;
+                 };
+-                let entity_tick = entity_specialization_ticks.get(&visible_entity).unwrap();
+                 let last_specialized_tick = view_specialized_material_pipeline_cache
+                     .get(&visible_entity)
+                     .map(|(tick, _)| *tick);
+                 let needs_specialization = last_specialized_tick.is_none_or(|tick| {
+                     view_tick.is_newer_than(tick, ticks.this_run())
+-                        || entity_tick.is_newer_than(tick, ticks.this_run())
++                        || entity_specialization_ticks.needs_specialization(
++                            &visible_entity,
++                            tick,
++                            ticks.this_run(),
++                        )
+                 });
+                 if !needs_specialization {
+                     continue;

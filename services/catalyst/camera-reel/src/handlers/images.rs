@@ -471,7 +471,6 @@ async fn finalize_upload(
         state.apply_verdict(&verdict).await;
     }
 
-    state.db.wake_photo_goals();
     let response = UploadResponse {
         image,
         user_data: UserDataResponse {
@@ -756,7 +755,6 @@ async fn delete_image_row(
     image_id: &str,
     owner: Option<&str>,
 ) -> Result<DeletedImage, ApiError> {
-    let _verdict = state.blob_verdict.lock().await;
     let deleted = state
         .db
         .delete_image_owned(image_id, owner, chrono::Utc::now().naive_utc())
@@ -766,6 +764,7 @@ async fn delete_image_row(
             ApiError::Internal("failed to delete image".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+    let _verdict = state.blob_verdict.lock().await;
     state
         .apply_verdict(&BlobVerdict {
             withheld: deleted.withheld.clone(),
@@ -810,6 +809,21 @@ pub async fn update_image_visibility(
 fn authority_unavailable(error: sqlx::Error) -> ApiError {
     tracing::warn!(%error, "photo authority unavailable");
     ApiError::ServiceUnavailable("image temporarily unavailable".into())
+}
+
+/// What a reader is told when the store could not read a photo: the store's own
+/// text goes to the log, never to the answer.
+fn image_read_error(error: StorageError) -> ApiError {
+    match error {
+        StorageError::Authority(error) => authority_unavailable(error),
+        error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
+            ApiError::BadRequest(format!("invalid image id: {error}"))
+        }
+        error => {
+            tracing::error!(%error, "failed to read image");
+            ApiError::Internal("failed to read image".to_string())
+        }
+    }
 }
 
 fn valid_image_name(name: &str) -> bool {
@@ -911,13 +925,7 @@ pub async fn get_image_bytes(
         .storage
         .retrieve(&image_blob.hash)
         .await
-        .map_err(|error| match error {
-            StorageError::Authority(error) => authority_unavailable(error),
-            error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
-                ApiError::BadRequest(format!("invalid image id: {error}"))
-            }
-            other => ApiError::Internal(format!("failed to read image: {other}")),
-        })?
+        .map_err(image_read_error)?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
 
     let content_type =

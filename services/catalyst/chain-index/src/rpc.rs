@@ -191,6 +191,13 @@ fn endpoint_failure(method: &str, status: u16, answer: &Value) -> Option<Endpoin
     }
 }
 
+/// Whether a JSON-RPC error is about the endpoint (its credentials, its rate,
+/// its state) and not about the request.
+pub fn is_endpoint_error(code: i64, message: &str) -> bool {
+    let answer = json!({ "error": { "code": code, "message": message } });
+    endpoint_failure("", 200, &answer).is_some()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
     #[error("{source}")]

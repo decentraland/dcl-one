@@ -351,7 +351,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     host_aliases = {"peer": "", "worlds": "", "abcdn": "/ab-cdn", "abgen-cdn": "/ab-cdn",
                     "asset-bundle-registry-abgen": "/asset-bundle-registry",
                     "rpc-social-service-ea": "/social-rpc", "market": "/shop",
-                    "storage": "/world-storage", "comms-gatekeeper-local": "/comms-gatekeeper"}
+                    "storage": "/world-storage", "comms-gatekeeper-local": "/comms-gatekeeper",
+                    "dcl-name-stats": "/worlds-content-server"}
     # A host whose path already carries its prefix is not prefixed again, except
     # badges.: upstream's own paths start with /badges (/badges/<id>/tiers), so
     # only a second segment the badges router mounts counts as prefixed. No

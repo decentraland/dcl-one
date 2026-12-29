@@ -39,9 +39,9 @@ const PaletteCard: React.FC<{ entry: WidgetDef; enabled: boolean; disabledTitle:
 };
 
 const PaletteComponent: React.FC = () => {
-  const { roots } = useCodeState();
+  const { roots, filename } = useCodeState();
   const mobileHudSelected = useAppSelector(getMobileHudSelected);
-  const enabled = roots.length > 0 && !mobileHudSelected;
+  const enabled = (roots.length > 0 || filename !== null) && !mobileHudSelected;
   const disabledTitle = mobileHudSelected
     ? 'Not available while the MobileHUD is selected'
     : 'Create a GUI first to add elements';

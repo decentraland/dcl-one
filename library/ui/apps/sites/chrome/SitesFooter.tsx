@@ -150,7 +150,7 @@ export default function SitesFooter({
           className={styles.wordmark}
           src={wordmark}
           alt="Decentraland"
-          width={162.5}
+          width={160}
           height={20}
         />
       }

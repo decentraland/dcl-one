@@ -4,7 +4,8 @@
 //
 //  - a resale step: any marketplace's permission over a collection (`operatorGrant`), a listing of a token (a resale),
 //    the cancellation of a signed trade that sends one ERC721 for the chain's MANA, or MANA priced in USD (a resale
-//    listing), and the acceptance of a signed offer on a token (`offerAccept`);
+//    listing), the cancellation of a token's on-chain order (`orderCancel`), and the acceptance of a signed offer on a token
+//    (`offerAccept`);
 //  - an existing path: a primary listing of a collection item, a bid, a transfer, a purchase, a NAME, and the
 //    cancellation of a bid (MANA, or a price in USD, sent for one token or item) or of a primary listing (one collection item sent for MANA,
 //    or MANA priced in USD);
@@ -76,6 +77,8 @@ export function intentClass(intent: SigningIntent): IntentClass {
       return { kind: "resale", step: "list", chainId: intent.chainId, contract: lower(intent.asset.contract), tokenId: intent.asset.tokenId };
     case "tradeCancel":
       return cancelClass(intent);
+    case "orderCancel":
+      return { kind: "resale", step: "cancel", chainId: intent.chainId, contract: lower(intent.contract), tokenId: intent.tokenId };
     case "offerAccept":
       return acceptClass(intent);
     default:

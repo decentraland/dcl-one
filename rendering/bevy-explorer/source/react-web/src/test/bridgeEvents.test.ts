@@ -30,17 +30,58 @@ beforeEach(() => {
 })
 
 describe('bridge events', () => {
-  it('reads a date range with who is there now, and fills what the service leaves out', async () => {
+  it('reads up to a date with who is there now, and fills what the service leaves out', async () => {
     const h = fakeCtx()
     signed.mockResolvedValueOnce([{ id: 'a', name: 'Show', attending: true, live: true, connected_addresses: ['0x1'] }, { id: 'b' }])
-    await h.req({ kind: 'getEvents', request: 7, from: '2026-09-07T22:00:00Z', to: '2026-09-12T21:59:59Z' })
-    expect(signed).toHaveBeenCalledWith('https://events.example.org/api/events?from=2026-09-07T22%3A00%3A00Z&to=2026-09-12T21%3A59%3A59Z&with_connected_users=true')
+    await h.req({ kind: 'getEvents', request: 7, to: '2026-09-12T21:59:59Z' })
+    expect(signed).toHaveBeenCalledWith('https://events.example.org/api/events?to=2026-09-12T21%3A59%3A59Z&with_connected_users=true')
     expect(h.sent).toHaveLength(1)
     const answer = h.sent[0]
     if (answer.kind !== 'events') throw new Error('expected an events answer')
     expect(answer.request).toBe(7)
     expect(answer.events[0]).toMatchObject({ id: 'a', name: 'Show', attending: true, live: true, connected_addresses: ['0x1'] })
     expect(answer.events[1]).toMatchObject({ id: 'b', name: '', attending: false, live: false, connected_addresses: [], recurrent_dates: [], place_id: null })
+  })
+
+  describe('a repeating event whose next ten dates end inside the range', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    // 8 September 2026 is a Tuesday
+    const dates = (count: number, step = DAY): string[] => Array.from({ length: count }, (_, i) => new Date(Date.parse('2026-09-08T18:00:00.000Z') + i * step).toISOString())
+    const september = (...days: number[]): string[] => days.map((day) => new Date(Date.UTC(2026, 8, day, 18)).toISOString())
+    const daily = { id: 'a', recurrent: true, start_at: '2026-09-08T18:00:00.000Z', recurrent_dates: dates(10), recurrent_frequency: 'DAILY', recurrent_interval: 1, recurrent_weekday_mask: 0, recurrent_until: '2027-01-01T00:00:00.000Z' }
+    const weekly = { ...daily, recurrent_frequency: 'WEEKLY' }
+    const read = async (row: object, request: object = { to: '2026-10-03T21:59:59Z' }): Promise<string[]> => {
+      const h = fakeCtx()
+      signed.mockResolvedValueOnce([row])
+      await h.req({ kind: 'getEvents', request: 1, ...request })
+      const answer = h.sent[0]
+      if (answer.kind !== 'events' || answer.failed) throw new Error('expected an events answer')
+      expect(signed).toHaveBeenCalledTimes(1)
+      return answer.events[0].recurrent_dates
+    }
+
+    // 62: Monday to Friday; 65: Saturday and Sunday
+    it.each<[string, object, string[]]>([
+      ['every day', daily, dates(26)],
+      ['every other day', { ...daily, recurrent_interval: 2, recurrent_dates: dates(10, 2 * DAY) }, dates(13, 2 * DAY)],
+      ['daily, not on weekends', { ...daily, recurrent_weekday_mask: 62, recurrent_dates: september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21) }, september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32)],
+      ['weekly, from Monday to Friday', { ...weekly, recurrent_weekday_mask: 62, recurrent_dates: september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21) }, september(8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32)],
+      ['every day of every other week', { ...weekly, recurrent_interval: 2, recurrent_weekday_mask: 127, recurrent_dates: september(8, 9, 10, 11, 12, 13, 21, 22, 23, 24) }, september(8, 9, 10, 11, 12, 13, 21, 22, 23, 24, 25, 26, 27)],
+      ['a number of times', { ...daily, recurrent_until: null, recurrent_count: 12 }, dates(12)],
+      ['until a date of its own', { ...daily, recurrent_until: '2026-09-19T18:00:00.000Z' }, dates(12)],
+      ['after a first start long before', { ...daily, start_at: '2025-01-01T18:00:00.000Z', recurrent_dates: ['2025-01-01T18:00:00.000Z', ...dates(10)] }, ['2025-01-01T18:00:00.000Z', ...dates(26)]]
+    ])('comes with each date its rule gives before the end: %s', async (_, row, all) => {
+      expect(await read(row)).toEqual(all)
+    })
+
+    it.each<[string, object, object?]>([
+      ['the service gave fewer than ten', { ...daily, recurrent_dates: dates(2) }],
+      ['the ten reach the end', { ...daily, recurrent_interval: 3, recurrent_dates: dates(10, 3 * DAY) }],
+      ['its rule is another', { ...daily, recurrent_frequency: 'HOURLY' }],
+      ['the read has no end', daily, { list: 'live' }]
+    ])('keeps the dates it came with when %s', async (_, row, request) => {
+      expect(await read(row, request)).toEqual((row as typeof daily).recurrent_dates)
+    })
   })
 
   it('reads the highlighted and the live lists', async () => {

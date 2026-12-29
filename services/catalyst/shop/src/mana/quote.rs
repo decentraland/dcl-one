@@ -10,8 +10,17 @@
 //! A method the rule offers but the node cannot price is reported in
 //! `unavailable` with the missing fact, never dropped (the UI keeps the
 //! option on screen, unavailable, with a retry).
+//!
+//! The lines of a request share their chain reads ([`Reads`]): one a line
+//! repeats is sent once, or again if the endpoint soon failed it, and all of
+//! them end within [`CHAIN_READS`], after which the MANA facts are unknown and
+//! Credits are still quoted. An endpoint that has not named its chain by then
+//! leaves MANA without a quote and without a missing fact, which the UI shows
+//! as unavailable too.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use alloy_primitives::{Address, U256};
 use axum::Json;
@@ -19,24 +28,37 @@ use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
+use futures::StreamExt;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
-use super::chain::{ReadError, Reader, calldata_hex};
+use super::chain::{EndpointRefusal, ReadError, Reader, calldata_hex};
 use super::facts::{self, Listing, Resolved};
 use super::venues::Chain;
 use super::wire::{
     AllowanceNeed, ApprovalNeed, Balances, CallDto, Check, Freshness, GasEstimate, LineError,
-    MAX_LINES, ManaExecution, OfferAnswer, OffersRequest, OffersResponse, PAYMENT_RULE_REFUSED,
-    PurchaseOffer, SettlementFor, Unavailable, missing_source, refusal_json,
+    LineRequest, MAX_LINES, ManaExecution, OfferAnswer, OffersRequest, OffersResponse,
+    PAYMENT_RULE_REFUSED, PurchaseOffer, SettlementFor, Unavailable, missing_source, refusal_json,
 };
 use super::{SharedState, calls, verify};
-use crate::policy::{Authoritative, CartLine, Quote, Refusal, eligibility, partition, quote};
+use crate::evm::rpc::Reads;
+use crate::market::moderation;
+use crate::policy::{
+    Authoritative, CartLine, MissingFact, Quote, Refusal, eligibility, partition, quote,
+};
 use crate::types::{
-    AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
-    SettlementGroupKey,
+    AssetId, AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
+    SettlementGroupKey, TokenRef,
 };
 
 pub const ROUTE: &str = "/v1/purchase-offers";
+
+/// The time all chain reads of a request have together, inside the 15 s the
+/// in-world Shop waits for the answer.
+const CHAIN_READS: Duration = Duration::from_secs(10);
+
+/// The lines of a request quoted at a time: each holds a pool connection.
+const LINES_AT_ONCE: usize = 4;
 
 /// The static gas budgets of the calls, used when the RPC estimate cannot
 /// run (no wallet known, or the call would revert as it stands: an
@@ -77,9 +99,9 @@ impl QuoteRates {
 }
 
 /// The Shop's MANA/USD as the rule's rates, exact, never a float: the
-/// marketplace's feed where it is wired (`feed_rate::current` to show a
-/// price, `feed_rate::current_for_purchase` for a line priced in USD; no
-/// current answer is no rate, and that line says its price is unavailable),
+/// marketplace's feed where it is wired (`feed_rate::current_rates`: one to
+/// show a price, one for a line priced in USD; no current answer is no rate,
+/// and that line says its price is unavailable),
 /// else the newest price snapshot within its freshness budget for both.
 pub async fn mana_usd_rates(pool: &sqlx::PgPool) -> Result<QuoteRates, sqlx::Error> {
     if let Some((display, purchase)) = super::feed_rate::current_rates() {
@@ -226,16 +248,19 @@ pub(crate) fn approval_amount(amount: U256, usd_pegged: bool) -> U256 {
     }
 }
 
-/// The MANA execution block of a line the rule offers MANA for.
+/// The MANA execution block of a line the rule offers MANA for. `relayed`: whether the relay takes
+/// the sale ([`Authoritative::relayed`]); where it doesn't, the wallet pays the gas on any chain.
 async fn mana_execution(
     resolved: &Resolved,
     amount: ManaWei,
+    relayed: bool,
     wallet: Option<Address>,
     reader: Option<&Reader>,
     mut checks: Vec<Check>,
     fingerprint: Option<alloy_primitives::B256>,
 ) -> ManaExecution {
     let chain: &Chain = &resolved.chain;
+    let native_gas_required = chain.chain_id.native_gas_required() || !relayed;
     let caller = wallet.unwrap_or(Address::ZERO);
     let approve = approval_amount(amount.get(), crate::policy::priced_in_usd(&resolved.offer));
     let call = match &resolved.listing {
@@ -335,7 +360,7 @@ async fn mana_execution(
                     native: native.to_string(),
                     allowance: ManaWei::new(allowed),
                     mana_shortfall: ManaWei::new(amount.get().saturating_sub(mana)),
-                    native_shortfall: if chain.chain_id.native_gas_required() {
+                    native_shortfall: if native_gas_required {
                         fee.saturating_sub(native).to_string()
                     } else {
                         "0".to_string()
@@ -362,7 +387,7 @@ async fn mana_execution(
         venue: EvmAddress::new(venue),
         token: EvmAddress::new(chain.mana),
         amount,
-        native_gas_required: chain.chain_id.native_gas_required(),
+        native_gas_required,
         allowance,
         approval,
         call: call.map(|c| CallDto {
@@ -400,31 +425,179 @@ pub(crate) fn marketplace_offered(sale: SaleKind, kind: AssetKind, marketplace_o
     marketplace_on || (sale != SaleKind::Secondary && kind != AssetKind::Rental)
 }
 
+/// The rule's line of a resolved one, when this node offers it.
+fn offered(
+    state: &SharedState,
+    index: usize,
+    resolved: &Resolved,
+) -> Result<Authoritative, LineError> {
+    let authoritative =
+        Authoritative::derive(resolved.facts.clone()).map_err(|refusal| refused(index, refusal))?;
+    // A resale (an existing token, LAND and NAMEs included) and a rental are the Marketplace's: while its rollout
+    // is off they are not offered at all (`market::features`), whatever the session.
+    if marketplace_offered(
+        authoritative.sale(),
+        authoritative.kind(),
+        state.market.marketplace_features(),
+    ) {
+        return Ok(authoritative);
+    }
+    Err(LineError {
+        index,
+        error: "Forbidden",
+        message: crate::market::features::refusal(),
+        refusal: None,
+        source: None,
+    })
+}
+
+/// The answers of `lines`, in their order; a repeated line is quoted once.
+async fn quote_lines(
+    state: &SharedState,
+    session: Session,
+    lines: &[LineRequest],
+    rates: &QuoteRates,
+    now_ms: i64,
+    reads: &Arc<Reads>,
+) -> Vec<OfferAnswer> {
+    let first: Vec<usize> = (0..lines.len())
+        .map(|i| lines[..i].iter().position(|l| *l == lines[i]).unwrap_or(i))
+        .collect();
+    let quotes = (0..lines.len())
+        .filter(|&i| first[i] == i)
+        .map(|i| async move {
+            let answer = quote_line(state, session, i, &lines[i], rates, now_ms, reads).await;
+            (i, answer)
+        });
+    let quoted: HashMap<usize, OfferAnswer> = futures::stream::iter(quotes)
+        .buffer_unordered(LINES_AT_ONCE)
+        .collect()
+        .await;
+    first
+        .iter()
+        .enumerate()
+        .map(|(index, first)| match quoted[first].clone() {
+            OfferAnswer::Error(error) => OfferAnswer::Error(LineError { index, ..error }),
+            offer => offer,
+        })
+        .collect()
+}
+
+/// The existing tokens a line's purchase moves: the one it names, and every
+/// token of the trade that sells it.
+fn sold_tokens(resolved: &Resolved) -> Vec<crate::reported::Token> {
+    let chain_id = resolved.chain.chain_id.0;
+    let mut tokens = Vec::new();
+    if let TokenRef::Token { token_id } = resolved.asset.token {
+        tokens.push(crate::reported::Token {
+            chain_id,
+            contract: resolved.asset.contract.address(),
+            token_id,
+        });
+    }
+    if let Listing::Trade { trade, .. } = &resolved.listing {
+        tokens.extend(trade.sent.iter().chain(&trade.received).filter_map(|a| {
+            crate::reported::Token::of_asset(
+                chain_id,
+                a.asset_type,
+                &a.contract_address,
+                a.token_id.as_deref(),
+            )
+        }));
+    }
+    tokens
+}
+
+/// Every asset a line's purchase moves, minted items included.
+fn sold_assets(resolved: &Resolved) -> Vec<AssetId> {
+    let mut assets = vec![resolved.asset];
+    if let Listing::Trade { trade, .. } = &resolved.listing {
+        assets.extend(
+            trade
+                .sent
+                .iter()
+                .chain(&trade.received)
+                .filter_map(|a| a.asset(resolved.chain.chain_id)),
+        );
+    }
+    assets
+}
+
 /// One line's offer, or why there is none.
-pub async fn quote_line(
+pub(super) async fn quote_line(
     state: &SharedState,
     session: Session,
     index: usize,
-    line: &super::wire::LineRequest,
+    line: &LineRequest,
     rates: &QuoteRates,
     now_ms: i64,
+    reads: &Arc<Reads>,
 ) -> OfferAnswer {
     let resolved =
         match facts::resolve(&state.pool, &state.rentals.db, &state.venues, session, line).await {
             Ok(r) => r,
             Err(e) => return OfferAnswer::Error(line_error(index, e)),
         };
-    let reader = match state.reader(resolved.chain.chain_id).await {
+    if let Err(refusal) = crate::reported::refuse(&state.pool, sold_tokens(&resolved)).await {
+        let (error, source) = match refusal {
+            crate::reported::Refusal::Reported => ("Forbidden", None),
+            crate::reported::Refusal::Unchecked => (
+                "Service Unavailable",
+                Some(crate::market::Source::LandAuthzIndex.name()),
+            ),
+        };
+        return OfferAnswer::Error(LineError {
+            index,
+            error,
+            message: refusal.to_string(),
+            refusal: None,
+            source,
+        });
+    }
+    if let Err(refusal) = moderation::refuse_on_pool(&state.pool, sold_assets(&resolved)).await {
+        return OfferAnswer::Error(LineError {
+            index,
+            error: match refusal {
+                moderation::Refusal::Flagged => "Forbidden",
+                moderation::Refusal::Unchecked(_) => "Service Unavailable",
+            },
+            message: refusal.to_string(),
+            refusal: None,
+            source: None,
+        });
+    }
+    // Only a NAME's price and registration are read from the chain; any other
+    // line is refused before a read.
+    let known = match &resolved.listing {
+        Listing::Name { .. } => None,
+        _ => match offered(state, index, &resolved) {
+            Ok(line) => Some(line),
+            Err(error) => return OfferAnswer::Error(error),
+        },
+    };
+    let mut without_mana = false;
+    let reader = match state
+        .reader(resolved.chain.chain_id, Some(reads.clone()))
+        .await
+    {
         Ok(reader) => reader,
         Err(refusal) => {
-            tracing::warn!(error = %refusal, "refusing to quote through a mismatched chain endpoint");
-            return OfferAnswer::Error(LineError {
-                index,
-                error: "Service Unavailable",
-                message: refusal.to_string(),
-                refusal: None,
-                source: None,
-            });
+            tracing::warn!(error = %refusal, "refusing to quote MANA through a chain endpoint");
+            // Credits need no read of the chain: a line they pay keeps their quote.
+            without_mana = matches!(refusal, EndpointRefusal::Unknown { .. })
+                && known
+                    .as_ref()
+                    .is_some_and(|line| eligibility(line).allows(PaymentMethod::Credits));
+            if !without_mana {
+                return OfferAnswer::Error(LineError {
+                    index,
+                    error: "Service Unavailable",
+                    message: refusal.to_string(),
+                    refusal: None,
+                    source: None,
+                });
+            }
+            None
         }
     };
     let (checks, fingerprint, name_reads) = verify::checks(&resolved, reader.as_ref()).await;
@@ -432,32 +605,25 @@ pub async fn quote_line(
         Some((price, owner)) => facts::with_name_reads(resolved, price, owner),
         None => resolved,
     };
-    let authoritative = match Authoritative::derive(resolved.facts.clone()) {
-        Ok(a) => a,
-        Err(refusal) => return OfferAnswer::Error(refused(index, refusal)),
+    let authoritative = match known.map_or_else(|| offered(state, index, &resolved), Ok) {
+        Ok(line) => line,
+        Err(error) => return OfferAnswer::Error(error),
     };
-    // A resale (an existing token, LAND and NAMEs included) and a rental are the Marketplace's: while its rollout
-    // is off they are not offered at all (`market::features`), whatever the session.
-    if !marketplace_offered(
-        authoritative.sale(),
-        authoritative.kind(),
-        state.market.marketplace_features(),
-    ) {
-        return OfferAnswer::Error(LineError {
-            index,
-            error: "Forbidden",
-            message: crate::market::features::refusal(),
-            refusal: None,
-            source: None,
-        });
-    }
     let rate = rates.for_line(&authoritative);
+    let authoritative = authoritative.with_relay_minimum(state.settings.relay_minimum, rate);
     let elig = eligibility(&authoritative);
     let mut quotes = Vec::new();
     let mut unavailable = Vec::new();
     let mut settlement = Vec::new();
     let mut mana_amount = None;
     for method in &elig.allowed {
+        if without_mana && *method == PaymentMethod::Mana {
+            unavailable.push(Unavailable {
+                method: *method,
+                missing: MissingFact::ChainEndpoint,
+            });
+            continue;
+        }
         match quote(&authoritative, *method, rate) {
             Ok(q) => {
                 if let Quote::Mana { amount, .. } = q {
@@ -488,6 +654,7 @@ pub async fn quote_line(
             mana_execution(
                 &resolved,
                 amount,
+                authoritative.relayed(),
                 wallet,
                 reader.as_ref(),
                 checks,
@@ -575,10 +742,8 @@ pub async fn post_purchase_offers(
         }
     };
     let now_ms = Utc::now().timestamp_millis();
-    let mut offers = Vec::with_capacity(request.lines.len());
-    for (index, line) in request.lines.iter().enumerate() {
-        offers.push(quote_line(&state, session, index, line, &rates, now_ms).await);
-    }
+    let reads = Arc::new(Reads::until(Instant::now() + CHAIN_READS));
+    let offers = quote_lines(&state, session, &request.lines, &rates, now_ms, &reads).await;
     Json(json!(OffersResponse {
         quoted_at: now_ms,
         offers
@@ -808,8 +973,16 @@ mod tests {
             settlement_key(&line, PaymentMethod::Mana, Some(&rate)).map(|k| k.call),
             Some(crate::types::SettlementCall::AcceptWithCoupon)
         );
-        let execution =
-            mana_execution(&resolved, discounted, Some(buyer), None, Vec::new(), None).await;
+        let execution = mana_execution(
+            &resolved,
+            discounted,
+            true,
+            Some(buyer),
+            None,
+            Vec::new(),
+            None,
+        )
+        .await;
         let data = execution.call.expect("the API's calldata").data;
         let bytes = alloy_primitives::hex::decode(data.trim_start_matches("0x")).unwrap();
         let call = crate::evm::abi::offchain::acceptWithCouponCall::abi_decode(&bytes)
@@ -865,3 +1038,7 @@ mod tests {
         db.drop().await;
     }
 }
+
+#[cfg(test)]
+#[path = "quote_tests.rs"]
+mod read_tests;

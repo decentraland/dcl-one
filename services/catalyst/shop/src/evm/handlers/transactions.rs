@@ -156,9 +156,17 @@ async fn relay(
         Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
     };
     if let Err(err) = state.transaction.check_transaction(&tx, &authorized).await {
-        super::super::metrics::validation("simulation");
+        super::super::metrics::validation(match err {
+            ApiError::RelayerUnavailable(_) => "simulation_unavailable",
+            _ => "simulation",
+        });
         return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
+
+    let settles = match super::super::transaction::settled_assets(&state.settings, &tx) {
+        Ok(assets) => assets,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
+    };
 
     let session_id = uuid::Uuid::new_v4().to_string();
 
@@ -189,6 +197,7 @@ async fn relay(
             &tx.params[0],
             crate::evm::now(),
             replay.as_ref(),
+            &settles,
         )
         .await
     {

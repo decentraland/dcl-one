@@ -136,6 +136,69 @@ describe("bucketByDay", () => {
     });
   });
 
+  describe("when an event that started on an earlier day is still running", () => {
+    let night: Event;
+    let ids: (list: Event[], keys?: string[], now?: number) => string[][];
+
+    beforeEach(() => {
+      night = eventRecord({ id: "night", live: true, next_start_at: "2099-05-31T23:00:00Z", next_finish_at: "2099-06-01T14:00:00Z" });
+      ids = (list, keys = days, now = NOW) => bucketByDay(list, keys, now, "UTC").map((day) => day.map(({ event, live }) => `${event.id}${live ? " live" : ""}`));
+    });
+
+    it("should show it under today, before what starts today", () => {
+      const early = eventRecord({ id: "early", next_start_at: "2099-06-01T13:00:00Z", next_finish_at: "2099-06-01T14:00:00Z" });
+      expect(ids([early, night])).toEqual([["night live", "early"], [], []]);
+    });
+
+    it("should show one that began several days ago", () => {
+      const fair = eventRecord({ id: "fair", live: true, next_start_at: "2099-05-20T10:00:00Z", next_finish_at: "2099-06-02T10:00:00Z" });
+      expect(ids([fair])).toEqual([["fair live"], [], []]);
+    });
+
+    it("should show it as live when the list was read before it began", () => {
+      expect(ids([{ ...night, live: false }])).toEqual([["night live"], [], []]);
+    });
+
+    it("should show the one running date of a recurring event", () => {
+      const nightly = eventRecord({
+        id: "nightly",
+        recurrent: true,
+        duration: 15 * 3_600_000,
+        next_start_at: "2099-05-31T23:00:00Z",
+        next_finish_at: "2099-06-01T14:00:00Z",
+        recurrent_dates: ["2099-05-30T23:00:00Z", "2099-05-31T23:00:00Z", "2099-06-01T23:00:00Z"],
+      });
+      expect(ids([nightly])).toEqual([["nightly live", "nightly"], [], []]);
+    });
+
+    it("should show the running date of a recurring event that an edit took out of its list", () => {
+      const edited = { ...night, recurrent: true, recurrent_dates: ["2099-06-01T20:00:00Z"] };
+      expect(ids([edited])).toEqual([["night live", "night"], [], []]);
+      expect(ids([{ ...edited, next_start_at: "2099-05-31T23:00:00.000Z", recurrent_dates: ["2099-05-31T23:00:00Z"] }])).toEqual([["night live"], [], []]);
+    });
+
+    it("should keep one with no known end while the server calls it live", () => {
+      const open = eventRecord({ id: "open", next_start_at: "2099-05-31T23:00:00Z", next_finish_at: null, finish_at: null, duration: null });
+      expect(ids([{ ...open, live: true }])).toEqual([["open live"], [], []]);
+      expect(ids([{ ...open, live: false }])).toEqual([[], [], []]);
+    });
+
+    it("should leave it out once it ended, and of days that don't include today", () => {
+      expect(ids([night], days, Date.parse("2099-06-01T14:01:00Z"))).toEqual([[], [], []]);
+      expect(ids([night], ["2099-06-02", "2099-06-03"])).toEqual([[], []]);
+    });
+
+    it("should keep it under its own day while that day is shown", () => {
+      expect(ids([night], ["2099-05-31", "2099-06-01"])).toEqual([["night live"], []]);
+    });
+
+    it("should go by the viewer's days: a whole UTC day is today in New York, where it began yesterday", () => {
+      const allDay = eventRecord({ id: "all-day", live: true, next_start_at: "2099-06-01T00:00:00Z", next_finish_at: "2099-06-02T00:00:00Z" });
+      const keys = visibleDays(NOW, "America/New_York", 0, 2).map((day) => day.key);
+      expect(bucketByDay([allDay], keys, NOW, "America/New_York").map((day) => day.length)).toEqual([1, 0]);
+    });
+  });
+
   describe("when the viewer's calendar day differs from the UTC day", () => {
     beforeEach(() => {
       events = [eventRecord({ next_start_at: "2099-06-02T02:00:00Z", next_finish_at: "2099-06-02T03:00:00Z" })];
@@ -174,6 +237,18 @@ describe("relativeStart", () => {
   describe("when the start is tomorrow", () => {
     it("should name tomorrow", () => {
       expect(relativeStart("2099-06-02T01:00:00Z", NOW, "UTC")).toBe("Tomorrow 1:00 AM");
+    });
+  });
+
+  describe("when the clocks change tonight", () => {
+    // New York: 13 March 2027 at 23:30, before a day of 23 hours; 7 November 2027 at 00:30, a day of 25.
+    it.each([
+      ["the short day", "2027-03-14T18:00:00Z", "2027-03-14T04:30:00Z", "Tomorrow 2:00 PM"],
+      ["the day after it", "2027-03-15T18:00:00Z", "2027-03-14T04:30:00Z", "Mon, Mar 15 2:00 PM"],
+      ["the day after the long one", "2027-11-08T19:00:00Z", "2027-11-07T04:30:00Z", "Tomorrow 2:00 PM"],
+      ["the long day itself", "2027-11-07T19:00:00Z", "2027-11-07T04:30:00Z", "Today 2:00 PM"],
+    ])("should name %s by the calendar", (_day, start, now, label) => {
+      expect(relativeStart(start, Date.parse(now), "America/New_York")).toBe(label);
     });
   });
 

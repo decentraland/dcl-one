@@ -17,6 +17,12 @@ export namespace CrdtMessageProtocol {
     }
 
     const messageLength = buf.getUint32(buf.currentReadOffset())
+    // A message that declares less than its own header is malformed: a reader that advances by
+    // the declared length (e.g. for an unknown type) would not move past a zero-length record,
+    // so the surrounding read loop would never terminate.
+    if (messageLength < CRDT_MESSAGE_HEADER_LENGTH) {
+      return false
+    }
     if (rem < messageLength) {
       return false
     }

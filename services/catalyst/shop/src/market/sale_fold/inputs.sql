@@ -4,7 +4,8 @@ FROM shop.chain_cursor
 WHERE network = $1 AND chain_id = $2 AND full_history
   AND quarantined_at IS NULL AND diverged_at IS NULL AND rebuild_requested_at IS NULL
   AND last_block_hash IS NOT NULL AND folded_block IS NOT NULL
-  AND folded_at BETWEEN $4::timestamp - interval '30 minutes' AND $4
+  -- The database's clock, up to `MAX_CLOCK_SKEW` ahead of the reader's.
+  AND folded_at BETWEEN $4::timestamp - interval '30 minutes' AND $4::timestamp + interval '10 minutes'
   AND sale_input_version = $3 AND sale_covered_rewinds = reorg_rewinds
   AND sale_verified_through >= folded_block
   AND ((indexer IN ('nft','sales') AND start_block <= $5)
