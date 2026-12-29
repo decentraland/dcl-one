@@ -1,5 +1,5 @@
 // Every batch of runs on one page, to host as one folder: the latest in full, and the earlier ones folded under it.
-import { readdirSync, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { page } from "./page.mts";
 import { asides, caseHtml, evidenceHtml, file, named, outcome, RESULT, shown, TONE, took, type BatchRow, type RunRecord, type UseCase } from "./report.mts";
@@ -24,7 +24,10 @@ const withGas = (run: RunRecord): RunRecord => {
 /** The batches in a folder of runs, newest first. A run started on its own is a batch of one. */
 export function batchesIn(runs: string): Batch[] {
   const read = <T,>(path: string) => JSON.parse(readFileSync(join(runs, path), "utf8")) as T;
-  const runIn = (folder: string) => withGas(read<RunRecord>(`${folder}/run.json`));
+  const runIn = (folder: string) => {
+    if (!folder || [".", ".."].includes(folder) || basename(folder) !== folder) throw new Error(`“${folder}” is not the name of a folder of runs`);
+    return withGas(read<RunRecord>(`${folder}/run.json`));
+  };
   const folders = readdirSync(runs);
   const has = (name: string) => folders.filter((f) => existsSync(join(runs, f, name)));
   const batches = has("batch.json").map((id): Batch => {
@@ -70,6 +73,13 @@ export const overlap = (a: string, b: string) => [relative(a, b), relative(b, a)
 
 /** Where a path really leads, through every link on the way. What isn't there yet is where it would be made. */
 export const realPlace = (path: string): string => (existsSync(path) || dirname(path) === path ? realpathSync(path) : join(realPlace(dirname(path)), basename(path)));
+
+/** Throws at a link in `path`'s place or anywhere in it: what is read, written or deleted through one is somewhere else. */
+export function noLinks(path: string): void {
+  const own = lstatSync(path, { throwIfNoEntry: false });
+  const link = own?.isSymbolicLink() ? path : own?.isDirectory() ? readdirSync(path, { recursive: true, withFileTypes: true }).filter((e) => e.isSymbolicLink()).map((e) => join(e.parentPath, e.name))[0] : undefined;
+  if (link) throw new Error(`${link} is a link, and the page is made only from what is in the folder of runs, and only in its own folder`);
+}
 
 /** Whether a folder has the evidence of a run in it, at any depth. The pages made here have none of its run.json. */
 export const holdsRuns = (folder: string) => existsSync(folder) && readdirSync(folder, { recursive: true }).some((f) => basename(String(f)) === "run.json");

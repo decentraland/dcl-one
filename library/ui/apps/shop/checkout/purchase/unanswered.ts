@@ -1,11 +1,12 @@
-// A relayed MANA payment whose answer was lost: it may have been sent, or never left. Its group keeps the exact call the
-// buyer signed (`GroupProgress.payment`), so "Check again" sends those bytes and no others. The signature names one
-// nonce, which the contract spends when the call runs, so however often it is sent it runs at most once. How it ended is
-// read from the chain (../chain/manaEvidence) or from the relay's answer:
+// A relayed MANA payment whose answer was lost (it may have been sent, or never left), or whose transaction has no receipt
+// (it may still be mined, or was dropped). Its group keeps the exact call the buyer signed (`GroupProgress.payment`), so
+// "Check again" sends those bytes and no others. The signature names one nonce, which the contract spends when the call
+// runs, so however often it is sent it runs at most once. How it ended is read from the chain (../chain/manaEvidence) or
+// from the relay's answer:
 //
 //  - bought: the call ran at its nonce, or the relay answers the transaction it was sent in (then its receipt decides);
-//  - not bought: another call spent the nonce, or the listing ended with the nonce unused, or the relay says this call was
-//    never sent while the nonce is still unused;
+//  - not bought: another call spent the nonce, or the listing ended with the nonce unused, or the relay refuses this call
+//    while the nonce is still unused, and it never answered with a transaction, or its last one reverted over a day ago;
 //  - unknown: anything else. The group stays as it is, and nothing new is signed for its lines.
 
 import { decodeFunctionData, keccak256, type Hex } from "viem";
@@ -44,6 +45,8 @@ const RELAY_REMEMBERS_MS = 23 * 60 * 60_000;
  * past those, while the nonce is unused, it may send them in another one.
  */
 const RELAY_REPEATS_MS = 13 * 60_000;
+/** By when the relay has surely forgotten a payment: until then it answers one it refuses with the transaction it sent. */
+const RELAY_FORGETS_MS = 25 * 60 * 60_000;
 /** How long a request that got no answer may still be on its way to the relay. */
 const ON_ITS_WAY_MS = 60_000;
 /** How long the relay may take to answer a payment sent again. */
@@ -76,6 +79,15 @@ export function mayHaveTwoTransactions(payment: SignedPayment): boolean {
   const apart = payment.unansweredAt - payment.firstSentAt;
   return !(apart >= 0 && apart < RELAY_REPEATS_MS);
 }
+
+/**
+ * `payment`, just sent again, once the relay answered it with another transaction than the one it had: by the relay's clock
+ * it stopped answering with the first, whatever the buyer's clock says.
+ */
+export const inAnotherTransaction = (payment: SignedPayment): SignedPayment => ({ ...payment, firstSentAt: Math.min(payment.firstSentAt, payment.unansweredAt - RELAY_REPEATS_MS) });
+
+/** Whether a refusal of the payment says that the relay sent it nowhere in the day before: it was last sent longer ago. */
+export const relayForgot = (payment: SignedPayment, now: number): boolean => now - payment.unansweredAt >= RELAY_FORGETS_MS;
 
 /** When the first of the call's listings ends (unix seconds): past it the contract refuses the whole call. Null for a mint. */
 function endsAt(call: Hex): bigint | null {

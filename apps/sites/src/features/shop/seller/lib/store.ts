@@ -42,7 +42,7 @@ export function templateHash(url: string, fetchImpl: typeof fetch = fetch): Prom
 export class StoreSaveError extends Error {
   override name = "StoreSaveError";
   constructor(readonly original: unknown) {
-    super("save-failed");
+    super("We couldn't save your store. Try again.");
   }
 }
 

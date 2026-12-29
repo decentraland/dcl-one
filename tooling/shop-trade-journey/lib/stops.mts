@@ -1,8 +1,9 @@
 // What a wallet should be asked for at the point where a run that sends nothing ends. Each checks the request against what
 // the screen promised, and throws when it is another one, or for another price, token or contract.
 import { parseEther } from "viem";
-import { assets, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
-import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
+import { assets, callIn, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
+import { CREDIT as CENTS, cents } from "./credits.mts";
 import type { Maybe, Stops } from "./evidence.mts";
 import { AMOY, placeOf, SEPOLIA, type Place } from "./places.mts";
 import type { Item, Token } from "./shop.mts";
@@ -45,6 +46,34 @@ export const buysNew = (buyer: string, items: { item: Item; price: string }[], g
   return ends(asked);
 };
 
+type UseCredits = {
+  credits: readonly { value: bigint; expiresAt: bigint; salt: string }[]; creditsSignatures: readonly string[];
+  externalCall: { target: string; selector: string; data: string }; maxUncreditedValue: bigint; maxCreditedValue: bigint;
+};
+/**
+ * The same new items, paid with Credits: with none of the wallet's MANA, or with `mana` of it at most for the rest. `shown`:
+ * the Credits that the screen says. It has to be with the one credit that the site gave for them in this step, as it gave it:
+ * a page could keep one from before, which is just as good, and what the wallet signs can be used by whoever has it. So the
+ * wallet's own transaction, once the relay refuses, is with that same credit too.
+ */
+export const buysWithCredits = (buyer: string, items: { item: Item; price: string }[], shown: () => number, { gas = false, mana }: { gas?: boolean; mana?: string } = {}): Stops => (asked) => {
+  must(called(asked, "useCredits", AMOY_CREDITS_MANAGER) && paidBy(asked, gas), asked, `to pay with Credits, ${how(gas)}`);
+  const { credits, creditsSignatures, externalCall, maxUncreditedValue, maxCreditedValue } = asked.call!.args[0] as UseCredits;
+  must(credits.length === 1 && creditsSignatures.length === 1, asked, "to pay with one credit");
+  const [credit, given] = [credits[0]!, asked.credits?.[0]];
+  must(!!given && asked.credits!.every((g) => g?.salt === given.salt), asked, "with a credit that the site gave in this step, and gave only one");
+  must(
+    same(credit.salt, given!.salt) && credit.value === given!.value && credit.expiresAt === given!.expires && same(creditsSignatures[0], given!.signature) && maxCreditedValue === given!.most,
+    asked, "with the credit that the site gave in this step, just as it gave it",
+  );
+  must([...given!.items].sort().join() === items.map(({ item }) => `${item.contract.toLowerCase()}:${item.itemId}`).sort().join(), asked, "with a credit given for the items on the screen");
+  must(given!.cents === cents(shown()), asked, `with a credit of ${shown()} Credits, as the screen says, and not of ${given!.cents / CENTS}`);
+  must(mana === undefined ? !maxUncreditedValue : maxUncreditedValue > 0n && maxUncreditedValue <= parseEther(mana), asked, mana === undefined ? "for none of its MANA" : `for at most ${mana} MANA of its own`);
+  buysNew(buyer, items, gas)({ ...asked, contract: externalCall.target, call: callIn(`${externalCall.selector}${externalCall.data.slice(2)}`) ?? { name: "", args: [] } });
+  must(maxCreditedValue + maxUncreditedValue >= items.reduce((sum, { price }) => sum + parseEther(price), 0n), asked, "for enough to pay for all of them");
+  return ends(asked);
+};
+
 /** One signed listing or offer: what its taker gives and gets. */
 type Taken = { asset: Item | Token; price: string };
 /** Whether the wallet that is asked is the one that gets it. */
@@ -69,6 +98,8 @@ export const accepts = (kind: "listing" | "offer", trades: Taken[], gas: boolean
 };
 
 const DAY = 86_400;
+/** Anyone may take it, from now on: the clock that wrote it can be a little ahead of this one. */
+const openToAll = (asked: Asked, at: Place = AMOY) => must(!asked.trade!.reserved && asked.trade!.starts <= Date.now() / 1000 + 60, asked, "for anyone to take, from now on", at);
 /** A new signed listing or offer, which names no other token or price and expires. */
 export const signs = (kind: "listing" | "offer", asset: Item | Token, price: string, at: Place = AMOY): Stops => (asked) => {
   const { trade } = asked;
@@ -77,6 +108,9 @@ export const signs = (kind: "listing" | "offer", asset: Item | Token, price: str
   must(items.length === 1 && isAsset(items[0]!, asset), asked, `about the ${"tokenId" in asset ? "token" : "item"} on the screen`, at);
   must(mana.length === 1 && mana[0]!.kind === "MANA" && mana[0]!.value === parseEther(price), asked, `for ${price} MANA`, at);
   must((kind === "listing" ? mana : items).every((a) => isIts(a, asked)), asked, `for the wallet's own account to get the ${kind === "listing" ? "MANA" : "asset"}`, at);
+  // One that can be taken again stays open after its first sale, where nothing here would cancel it.
+  must(trade!.uses === 1 && !trade!.conditions, asked, "to be taken once, and on no other condition", at);
+  openToAll(asked, at);
   const days = (trade!.expires - Date.now() / 1000) / DAY;
   must(days > 0 && days < 731, asked, "with an end date in the next two years", at);
   return `${ends(asked)}. It would end in ${Math.round(days)} days`;
@@ -174,14 +208,20 @@ export const opensSales = (collection: string): Stops => (asked) => {
 
 /** What a Credit is worth: a tenth of a dollar. */
 const CREDIT = parseEther("0.1");
-/** Puts a new item on sale for `credits`. */
-export const sellsNew = (item: Item, credits: number): Stops => (asked) => {
+/** When the site ends a listing whose creator picked no date. */
+const NO_END = Date.UTC(2100, 0, 1) / 1000;
+/** Puts a new item on sale for `credits`. `supply`: how many of it there can be. */
+export const sellsNew = (item: Item, credits: number, supply: number): Stops => (asked) => {
   const { trade } = asked;
   must(!!trade && same(asked.contract, MARKETPLACE), asked, "to sign a listing on Marketplace V3");
   must(trade!.gives.length === 1 && isAsset(trade!.gives[0]!, item), asked, "about the item on the screen");
   must(trade!.gets.length === 1 && trade!.gets[0]!.kind === "dollars" && trade!.gets[0]!.value === CREDIT * BigInt(credits), asked, `for ${credits} Credits`);
   must(isIts(trade!.gets[0]!, asked), asked, "for the wallet's own account to get the MANA");
-  return ends(asked);
+  must(!trade!.conditions, asked, "on no other condition");
+  must(trade!.uses >= 1 && trade!.uses <= supply, asked, `to be taken no more than ${supply} times, as many as there can be`);
+  openToAll(asked);
+  must(trade!.expires > Date.now() / 1000 && trade!.expires <= NO_END, asked, "with an end date to come, and none after the site's own for a listing with no date");
+  return `${ends(asked)}. It would end on ${new Date(trade!.expires * 1000).toISOString().slice(0, 10)}`;
 };
 
 // The rest are Sepolia's, where the wallet pays for everything.

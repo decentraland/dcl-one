@@ -40,8 +40,10 @@ describe("a website Shop card's price", () => {
     expect(collectiblePriceText(card)).toBe("Credits price unavailable");
   });
 
-  it("an item that mints on Ethereum is MANA only, in exact units", () => {
-    expect(collectiblePriceText(toCollectibleCard(item({ chainId: 1, network: "ETHEREUM", price: "1234567891000000000" }), "12"))).toBe("1.234567891 MANA");
+  it.each([1, undefined])("an item on Ethereum shows its cheapest resale, never a sale of its own (chain %s)", (chainId) => {
+    const ethereum = { chainId, network: "ETHEREUM" } as Partial<CatalogItem>;
+    expect(collectiblePriceText(toCollectibleCard(item(ethereum), "12"))).toBe("1.23456789 MANA");
+    expect(toCollectibleCard(item({ ...ethereum, minListingPrice: null }), "12").payment).toEqual({ kind: "none" });
   });
 
   it("an item with only resales is MANA only, at the resale's exact price, never with a credit figure", () => {

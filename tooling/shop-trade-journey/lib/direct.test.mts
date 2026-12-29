@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, permissionsNow, permit, permitMana, permitOnly } from "./direct.mts";
+import { cancelCall, cancelLeftOpen, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -111,6 +111,45 @@ describe("permissions", () => {
     const { said, left } = await back();
     assert.deepEqual([said, left, [...on.keys()]], ["A's permissions: 1 put back", ["A's permission for Marketplace V3 to spend its MANA may not be as it was: no funds for gas"], [MARKETPLACE]]);
   });
+  it("go back only once what the batch sent is mined, and say so when some may still be", async () => {
+    const { c, x, on, late, wallet } = chain();
+    on.set(STORE, 500n);
+    const back = await permissionsNow(c, "A", wallet as never);
+    const read = c.chain.readContract;
+    // The page's own approval is mined while the batch ends.
+    const slow = `0x${"5".repeat(64)}` as Hex;
+    Object.assign(c.chain, {
+      waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
+        if (hash === late) throw new Error("Timed out while waiting for the transaction");
+        if (hash === slow) await new Promise((done) => setTimeout(done, 20)).then(() => on.set(STORE, 900n));
+        return { status: "success" };
+      },
+      readContract: read,
+    });
+    const after = async (...sent: (Hex | null)[]) => {
+      const told: { said: string; left: string[] }[] = [];
+      await putBack([{ chain: c.chain, sent, back }], (b) => void told.push(b));
+      return told;
+    };
+    assert.deepEqual(await after(slow), [{ said: "A's permissions: 1 put back", left: [] }]);
+    assert.equal(on.get(STORE), 500n);
+    assert.deepEqual((await after(late as Hex))[0]!.left, ["A's permissions may not stay as they were: a transaction of the batch may still be mined"]);
+    assert.deepEqual((await after(slow, null, late as Hex))[0]!.left, ["A's permissions may not stay as they were: 2 transactions of the batch may still be mined"]);
+    assert.equal(x.name, "A");
+  });
+  it("of each wallet wait for what it sent, all at the same time, and only one's own are in doubt", async () => {
+    const steps: string[] = [];
+    const wallet = (name: string, sent: (Hex | null)[]) => ({
+      sent,
+      chain: { waitForTransactionReceipt: async () => (steps.push(`${name} waits`), await new Promise((done) => setTimeout(done, 5)), steps.push(`${name} is mined`), {}) } as never,
+      back: async (late: number) => (steps.push(`${name} goes back`), { said: `${name}: ${late}`, left: [] }),
+    });
+    const one = `0x${"1".repeat(64)}` as Hex;
+    const told: string[] = [];
+    await putBack([wallet("A", [one]), wallet("B", [one, null])], ({ said }) => void told.push(said));
+    assert.deepEqual(told, ["A: 0", "B: 1"]);
+    assert.deepEqual(steps, ["A waits", "B waits", "A is mined", "B is mined", "A goes back", "B goes back"]);
+  });
   it("are left as a list says, with no other on", async () => {
     const { c, x, on } = chain();
     on.set(STORE, maxUint256);
@@ -134,6 +173,13 @@ describe("cancelLeftOpen", () => {
     wallet.signed.push(signed("ab"), signed("cd"));
     fails.push("ab".repeat(65));
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: ["what A was asked to sign ab may still be open: no funds for gas"] });
+  });
+  it("leaves one that the relay took or cancelled for its wallet", async () => {
+    const { c, x, calls, wallet } = chain();
+    wallet.signed.push(signed("ab"));
+    calls.push({ to: MARKETPLACE, data: cancelCall(SIGNER, signed("ab")) });
+    x.relay.push({ status: 200, hash: `0x${"1".padStart(64, "0")}` });
+    assert.deepEqual([await cancelLeftOpen(c, x), calls.length], [{ cancelled: 0, left: [] }, 1]);
   });
   it("takes one whose transaction isn't mined yet as open", async () => {
     const { c, x, late, wallet } = chain();
@@ -204,6 +250,17 @@ describe("a wallet's permissions on Sepolia", () => {
     await permit(c, x, { what: "MANA", for: SEPOLIA.marketplace }, false);
     assert.deepEqual(calls.map((r) => r.args[1]), [5n, 0n, 9n, 0n]);
   });
+  it("are neither on nor off with MANA allowed up to an amount, so a use case that starts from either sets it", async () => {
+    const { c, x, mana } = onSepolia();
+    const market = { what: "MANA", for: SEPOLIA.marketplace } as const;
+    const seen = async () => [await isSet(c, x, market, true), await isSet(c, x, market, false), await permissionsOf(c, x)];
+    await permitMana(c, x, SEPOLIA.marketplace, 5n);
+    assert.deepEqual(await seen(), [false, false, [{ ...market, partly: true }]]);
+    assert.deepEqual([await permit(c, x, market, true), mana.get(SEPOLIA.marketplace.toLowerCase()), await seen()], [true, maxUint256, [true, false, [market]]]);
+    // One with no limit stays on as it is spent, on a token that counts it down.
+    mana.set(SEPOLIA.marketplace.toLowerCase(), maxUint256 - 5n);
+    assert.deepEqual([await permit(c, x, market, true), await permit(c, x, market, false), await seen()], [false, true, [false, true, []]]);
+  });
 });
 
 describe("cancelLeftOpen, with a rental", () => {
@@ -215,6 +272,14 @@ describe("cancelLeftOpen, with a rental", () => {
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
     assert.deepEqual(calls.map((r) => [r.to, r.functionName, r.args[1]]), [[SEPOLIA_RENTALS, "bumpAssetIndex", 1n]]);
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: [] });
+  });
+  it("tells of one signed for a later count, and takes down what opens as it goes", async () => {
+    const { c, x, wallet, counts, calls } = onSepolia();
+    const listing = (index: string) => ({ what: `to rent it at ${index}`, contract: SEPOLIA_LAND as Hex, tokenId: "1", index });
+    counts.set("1", 3n);
+    wallet.rentals.push(listing("6"), listing("4"), listing("3"));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 2, left: ["what A was asked to rent it at 6 may still be open: it opens when the count of its LAND, now 5, gets to 6"] });
+    assert.equal(calls.length, 2);
   });
   it("counts the last listing of a LAND, not one it took down before", async () => {
     const { c, x, wallet, counts, calls } = onSepolia();

@@ -1749,6 +1749,43 @@ impl ListedParcels {
     }
 }
 
+/// A World can cover thousands of parcels with one scene. Walk its pointers only as
+/// far as the listed hashes require, keeping earlier matches for later URNs.
+fn missing_scene_urns<'a>(
+    urns: &[String],
+    pointers: impl Iterator<Item = &'a PointerResult>,
+) -> (Vec<IpfsPath>, HashMap<String, String>) {
+    let mut available = HashSet::new();
+    let mut placed = pointers.filter_map(|pointer| match pointer {
+        PointerResult::Nothing => None,
+        PointerResult::Exists { hash, .. } => Some(hash.as_str()),
+    });
+    let mut paths = Vec::new();
+    let mut lookup = HashMap::new();
+    for urn in urns {
+        let Ok(path) = IpfsPath::new_from_urn::<EntityDefinition>(urn) else {
+            continue;
+        };
+        let Ok(Some(hash)) = path.context_free_hash() else {
+            continue;
+        };
+        if available.contains(hash.as_str()) {
+            continue;
+        }
+        for found in placed.by_ref() {
+            available.insert(found);
+            if found == hash {
+                break;
+            }
+        }
+        if !available.contains(hash.as_str()) {
+            paths.push(path);
+            lookup.insert(hash, urn.clone());
+        }
+    }
+    (paths, lookup)
+}
+
 fn load_active_entities(
     current_realm: Res<CurrentRealm>,
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
@@ -2049,42 +2086,9 @@ fn load_active_entities(
                 ));
             }
         } else {
-            // TODO perf might be worth caching available and required
-            let available_hashes = pointers
-                .pointers
-                .values()
-                .flat_map(|ptr| match ptr {
-                    PointerResult::Nothing => None,
-                    PointerResult::Exists { hash, .. } => Some(hash.as_str()),
-                })
-                .collect::<HashSet<_>>();
-
-            let required_hashes_and_urns = current_realm
-                .config
-                .scenes_urn
-                .as_ref()
-                .unwrap()
-                .iter()
-                .flat_map(|urn| {
-                    IpfsPath::new_from_urn::<EntityDefinition>(urn)
-                        .ok()
-                        .and_then(|path| {
-                            path.context_free_hash()
-                                .unwrap_or_default()
-                                .map(|hash| (hash, path, urn))
-                        })
-                })
-                .filter(|(hash, ..)| !available_hashes.contains(hash.as_str()))
-                .collect::<Vec<_>>();
-
-            let required_paths = required_hashes_and_urns
-                .iter()
-                .map(|(_, path, _)| path.clone())
-                .collect::<Vec<_>>();
-            let lookup = HashMap::from_iter(
-                required_hashes_and_urns
-                    .into_iter()
-                    .map(|(hash, _, urn)| (hash, urn.clone())),
+            let (required_paths, lookup) = missing_scene_urns(
+                current_realm.config.scenes_urn.as_ref().unwrap(),
+                pointers.pointers.values(),
             );
 
             // issue request if either parcels or urns are non-empty, so that we populate `PointerResult::Nothing`s

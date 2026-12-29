@@ -51,7 +51,9 @@ use initialize_scene::{PortableScenes, TestingData};
 use ipfs::SceneIpfsLocation;
 use primary_entities::PrimaryEntities;
 use ui_core::ui_actions::{Click, On};
-use update_world::{lights::LightsPlugin, mesh_collider::parcel_answer_distance};
+use update_world::{
+    billboard::rotations_equal, lights::LightsPlugin, mesh_collider::parcel_answer_distance,
+};
 use util::SceneUtilPlugin;
 mod debug_panel;
 
@@ -1905,6 +1907,30 @@ mod dispatch_dt_tests {
     }
 }
 
+/// Whether a player or camera at `to` is sent again to a scene that last had it at `from`. The
+/// tolerance, 0.1 mm, is over the few micrometres the push-out from the ground moves a player
+/// standing on a slope. `angle_between` is no use here: it can give 0.001 for equal rotations.
+fn has_moved(from: &Transform, to: &Transform) -> bool {
+    !from.translation.abs_diff_eq(to.translation, 1e-4)
+        || !rotations_equal(from.rotation, to.rotation)
+}
+
+#[cfg(test)]
+mod has_moved_tests {
+    use super::*;
+
+    #[test]
+    fn slow_movement_is_sent_and_standing_on_a_slope_is_not() {
+        for yaw in 0..360 {
+            let from = Transform::from_xyz(8.0, 1.0, -8.0)
+                .with_rotation(Quat::from_rotation_y((yaw as f32).to_radians()));
+            let by = |offset| from.with_translation(from.translation + offset);
+            assert!(has_moved(&from, &by(Vec3::X * 0.003)));
+            assert!(!has_moved(&from, &by(Vec3::splat(6e-6))));
+        }
+    }
+}
+
 /// Advance this scene by a fixed interval per dispatch during offline capture.
 #[derive(Component)]
 pub struct FixedCaptureClock;
@@ -2046,10 +2072,7 @@ fn send_scene_updates(
             &mut context.last_sent_camera_transform
         };
         let update = last_sent
-            .map(|t| {
-                (t.translation - relative_transform.translation).length_squared() > 0.0001
-                    || t.rotation.angle_between(relative_transform.rotation) > 0.0001
-            })
+            .map(|t| has_moved(&t, &relative_transform))
             .unwrap_or(true);
 
         if update {

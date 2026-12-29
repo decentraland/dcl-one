@@ -46,6 +46,7 @@ export enum Method {
   MENTION_ASSET = 'mention_asset',
   COPY_TO_CLIPBOARD = 'copy_to_clipboard',
   SET_CONSOLE_WINDOW_OPEN = 'set_console_window_open',
+  PUSH_SCENE_CONSOLE = 'push_scene_console',
   NOTIFY_SCENE_METADATA = 'notify_scene_metadata',
   NOTIFY_READY = 'notify_ready',
   NOTIFY_SCENE_EDITED = 'notify_scene_edited',
@@ -72,6 +73,7 @@ export type Params = {
   [Method.MENTION_ASSET]: AiAssetMention;
   [Method.COPY_TO_CLIPBOARD]: { text: string };
   [Method.SET_CONSOLE_WINDOW_OPEN]: { open: boolean };
+  [Method.PUSH_SCENE_CONSOLE]: SceneConsoleOutput;
   [Method.NOTIFY_SCENE_METADATA]: { title: string; scene?: Project['scene'] };
   [Method.NOTIFY_READY]: Record<string, never>;
   [Method.NOTIFY_SCENE_EDITED]: Record<string, never>;
@@ -101,6 +103,7 @@ export type Result = {
   [Method.MENTION_ASSET]: void;
   [Method.COPY_TO_CLIPBOARD]: void;
   [Method.SET_CONSOLE_WINDOW_OPEN]: void;
+  [Method.PUSH_SCENE_CONSOLE]: void;
   [Method.NOTIFY_SCENE_METADATA]: void;
   [Method.NOTIFY_READY]: void;
   [Method.NOTIFY_SCENE_EDITED]: void;
@@ -119,12 +122,23 @@ const DCL_IGNORE_FILE = '.dclignore';
 // A publish list is a few dozen lines; anything near this is not one the editor wrote.
 const MAX_PUBLISH_RULES_LENGTH = 64 * 1024;
 
+/** What the scene played inside the editor logged (the inspector's `push_scene_console`). */
+export type SceneConsoleOutput = {
+  logs: string[];
+  // The lines start a new run: they replace those of the last one.
+  newRun: boolean;
+  // The user pressed Play for this run: bring the console into view.
+  open: boolean;
+};
+
 export type SceneRpcServerCallbacks = {
   // The inspector's scene RPC server is up and can take pushes (fires again for every
   // reloaded iframe).
   onReady?: () => void;
   // The user changed the scene; the data layer is writing it to disk.
   onSceneEdited?: () => void;
+  // The scene played inside the editor logged something, or a run of it started.
+  onSceneConsole?: (output: SceneConsoleOutput) => void;
 };
 
 /** Whether an entry of an inspector `record_events` batch is shaped like an event at all. */
@@ -357,6 +371,11 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
       } catch (error) {
         console.error('[SceneRpc] Failed to toggle the detached console window', error);
       }
+    });
+
+    this.handle('push_scene_console', async ({ logs, newRun, open }) => {
+      if (!Array.isArray(logs) || !logs.every(line => typeof line === 'string')) return;
+      callbacks.onSceneConsole?.({ logs, newRun: newRun === true, open: open === true });
     });
 
     this.handle('set_ui_designer_mode', async ({ open }) => {

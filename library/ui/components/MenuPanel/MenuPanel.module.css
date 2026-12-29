@@ -16,7 +16,7 @@ div.root {
   background: var(--dcl-neutrals-shadow);
   box-shadow: none;
   color: var(--dcl-neutrals-snow);
-  font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif; /* = HUD --font-family */
+  font-family: 'Inter Variable', 'Inter', 'HUD Country Flags', system-ui, -apple-system, sans-serif; /* = HUD --font-family */
 }
 div.wide {
   width: 400px;

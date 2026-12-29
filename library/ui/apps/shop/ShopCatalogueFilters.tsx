@@ -27,6 +27,7 @@ import { FilterSwitchRow, ShopFilters } from '../../components/ShopFilters/ShopF
 import { EditorSmartOutline } from '../../foundations/icons/editor'
 import { PriceRange } from '../../components/PriceRange/PriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
+import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopCatalogueFilters.module.css'
 
 type Option<T extends string = string> = readonly [value: T, label: string, icon?: ComponentType<IconProps>]
@@ -106,7 +107,8 @@ export type ShopCatalogueFiltersProps = {
   status: FilterStatus
   onStatus: (s: FilterStatus) => void
   smart: boolean
-  onSmart: (v: boolean) => void
+  /** Absent while browsing emotes: only a wearable is smart. */
+  onSmart?: (v: boolean) => void
   deals?: boolean
   onDeals?: (v: boolean) => void
   /** The emote attributes, offered while browsing emotes (the handlers' presence shows them). */
@@ -120,6 +122,8 @@ export type ShopCatalogueFiltersProps = {
   hideStatus?: boolean
   /** Hides the price range, for a status whose items have no price (Not for sale). */
   hidePrice?: boolean
+  /** What the price range is in: Credits, or Ethereum's MANA where the items are its resales. */
+  priceUnit?: 'credits' | 'mana'
   collections?: boolean
   onCollections?: () => void
   collectionsTestId?: string
@@ -201,6 +205,8 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
       setSettled(true)
     }
   }
+  const inMana = props.priceUnit === 'mana'
+  const unitMark = inMana ? <ShopManaMark network="ethereum" size={16} /> : <Icon name="credits" size={16} />
   const minShown = drag.min !== undefined ? minText(drag.min) : priceMin
   const maxShown = drag.max !== undefined ? maxText(drag.max) : priceMax
   const amount = (text: string) => (text && !Number.isNaN(Number(text)) ? Number(text) : undefined)
@@ -256,7 +262,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                 <PriceRange
                   min={{
                     label: t('assets.min'),
-                    'aria-label': t('assets.minPriceAria'),
+                    'aria-label': t(inMana ? 'assets.minPriceManaAria' : 'assets.minPriceAria'),
                     value: minShown,
                     onChange: (value) => {
                       setSettled(false)
@@ -267,7 +273,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                   }}
                   max={{
                     label: t('assets.max'),
-                    'aria-label': t('assets.maxPriceAria'),
+                    'aria-label': t(inMana ? 'assets.maxPriceManaAria' : 'assets.maxPriceAria'),
                     value: maxShown,
                     onChange: (value) => {
                       setSettled(false)
@@ -303,11 +309,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                   }}
                   ends={[
                     <>
-                      <Icon name="credits" size={16} />
+                      {unitMark}
                       {sliderMin.toLocaleString('en-US')}
                     </>,
                     <>
-                      <Icon name="credits" size={16} />
+                      {unitMark}
                       {sliderMax.toLocaleString('en-US')}
                     </>
                   ]}
@@ -400,14 +406,16 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
         {props.onDeals ? (
           <FilterSwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
         ) : null}
-        <FilterSwitchRow
-          icon={<EditorSmartOutline size={20} aria-hidden="true" />}
-          label={t('filter.smart')}
-          upper
-          checked={smart}
-          onChange={props.onSmart}
-          testId="smart-toggle"
-        />
+        {props.onSmart ? (
+          <FilterSwitchRow
+            icon={<EditorSmartOutline size={20} aria-hidden="true" />}
+            label={t('filter.smart')}
+            upper
+            checked={smart}
+            onChange={props.onSmart}
+            testId="smart-toggle"
+          />
+        ) : null}
         {props.onEmoteSound ? (
           <FilterSwitchRow
             label={t('filter.emoteWithSound')}
