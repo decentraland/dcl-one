@@ -697,6 +697,42 @@ mod tests {
     }
 
     #[test]
+    fn a_lamp_that_stays_follows_the_layers_its_scene_gives_it() {
+        let filming = RenderLayers::layer(20);
+        let both = RenderLayers::from_layers(&[0, 20]);
+        // what its scene last asks for, and the layers the lamp then has in view and after
+        for (last, in_view, after) in [
+            (Some(both.clone()), ISOLATED_RENDERLAYER, both),
+            (Some(filming.clone()), filming.clone(), filming),
+            (None, ISOLATED_RENDERLAYER, RenderLayers::default()),
+        ] {
+            let mut app = app();
+            let root = app.world_mut().spawn_empty().id();
+            let lamp = LightEntity {
+                scene: Entity::PLACEHOLDER,
+                enabled: true,
+                shadows_enabled: true,
+                range: 10.0,
+            };
+            let lamp = app.world_mut().spawn((lamp, ChildOf(root))).id();
+            mark(&mut app, root);
+            assert_eq!(layers(&app, lamp), ISOLATED_RENDERLAYER);
+            for asked in [Some(RenderLayers::from_layers(&[1, 20])), last] {
+                let mut root = app.world_mut().entity_mut(root);
+                match asked {
+                    Some(layers) => root.insert(Propagate(layers)),
+                    None => root.remove::<Propagate<RenderLayers>>(),
+                };
+                app.update();
+            }
+            assert_eq!(layers(&app, lamp), in_view);
+            unmark(&mut app, root);
+            assert_eq!(layers(&app, lamp), after);
+            assert!(app.world().get::<LampLayers>(lamp).is_none());
+        }
+    }
+
+    #[test]
     fn a_part_that_arrives_or_changes_layers_later_is_shown() {
         let mut app = app();
         let root = app.world_mut().spawn_empty().id();
@@ -804,6 +840,46 @@ mod tests {
         app.world_mut().entity_mut(part).insert(ChildOf(elsewhere));
         app.update();
         assert_eq!(layers(&app, part), RenderLayers::default());
+    }
+
+    #[test]
+    fn what_changes_in_view_is_not_undone_by_off() {
+        let mut app = app();
+        let root = app.world_mut().spawn_empty().id();
+        let filming = RenderLayers::layer(20);
+        let filmed = app.world_mut().spawn(Propagate(filming.clone())).id();
+        let mesh = || (MeshTag(7), SceneBoundMesh, Mesh3d::default(), ChildOf(root));
+        let [moved, tagged, bare, deleted] =
+            std::array::from_fn(|_| app.world_mut().spawn(mesh()).id());
+        let tag = |app: &App, mesh: Entity| app.world().get::<MeshTag>(mesh).map(|tag| tag.0);
+        mark(&mut app, root);
+
+        let world = app.world_mut();
+        world.entity_mut(moved).insert(ChildOf(filmed));
+        // other bits of the scene material, and a material taken away and put back
+        world.entity_mut(tagged).insert(MeshTag(9));
+        world
+            .entity_mut(bare)
+            .remove::<(MeshTag, SceneBoundMesh)>()
+            .insert((MeshTag(3), SceneBoundMesh));
+        app.update();
+        assert_eq!(layers(&app, moved), filming);
+        assert_eq!(tag(&app, moved), Some(7));
+        for (mesh, own) in [(tagged, 9), (bare, 3)] {
+            let shown = own | SCENE_MATERIAL_NO_BOUNDS_MESH_TAG;
+            assert_eq!(tag(&app, mesh), Some(shown));
+        }
+
+        // its material goes, and another entity altogether, on the frame of `off`
+        app.world_mut()
+            .entity_mut(bare)
+            .remove::<(MeshTag, SceneBoundMesh)>();
+        app.world_mut().entity_mut(deleted).despawn();
+        unmark(&mut app, root);
+        assert_eq!(layers(&app, moved), filming);
+        assert_eq!(tag(&app, tagged), Some(9));
+        assert_eq!(layers(&app, tagged), RenderLayers::default());
+        assert_eq!(tag(&app, bare), None);
     }
 
     #[test]
