@@ -811,6 +811,21 @@ fn authority_unavailable(error: sqlx::Error) -> ApiError {
     ApiError::ServiceUnavailable("image temporarily unavailable".into())
 }
 
+/// What a reader is told when the store could not read a photo: the store's own
+/// text goes to the log, never to the answer.
+fn image_read_error(error: StorageError) -> ApiError {
+    match error {
+        StorageError::Authority(error) => authority_unavailable(error),
+        error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
+            ApiError::BadRequest(format!("invalid image id: {error}"))
+        }
+        error => {
+            tracing::error!(%error, "failed to read image");
+            ApiError::Internal("failed to read image".to_string())
+        }
+    }
+}
+
 fn valid_image_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -910,13 +925,7 @@ pub async fn get_image_bytes(
         .storage
         .retrieve(&image_blob.hash)
         .await
-        .map_err(|error| match error {
-            StorageError::Authority(error) => authority_unavailable(error),
-            error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
-                ApiError::BadRequest(format!("invalid image id: {error}"))
-            }
-            other => ApiError::Internal(format!("failed to read image: {other}")),
-        })?
+        .map_err(image_read_error)?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
 
     let content_type =

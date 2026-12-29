@@ -2,6 +2,8 @@
 // what it cost.
 import { Link } from "react-router";
 import { CartItem, ItemLabel, ItemThumb, ShopCatalogueCreditsAmount, ShopManaText, cardRarity } from "@dcl/one-ui";
+import { SHOP_BASE } from "@shop/route-aliases";
+import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { flapGlyph, useCartCreator } from "../checkout/components/itemRow";
 import type { ReceiptLine } from "./receipt";
 import accessibility from "../ShopAccessibility.module.css";
@@ -19,6 +21,8 @@ function Paid({ item }: { item: ReceiptLine }) {
 
 export function ReceiptItem({ item }: { item: ReceiptLine }) {
   const creator = useCartCreator(item.creator);
+  // Until it answers there is no name to link: the row keeps the creator's place blank.
+  const named = useCreatorName(item.creator) !== undefined;
   return (
     <CartItem
       size="lg"
@@ -40,7 +44,21 @@ export function ReceiptItem({ item }: { item: ReceiptLine }) {
           {item.quantity > 1 ? <span className={accessibility.visuallyHidden}>{` × ${item.quantity}`}</span> : null}
         </span>
       }
-      creator={creator}
+      creator={
+        creator && {
+          ...creator,
+          name: named ? (
+            <>
+              <span className={accessibility.visuallyHidden}>by </span>
+              <Link className={styles.link} to={`${SHOP_BASE}/items/creator/${item.creator}`}>
+                {creator.name}
+              </Link>
+            </>
+          ) : (
+            creator.name
+          ),
+        }
+      }
       price={<Paid item={item} />}
     />
   );

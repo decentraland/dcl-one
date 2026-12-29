@@ -55,6 +55,13 @@ pub enum SyncedContent {
     Pending,
 }
 
+/// Whether the item check of a synced profile asks the chain about `urn`:
+/// `false` for an item it leaves out and for a URN it cannot read, which both
+/// count as owned there.
+pub fn checks_item(urn: &str) -> bool {
+    matches!(super::onchain::items::classify(urn), (item, false) if item.on_l1().is_some())
+}
+
 struct Synced<'a> {
     sources: &'a Sources,
     content: SyncedContent,
@@ -1115,6 +1122,22 @@ mod tests {
         assert!(!verdict.result, "{verdict:?}");
         assert_eq!(verdict.failing, Some(urns));
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn an_item_is_checked_only_as_the_reference_spells_it() {
+        let linked = |nft: &str| {
+            checks_item(&format!(
+                "urn:decentraland:matic:collections-thirdparty:tp:c:i:{nft}"
+            ))
+        };
+        let contract = "0xaaa0000000000000000000000000000000000001";
+        assert!(linked(&format!("mainnet:{contract}:5")));
+        assert!(linked(&format!("matic:{contract}:5")));
+        assert!(!linked(&format!("Mainnet:{contract}:5")));
+        assert!(!linked(&format!("ethereum:{contract}:5")));
+        assert!(!linked(&format!("mainnet:{contract}:0_5")));
+        assert!(!linked(&format!("mainnet:{}:5", &contract[2..])));
     }
 
     #[tokio::test]

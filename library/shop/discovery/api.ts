@@ -9,6 +9,7 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
+import { needsNotice } from "./freshnessState";
 import { catalogRowsByIds, firstRowPerKey } from "./lib/catalogRows";
 import { itemIdFromUrn, itemUrn } from "../detail/lib/urn";
 import { catalogCategoryParams } from "./lib/categories";
@@ -225,11 +226,6 @@ export function fetchCreatorPeggedPrimaryPrices(creator: string, opts: Opts): Pr
   return peggedPrices({ creator: creator.toLowerCase() }, (l) => `${l.contractAddress.toLowerCase()}-${l.itemId}`, opts);
 }
 
-export async function fetchListings({ first = 100, ...filters }: ShopListingFilters = {}, opts: Opts): Promise<ItemsPage> {
-  const { listings, total, meta } = await fetchShopListingsRaw({ ...filters, first }, opts);
-  return { items: listings.map((l) => shopListingToItem(l, opts.creatorSales())), total, meta };
-}
-
 function unifiedQuery(first: number, filters: ShopListingFilters, groupBy?: "item"): QueryParams {
   return { ...shopQuery({ ...filters, first }), ...(groupBy ? { groupBy } : {}) };
 }
@@ -427,29 +423,25 @@ async function primaryListingsOf(itemIds: string[], opts: Opts): Promise<Unified
   return json.data ?? [];
 }
 
-export async function fetchCatalogItems(
-  {
-    first = 48,
-    skip = 0,
-    category,
-    creator,
-    creators,
-    contractAddress,
-    contractAddresses,
-    rarities,
-    wearableCategories,
-    wearableGenders,
-    search,
-    sortBy,
-    isWearableSmart,
-    isOnSale,
-    minPriceCredits,
-    maxPriceCredits,
-    network,
-    ...emote
-  }: CatalogItemsFilters = {},
-  opts: Opts,
-): Promise<ItemsPage> {
+/** What the catalogue's routes share of a read: everything but its price range, whose unit is each route's own. */
+function catalogItemsQuery({
+  first = 48,
+  skip = 0,
+  category,
+  creator,
+  creators,
+  contractAddress,
+  contractAddresses,
+  rarities,
+  wearableCategories,
+  wearableGenders,
+  search,
+  sortBy,
+  isWearableSmart,
+  isOnSale,
+  network,
+  ...emote
+}: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits">): QueryParams {
   const q: QueryParams = { first, skip, includeSocialEmotes: "false" };
   if (category === "wearable" || category === "emote") q.category = category;
   if (creators?.length) q.creator = creators;
@@ -463,15 +455,109 @@ export async function fetchCatalogItems(
   if (sortBy) q.sortBy = sortBy;
   if (isWearableSmart) q.isWearableSmart = "true";
   if (isOnSale != null) q.isOnSale = String(isOnSale);
-  if (minPriceCredits != null) q.minPriceCredits = minPriceCredits;
-  if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
   if (network) q.network = network;
   Object.assign(q, emoteAttributeParams(emote));
+  return q;
+}
+
+export async function fetchCatalogItems({ minPriceCredits, maxPriceCredits, ...filters }: CatalogItemsFilters = {}, opts: Opts): Promise<ItemsPage> {
+  const q = catalogItemsQuery(filters);
+  if (minPriceCredits != null) q.minPriceCredits = minPriceCredits;
+  if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
   const rows = (json.data ?? []).map(toCatalogItem);
   // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
-  const items = isOnSale === false ? rows : await withRunningSales(rows, opts);
-  return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
+  const items = filters.isOnSale === false ? rows : await withRunningSales(rows, opts);
+  return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
+}
+
+/** A `/v2/catalog` row: the one catalogue route that says what an item's owners resell it for. */
+type RawResoldItem = RawCollectionItem & { minListingPrice?: string | null; minListingPriceCurrency?: string | null };
+
+/** In place of a price: the cheapest copy on sale is priced in something else than MANA. */
+export const RESOLD_OTHERWISE = "other";
+
+/** The cheapest copy's price; null with no copy on sale. */
+const resaleFromWei = (r: RawResoldItem): string | null => (!r.minListingPrice || r.minListingPrice === "0" ? null : r.minListingPriceCurrency === "MANA" ? r.minListingPrice : RESOLD_OTHERWISE);
+
+/** The sorts of the catalogue's grid that `/v2/catalog` has too: another one would answer in an order nobody picked. */
+export type ResaleSort = Extract<ShopSort, "newest" | "cheapest" | "most_expensive">;
+/** The sorts of a creator's or a collection's items; an account's has the last two, which that route has as well. */
+export type SaleSort = ResaleSort | "name" | "recently_listed" | "recently_sold";
+export type EthereumItemsFilters = Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "sortBy"> & { minPriceMana?: number; maxPriceMana?: number; sortBy: Exclude<SaleSort, "name"> };
+
+/**
+ * The items on Ethereum with what their owners resell them for, in MANA: the only sales there. "On sale" is having a copy
+ * on sale, and the price range and sorts are of those copies. With a range, an item's price is its cheapest copy inside it. A row
+ * says what it is resold for only where the route has every listing at hand or fails, as it does when they decide what it answers.
+ */
+export async function fetchEthereumItems({ minPriceMana, maxPriceMana, ...filters }: EthereumItemsFilters, opts: Opts): Promise<ItemsPage> {
+  // The route applies the smart filter to wearables only, so it goes with their category.
+  const category = filters.isWearableSmart ? "wearable" : filters.category;
+  // It knows no "unisex" either: an item that fits both is asked for by both.
+  const wearableGenders = filters.wearableGenders?.includes("unisex") ? ["male", "female"] : filters.wearableGenders;
+  const q = catalogItemsQuery({ ...filters, category, wearableGenders, network: "ETHEREUM" });
+  if (minPriceMana != null) q.minPrice = minPriceMana;
+  if (maxPriceMana != null) q.maxPrice = maxPriceMana;
+  const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>(q, o(opts));
+  const everyListing = filters.isOnSale !== undefined || minPriceMana != null || maxPriceMana != null || ["cheapest", "most_expensive", "recently_listed"].includes(filters.sortBy);
+  const items = (json.data ?? []).map((r) => (everyListing ? { ...toCatalogItem(r), resaleFromWei: resaleFromWei(r) } : toCatalogItem(r)));
+  return { items, total: json.total ?? (filters.skip ?? 0) + items.length, meta: { freshness: readFreshness(json) } };
+}
+
+type Paged = (first: number, skip: number) => Promise<ItemsPage>;
+
+/** One list out of each network's: all of Polygon's, then Ethereum's. It is as far behind as the one further behind. */
+async function onBothNetworks({ first = 24, skip = 0 }: { first?: number; skip?: number }, onPolygon: Paged, onEthereum: Paged): Promise<ItemsPage> {
+  const [polygon, ethereum] = await Promise.all([onPolygon(first, skip), onEthereum(1, 0)]);
+  const room = Math.min(first, skip + first - polygon.total);
+  const rest = room > 0 && ethereum.total > 0 ? (await onEthereum(room, Math.max(0, skip - polygon.total))).items : [];
+  return { items: [...polygon.items, ...rest], total: polygon.total + ethereum.total, meta: behind(ethereum) > behind(polygon) ? ethereum.meta : polygon.meta };
+}
+
+/** How far behind a list is, for the one notice of two: nothing when it needs none, and the most when it isn't whole. */
+const behind = ({ meta }: ItemsPage): number => (!needsNotice(meta?.freshness) ? -1 : meta?.freshness?.complete ? (meta.freshness.lagSeconds ?? 0) : Infinity);
+
+/** What nothing sells on either network, the newest first: every item on Ethereum is older than Polygon's first one. */
+export async function fetchItemsNotForSale({ first, skip, ...filters }: Omit<CatalogItemsFilters, "minPriceCredits" | "maxPriceCredits" | "network" | "isOnSale" | "sortBy">, opts: Opts): Promise<ItemsPage> {
+  const asked = { ...filters, isOnSale: false, sortBy: "newest" as const };
+  return onBothNetworks(
+    { first, skip },
+    (first, skip) => fetchCatalogItems({ ...asked, first, skip, network: "MATIC" }, opts),
+    (first, skip) => fetchEthereumItems({ ...asked, first, skip }, opts),
+  );
+}
+
+/** The most rows the catalogue answers at once: more than there are items on Ethereum, where no new one is made. */
+const EVERY_ITEM = 1000;
+
+/**
+ * What is on sale on either network: Polygon's items, then Ethereum's with a copy on sale, each network's in the order asked for, since
+ * Credits and MANA don't compare. Nor does a price range, which is in Credits: with one, no copy on Ethereum is in it.
+ */
+export async function fetchItemsOnSale({ first, skip, minPriceCredits, maxPriceCredits, sortBy, ...filters }: Omit<CatalogItemsFilters, "network" | "isOnSale" | "sortBy"> & { sortBy: SaleSort }, opts: Opts): Promise<ItemsPage> {
+  const onPolygon: Paged = (first, skip) => fetchCatalogItems({ ...filters, first, skip, minPriceCredits, maxPriceCredits, sortBy, network: "MATIC", isOnSale: true }, opts);
+  if (minPriceCredits != null || maxPriceCredits != null) return onPolygon(first ?? 24, skip ?? 0);
+  if (sortBy !== "name") return onBothNetworks({ first, skip }, onPolygon, (first, skip) => fetchEthereumItems({ ...filters, first, skip, isOnSale: true, sortBy }, opts));
+  // The route sorts by no name: the whole list is read, and put in order here.
+  let named: Promise<ItemsPage> | undefined;
+  const byName = () => (named ??= fetchEthereumItems({ ...filters, first: EVERY_ITEM, isOnSale: true, sortBy: "newest" }, opts).then((page) => ({ ...page, items: [...page.items].sort((a, b) => a.name.localeCompare(b.name)) })));
+  return onBothNetworks({ first, skip }, onPolygon, async (first, skip) => {
+    const page = await byName();
+    return { ...page, items: page.items.slice(skip, skip + first) };
+  });
+}
+
+/** What the cheapest copy on sale of each of these items on Ethereum (`<contract>-<itemId>`) costs, by lowercased ID. */
+export async function fetchEthereumResalePrices(ids: string[], opts: Opts): Promise<Map<string, string>> {
+  // Asked for what is on sale, the route fails when it can't read every listing: otherwise it leaves out those it can't.
+  const json = await opts.client.catalog.v2<DataTotal<RawResoldItem>>({ network: "ETHEREUM", id: ids, isOnSale: "true", first: ids.length }, o(opts));
+  const prices = new Map<string, string>();
+  for (const row of json.data ?? []) {
+    const wei = resaleFromWei(row);
+    if (wei) prices.set(row.id.toLowerCase(), wei);
+  }
+  return prices;
 }
 
 export type CollectionItemsFilters = {
@@ -540,7 +626,7 @@ export async function fetchCreatorCollections(
   return { collections, total: json.total ?? skip + collections.length };
 }
 
-export async function fetchCollection(contractAddress: string, opts: Opts): Promise<CollectionMeta | null> {
+export async function fetchCollection(contractAddress: string, opts: Opts): Promise<CollectionSummary | null> {
   const json = await opts.client.market.collections<DataTotal<RawCollection>>({ contractAddress, first: 1 }, o(opts));
   const row = json.data?.[0];
   return row && row.contractAddress ? toCollection(row) : null;

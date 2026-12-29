@@ -407,6 +407,14 @@
   font-size: var(--type-16);
   line-height: 29px;
 }
+.failed {
+  height: 100%;
+  box-sizing: border-box;
+}
+/* The shared error block writes for a dark page; this panel is light. */
+.failedText {
+  color: var(--map-ink);
+}
 
 /* ---- a place, an event ---- */
 .info {

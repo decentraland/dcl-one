@@ -756,6 +756,10 @@
           "toggle": "地形工具",
           "help": "在场景编辑器工具栏中添加“地形”按钮，用于塑造场景的地面。地形保存为普通模型，因此在所有 Decentraland 客户端中都能显示。更改此项后，已打开的场景会重新加载。"
         },
+        "experimental_blocks": {
+          "toggle": "方块工具",
+          "help": "在场景编辑器工具栏中添加“方块”按钮，可绘制方块、坡道和楼梯，并通过拉动各个面来调整形状。方块会保存为普通模型，因此在所有 Decentraland 客户端中都能显示。更改此设置时，已打开的场景会重新加载。"
+        },
         "dcl_dev_play": {
           "toggle": "网页预览使用 dcl.dev/play",
           "help": "在 dcl.dev/play 中打开网页（Bevy）预览，而不是 decentraland.org 上的旧版本。下次点击“运行”时生效。如果浏览器请求访问设备上的应用，请允许，以便加载场景。仅限开发版本。"
@@ -990,6 +994,8 @@
       "unpublish_world_scene_failed": "从世界取消发布场景失败。请重试。",
       "unpublish_world_failed": "取消发布世界失败。请重试。",
       "update_permissions_failed": "更新世界权限失败。请重试。",
+      "update_invites_failed": "未能保存邀请的全部更改。部分更改可能已保存，请重试。",
+      "invites_refused": "世界未接受 {count} 个邀请：{invites}{reason}",
       "add_permission_failed": "添加地址权限失败。请重试。",
       "remove_permission_failed": "删除地址权限失败。请重试。",
       "fetch_parcels_permission_failed": "获取地块权限失败。请重试。",
@@ -1427,7 +1433,9 @@
     "details": {
       "name": "世界名称",
       "description_placeholder": "在此写一些关于你的世界的内容",
-      "thumbnail_hint": "PNG 或 JPG | 1920x1080 (16:9)",
+      "length": "请使用 {min} 到 {max} 个字符。",
+      "thumbnail_hint": "PNG 或 JPG | 1920x1080 (16:9) | 最大 1 MB",
+      "thumbnail_too_large": "该图片超过 1 MB，请选择更小的图片。",
       "change_thumbnail": "更换缩略图",
       "saved": "更改已保存",
       "categories": "类别",

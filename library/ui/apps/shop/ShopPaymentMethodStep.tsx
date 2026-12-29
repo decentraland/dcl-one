@@ -12,6 +12,7 @@
 // option would read as a bug next to the balances shown. Buy stays disabled until the ticks are a rail that settles.
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CartItem, type CartItemCreator } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
@@ -24,6 +25,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
 import { t } from '../../../shop/discovery/intl'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
+import { PAYS_ALONE } from '../../../shop/model/payment'
 import type { MixedPayment } from '../../../shop/payment/presentation'
 // The Credits coin in full colour, as the navbar and the item page draw it (Figma shop/credits-coin).
 import creditsMark from '../../assets/credits-coin.svg'
@@ -39,12 +41,9 @@ const TEXT = {
   method: 'Payment method',
   notEnoughMana: 'Not enough MANA',
   notEnoughCredits: 'Not enough Credits',
-  creditsAlone:
-    "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
-  manaAlone:
-    "Your MANA doesn't cover this on its own. Tick Credits too to pay part of it with them.",
   cancel: 'Cancel',
   buy: 'Buy',
+  signIn: 'Sign in',
   itemFallback: 'Item'
 } as const
 
@@ -110,6 +109,8 @@ export type ShopPaymentMethodStepProps = {
   /** Whether Buy can settle the picked rail now (priced, a wallet to sign): Buy waits otherwise. */
   ready: boolean
   onBuy(rail: StepRail): void
+  /** The account can't sign until it signs in again: Sign in takes the place of Buy. */
+  onSignIn?: () => void
   onClose(): void
   /** Something to read before confirming, above Buy: a price that changed, what Buy waits for. */
   notice?: ReactNode
@@ -188,8 +189,8 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
   const alone =
     rail === null && picked.size === 1 && hasCombined
       ? picked.has('credits')
-        ? TEXT.creditsAlone
-        : TEXT.manaAlone
+        ? PAYS_ALONE.credits
+        : PAYS_ALONE.mana
       : null
 
   const hasC = picked.has('credits')
@@ -301,15 +302,11 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         />
       </div>
 
-      {props.notice ? (
-        <div className={styles.notice} role="status">
-          {props.notice}
-        </div>
-      ) : null}
+      {props.notice ? <Alert tone="warning">{props.notice}</Alert> : null}
       {alone ? (
-        <div className={styles.notice} role="status" data-testid="payment-method-alone">
+        <Alert tone="warning" data-testid="payment-method-alone">
           {alone}
-        </div>
+        </Alert>
       ) : null}
 
       {/* Figma `shop-purchase-modal` item-mana: Cancel and Buy side by side at the same width. */}
@@ -323,16 +320,28 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         >
           {TEXT.cancel}
         </Button>
-        <Button
-          type="button"
-          size="lg"
-          viewport="responsive"
-          data-testid="confirm-payment"
-          disabled={rail === null || !props.ready}
-          onClick={() => rail && props.onBuy(rail)}
-        >
-          {TEXT.buy}
-        </Button>
+        {props.onSignIn ? (
+          <Button
+            type="button"
+            size="lg"
+            viewport="responsive"
+            data-testid="payment-method-sign-in"
+            onClick={() => props.onSignIn?.()}
+          >
+            {TEXT.signIn}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="lg"
+            viewport="responsive"
+            data-testid="confirm-payment"
+            disabled={rail === null || !props.ready}
+            onClick={() => rail && props.onBuy(rail)}
+          >
+            {TEXT.buy}
+          </Button>
+        )}
       </div>
     </div>
   )

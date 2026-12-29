@@ -59,7 +59,7 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Creators" }));
     fireEvent.click(within(screen.getByRole("tablist", { name: "Period" })).getByRole("tab", { name: "All time" }));
-    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("the NFT index is still catching up");
+    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("right now: our index is still catching up");
   });
 
   it("says so when a period has no sales, and clears the filters", async () => {

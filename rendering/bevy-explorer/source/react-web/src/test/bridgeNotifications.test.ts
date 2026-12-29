@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 
@@ -42,10 +42,16 @@ const backlogs = (sent: SceneToPage[]): boolean[] => sent.flatMap((m) => (m.kind
 const news = (sent: SceneToPage[]): string[][] =>
   sent.flatMap((m) => (m.kind === 'notificationsNew' ? [m.notifications.map((n) => n.id)] : []))
 
+let random: MockInstance<typeof Math.random>
 beforeEach(() => {
+  // the first poll a whole interval after the list
+  random = vi.spyOn(Math, 'random').mockReturnValue(0)
   signed.mockReset()
   player = { userId: '0xa', isGuest: false }
   identity.observe(null)
+})
+afterEach(() => {
+  random.mockRestore()
 })
 
 describe('bridge notifications poll', () => {
@@ -61,6 +67,46 @@ describe('bridge notifications poll', () => {
     expect(polls()).toHaveLength(0)
     await h.tick(1)
     expect(polls()).toEqual([`https://notifications.decentraland.org/notifications?onlyUnread=true&limit=50&from=${T - POLL_LOOKBACK_MS}`])
+  })
+
+  it('asks every 30 seconds', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValue({ notifications: [] })
+    await h.req({ kind: 'getNotifications' })
+    await h.tick(29)
+    expect(polls()).toHaveLength(0)
+    await h.tick(1)
+    expect(polls()).toHaveLength(1)
+    await h.tick(29)
+    expect(polls()).toHaveLength(1)
+    await h.tick(1)
+    expect(polls()).toHaveLength(2)
+  })
+
+  it('starts at a random point of the interval, which reading the list again does not move', async () => {
+    random.mockReturnValueOnce(0.9)
+    const h = fakeCtx()
+    signed.mockResolvedValue({ notifications: [] })
+    await h.req({ kind: 'getNotifications' })
+    await h.tick(2)
+    expect(polls()).toHaveLength(0)
+    await h.req({ kind: 'getNotifications' }) // the panel opens
+    await h.tick(1)
+    expect(polls()).toHaveLength(1)
+    await h.tick(29)
+    expect(polls()).toHaveLength(1)
+    await h.tick(1)
+    expect(polls()).toHaveLength(2)
+  })
+
+  it('starts at a random point after a failed list fetch too', async () => {
+    random.mockReturnValueOnce(0.9)
+    const h = fakeCtx()
+    signed.mockRejectedValueOnce(new Error('HTTP 503'))
+    await expect(h.req({ kind: 'getNotifications' })).rejects.toThrow('HTTP 503')
+    signed.mockResolvedValue({ notifications: [] })
+    await h.tick(3)
+    expect(polls()).toHaveLength(1)
   })
 
   it('pushes unread new ones and moves the cursor to the newest', async () => {
@@ -90,6 +136,22 @@ describe('bridge notifications poll', () => {
     await h.tick(POLL_INTERVAL_S)
     expect(news(h.sent)).toEqual([['gift']])
     expect(polls()[1]).toContain(`from=${T - POLL_LOOKBACK_MS}`)
+  })
+
+  it('pushes, once, what a later read of the list brings before the poll does', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValueOnce({ notifications: [raw('a', T)] })
+    await h.req({ kind: 'getNotifications' })
+    expect(news(h.sent)).toEqual([])
+    const answer = { notifications: [raw('reward', T + 2000), raw('read elsewhere', T + 1000, true), raw('a', T)] }
+    signed.mockResolvedValue(answer)
+    h.sent.length = 0
+    await h.req({ kind: 'getNotifications' }) // the panel opens
+    expect(h.sent.map((m) => m.kind)).toEqual(['notificationsNew', 'notifications'])
+    expect(news(h.sent)).toEqual([['reward']])
+    await h.req({ kind: 'getNotifications' })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([['reward']])
   })
 
   it('an account switch forgets what the previous account was sent', async () => {
@@ -132,26 +194,19 @@ describe('bridge notifications poll', () => {
     await h.tick(POLL_INTERVAL_S)
     expect(polls()).toHaveLength(1)
     await h.tick(POLL_INTERVAL_S)
-    expect(polls()).toHaveLength(1) // now waiting 2× the interval
-    await h.tick(POLL_INTERVAL_S)
+    expect(polls()).toHaveLength(1) // now waiting 2× the interval, which is the cap
+    await h.tick(POLL_BACKOFF_MAX_S - POLL_INTERVAL_S)
     expect(polls()).toHaveLength(2)
-    // Waits double to the cap: 20 s, 40 s, then 60 s and no longer.
-    await h.tick(POLL_BACKOFF_MAX_S / 3)
-    expect(polls()).toHaveLength(3)
-    await h.tick(POLL_BACKOFF_MAX_S * (2 / 3))
-    expect(polls()).toHaveLength(4)
     await h.tick(POLL_BACKOFF_MAX_S - 1)
-    expect(polls()).toHaveLength(4)
+    expect(polls()).toHaveLength(2)
     await h.tick(1)
-    expect(polls()).toHaveLength(5)
-    await h.tick(POLL_BACKOFF_MAX_S)
-    expect(polls()).toHaveLength(6)
+    expect(polls()).toHaveLength(3)
     // A success puts it back on the normal interval.
     signed.mockResolvedValueOnce({ notifications: [] })
     await h.tick(POLL_BACKOFF_MAX_S)
-    expect(polls()).toHaveLength(7)
+    expect(polls()).toHaveLength(4)
     await h.tick(POLL_INTERVAL_S)
-    expect(polls()).toHaveLength(8)
+    expect(polls()).toHaveLength(5)
     errors.mockRestore()
   })
 
@@ -179,8 +234,7 @@ describe('bridge notifications poll', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     signed.mockRejectedValue(new Error('HTTP 503'))
     await h.tick(POLL_INTERVAL_S)
-    await h.tick(POLL_INTERVAL_S * 2)
-    await h.tick(POLL_INTERVAL_S * 4) // waiting 40 s now
+    await h.tick(POLL_INTERVAL_S * 2) // waiting 60 s now
     const before = polls().length
     identity.observe('0xb')
     signed.mockResolvedValue({ notifications: [] })

@@ -89,6 +89,20 @@ export interface ToolContext {
    * tool can offer to place, and a way to copy one into the scene.
    */
   readonly catalog: ToolCatalog | null;
+  /**
+   * The ground every tool gives the editor, with the `ground` permission (null without it).
+   * It answers at once, since a tool asks for each move of the pointer.
+   */
+  readonly ground: Required<GroundProvider> | null;
+  /**
+   * The entities the editor has selected, in the order they were picked, with the `selection`
+   * permission (null without it).
+   */
+  readonly selection: {
+    get(): Entity[];
+    set(entities: Entity[]): Promise<void>;
+    onChange(cb: () => void): Unsubscribe;
+  } | null;
   /** Write files and apply ECS edits as one undo step. */
   commit(commit: ToolCommit): Promise<void>;
   /** The viewport's tool pieces, or null when the active viewport can't host tools. */
@@ -132,6 +146,21 @@ export interface EditorTool<State = any, Action = any> {
   /** Shown only when the host lists the tool in `experimentalTools` (Creator Hub's Experimental settings). */
   experimental?: boolean;
   activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
+  /** A way in from a selected entity's model: a button that opens the tool on that entity. */
+  editModel?: {
+    label: string;
+    applies(src: string): boolean;
+    action(entity: Entity): Action;
+  };
+  /**
+   * Hands the viewport back to the editor's own selection and gizmos while the tool stays open.
+   * A gizmo button starts it, and until the tool takes the viewport again (`active`), selecting
+   * an entity doesn't close the tool.
+   */
+  arrange?: {
+    start: Action;
+    active(state: State): boolean;
+  };
   /** Ground for placing items, from a context with no viewport surface. */
   ground?(ctx: ToolContext): ToolGround;
   /** Controls in the side panel. A tool has a `Panel`, an `Overlay`, or both. */

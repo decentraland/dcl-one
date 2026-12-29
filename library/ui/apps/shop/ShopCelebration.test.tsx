@@ -4,6 +4,7 @@ import { ShopConfetti } from './ShopCelebration'
 
 describe('ShopConfetti', () => {
   let frames: Map<number, FrameRequestCallback>
+  let context: Record<string, unknown>
   let drawn: number
   let cleared: number
 
@@ -18,7 +19,7 @@ describe('ShopConfetti', () => {
     })
     vi.stubGlobal('cancelAnimationFrame', (frame: number) => frames.delete(frame))
     const nothing = () => {}
-    const context = {
+    context = {
       setTransform: nothing,
       save: nothing,
       restore: nothing,
@@ -28,6 +29,7 @@ describe('ShopConfetti', () => {
       beginPath: nothing,
       arc: nothing,
       roundRect: nothing,
+      rect: nothing,
       fill: () => drawn++,
       clearRect: () => cleared++
     }
@@ -63,6 +65,15 @@ describe('ShopConfetti', () => {
     expect(seconds).toBeLessThan(9)
     expect(drawn).toBeGreaterThan(100)
     expect(frames.size).toBe(0)
+  })
+
+  it('should play the same in a browser with no rounded rectangles', () => {
+    context.roundRect = undefined
+    const rect = vi.fn()
+    context.rect = rect
+    render(<ShopConfetti />)
+    expect(play(60)).toBeGreaterThan(5)
+    expect(rect).toHaveBeenCalled()
   })
 
   it('should go on from where it was after its tab was left for a minute', () => {

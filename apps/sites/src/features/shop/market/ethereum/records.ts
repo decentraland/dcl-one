@@ -34,6 +34,13 @@ export type SendRecord = {
   block?: string;
   /** The purchase's price as its review showed it, MANA wei, as a decimal string: the purchase step's, once it was sent. */
   price?: string;
+  /** A rent's: the listing's signer and nonces, its days, and the time of the block the review that sent it read, in seconds. */
+  signer?: string;
+  nonces?: string[];
+  days?: string;
+  pinnedAt?: string;
+  /** The order that its receipt says an older listing's removal took down, by its id: the call names only the token. */
+  removed?: string;
   /** When this browser learned how it ended, which can be long after it was sent: every outcome read from the chain has it. */
   settledAt?: number;
   /** The buyer put away this step, which the network lost: no page brings it up by itself. It counts for all else. */
@@ -88,6 +95,11 @@ function isRecord(value: unknown): value is SendRecord {
     DECIMAL.test(r.maxFee) &&
     (r.feePerGas === undefined || (typeof r.feePerGas === "string" && DECIMAL.test(r.feePerGas))) &&
     (r.tipPerGas === undefined || (typeof r.tipPerGas === "string" && DECIMAL.test(r.tipPerGas))) &&
+    (r.signer === undefined || (typeof r.signer === "string" && /^0x[0-9a-f]{40}$/.test(r.signer))) &&
+    (r.nonces === undefined || (Array.isArray(r.nonces) && r.nonces.length === 3 && r.nonces.every((n) => typeof n === "string" && DECIMAL.test(n)))) &&
+    (r.days === undefined || (typeof r.days === "string" && DECIMAL.test(r.days))) &&
+    (r.pinnedAt === undefined || (typeof r.pinnedAt === "string" && DECIMAL.test(r.pinnedAt))) &&
+    (r.removed === undefined || (typeof r.removed === "string" && HASH.test(r.removed))) &&
     typeof r.sentAt === "number" &&
     (r.dismissed === undefined || typeof r.dismissed === "boolean") &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
@@ -223,7 +235,7 @@ export function settleRecords(store: RecordStore, account: string, settled: read
     account,
     records.map((r) => {
       const end = unresolved(r) ? ends.get(r.hash) : undefined;
-      return end ? { ...r, outcome: end.outcome, ...(end.fee !== undefined ? { fee: end.fee } : {}), ...(end.block !== undefined ? { block: end.block } : {}), ...(end.settledAt !== undefined ? { settledAt: end.settledAt } : {}) } : r;
+      return end ? { ...r, outcome: end.outcome, ...(end.fee !== undefined ? { fee: end.fee } : {}), ...(end.block !== undefined ? { block: end.block } : {}), ...(end.settledAt !== undefined ? { settledAt: end.settledAt } : {}), ...(end.removed !== undefined ? { removed: end.removed } : {}) } : r;
     }),
   );
 }

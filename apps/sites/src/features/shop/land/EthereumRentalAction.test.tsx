@@ -214,11 +214,10 @@ describe("when an email account manages a LAND it rents out", () => {
     expect(screen.getByTestId("shop-remove-rental-done")).toBeInTheDocument();
   });
 
-  it("should offer no removal of a sale signed with the older marketplace", async () => {
+  it("should offer the removal of an older listing, and no new price for it", async () => {
     manage(parcelResult({ order: { ...saleOrder("5000000000000000000"), tradeId: undefined } as never }));
-    expect(await screen.findByText(/on sale with an older kind of listing, so it can't be removed from this account\./)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Remove listing" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Remove listing|Edit listing/ })).toBeNull();
+    expect(await screen.findByRole("link", { name: "Remove listing" })).toHaveAttribute("href", expect.stringMatching(/\/cancel$/));
+    expect(screen.queryByRole("button", { name: /Edit listing/ })).toBeNull();
   });
 
   it("should offer to read the contract again when it couldn't", async () => {
@@ -264,11 +263,20 @@ describe("when an email account manages a LAND it rents out", () => {
     expect(screen.queryByTestId("shop-claim-fee")).toBeNull();
   });
 
-  it("should list nothing for rent from here, and say what needs a web3 wallet", async () => {
+  it("should say what it can do with its rental from here", async () => {
+    manage(inContract(ended()));
+    expect(await screen.findByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
+    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
+  });
+
+  it("should show only what it can do from here: nothing to list for rent or for sale, and no box or notice for it", async () => {
     manage(parcelResult());
-    expect(await screen.findByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
+    expect(screen.queryByRole("heading", { name: "Rent" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Sell" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
   });
 
@@ -276,6 +284,6 @@ describe("when an email account manages a LAND it rents out", () => {
     s.on = false;
     manage(inContract(ended()));
     expect(await screen.findByRole("button", { name: "Claim Parcel" })).toBeDisabled();
-    expect(screen.getByRole("note")).toHaveTextContent("need a web3 wallet");
+    expect(screen.getByRole("note")).toHaveTextContent("Managing this parcel isn't available from this account right now.");
   });
 });
