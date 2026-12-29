@@ -1304,6 +1304,7 @@ describe('when the Events cards page opens on a touch screen', () => {
         const calendar = document.querySelector('[data-calendar]')
         calendar.scrollIntoView({ block: 'start' })
         window.gestures = []
+        window.unmatchedClicks = []
         for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click']) {
           document.addEventListener(type, event => {
             if (!event.isTrusted) return
@@ -1313,10 +1314,13 @@ describe('when the Events cards page opens on a touch screen', () => {
               active.hit = Boolean(event.target.closest(active.selector))
             }
             const gesture = gestures.find(g => g.id === event.pointerId)
-            if (!gesture) return
+            if (!gesture) {
+              if (type === 'click') unmatchedClicks.push([event.pointerId, performance.now(), event.target.tagName])
+              return
+            }
             const target = event.target.closest('button,a') || event.target
             const name = target.getAttribute('aria-label') || target.getAttribute('href') || target.tagName
-            gesture.events.push([type, Math.round(performance.now()), name])
+            gesture.events.push([type, Math.round(performance.now()), name, event.clientX, event.clientY])
             if (type === 'click') gesture.sent++
           }, true)
         }
@@ -1376,6 +1380,15 @@ describe('when the Events cards page opens on a touch screen', () => {
         await evaluate<
           { id: number; hit: boolean; sent: number; acted: number; events: unknown[] }[]
         >('gestures')
+      const firstArrow = results.findIndex((result) => result.target.startsWith('nav'))
+      console.log(
+        'Card to Next',
+        JSON.stringify({
+          day,
+          sequence: traces.slice(firstArrow - 2, firstArrow + 2),
+          unmatchedClicks: await evaluate('unmatchedClicks')
+        })
+      )
       expect(traces).toHaveLength(results.length)
       for (const [i, result] of results.entries()) {
         const { target, dx, sent, current } = result
@@ -1395,6 +1408,132 @@ describe('when the Events cards page opens on a touch screen', () => {
           expect(current, label).toBe(target.startsWith('nav') && sent === 1 ? next : day)
         }
       }
+      expect(session.runtimeErrors.slice(errors)).toEqual([])
+    },
+    60000
+  )
+
+  // Compare the first tap after a drag on the CI browser. Reload between cases
+  // so that any momentum from one sequence cannot consume another's tap.
+  it.each(['panel', 'auto', 'plain'])(
+    'traces the first tap after a drag on %s',
+    async (surface) => {
+      const errors = session.runtimeErrors.length
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+      type Point = { x: number; y: number }
+      const touch = async (point: Point, dx: number, steps = 1) => {
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+        for (let i = 1; i <= steps; i++) {
+          if (steps > 1) await pause(24)
+          await session.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ ...point, x: point.x + (dx * i) / steps }]
+          })
+        }
+        if (steps > 1) await pause(160)
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      }
+      const cases = [
+        { dx: 0, steps: 0, gap: 0 },
+        { dx: 30, steps: 1, gap: 500 },
+        ...[1, 6].flatMap((steps) => [0, 100, 500, 1000].map((gap) => ({ dx: 90, steps, gap })))
+      ]
+      const failures = []
+      // The centred 90px drag can end beyond the right edge of the fixture.
+      for (const { dx, steps, gap, inset } of [
+        ...cases.map((test) => ({ ...test, inset: 0 })),
+        { dx: 90, steps: 1, gap: 500, inset: 24 }
+      ]) {
+        await session.navigate(server.resolvedUrls!.local[0]!)
+        await session.send('Page.bringToFront')
+        await expect
+          .poll(
+            () => evaluate(`!!document.querySelector('[data-calendar] [data-swipe] article a')`),
+            { timeout: 5000 }
+          )
+          .toBe(true)
+        await evaluate('document.fonts.ready')
+        const { from, to } = await evaluate<{ from: Point; to: Point }>(`(() => {
+        const surface = '${surface}'
+        const calendar = document.querySelector('[data-calendar]')
+        calendar.scrollIntoView({block: 'start'})
+        const panel = calendar.querySelector('[data-swipe]')
+        let link = calendar.querySelector('article a')
+        let button = calendar.querySelector('nav button:last-child')
+        if (surface === 'auto') panel.style.touchAction = 'auto'
+        if (surface === 'plain') {
+          // Match the hit boxes outside the React root.
+          const copy = source => {
+            const {left, top, width, height} = source.getBoundingClientRect()
+            const node = document.createElement(source.localName)
+            if (node.localName === 'a') node.href = '#plain'
+            node.textContent = source.localName
+            Object.assign(node.style, {
+              position:'fixed', left:left+'px', top:top+'px', width:width+'px', height:height+'px', zIndex:9999
+            })
+            document.body.append(node)
+            return node
+          }
+          link = copy(link)
+          button = copy(button)
+        }
+        const centre = node => {
+          const r = node.getBoundingClientRect()
+          return {x:r.left+r.width/2-visualViewport.offsetLeft, y:r.top+r.height/2-visualViewport.offsetTop}
+        }
+        const start = performance.now()
+        window.probe = {hit:[], action:getComputedStyle(link.closest('[data-swipe]') || link).touchAction,
+          events:[], clicks:0, dragClicks:0}
+        for (const type of ['pointerdown','pointermove','pointerup','pointercancel','mousedown','mouseup','click','contextmenu','scroll']) {
+          document.addEventListener(type, e => {
+            if (!e.isTrusted) return
+            const target = button.contains(e.target) ? 'button' : link.contains(e.target) ? 'link' : e.target.nodeName
+            if (type === 'pointerdown') probe.hit.push(target)
+            probe.events.push([type, Math.round(performance.now()-start), target, e.pointerId, e.clientX])
+            if (type === 'click' && target === 'link') {
+              probe.dragClicks++
+              e.preventDefault()
+            }
+          }, true)
+        }
+        button.addEventListener('click', e => { if (e.isTrusted) probe.clicks++ })
+        return {from:centre(link), to:centre(button)}
+      })()`)
+        if (dx) await touch({ ...from, x: from.x - inset }, dx, steps)
+        if (gap) await pause(gap)
+        await touch(to, -6)
+        const trace = await evaluate<{
+          hit: string[]
+          action: string
+          clicks: number
+          dragClicks: number
+          day: string
+        }>(`(async () => {
+        const day = () => document.querySelector('[data-calendar] nav li span').textContent
+        const deadline = performance.now() + 1500
+        while (performance.now() < deadline && (!probe.clicks || ('${surface}' !== 'plain' && day() === 'Today')))
+          await new Promise(resolve => setTimeout(resolve, 20))
+        return {...probe, day:day()}
+      })()`)
+        const result = { surface, dx, steps, gap, inset, ...trace }
+        console.log('Drag then tap', JSON.stringify(result))
+        if (
+          trace.hit.join(',') !== (dx ? 'link,button' : 'button') ||
+          trace.action !== (surface === 'panel' ? 'pan-y pinch-zoom' : 'auto') ||
+          trace.clicks !== 1 ||
+          trace.dragClicks !== 0 ||
+          trace.day !== (surface === 'plain' ? 'Today' : 'Tomorrow')
+        )
+          failures.push(result)
+      }
+      expect(failures).toEqual([])
       expect(session.runtimeErrors.slice(errors)).toEqual([])
     },
     60000
