@@ -295,7 +295,7 @@
 
   /* Room for the fixed summary bar after the footer, so the bar covers neither at the end of the page. */
   .shop-chrome:has(.shop-cart__side) {
-    padding-bottom: 244px;
+    padding-bottom: var(--shop-cart-summary-h, 244px);
   }
 
   .shop-cart__upsell {

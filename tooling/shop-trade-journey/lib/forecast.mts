@@ -133,6 +133,12 @@ export async function readNow(o: Asked, p: Place): Promise<{ start: Start; read:
   };
 }
 
+/** Why a plan leaves a use case out, or null. What one before it may free is for the plan to follow, as a run asks at its turn. */
+export async function leavesOut(s: Scenario, o: Pick<Asked, "origin" | "wallets">): Promise<string | null> {
+  if (!s.sends) return s.blocked ? `it waits for ${s.blocked}` : "it sends nothing";
+  return s.mayBeFreed ? null : ((await s.pending?.(o.origin, { gas: true, a: o.wallets.A, b: o.wallets.B })) ?? null);
+}
+
 /** `skipped`: what the selection has and wouldn't run, with the reason. */
 export async function forecast(o: Asked, cases: Scenario[], skipped: Forecast["skipped"]): Promise<Forecast> {
   const told = await Promise.all([AMOY, SEPOLIA].flatMap((p) => {

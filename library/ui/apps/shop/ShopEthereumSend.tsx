@@ -131,15 +131,17 @@ export type ShopEthereumSendProps = {
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
   /**
-   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. Over a
-   * new fee, with `onCheckAgain`, the screen says so, links that send (`txUrl`) and reads again in place of the fee.
+   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. With
+   * `onCheckAgain`, over a new fee or a failure, the screen says so, links that send (`txUrl`) and reads again in place of
+   * the fee or of a new try.
    */
   waits?: boolean
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
-   * `fee-moved` only, while the new fee is being confirmed: the button shows it, and nothing is confirmed twice. The
-   * button keeps the keyboard focus: it is guarded, not disabled.
+   * While what the main button does is under way: confirming a new fee or reading it again (`fee-moved`), or reading what a
+   * new try needs first (Try again, `failed` and `unconfirmed`). The button shows it and takes no second click. It keeps the
+   * keyboard focus: it is guarded, not disabled.
    */
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
@@ -167,6 +169,12 @@ export type ShopEthereumSendProps = {
    * couldn't be read, or changed).
    */
   retryNote?: string
+  /**
+   * `failed` that a new try could otherwise send, or `unconfirmed` once Ethereum no longer knows the transaction: why no new
+   * try can go (an Estate with no parcels, or whose parcels changed). The screen says so in the warning box and offers only
+   * Done, with no `onRetry` or `onTryAgain`.
+   */
+  whyNoNewTry?: string
   /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
    * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
@@ -420,6 +428,10 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
     if (state.cause === 'record-moved') return 'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged.'
     return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
   }
+  // A step that was turned down is an earlier try's, kept as a failure is read again (after Try again, after Check again,
+  // or opened again over it): nothing went after it, which is true however the screen was reached.
+  if (state.steps.some((step) => step.state === 'failed'))
+    return state.cause ? `${REFUSED[state.cause]}, so nothing more was sent.` : 'Nothing more was sent.'
   const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : purpose === 'rent' ? 'the rental' : 'the rest of the authorization'
   if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
   return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
@@ -505,9 +517,18 @@ function notSentLead(
   stillOut: readonly string[],
   left: string | null
 ): string {
-  // A NAME's record step that went in this try was sent: it is the transfer that wasn't. What that leaves is `left`.
-  const handedOver = steps.some(isRecordGiven)
-  const why = cause ? `${REFUSED[cause]}, so ${handedOver ? 'the transfer' : 'this try'} wasn't sent.` : `${handedOver ? 'The transfer' : 'This try'} was stopped before it was sent.`
+  // A NAME's record step that went in this try was sent: it is the transfer that wasn't. What that leaves is `left`. A step
+  // that was turned down is an earlier try's, kept as a failure is read again: nothing went after it, however the screen
+  // was reached (Try again, Check again, or opened again).
+  const turnedDown = steps.some((step) => step.state === 'failed')
+  const subject = steps.some(isRecordGiven) ? 'the transfer' : 'this try'
+  const why = turnedDown
+    ? cause
+      ? `${REFUSED[cause]}, so nothing more was sent.`
+      : 'Nothing more was sent.'
+    : cause
+      ? `${REFUSED[cause]}, so ${subject} wasn't sent.`
+      : `${subject[0]!.toUpperCase()}${subject.slice(1)} was stopped before it was sent.`
   const lead = cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
   return left ? `${lead} ${left}` : lead
 }
@@ -546,6 +567,7 @@ function Body({
   onTryAgain,
   onRetry,
   retryNote,
+  whyNoNewTry,
   onCheckAgain,
   onDismiss,
   dismissFailed,
@@ -680,6 +702,8 @@ function Body({
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
       .join(' ')
+    // Behind another send of the account's, which its link opens: why a new try waits for it, unless the lead already says so.
+    const behind = waits && onCheckAgain !== undefined && !(state.reason === 'rejected' && state.cause === 'another-pending')
     return (
       <>
         <Status art={<Illustration src={illustrationError} />}>
@@ -691,17 +715,27 @@ function Body({
               : failedLead(state, charged, purpose, left)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
-        {/* Why a new try can't go yet, in the same warning box as a lost transfer's; the note under it only explains. */}
-        {onRetry && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
+        {/* Why a new try can't go yet, or at all, in the same warning box as a lost transfer's; the note under it only explains. */}
+        {behind ? (
+          <Alert tone="warning" role="status">
+            Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.
+          </Alert>
+        ) : onRetry && retryNote ? (
+          <Alert tone="warning">{retryNote}</Alert>
+        ) : !onRetry && whyNoNewTry ? (
+          <Alert tone="warning">{whyNoNewTry}</Alert>
+        ) : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
-            <Button size="lg" className={dialog.wide} onClick={onRetry}>
+            // While what a new try reads first is being read (`busy`), it shows so, and takes no second click.
+            <Button size="lg" className={dialog.wide} onClick={onRetry} loading={busy}>
               Try again
             </Button>
           ) : onCheckAgain ? (
-            <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+            // The same while it reads again whether the other send ended.
+            <Button size="lg" className={dialog.wide} onClick={onCheckAgain} loading={busy}>
               Check again
             </Button>
           ) : null}
@@ -741,7 +775,9 @@ function Body({
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         {onTryAgain
           ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: ${purpose === 'transfer' ? 'only one of the two can go through' : "you can't be charged for both"}.`
-          : onDismiss
+          : whyNoNewTry
+            ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through.`
+            : onDismiss
             ? purpose === 'rent'
               ? `Ethereum doesn't have your rental anymore, so it probably won't go through. ${onCheckAgain ? 'Check again, or stop showing this rental.' : 'You can stop showing this rental.'}`
               : `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
@@ -751,8 +787,8 @@ function Body({
       {dismissFailed ? (
         <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
       ) : null}
-      {/* Why a new try can't go yet, in the warning box the new fee's screen uses for what stops it. */}
-      {onTryAgain && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
+      {/* Why a new try can't go yet, or at all, in the warning box the new fee's screen uses for what stops it. */}
+      {onTryAgain && retryNote ? <Alert tone="warning">{retryNote}</Alert> : !onTryAgain && whyNoNewTry ? <Alert tone="warning">{whyNoNewTry}</Alert> : null}
       <div className={dialog.action}>
         <ShopEthereumExplorer txUrl={txUrl} />
         {onTryAgain ? (

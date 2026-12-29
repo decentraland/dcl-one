@@ -2,7 +2,7 @@
 import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
-import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
+import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits } from "./case.mts";
 import { mintsIn, succeeded } from "./chain.mts";
 import { CHAIN_MS, CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
@@ -203,7 +203,13 @@ const CART = variants("UC-07", "Pay for several items at once", [
       ];
     },
   },
-  byEmail("h", "an email account, with MANA", INBOX, ["A signs in with the code from the email", "A pays for the cart with MANA, with no wallet window and no gas", "A owns every item"], fillsAndPays),
+  {
+    v: "h", title: "an email account, with MANA", roles: { a: `${fillsAndPays} with an email account` }, email: true, missing: CREATOR_NOTICE, note: TWO, staged: `${STAGED_FUNDS} ${STAGED_PERMISSION}`,
+    steps(c) {
+      let items!: Item[];
+      return [seesFunds(c, c.a, "5"), seesPermission(c, c.a, STORE, "the Collection Store"), filled(c, c.a, (i) => (items = i)), ...paysAll(c, c.a, () => items, false)];
+    },
+  },
   byEmail("j", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the cart with Credits", "A owns every item"], fillsAndPays),
   byEmail("k", "an email account short of Credits", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack at the card page and comes back", "The cart is paid by itself"], fillsAndPays),
   {

@@ -255,7 +255,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       sent = true;
       const created = await postListingWithRetry(trade, { review });
       setStage({ kind: "done", wei: amount });
-      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
+      patchManageCaches(qc, { address: seller, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
       if (sent && !listingRefused(error) && !legacyConflict(error)) return setStage({ kind: "unknown" });

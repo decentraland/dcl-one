@@ -238,6 +238,25 @@ stopped before sending, or that it wasn't reached.
 
 They leave nothing behind, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
 
+### Accounts that sign in by email
+
+`--account=email` picks them. The site holds the key of such an account, and signs for it when its page asks, so there is no
+wallet window. The run stands where the wallet would: it reads each request on its way to the site, judges it as it judges a
+wallet's, and lets it go on only then. What a page would have signed by the service behind it, without the site, is cut off
+and fails the run.
+
+The run types the code that is mailed to the account, which it reads from an inbox of the tests' own:
+
+| Variable | |
+| --- | --- |
+| `E2E_INBOX_ADDRESS` | The inbox's address, with no `+tag`. The account that buys signs in as `+buyer`, which has to reach it too. |
+| `E2E_INBOX_HOST`, `E2E_INBOX_USER`, `E2E_INBOX_PASSWORD` | Its IMAP server, over TLS, and how to sign in to it. It is opened to be read only. |
+
+It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
+or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
+and once more on the page in the case that is about it. It holds nothing, so what it holds is staged, and these cases send
+nothing with `--spend-gas` either: they are left out of it.
+
 ### Sending
 
 With `--spend-gas`, wallets send for real, one scenario at a time: the use cases with something to send, and these
