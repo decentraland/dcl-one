@@ -460,6 +460,20 @@ describe("an email account on a LAND for sale", () => {
   });
 
   it.each([
+    ["Remove listing", "land-remove", true],
+    ["Transfer", "land-transfer", false],
+  ])("draws Manage and %s, one over the other, each in its own look", async (_, other, onSale) => {
+    capability.on = true;
+    listing = "legacy order";
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { land } = landNetwork(1);
+    page({ ...own, ...(onSale ? {} : { order: null }), nft: { ...own.nft, contractAddress: land, owner: BOOK.buyer } }, land, [], { "dapps-shop-email-trading": true });
+    const looks = [await screen.findByTestId("land-manage"), await screen.findByTestId(other)].map((button) => button.dataset.variant);
+    expect(looks).toEqual(["secondary", onSale ? "text" : "dark"]);
+  });
+
+  it.each([
     ["a listing to remove", { status: "open", nonces: ["0", "0", "0"] }, false, true, true],
     ["a LAND to claim back", { status: "executed", tenant: RESELLER, startedAt: Date.UTC(2026, 0, 1), rentedDays: 7 }, true, true, true],
     ["a rental still under way", { status: "executed", tenant: RESELLER, startedAt: Date.now(), rentedDays: 7 }, true, true, false],
