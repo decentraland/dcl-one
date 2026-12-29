@@ -333,10 +333,13 @@ describe("the cart page", () => {
         <CartPage />
       </DemoShell>,
     );
+    const cart = screen.getByRole("main");
     await clickWhenEnabled(confirmButton);
     await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
     await act(async () => {});
     expect(screen.queryByTestId("cart-empty")).toBeNull();
+    // The very same one, not another that starts its dialog over.
+    expect(screen.getByRole("main")).toBe(cart);
     expect(screen.getByTestId("cart-checkout")).toBeTruthy();
     expect(screen.getByText("Rainbow Hat")).toBeTruthy();
     // The purchase is done, so the page can be left while the receipt's is on its way.

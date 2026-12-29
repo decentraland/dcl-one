@@ -132,6 +132,15 @@ class SelectionTest(unittest.TestCase):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (True, set(), False, False))
 
+    def test_the_explorer_files_the_outfit_spec_reads_require_no_e2e(self):
+        # The inspector's wearables.spec.ts checks the NPC base outfit against the Explorer's default_wearables, and
+        # reads the body shape constants it names from emotes.rs.
+        for path in ('rendering/bevy-explorer/source/crates/collectibles/src/base_wearables.rs',
+                     'rendering/bevy-explorer/source/crates/collectibles/src/emotes.rs'):
+            with self.subTest(path=path):
+                got = resolve(path)
+                self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (True, set(), False, False))
+
     def test_the_ui_foundations_the_inspector_bundles_require_its_suite(self):
         got = resolve('library/ui/foundations/index.ts')
         self.assertEqual((got.inspector, got.offline), (ci.ALL, True))

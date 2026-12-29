@@ -1,4 +1,4 @@
-/* The Credits page: the hero with its packs, the buyer's recent orders, the questions, and what a checkout ended on.
+/* The Credits page: the hero with its packs, the questions, and what a checkout ended on.
    Figma: "Stock up on Credits" and its Buy Credits states (SHOP WEB DCL1). The packs, the buttons and the messages are
    the shared library's; these rules only place them. Every one hangs off .shop-credits, this page's root. */
 
@@ -115,7 +115,6 @@
   animation: shop-credits-pulse 1.2s ease-in-out infinite;
 }
 
-.shop-credits__orders,
 .shop-credits__faq {
   box-sizing: border-box;
   width: 100%;
@@ -124,59 +123,9 @@
   padding: 0 var(--shop-gutter, 54px);
 }
 
-.shop-credits__orders {
-  display: grid;
-  gap: 12px;
-}
-
-.shop-credits__orders h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-}
-
-.shop-credits__orders ul {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.shop-credits__orders li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  padding: 12px 24px;
-  border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-transparencies-black-40);
-  font-size: 14px;
-}
-
-.shop-credits__pill {
-  padding: 2px 8px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-white-10);
-  font-size: 12px;
-}
-
-.shop-credits__pill[data-status="SETTLED"] {
-  color: var(--dcl-feedback-success);
-}
-
-.shop-credits__pill[data-status="FAILED"] {
-  color: var(--dcl-feedback-error);
-}
-
-.shop-credits__pill[data-status="PENDING"],
-.shop-credits__pill[data-status="UNFINISHED"] {
-  color: var(--dcl-feedback-warning);
-}
-
 .shop-credits__link {
-  color: inherit;
-  font-size: 14px;
+  color: var(--dcl-text-primary);
+  text-decoration: underline;
 }
 
 .shop-credits__faq:focus {
@@ -305,7 +254,6 @@
   .shop-credits__skeleton {
     height: 88px;
   }
-  .shop-credits__orders,
   .shop-credits__faq {
     margin-top: 32px;
     padding: 0 16px;

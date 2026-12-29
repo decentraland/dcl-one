@@ -20,7 +20,7 @@ import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchToken, type Bid } from "@shop/market/lib/api";
-import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { LEGACY_BID, latestOffChainMarketplace, marketplaceForTrade, marketplaceName, marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sameAddress } from "@shop/model/address";
@@ -40,7 +40,7 @@ import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { EmailPermissionNote } from "./EmailPermissionNote";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
-import { salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
+import { PERMISSION_STAYS, salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { BlockedBody, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
@@ -66,8 +66,6 @@ type Phase =
   | { kind: "done"; txHash: string };
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
-/** An email account's words for it; a wallet's are `StillMoves`. */
-const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
 
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {
@@ -87,7 +85,7 @@ const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We could
 
 /**
  * How an email account's acceptance ended when it threw at `step`: its wallet asked nobody, and only the relay sends.
- * `permissionGiven`: the marketplace's permission went through in this attempt, and stays.
+ * `permissionGiven`: the marketplace's permission went through in this dialog, and stays.
  */
 function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
@@ -160,11 +158,16 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   return failed(friendlyError(error, uncheckedText(permissionGiven)));
 }
 
-/** The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. */
+/**
+ * The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. Each version of
+ * the marketplace is authorized on its own, so an earlier one is told from the one its owner may have authorized already.
+ */
 function offerContract(bid: Bid): { name: string; address: string } | null {
   if (isBidTrade(bid)) {
     const marketplace = bid.tradeContractAddress ? marketplaceForTrade({ contract: bid.tradeContractAddress, chainId: bid.chainId }) : null;
-    return marketplace ? { name: "Decentraland Marketplace", address: marketplace.address } : null;
+    if (!marketplace) return null;
+    const earlier = !sameAddress(marketplace.address, latestOffChainMarketplace(bid.chainId as ChainId).address);
+    return { name: earlier ? marketplaceName({ contract: marketplace.address, chainId: bid.chainId }) : "Decentraland Marketplace", address: marketplace.address };
   }
   const legacy = LEGACY_BID[bid.chainId as ChainId];
   return legacy ? { name: legacy.name, address: legacy.address } : null;
@@ -178,7 +181,7 @@ function offerContract(bid: Bid): { name: string; address: string } | null {
 function ApprovalNotice({ asks }: { asks: boolean }) {
   return (
     <Alert tone="info" role="note" data-testid="shop-accept-approval">
-      {asks ? "Your wallet will first ask you" : "If you haven't approved it, your wallet will ask you"} to let the Marketplace transfer all your items in this collection until you revoke that permission.
+      {asks ? "Your wallet will first ask you to authorize the Marketplace" : "If the Marketplace isn't authorized yet, your wallet will ask you to authorize it"} to transfer all your items in this collection. It stays authorized until you turn that off in Settings.
     </Alert>
   );
 }
@@ -242,7 +245,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     signerBlock ??
     (reported ? { text: REPORTED_LINE } : null) ??
     (managed && prepared.kind === "refused" ? { text: refusedText(prepared.error) } : null) ??
-    (listed && stays ? { ...listed, text: <>{listed.text} {managed ? PERMISSION_STAYS : <StillMoves token={token} />}</> } : listed) ??
+    (listed && stays ? { ...listed, text: <>{listed.text} <StillMoves token={token} byEmail={managed} /></> } : listed) ??
     (managed && prepared.kind === "unread"
       ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
       : null);
@@ -293,7 +296,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       return;
     }
     let step: AcceptStep = at === "authorize" ? "approve" : "accept";
-    let permissionGiven = at === "action";
+    let permissionGiven = at === "action" || stays;
     /** An email account's operation as reviewed on this press (`reviewResale`), every step of which is bound to it. */
     let resale: object | null = null;
     setPhase({ kind: "working", step: null, sent: false, at });
@@ -305,6 +308,10 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       const onPermission = () => {
         permissionGiven = true;
         setStays(true);
+      };
+      const onPermissionMissing = () => {
+        permissionGiven = false;
+        setStays(false);
       };
       const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true, at });
       let txHash: string;
@@ -331,10 +338,11 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           wait,
           onStep,
           onPermission,
+          onPermissionMissing,
           onSubmitted,
         });
       } else {
-        const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission };
+        const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission, onPermissionMissing };
         if (at === "authorize") {
           await authorizeAcceptance(offer);
           setStays(true);
@@ -388,7 +396,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
       // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
-      setPhase(ended.kind === "error" ? { ...ended, at: at && permissionGiven ? "action" : at } : ended);
+      // Found missing since, it starts at the first step again.
+      setPhase(ended.kind === "error" ? { ...ended, at: at && (permissionGiven ? "action" : "authorize") } : ended);
     }
   }
 
@@ -501,7 +510,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
             settingsHref={shopPath("settings")}
             busy={busy ? working : undefined}
             {...(at === "authorize"
-              ? { at, permission: salePermission(token, { name: "Decentraland Marketplace", address: marketplace! }) }
+              ? { at, permission: salePermission(token, contract!) }
               : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />.</>, unless: "accept this offer" })}
           />
           <Button type="button" size="xl" viewport="responsive" loading={busy} onClick={() => void accept(at)}>

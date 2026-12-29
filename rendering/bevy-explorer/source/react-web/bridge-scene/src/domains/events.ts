@@ -9,8 +9,20 @@ import { destinationsByIds } from '../destinations'
 import type { Ctx } from '../bridge'
 import type { EventData, EventPlace, GetEventsRequest } from '@explorer-core/engine/protocol'
 
+/** The rule a repeating event follows. A mask, a position or a count of 0 is none. */
+type RepeatRule = {
+  recurrent_frequency?: string | null
+  recurrent_interval?: number | null
+  recurrent_until?: string | null
+  recurrent_count?: number | null
+  recurrent_weekday_mask?: number | null
+  recurrent_month_mask?: number | null
+  recurrent_setpos?: number | null
+  recurrent_monthday?: number | null
+}
+
 /** A row of the events service, as any of its lists carries it. */
-export type EventRaw = Partial<EventData> & { id: string }
+export type EventRaw = Partial<EventData> & RepeatRule & { id: string }
 
 export function mapEvent(e: EventRaw): EventData {
   return {
@@ -49,16 +61,48 @@ function listUrl(base: string, msg: GetEventsRequest): string {
   if (msg.offset != null) params.push(`offset=${msg.offset}`)
   if (msg.list != null) params.push(`list=${msg.list}`)
   for (const p of msg.positions ?? []) params.push(`positions[]=${p.x},${p.y}`)
-  if (msg.from != null) params.push(`from=${encodeURIComponent(msg.from)}`)
   if (msg.to != null) params.push(`to=${encodeURIComponent(msg.to)}`)
   params.push('with_connected_users=true')
   return `${base}/api/events?${params.join('&')}`
 }
 
+/** The most dates the service gives of a repeating event. */
+const NEXT_DATES = 10
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** The dates before `to` of a daily or weekly rule, from its start, as the events service expands it: in UTC, with
+ *  weeks from Monday. None for another rule. */
+function ruleDates(e: EventRaw, to: number): number[] {
+  const weekly = e.recurrent_frequency === 'WEEKLY'
+  if ((!weekly && e.recurrent_frequency !== 'DAILY') || e.start_at == null || (e.recurrent_until == null && !e.recurrent_count)) return []
+  if (e.recurrent_month_mask || e.recurrent_setpos || e.recurrent_monthday) return []
+  const start = Date.parse(e.start_at)
+  const weekday = new Date(start).getUTCDay()
+  const weekdays = e.recurrent_weekday_mask || (weekly ? 1 << weekday : 127)
+  const interval = Math.max(1, e.recurrent_interval ?? 1)
+  // `until` can be a date itself
+  const end = e.recurrent_until == null ? to : Math.min(to, Date.parse(e.recurrent_until) + 1)
+  const dates: number[] = []
+  for (let day = 0; start + day * DAY_MS < end && dates.length < (e.recurrent_count || Infinity); day++) {
+    const turn = weekly ? Math.floor((day + ((weekday + 6) % 7)) / 7) : day
+    if (turn % interval === 0 && weekdays & (1 << (weekday + day) % 7)) dates.push(start + day * DAY_MS)
+  }
+  return dates
+}
+
 async function list(msg: GetEventsRequest): Promise<EventData[]> {
   const rows = await signed<EventRaw[]>(listUrl(await serviceBase('events'), msg))
   if (!Array.isArray(rows)) throw new Error('events answer has no list')
-  return rows.map(mapEvent)
+  const to = Date.parse(msg.to ?? '')
+  return rows.map((row) => {
+    const event = mapEvent(row)
+    const dates = event.recurrent_dates
+    const last = Date.parse(dates[dates.length - 1] ?? '')
+    // the service stopped at its limit before `to`: the rule gives the rest
+    if (dates.length < NEXT_DATES || !(last < to)) return event
+    const later = ruleDates(row, to).filter((d) => d > last)
+    return { ...event, recurrent_dates: [...dates, ...later.map((d) => new Date(d).toISOString())] }
+  })
 }
 
 async function setAttending(eventId: string, attending: boolean): Promise<void> {
