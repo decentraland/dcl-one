@@ -636,3 +636,50 @@ async fn an_operator_disconnect_ends_the_sockets_of_both_protocols() {
     assert!(silent(&mut other).await, "another wallet's socket stays");
     server.jobs.shutdown(Duration::from_secs(2)).await;
 }
+
+/// The first list can show a friend as online before the replica announced it;
+/// the subscriber still hears when that friend leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friend_of_the_first_list_is_told_offline_when_it_leaves() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let server = spawn_server(Some(pool.clone()), 5).await;
+    let me = PrivateKeySigner::random();
+    let address = format!("{:#x}", me.address());
+    // Last in address order, so last to be announced.
+    let friend = format!("0xffffffffffff{}", &addr("last")[14..]);
+    let ctx = server.state.ctx.clone();
+    seed_profiles(&ctx, &[&address, &friend]).await;
+    ctx.db()
+        .apply_friendship_action(&address, &friend, "accept", true, None, None)
+        .await
+        .unwrap();
+    let crowd: Vec<_> = (0..60).map(|n| addr(&format!("cr{n}"))).collect();
+    let everyone = crowd.iter().chain([&friend]).map(String::as_str);
+    ctx.topology().set_members_for_tests(everyone);
+
+    let mut socket = ready(&server, &me).await;
+    send_json(
+        &mut socket,
+        json!({ "type": "subscribe", "id": "f", "stream": "friend_connectivity_updates" }),
+    )
+    .await;
+    assert_eq!(
+        next_json(&mut socket).await,
+        json!({ "type": "subscribed", "id": "f" })
+    );
+    let listed = next_json(&mut socket).await;
+    assert_eq!(
+        listed["data"],
+        json!({ "address": friend, "status": "online" })
+    );
+    ctx.topology()
+        .set_members_for_tests(crowd.iter().map(String::as_str));
+    let told = tokio::time::timeout(Duration::from_secs(20), async {
+        while next_json(&mut socket).await["data"]["status"] != "offline" {}
+    })
+    .await;
+    assert!(told.is_ok(), "the friend left and nobody was told");
+    server.jobs.shutdown(Duration::from_secs(2)).await;
+}

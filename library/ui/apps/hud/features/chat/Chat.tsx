@@ -4,7 +4,7 @@
 //   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
 // Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
@@ -14,7 +14,7 @@ import { EmojiButton } from './EmojiButton'
 import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
 import { ConversationMenu, HoldChat, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
-import { HeartIcon } from './ChatIcons'
+import { HeartIcon, MessageDots } from './ChatIcons'
 import { MessageMenu } from './MessageMenu'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
@@ -347,7 +347,7 @@ export const ChatBubble = memo(function ChatBubble({
             </span>
           )}
           <span className={styles.text}>
-            <MessageText text={text} members={members} styles={MSG_STYLES} onMention={onMention} onLocation={(x, y) => onLocation?.(x, y)} onWorld={onVisitWorld} onUrl={onOpenUrl} />
+            <MessageText text={text} sender={line.sender} members={members} styles={MSG_STYLES} onMention={onMention} onLocation={(x, y) => onLocation?.(x, y)} onWorld={onVisitWorld} onUrl={onOpenUrl} />
           </span>
           <span className={styles.time}>
             {formatTime(line.ts)}
@@ -488,9 +488,11 @@ export function MemberRow({
   /** Shown instead of the status: a community member's role ("Owner", "Moderator"). */
   role?: string
   speaking?: boolean
-  /** Open this person's profile card at the click. */
-  onOpen?: (user: ChatUser, x: number, y: number) => void
+  /** Open this person's profile card at the click; `onClosed` runs when that card closes. */
+  onOpen?: (user: ChatUser, x: number, y: number, onClosed?: () => void) => void
 }): React.JSX.Element {
+  // the dots stay while the card they opened is up, though the pointer has left the row
+  const [optionsOpen, setOptionsOpen] = useState(false)
   const { base } = splitName(memberLabel(member))
   const color = senderColor(member.address, memberLabel(member))
   const user: ChatUser = { address: member.address, name: memberLabel(member), picture: member.picture }
@@ -505,21 +507,31 @@ export function MemberRow({
     const r = e.currentTarget.getBoundingClientRect()
     onOpen?.(user, r.right, r.top)
   }
+  const openOptions = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    const r = e.currentTarget.getBoundingClientRect()
+    setOptionsOpen(true)
+    onOpen?.(user, r.right, r.top, () => setOptionsOpen(false))
+  }
   return (
-    <div className={styles.memberRow} role="button" tabIndex={0} aria-label={`View ${base}`} onClick={open} onContextMenu={open} onKeyDown={openFromKey}>
-      <Avatar src={member.picture} name={base} color={color} size={40} framed status="online" dotPosition="top" />
-      <div className={styles.memberInfo}>
-        <MemberName member={member} />
-        <span className={styles.memberStatus}>
-          {speaking ? (
-            <>
-              <VoiceBars /> Speaking
-            </>
-          ) : (
-            roleLabel(role) ?? 'Online'
-          )}
-        </span>
+    <div className={styles.memberRow} onContextMenu={open}>
+      <div className={styles.memberOpen} role="button" tabIndex={0} aria-label={`View ${base}`} onClick={open} onKeyDown={openFromKey}>
+        <Avatar src={member.picture} name={base} color={color} size={40} framed status="online" dotPosition="top" />
+        <div className={styles.memberInfo}>
+          <MemberName member={member} />
+          <span className={styles.memberStatus}>
+            {speaking ? (
+              <>
+                <VoiceBars /> Speaking
+              </>
+            ) : (
+              roleLabel(role) ?? 'Online'
+            )}
+          </span>
+        </div>
       </div>
+      <button type="button" className={styles.memberOptions} aria-label={`Options for ${base}`} aria-haspopup="dialog" aria-expanded={optionsOpen} onClick={openOptions}>
+        <MessageDots />
+      </button>
     </div>
   )
 }
@@ -540,7 +552,7 @@ function MembersOverlay({
   empty?: string
   members: MemberEntry[]
   speaking: ReadonlySet<string>
-  onOpen: (user: ChatUser, x: number, y: number) => void
+  onOpen: (user: ChatUser, x: number, y: number, onClosed?: () => void) => void
   onBack: () => void
   onClose: () => void
 }): React.JSX.Element {
@@ -701,6 +713,15 @@ export function Chat({
   }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // Membership loss can move a focused composer to Nearby without a click.
+  // Clear it before the new audience can see another keystroke.
+  useLayoutEffect(() => {
+    // Blur may commit one final input event. Clear its text too.
+    if (chat.channel === 'Nearby') inputRef.current?.blur()
+    setDraft('')
+    setSug(null)
+    setPicker(false)
+  }, [chat.channel])
   const pickerRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback((el: HTMLDivElement | null) => {
@@ -919,18 +940,21 @@ export function Chat({
   }
 
   // Profile viewer: clicking a name/avatar/@mention opens the shared profile card at the click.
-  const openProfile = useCallback((user: ChatUser, x: number, y: number): void => {
+  const openProfile = useCallback((user: ChatUser, x: number, y: number, onClosed?: () => void): void => {
     const card = ++cardSeq.current
     setCardOpen(true)
     // The card closes before its layer unmounts and hands the focus back to the opener (a members
     // row): read the focus after that handover, or the chat goes idle for one render and the members
     // view resets, so one Cancel would close two layers. A card opened meanwhile keeps the chat active.
     openProfileCard(user.address, x, y, {
-      onClose: () => setTimeout(() => {
-        if (card !== cardSeq.current) return
-        syncWithin()
-        setCardOpen(false)
-      }, 0)
+      onClose: () => {
+        onClosed?.()
+        setTimeout(() => {
+          if (card !== cardSeq.current) return
+          syncWithin()
+          setCardOpen(false)
+        }, 0)
+      }
     })
   }, [syncWithin])
   // The HUD passes fresh arrows each render; read them through refs so bubbles stay memoized.
@@ -1108,7 +1132,8 @@ export function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.pendingMention])
 
-  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people.
+  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people
+  // other than the local user.
   const suggestAt = (value: string, caret: number): void => {
     const word = tokenAtCaret(value, caret)
     if (word == null) return setSug(null)
@@ -1119,7 +1144,8 @@ export function Chat({
     const q = word.query.toLowerCase()
     const nearby = new Set(chat.members.map((m) => m.address.toLowerCase()))
     const people = community == null ? chat.members : [...chat.members, ...communityPeople.filter((m) => !nearby.has(m.address.toLowerCase()))]
-    const items = people.filter((m) => memberLabel(m).toLowerCase().includes(q))
+    const mine = me?.address?.toLowerCase()
+    const items = people.filter((m) => m.address.toLowerCase() !== mine && memberLabel(m).toLowerCase().includes(q))
     setSug(items.length > 0 ? { kind: 'mention', items, start: word.start, end: caret, sel: 0 } : null)
   }
   const updateDraft = (value: string, caret: number): void => {
@@ -1134,7 +1160,7 @@ export function Chat({
     setSug(null)
     requestAnimationFrame(() => {
       const el = inputRef.current
-      if (!el) return
+      if (!el || el.value !== next) return
       el.focus()
       el.setSelectionRange(caret, caret)
     })

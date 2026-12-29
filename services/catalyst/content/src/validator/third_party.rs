@@ -3,6 +3,8 @@
 //! keys, `entityHash` recomputed from the uploaded entity bytes in their own
 //! key order) and the proof against a registry root.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 use super::error::ValidationResponse;
@@ -24,7 +26,7 @@ pub struct MerkleProof {
 pub struct ThirdPartyProps {
     pub merkle_proof: MerkleProof,
     #[serde(default)]
-    pub content: std::collections::HashMap<String, String>,
+    pub content: HashMap<String, String>,
     pub id: String,
 }
 
@@ -99,22 +101,17 @@ pub fn validate_third_party_merkle_proof_content(
         return ValidationResponse::fail(error);
     }
 
-    let all_content_in_files = tp_props.content.iter().all(|(file, hash)| {
-        entity
-            .content
-            .iter()
-            .any(|c| c.file == *file && c.hash == *hash)
-    });
-
-    let all_files_in_content = entity.content.iter().all(|c| {
-        tp_props
-            .content
-            .get(&c.file)
-            .map(|h| h == &c.hash)
-            .unwrap_or(false)
-    });
-
-    if !all_content_in_files || !all_files_in_content {
+    let declared: HashSet<(&str, &str)> = tp_props
+        .content
+        .iter()
+        .map(|(file, hash)| (file.as_str(), hash.as_str()))
+        .collect();
+    let uploaded: HashSet<(&str, &str)> = entity
+        .content
+        .iter()
+        .map(|c| (c.file.as_str(), c.hash.as_str()))
+        .collect();
+    if declared != uploaded {
         return ValidationResponse::fail(
             "The content declared in the metadata does not match the files uploaded with the entity"
                 .to_string(),
@@ -172,7 +169,7 @@ fn full_commit_error(
     hashing_keys: &[String],
     item_label: &str,
 ) -> Option<String> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     if let Some(duplicate) = hashing_keys.iter().find(|key| !seen.insert(key.as_str())) {
         return Some(format!(
             "The third-party {item_label} merkle proof lists '{duplicate}' more than once in hashingKeys"
@@ -192,9 +189,10 @@ fn full_commit_error(
         ));
     }
 
+    let fields: HashSet<&str> = metadata_keys.into_iter().collect();
     if let Some(unknown) = hashing_keys
         .iter()
-        .find(|key| !metadata_keys.contains(&key.as_str()))
+        .find(|key| !fields.contains(key.as_str()))
     {
         return Some(format!(
             "The third-party {item_label} merkle proof commits '{unknown}', which is not a metadata field"
@@ -260,15 +258,12 @@ pub fn verify_third_party_merkle_proof(proof: &MerkleProof, root: &[u8; 32]) -> 
 fn entity_hash_from_entity_bytes(entity_bytes: &[u8], hashing_keys: &[String]) -> Option<String> {
     let root: LegacyValue = serde_json::from_slice(entity_bytes).ok()?;
     let metadata = root.get("metadata")?.as_object()?;
-    let mut picked: Vec<(&str, &LegacyValue)> = Vec::new();
-    for key in hashing_keys {
-        if picked.iter().any(|(k, _)| k == key) {
-            continue;
-        }
-        if let Some((k, value)) = metadata.iter().find(|(k, _)| k == key) {
-            picked.push((k, value));
-        }
-    }
+    let mut fields: HashMap<&str, &LegacyValue> =
+        metadata.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    // Taken out of the map, so a repeated key is written once.
+    let picked = hashing_keys
+        .iter()
+        .filter_map(|key| fields.remove_entry(key.as_str()));
     let mut serialized = String::new();
     jsjson::write_object(picked, &mut serialized);
     Some(hex::encode(alloy_primitives::keccak256(
@@ -422,6 +417,45 @@ mod tests {
             entity_hash_from_entity_bytes(entity, &keys).unwrap(),
             hex::encode(alloy_primitives::keccak256(expected.as_bytes()))
         );
+    }
+
+    #[test]
+    fn entity_hashes_do_not_change() {
+        for (metadata, keys, hash) in [
+            (
+                r#"{"a":1,"b":2}"#,
+                &["a", "b"][..],
+                "b8ffb64722137f4b100665a52e3c943f8066e8ab8ba3b427e6f4b404defd82b0",
+            ),
+            (
+                r#"{"a":1,"b":2}"#,
+                &["b", "missing", "a", "b"],
+                "67d519fb83383b1b489eab161e4e32ae4f808d6beef9db9e6cde8fff2d84ab44",
+            ),
+            (
+                r#"{"a":1,"b":2,"a":3}"#,
+                &["a", "b"],
+                "3607ec82b74c6e1374afb0f0f469e9dbd0d505c7d57bf9332bb2aeca295d1ca0",
+            ),
+            (
+                r#"{"a":1,"b":2}"#,
+                &["missing"],
+                "b48d38f93eaa084033fc5970bf96e559c33c4cdc07d889ab00b4d63f9590739d",
+            ),
+            (
+                r#"{"é":[{"z":1,"2":"日本"}],"10":null,"9":true}"#,
+                &["é", "10", "9"],
+                "f3dd7e570c98be12afcbf04211ce91d0e1051fd77d4cc91a1da3f6c747b4661e",
+            ),
+        ] {
+            let entity = format!(r#"{{"metadata":{metadata}}}"#);
+            let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            assert_eq!(
+                entity_hash_from_entity_bytes(entity.as_bytes(), &keys).as_deref(),
+                Some(hash),
+                "{metadata} {keys:?}"
+            );
+        }
     }
 
     /// WOODIE_0 with `edit` applied to its raw bytes, so the parsed metadata

@@ -666,7 +666,7 @@ describe('the shell purchase', () => {
     await before.until('pending')
     return { storage, operation }
   }
-  const listed = (status: string, txHash?: string) => [{ id: '0x' + 'a1'.repeat(32), status, usdCents: 500, createdAt: 1, ...(txHash ? { txHash } : {}) }]
+  const listed = (status: string, txHash?: string) => [{ id: `0x${'a1'.repeat(32)}:0`, status, usdCents: 500, createdAt: 1, ...(txHash ? { txHash } : {}) }]
 
   it.each([
     ['was never written', 0],
@@ -2247,6 +2247,19 @@ describe('a purchase of several items (the cart)', () => {
     expect(view).toMatchObject({ step: 'insufficient', balance: 1 })
     expect(view.step === 'insufficient' && view.items.map((i) => i.name)).toEqual(['Golden Armour', 'Silver Boots'])
     expect(t.run).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['cancelled', 'sold'] as const)('a listing %s before it is paid with Credits refuses the checkout with nothing asked for', async (status) => {
+    const t = setup({
+      items: ITEMS,
+      offers: mixed,
+      resolvers: () => ({ trade: async () => creatorTrade({ status }), store: async () => ({ priceWei: '2300000000000000000', available: 10 }) })
+    })
+    await t.checkout('7', '8')
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    const { view } = await t.until('failed')
+    expect(view).toMatchObject({ message: "Golden Armour can't be bought right now.", retry: false })
+    expect(t.run).not.toHaveBeenCalled()
   })
 
   it('reviews every group before any runs: one that can’t be bought refuses the checkout with nothing spent', async () => {

@@ -2,7 +2,7 @@
 //! layout, inline styles), with the brand bar and logo, the message's own
 //! rows, one button and the footer.
 
-use crate::subscriptions::delivery::escape_html;
+use crate::shared::markup::escape_html;
 
 pub const CONTENT_WIDTH: u32 = 600;
 pub const RUBY: &str = "#FF2D55";

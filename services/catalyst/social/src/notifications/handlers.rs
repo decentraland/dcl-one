@@ -18,7 +18,7 @@ use serde_json::{Value as JsonValue, json};
 use uuid::Uuid;
 
 use super::admin::RequireAdmin;
-use super::email::{self, CODE_LEN};
+use super::email::{self, CODE_LEN, SendFailure};
 use super::errors::{ApiError, NotificationsError, parse_json};
 use super::store::SetEmailOutcome;
 use super::types::{
@@ -28,6 +28,8 @@ use super::types::{
 use crate::auth::request::{RequestParts, VerifyOptions};
 use crate::identity::Address;
 use crate::request_auth;
+use crate::shared::client_ip::{client_ip, is_internal};
+use crate::shared::limits::preauth_keys;
 use crate::shared::query_params::parse_int_js;
 use crate::shared::signed_fetch;
 
@@ -179,7 +181,7 @@ pub async fn put_subscription(
 ) -> Result<StatusCode, NotificationsError> {
     let signer = signer(&state, &headers, "put", &uri, &local).await?;
     let details = subscription_update(&parse_json(&body)?).map_err(ApiError::bad_request)?;
-    state
+    let details = state
         .store
         .put_subscription_details(&signer, &details)
         .await?;
@@ -198,6 +200,15 @@ pub struct SetEmailBody {
     pub is_credits_workflow: bool,
 }
 
+/// The network of the client address `serve` pins (`shared::client_ip::pin_client_headers`), an
+/// IPv6 one by its /48: its share is per email address, so a wide network costs no one else.
+/// `None` when the address names no one client.
+fn client_network(headers: &HeaderMap) -> Option<String> {
+    let ip: std::net::IpAddr = client_ip(headers).parse().ok()?;
+    let (network, _) = preauth_keys(&ip.to_canonical().to_string()).pop()?;
+    (!is_internal(ip)).then_some(network)
+}
+
 pub async fn put_set_email(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -214,19 +225,33 @@ pub async fn put_set_email(
     let blacklisted = !email.is_empty() && state.email.check_domain(email).await?;
     match state
         .store
-        .set_email(&signer, email, body.is_credits_workflow, blacklisted)
+        .set_email(
+            &signer,
+            client_network(&headers).as_deref(),
+            email,
+            body.is_credits_workflow,
+            blacklisted,
+        )
         .await?
     {
         SetEmailOutcome::NoEmailSent => {}
-        SetEmailOutcome::SendConfirmation { source, code } => {
-            let user_name = crate::rpc::profiles::Profiles::new(Some(state.store.pool().clone()))
-                .get_profile(signer.as_str())
-                .await
-                .map(|p| p.name);
-            state
+        SetEmailOutcome::SendConfirmation {
+            source,
+            code,
+            user_name,
+            spent,
+        } => {
+            let sent = state
                 .email
                 .send_confirmation(source, email, signer.as_str(), &code, user_name.as_deref())
-                .await?;
+                .await;
+            if let Err(failure) = sent {
+                // An unanswered mail may be on its way, so it stays counted.
+                if !matches!(failure, SendFailure::Unanswered(_)) {
+                    spent.refund(state.store.pool()).await;
+                }
+                return Err(email::confirmation_error(failure).into());
+            }
             state.track(
                 "email_validation_started",
                 serde_json::json!({

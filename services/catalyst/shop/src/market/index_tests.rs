@@ -2088,8 +2088,9 @@ async fn listing_gate(st: &MarketplaceState) -> (StatusCode, Option<String>, Str
 /// (`trades::ready`) answers the envelope naming the index and the networks
 /// behind, and the open-listing read drops a network's trades as soon as
 /// its cursor falls behind, in the same statement. The stored records of
-/// `/v1/trades`, which carry no status, are served on the mirror's pass
-/// alone, whatever the cursors say.
+/// `/v1/trades` and `/v1/trades/{id}` are served on the mirror's pass alone,
+/// whatever the cursors say: the list carries no status, and the one record
+/// says `unknown` while its network's verdicts are not published.
 #[tokio::test]
 async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_on_both_networks() {
     let Some(db) = ScratchDb::create().await else {
@@ -2147,6 +2148,15 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
         "no cursor, no listing"
     );
     records_served().await;
+    let status_of = |id: String| {
+        let app = app.clone();
+        async move {
+            let (code, body) = get_json(&app, &format!("/v1/trades/{id}")).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            body["data"]["status"].as_str().map(str::to_string)
+        }
+    };
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("unknown"));
 
     // Polygon current, Ethereum not: still refused, naming Ethereum.
     sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ('trade_events', 'matic', 0, 10, 10, 10, timezone('UTC', now()), true, 137)")
@@ -2161,6 +2171,7 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
         vec![id.clone()],
         "the read itself asks only the trade's network"
     );
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("open"));
 
     trade_events::tests::publish_cursors(&db.pool).await;
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK);
@@ -2192,6 +2203,19 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     .unwrap();
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK, "mid-pass");
     assert_eq!(listed_ids(&db.pool).await, vec![id.clone()], "mid-pass");
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("open"));
+    assert_eq!(status_of(sold.clone()).await.as_deref(), Some("sold"));
+    crate::test_db::trade_verdict(&db.pool, &id, "cancelled").await;
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("cancelled"));
+    // Open, but its cancellation would go unseen: no verdict settles it.
+    crate::test_db::open_trade_verdict(&db.pool, &id).await;
+    sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, digest_failed_at = timezone('UTC', now()) WHERE trade_id = $1::uuid")
+        .bind(&id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status_of(id.clone()).await.as_deref(), Some("unknown"));
+    crate::test_db::open_trade_verdict(&db.pool, &id).await;
 
     // The walker's clock a few minutes ahead of the reader's still counts;
     // past the skew allowance it does not.
@@ -2223,6 +2247,9 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     assert!(listed_ids(&db.pool).await.is_empty());
     assert_eq!(listing_gate(&st).await.0, StatusCode::SERVICE_UNAVAILABLE);
     records_served().await;
+    for trade in [id, sold] {
+        assert_eq!(status_of(trade).await.as_deref(), Some("unknown"));
+    }
     db.drop().await;
 }
 
@@ -2292,6 +2319,59 @@ async fn an_unverifiable_v3_bid_is_not_reported() {
     .await
     .unwrap();
     assert_eq!(reported().await, want, "mid-pass");
+    db.drop().await;
+}
+
+/// A bid that was accepted on the chain shows as sold, also when an operator
+/// cancelled it on this node; one still open there shows as cancelled.
+#[tokio::test]
+async fn a_cancelled_bid_accepted_on_the_chain_is_sold() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    trade_events::tests::publish_cursors(&db.pool).await;
+    let mut want = Vec::new();
+    for (token, chain, status) in [
+        ("1", "open", "cancelled"),
+        ("2", "sold", "sold"),
+        ("3", "cancelled", "cancelled"),
+    ] {
+        let (id, _) = seed_trade(
+            &db.pool,
+            "bid",
+            ALICE,
+            "0x00000000000000000000000000000000000000aa",
+            1,
+            0,
+            (1, "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "1000"),
+            (3, "0x00000000000000000000000000000000000000c1", token),
+        )
+        .await;
+        sqlx::query("INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block) VALUES ($1::uuid, 'matic', $2, 10)")
+            .bind(&id)
+            .bind(chain)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        want.push((id, status.to_string()));
+    }
+    sqlx::query(
+        "INSERT INTO shop.trade_cancellations (target_hashed_signature, kind, signer) \
+         SELECT hashed_signature, 'operator', 'operator:admin-token' FROM shop.trades",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut rows: Vec<(String, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(super::bids::test_trades_bids_sql()))
+            .bind(chrono::Utc::now().naive_utc())
+            .bind(None::<chrono::NaiveDateTime>)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    rows.sort();
+    want.sort();
+    assert_eq!(rows, want);
     db.drop().await;
 }
 
@@ -12809,14 +12889,6 @@ mod supervisor {
             .is_some_and(|c| c.folded_block == Some(c.last_block) && c.last_block >= 0)
     }
 
-    /// A URL whose connections are refused.
-    async fn refusing_endpoint() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{addr}/")
-    }
-
     /// A URL that accepts connections and never answers.
     async fn hanging_endpoint() -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13246,6 +13318,7 @@ mod supervisor {
                 }) as Arc<dyn ChainIndex>
             })
         };
+        let closed = crate::shared::test_http::ClosedPort::take().await;
         let projections = vec![
             projection(
                 "mana-transfers-index",
@@ -13256,7 +13329,7 @@ mod supervisor {
             projection(
                 "trade-events-index",
                 ChainNet::Matic,
-                &refusing_endpoint().await,
+                &closed.url(),
                 Arc::new(|| {
                     Arc::new(TradeEventsIndex {
                         net: ChainNet::Matic,

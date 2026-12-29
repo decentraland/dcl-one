@@ -55,6 +55,10 @@ pub trait Transport: Send + Sync {
     ) -> Result<GuardedSend, TransportError> {
         Ok(GuardedSend::Unsupported)
     }
+    /// The account the peer signed in as, when the transport knows it.
+    fn account(&self) -> Option<&str> {
+        None
+    }
     /// Resolves on physical disconnect when the transport exposes a close signal.
     async fn wait_closed(&self) {
         std::future::pending::<()>().await;
@@ -74,6 +78,7 @@ pub mod memory {
     pub struct MemoryTransport {
         sender: Sender<Vec<u8>>,
         receiver: Mutex<Receiver<Vec<u8>>>,
+        account: Option<&'static str>,
     }
 
     impl MemoryTransport {
@@ -81,6 +86,14 @@ pub mod memory {
             Self {
                 sender,
                 receiver: Mutex::new(receiver),
+                account: None,
+            }
+        }
+
+        pub fn with_account(self, account: &'static str) -> Self {
+            Self {
+                account: Some(account),
+                ..self
             }
         }
 
@@ -141,6 +154,9 @@ pub mod memory {
                 _ = delivery.cancel.cancelled() => Ok(super::GuardedSend::Suppressed),
                 result = tokio::time::timeout_at(delivery.expires_at, send) => result.unwrap_or(Err(TransportError::Resync)),
             }
+        }
+        fn account(&self) -> Option<&str> {
+            self.account
         }
         async fn wait_closed(&self) {
             self.sender.closed().await;

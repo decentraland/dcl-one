@@ -30,6 +30,21 @@ const COMMUNITY = {
 const NO_OP = () => {}
 
 describe('ProfileCommunities language', () => {
+  it.each(['zh', 'ja', 'ko'] as const)('uses the owner role for the %s byline', (locale) => {
+    inLocale(
+      locale,
+      <ProfileCommunities
+        own={false}
+        communities={[COMMUNITY]}
+        total={1}
+        failed={false}
+        retry={NO_OP}
+        exploreHref="/communities"
+      />
+    )
+    expect(screen.getByText(`${profileCopy[locale].communityRole.owner} Ada`)).toBeTruthy()
+  })
+
   it("writes the count, the card's open action and owner in the site's language", () => {
     inLocale(
       'es',

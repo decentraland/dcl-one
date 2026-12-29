@@ -23,8 +23,6 @@ sol! {
     function ownerOf(uint256 tokenId) external view returns (address);
     function balanceOf(address owner) external view returns (uint256);
     function allowance(address owner, address spender) external view returns (uint256);
-    function isApprovedForAll(address owner, address operator) external view returns (bool);
-    function getApproved(uint256 tokenId) external view returns (address);
     function getFingerprintV2(uint256 estateId) external view returns (bytes32);
     function getFingerprint(uint256 estateId) external view returns (bytes32);
     function PRICE() external view returns (uint256);
@@ -220,25 +218,6 @@ impl Reader {
         spender: Address,
     ) -> Result<U256, ReadError> {
         self.call_typed(token, allowanceCall { owner, spender })
-            .await
-    }
-
-    pub async fn is_approved_for_all(
-        &self,
-        contract: Address,
-        owner: Address,
-        operator: Address,
-    ) -> Result<bool, ReadError> {
-        self.call_typed(contract, isApprovedForAllCall { owner, operator })
-            .await
-    }
-
-    pub async fn get_approved(
-        &self,
-        contract: Address,
-        token_id: U256,
-    ) -> Result<Address, ReadError> {
-        self.call_typed(contract, getApprovedCall { tokenId: token_id })
             .await
     }
 

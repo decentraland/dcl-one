@@ -3,10 +3,8 @@
 // Shop URL. Response types are the frozen generated v2 types where v2 serves the route today, the
 // pinned fixture shapes in ./types for the credits routes, and `unknown` where neither pins one yet.
 
-import type { CreditsProgramProgressResponse } from "@catalyst-api/credits/CreditsProgramProgressResponse";
 import type { PackIntentOut } from "@catalyst-api/credits/PackIntentOut";
 import type { PriceQuotesOut } from "@catalyst-api/credits/PriceQuotesOut";
-import type { SeasonsData } from "@catalyst-api/credits/SeasonsData";
 import type { UnityCreditPacksResponse } from "@catalyst-api/credits/UnityCreditPacksResponse";
 import type { UserCreditsResponse } from "@catalyst-api/credits/UserCreditsResponse";
 import type { Account } from "@catalyst-api/market/Account";
@@ -53,6 +51,22 @@ type Opts = Pick<RequestInput, "signal" | "headers" | "review">;
 type SignedOpts = Opts & Pick<RequestInput, "metadata" | "beforeSend">;
 type Q = QueryParams;
 
+export type ItemListingPage = {
+  total: number;
+  soleSeller: string | null;
+  /** One known token across the whole book, null for an empty or indeterminate book. */
+  singleCopy: boolean | null;
+  data: {
+    source: "classic" | "trade";
+    listingId: string;
+    tokenId: string;
+    issuedId: string | null;
+    seller: string | null;
+    manaWei: string | null;
+    expiresAt: number | null;
+  }[];
+};
+
 export function createShopClient(options: ShopApiOptions | ShopApi) {
   const api: ShopApi = "request" in options ? options : createShopApi(options);
   const get = <T>(endpoint: (typeof E)[keyof typeof E], input: RequestInput = {}) => api.request<T>(endpoint, input);
@@ -62,6 +76,8 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     catalog: {
       shop: <T = { data: ShopListing[]; total?: number }>(query?: Q, o?: Opts) => get<T>(E.catalogShop, { query, ...o }),
       unified: <T = { data: UnifiedListing[]; total?: number }>(query?: Q, o?: Opts) => get<T>(E.catalogUnified, { query, ...o }),
+      itemListings: (query: Q, o?: Opts) => get<ItemListingPage>(E.catalogItemListings, { query, ...o }),
+      tokenResale: <T = UnifiedListing>(query: Q, o?: Opts) => get<T | null>(E.catalogTokenResale, { query, ...o }),
       items: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.catalogItems, { query, ...o }),
       legacy: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.catalogLegacy, { query, ...o }),
       related: <T = RelatedResponseBody>(query?: Q, o?: Opts) => get<T>(E.catalogRelated, { query, ...o }),
@@ -96,6 +112,9 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
       contracts: <T = DataTotal<Contract>>(query?: Q, o?: Opts) => get<T>(E.contracts, { query, ...o }),
       owners: <T = DataTotal<Owner>>(query?: Q, o?: Opts) => get<T>(E.owners, { query, ...o }),
       topOwners: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.topOwners, { query, ...o }),
+      /** Whether a token is reported as stolen: `reported` is null while the node can't tell. */
+      reportedToken: <T = { ok: true; data: { reported: boolean | null } }>(token: { chainId: number; contractAddress: string; tokenId: string }, o?: Opts) =>
+        get<T>(E.reportedToken, { params: token, ...o }),
       sales: <T = DataTotal<Sale>>(query?: Q, o?: Opts) => get<T>(E.sales, { query, ...o }),
       salesSummary: <T = SalesSummary>(query?: Q, o?: Opts) => get<T>(E.salesSummary, { query, ...o }),
       salesRoyalties: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.salesRoyalties, { query, ...o }),
@@ -145,22 +164,10 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     },
     credits: {
       balance: <T = UserCreditsResponse>(address: string, o?: Opts) => get<T>(E.userCredits, { params: { address: address.toLowerCase() }, ...o }),
-      /** The SSE endpoint's URL (an EventSource cannot send auth headers; the caller signs a fetch stream). */
-      streamUrl: (address: string) => api.url(E.userCreditsStream, { params: { address: address.toLowerCase() } }),
       creditOrders: <T = unknown>(address: string, query?: Q, o?: Opts) =>
         get<T>(E.userCreditOrders, { params: { address: address.toLowerCase() }, query, ...o }),
       purchases: <T = unknown>(address: string, query?: Q, o?: Opts) =>
         get<T>(E.userPurchases, { params: { address: address.toLowerCase() }, query, ...o }),
-      progress: <T = CreditsProgramProgressResponse>(address: string, o?: Opts) =>
-        get<T>(E.userProgress, { params: { address: address.toLowerCase() }, ...o }),
-      status: <T = unknown>(address: string, o?: Opts) => get<T>(E.userStatus, { params: { address: address.toLowerCase() }, ...o }),
-      register: <T = unknown>(body: unknown = {}, o?: Opts) => get<T>(E.registerUser, { body, ...o }),
-      unregister: <T = unknown>(address: string, o?: Opts) => get<T>(E.unregisterUser, { params: { address: address.toLowerCase() }, ...o }),
-      captcha: <T = unknown>(o?: Opts) => get<T>(E.captcha, { ...o }),
-      verifyCaptcha: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.verifyCaptcha, { body, ...o }),
-      season: <T = unknown>(o?: Opts) => get<T>(E.creditSeason, { ...o }),
-      seasons: <T = SeasonsData>(o?: Opts) => get<T>(E.creditSeasons, { ...o }),
-      seasonsV2: <T = unknown>(o?: Opts) => get<T>(E.creditSeasonsV2, { ...o }),
       nameRoute: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.nameCreditRoute, { query, ...o }),
       quotes: <T = PriceQuotesOut>(body: { items?: { itemId: string; collection: string }[]; amounts?: string[] }, o?: Opts) =>
         get<T>(E.creditQuotes, { body, ...o }),
@@ -210,6 +217,7 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     },
     rentals: {
       listings: <T = DataTotal<RentalListing>>(query?: Q, o?: Opts) => get<T>(E.rentalListings, { query, ...o }),
+      ofWallet: <T = unknown>(address: string, query?: Q, o?: Opts) => get<T>(E.walletRentals, { params: { address }, query, ...o }),
       create: <T = unknown>(body: unknown, o?: Opts) => get<T>(E.createRentalListing, { body, ...o }),
       update: <T = unknown>(id: string, body: unknown, o?: Opts) => get<T>(E.updateRentalListing, { params: { id }, body, ...o }),
       prices: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.rentalListingPrices, { query, ...o }),

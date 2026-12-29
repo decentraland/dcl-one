@@ -91,8 +91,7 @@ async function key(name: "Tab" | "Escape", shift = false) {
 /** The page at `width` with the panel closed, then the bell pressed: the bell is the panel's opener. */
 async function openFromBell(width: number) {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
-  await page.load();
-  await page.evaluate("(location.hash = 'closed', location.reload(), true)");
+  await page.load("#closed");
   await page.until(`document.querySelector(${JSON.stringify(BELL)}) && !document.querySelector(${JSON.stringify(PANEL)})`);
   await page.press(await page.center(BELL));
   await page.until(`document.querySelector(${JSON.stringify(PANEL)})`);
@@ -262,8 +261,7 @@ describe("the notifications panel when the window crosses 768px while it is open
 describe("managing the latest notifications", () => {
   it.each([320, 390, 1440])("keeps the last row reachable and supports read actions at %ipx", async (width) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 780, deviceScaleFactor: 1, mobile: false });
-    await page.load();
-    await page.evaluate("(location.hash = 'long', location.reload(), true)");
+    await page.load("#long");
     await page.until('document.querySelectorAll("dialog li").length === 50');
     const one = 'dialog li button[aria-label^="Mark as read"]';
     await page.press(await page.center(one));

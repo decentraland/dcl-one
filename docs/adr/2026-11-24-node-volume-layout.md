@@ -232,7 +232,7 @@ refuses a path with `%`, `?`, `#`, a backslash or a control character.
 | `v<n>/<entityId>/<file>`: a wearable or emote bundle, or a scene source | File and its `ops.file_publications` row | A request's read-through; a manifest's completion | The node holds the entity; a source answers 2xx with an uncompressed body of the announced length; the entity is not on the denylist right before the placement, and a file placed as the denial arrives is retired again | A request while the entity is on the content denylist; the holding sweep |
 | `LOD/…/<sceneId>_…` | File and row | A request's read-through | The node holds the scene; same body checks | Same two |
 | `v<n>/assets/<file>`: a scene bundle, which entities can share | File and row | A manifest's completion only | A successful manifest of a held entity lists the file; the write holds the file's row `FOR SHARE` until the manifest, which records it in `assets`, commits | A denial that retires a manifest listing it, once no live manifest lists it |
-| `manifest/<entityId>_<platform>.json`, platform one of `mac`, `windows`, `webgl`, `linux`, `android`, `ios` | Row of `ops.asset_bundle_manifests`; never a file | A manifest's completion, run by the route or by the conversion job | The node holds the entity; the manifest reports success (`exitCode` 0 or 12, a version lane, a non-empty list of plain file names) and is at most 4 MiB; every listed file is on the mount; right before the write the node still holds the entity (read anew) and the entity is not on the denylist; the row's generation is the one read before the fetch | The same two paths leave a tombstone, deleted 7 days later |
+| `manifest/<entityId>_<platform>.json`, platform one of `mac`, `windows`, `webgl`, `linux`, `android`, `ios` | Row of `ops.asset_bundle_manifests`; never a file | A manifest's completion, run by the route or by the conversion job | The node holds the entity; the manifest reports success (`exitCode` 0 or 12, a version lane, a list of plain file names, empty when the entity had nothing to convert) and is at most 4 MiB; every listed file is on the mount; right before the write the node still holds the entity (read anew) and the entity is not on the denylist; the row's generation is the one read before the fetch | The same two paths leave a tombstone, deleted 7 days later |
 | Any other admitted key: `v<n>/<cid>_<platform>`, `LOD/lod-reuse/…`, a `LOD/…` key that names no content id, any other `manifest/…` key | None | Nobody: served from the sources and the pod's memory | | |
 
 | Key on the imposter mount | Authoritative record | Who writes | Precondition for a write | What removes it |
@@ -475,12 +475,13 @@ What serves a request for a manifest, in order:
 | The pod's memory copy is younger than 60 s | The memory copy; no source and no row is read |
 | The pod remembered the key as gone less than 60 s ago | The row's body when a live row verifies now (the note is dropped); otherwise 404. No source is read. |
 | Another request's turn for the key is running | That turn's answer; 503 after 30 s of waiting or when 256 requests already wait |
-| A source answers 2xx | The fetched body. For a held entity's successful manifest, the completion runs afterwards in the background. |
+| A source answers 2xx with a successful manifest | The fetched body. For a held entity, the completion runs afterwards in the background. |
+| The upstream answers 2xx with a failed or malformed manifest, and the conversion results have no successful one, fail or are not set | The row's body; else the upstream's body, kept in memory for 60 s unless the table read failed |
 | The upstream answers 404 or 403, and the conversion results fail, give no headers within 10 s or have no free slot within 10 s | The row's body; else the pod's memory copy at any age; else 404, and for 10 s this pod asks neither source for the key again (not the 60 s of a gone key) |
 | The upstream answers 404 or 403, and the conversion results do too or are not set | The row's body when the row is live, hashes to its `sha256` and still reads as a successful manifest; otherwise 404, remembered for 60 s unless the table read failed. The pod's memory copy is dropped. |
 | A source fails or times out | The row's body; else the pod's memory copy at any age; else 502 |
 | No upstream is configured, and the conversion results answer 404 or 403 or are not set | The row's body; else the pod's memory copy at any age; else 404 |
-| The database is down and a source answers 2xx | The fetched body; nothing is stored |
+| The database is down and a source answers 2xx | The fetched body, a successful manifest before a failed one; nothing is stored |
 | The database is down and a source fails | The pod's memory copy at any age; else 502 |
 | The database is down and the upstream answers 404 or 403 | 404 |
 
@@ -493,7 +494,9 @@ immutable`.
 
 - **Order.** The upstream (`ABGEN_UPSTREAM_AB_CDN`) is asked first. When it
   answers 404 or 403, or is unset, the conversion results (`ABGEN_RESULT_CDN`,
-  when set) are asked next. An upstream failure is returned without asking the
+  when set) are asked next. They are also asked when the upstream has only a
+  failed or malformed manifest, and a successful one there takes its place. An
+  upstream that fails to answer is returned as a failure without asking the
   results. The results reads take 8 slots of their own, never one of the
   upstream's 16, wait at most 10 s for one, and wait at most 10 s for their
   answer's headers (the body keeps the 120 s read timeout), so a results CDN
@@ -912,7 +915,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A stored manifest body is verified against its digest on read | `a_stored_body_that_differs_from_its_digest_is_not_read` |
 | One turn per cold manifest and pod, which outlives its requests and answers every waiter, a failure and an oversized body included; waiter deadline and cap; the denylist asked again after the wait | `a_cold_manifest_is_fetched_once_though_its_first_request_leaves`, `a_failed_turn_answers_every_waiter_with_its_failure_after_one_fetch`, `a_body_too_large_to_keep_is_shared_with_the_waiters_of_its_turn`, `a_waiter_past_its_deadline_or_the_waiter_cap_answers_busy`, `a_waiter_whose_entity_is_denied_during_its_wait_answers_a_miss` |
 | A gone manifest is remembered, its row still read; no other key is remembered | `a_manifest_gone_everywhere_is_remembered_as_a_miss_for_its_lifetime`, `a_manifest_stored_after_its_miss_was_noted_is_served_from_its_row`, `only_manifest_keys_are_remembered_as_gone` |
-| What serves a manifest in each failure | `a_rewritten_key_asks_the_sources_again_past_its_lifetime`, `a_manifest_gone_from_every_source_is_served_from_its_row`, `a_database_outage_serves_from_the_sources_and_memory`, `a_stored_manifest_that_fails_its_check_is_never_served`, `a_held_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `rewritten_keys_revalidate_and_bundles_are_immutable` |
+| What serves a manifest in each failure | `a_failed_manifest_upstream_hides_no_good_one`, `a_rewritten_key_asks_the_sources_again_past_its_lifetime`, `a_manifest_gone_from_every_source_is_served_from_its_row`, `a_database_outage_serves_from_the_sources_and_memory`, `a_stored_manifest_that_fails_its_check_is_never_served`, `a_held_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `rewritten_keys_revalidate_and_bundles_are_immutable` |
 | Source order, identity encoding, announced length | `a_manifest_only_on_the_conversion_results_is_served_and_kept`, `without_an_upstream_the_results_serve_and_retire_nothing`, `a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothing`, `a_compressed_body_is_a_failed_read`, `a_body_of_another_length_than_announced_is_a_failed_read`, `bad_upstream_bodies_answer_502_and_keep_nothing` |
 | Request storing off writes nothing | `with_request_storing_off_a_request_writes_nothing`, `a_replica_with_request_storing_off_serves_and_writes_nothing` |
 | No answer of a source removes anything | `a_source_answering_gone_retires_nothing_and_the_stored_manifest_answers`, `a_published_lod_key_asks_no_source_and_a_gone_answer_retires_nothing`, `a_gone_manifest_of_an_entity_not_held_writes_nothing` |

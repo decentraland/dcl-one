@@ -286,8 +286,14 @@ fn funding(s: &Settings, net: ChainNet, f: &mut Fact, logs: &[RpcLog], local: bo
         {
             return;
         }
-        let Some(payment) = gross.and_then(|total| super::shared_credits::sale(logs, payer, total))
-        else {
+        let Some(payment) = gross.and_then(|total| {
+            super::shared_credits::sale(logs, payer, total).or_else(|| {
+                if local || f.kind != "trade" || d["primary"] != true {
+                    return None;
+                }
+                super::shared_credits::primary_group(logs, payer, total, f.log_index)
+            })
+        }) else {
             return;
         };
         if !local {
@@ -884,12 +890,12 @@ pub(super) async fn scan(
     rpc: &Rpc<'_>,
     polygon: &Rpc<'_>,
     start: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let origins = super::across::Pass::new(*polygon);
     let tip = if s.live {
         ensure!(start == s.activation, "Shop activation changed");
         let Some(tip) = live_tip(pool, s, net, rpc).await? else {
-            return Ok(());
+            return Ok(false);
         };
         tip
     } else {
@@ -1510,7 +1516,8 @@ async fn prove(
     rpc: &Rpc<'_>,
     mut origins: super::across::Pass<'_>,
     now: i64,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut due_now = false;
     // Defer each attempt separately. A slow receipt cannot hold the next
     // transaction behind it, including after a cancelled worker pass.
     let pending = due_proofs(pool, s, net, now).await?;
@@ -1568,6 +1575,7 @@ async fn prove(
                     batch: None,
                 };
                 consume(pool, s, net, &value, now + 60, Some(&event)).await?;
+                due_now |= sale && due <= now && now - event.occurred < event.lifetime();
                 continue;
             } else {
                 tracing::warn!(
@@ -1586,7 +1594,7 @@ async fn prove(
     if recovery_due {
         recover_headers(pool, s, net, rpc, now, &mut reads).await?;
     }
-    Ok(())
+    Ok(due_now)
 }
 
 // The lease identifies the attempt, and the exact fact identifies its
@@ -1646,9 +1654,10 @@ pub(super) async fn recap_omissions(
     conn: &mut sqlx::PgConnection,
     live: bool,
     day: i64,
-) -> Result<(Vec<String>, bool)> {
+) -> Result<(Vec<String>, Vec<String>)> {
     let mut omit = Vec::new();
-    let mut incomplete:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM credits.shop_activity
+    let mut gaps = std::collections::BTreeSet::new();
+    let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM credits.shop_activity
         WHERE live=$1 AND kind='sale' AND state='pending' AND batch IS NULL AND canonical IS NULL AND data?'block'
           AND coalesce(canonical_time,occurred)>=$2 AND coalesce(canonical_time,occurred)<$2 + 86400::bigint)
         OR EXISTS(SELECT FROM credits.shop_activity_proof q
@@ -1658,7 +1667,15 @@ pub(super) async fn recap_omissions(
             AND a.data->>'network'=q.network AND a.data->>'hash'=q.fact->>'tx_hash'
             AND coalesce(a.canonical_time,a.occurred)>=$2 AND coalesce(a.canonical_time,a.occurred)<$2 + 86400::bigint)))")
         .bind(live).bind(day).fetch_one(&mut *conn).await?;
+    if pending {
+        gaps.insert("receipt proofs".to_owned());
+    }
     for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        let network = if net == ChainNet::Matic {
+            "Polygon"
+        } else {
+            "Ethereum"
+        };
         let (sales, raw, collection, generation) = heights(conn, net).await?;
         // A publication can change between the last scan and recap. No
         // repair is queued yet in that snapshot, even for a moved sale.
@@ -1676,13 +1693,21 @@ pub(super) async fn recap_omissions(
             .bind(live)
             .bind(format!("{}:{lane}", net.db_name()))
             .fetch_optional(&mut *conn).await?;
-            incomplete |= height
+            if height
                 .zip(scanned)
                 .is_none_or(|(published, (position, seen))| {
                     position < published
                         || seen != revision
                         || (lane != "collection" && revision.is_none())
-                });
+                })
+            {
+                let source = match lane {
+                    "sale" => "sales",
+                    "raw" => "trades",
+                    _ => "collections",
+                };
+                gaps.insert(format!("{network} {source}"));
+            }
         }
         let events = sqlx::query_as::<_, Event>(
             "SELECT identity,kind,coalesce(canonical_time,occurred) AS occurred,due,data||coalesce(canonical,'{}'::jsonb) AS data,batch FROM credits.shop_activity
@@ -1696,7 +1721,7 @@ pub(super) async fn recap_omissions(
         .await?;
         for e in events {
             if e.data["pendingHeader"] == true {
-                incomplete = true;
+                gaps.insert(format!("{network} headers"));
                 omit.push(e.identity);
                 continue;
             }
@@ -1712,7 +1737,7 @@ pub(super) async fn recap_omissions(
             let mut found = false;
             for (lane, height) in lanes {
                 if height.is_none_or(|h| h < block) {
-                    incomplete = true;
+                    gaps.insert(format!("{network} blocks"));
                     continue;
                 }
                 for mut f in rows(conn, net, block - 1, block, lane).await? {
@@ -1742,7 +1767,7 @@ pub(super) async fn recap_omissions(
             }
         }
     }
-    Ok((omit, incomplete))
+    Ok((omit, gaps.into_iter().collect()))
 }
 
 // A page can commit while another page, or another publication, is
@@ -2065,6 +2090,60 @@ mod tests {
         funding(&s, NET, &mut direct, &logs[..1], false);
         assert_eq!(direct.facts["payment"], "20 MANA");
         assert_eq!(direct.facts["address"], BUYER);
+    }
+
+    #[test]
+    fn one_shared_debit_proves_two_primary_prices_but_never_allocates_a_split() {
+        use super::super::shared_credits::fixtures::*;
+        use trade_events::tests::{primary_trade_log, traded_log};
+        let s = super::super::tests::config();
+        let mana = listings::mana_token(137).unwrap();
+        let market = trade_events::marketplaces(NET)[0].0;
+        let leg = |i, amount, buyer: &str, currency: &str| {
+            let log = traded_log(1, i, market, MANAGER, BUYER, "1234", 1, true);
+            primary_trade_log(log, buyer, currency, amount)
+        };
+        let run = |logs: &[RpcLog], index, amount: u128, local| {
+            let mut f = bought(index);
+            f.kind = "trade".into();
+            f.facts = json!({"payer":MANAGER,"settled":true,"primary":true,"gross":amount.to_string(),"currency":mana});
+            funding(&s, NET, &mut f, logs, local);
+            f.facts
+        };
+        let mut logs = vec![leg(0, PRICE, BUYER, mana), leg(1, PRICE * 2, BUYER, mana)];
+        logs.extend(debits(PRICE * 3, PRICE * 3));
+        for (index, gross, display) in [(0, PRICE, 20), (1, PRICE * 2, 40)] {
+            let result = run(&logs, index, gross, false);
+            assert_eq!(result["address"], BUYER);
+            assert_eq!(result["method"], "sharedCredits");
+            assert_eq!(
+                result["payment"],
+                format!("Credits ({display} MANA equivalent)")
+            );
+            assert!(result.get("funding").is_none() && result.get("source").is_none());
+        }
+        let unknown = |data: Value| {
+            assert_eq!(data["method"], "unknown");
+            assert!(data.get("address").is_none());
+        };
+        unknown(run(&logs, 0, PRICE * 2, false));
+        unknown(run(&logs, 0, PRICE, true));
+        unknown(run(&logs, 9, PRICE, false));
+        for bad in [
+            leg(1, PRICE * 2, MANAGER, mana),
+            leg(1, PRICE * 2, BUYER, MANAGER),
+            leg(1, PRICE, BUYER, mana),
+            leg(0, PRICE * 2, BUYER, mana),
+            traded_log(1, 1, market, MANAGER, BUYER, "1234", 1, true),
+            log(1, STORE_MATIC, &[TOPIC_BOUGHT.to_string()], "0x"),
+        ] {
+            let mut changed = logs.clone();
+            changed[1] = bad;
+            unknown(run(&changed, 0, PRICE, false));
+        }
+        let mut split = logs[..2].to_vec();
+        split.extend(debits(PRICE * 3, PRICE));
+        unknown(run(&split, 0, PRICE, false));
     }
 
     #[tokio::test]

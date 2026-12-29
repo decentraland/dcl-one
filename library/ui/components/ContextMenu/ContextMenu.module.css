@@ -34,7 +34,7 @@
   border-radius: var(--dcl-radius-md);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
   color: var(--dcl-text-primary);
-  font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif; /* = HUD --font-family */
+  font-family: 'Inter Variable', 'Inter', 'HUD Country Flags', system-ui, -apple-system, sans-serif; /* = HUD --font-family */
 }
 
 /* The Explorer Annex's me-panel: 16px padding, no border, no shadow; its separators sit 8px from what they divide.

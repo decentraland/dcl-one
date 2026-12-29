@@ -49,12 +49,17 @@ static CONSOLE_BRIDGE_SENDER: OnceCell<tokio::sync::mpsc::UnboundedSender<System
 /// (realm, position, …) swapped in.
 static LAUNCH_OPTIONS: OnceCell<EngineRunOptions> = OnceCell::new();
 static VIEWPORT_FPS_CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Set whenever the viewport goes inactive; taken by [`viewport_active_since_last_frame`].
+static VIEWPORT_WENT_INACTIVE: AtomicBool = AtomicBool::new(false);
 /// The `perfStream` page param and whether `perfCsv` was set, before `engine_run`.
 static PERF_STREAM: OnceCell<(String, bool)> = OnceCell::new();
 
 #[wasm_bindgen]
 pub fn engine_set_viewport_fps_cap(fps: Option<usize>) {
     VIEWPORT_FPS_CAP.store(fps.unwrap_or(usize::MAX).max(1), Ordering::Relaxed);
+    if fps.is_some() {
+        VIEWPORT_WENT_INACTIVE.store(true, Ordering::Relaxed);
+    }
 }
 
 static PAGE_HAS_FOCUS: AtomicBool = AtomicBool::new(true);
@@ -472,11 +477,41 @@ pub fn engine_set_pulse_certificate_hash(hash: &str) -> Result<(), JsValue> {
 /// The Segment request for an Explorer Error, as JSON `{ url, body }`, built on the page thread
 /// from the snapshot the engine keeps (`analytics::crash`): for boot.js's crash watchdog, once
 /// the engine worker can no longer send anything itself. Null before the terms are accepted, or
-/// while the engine holds the snapshot.
+/// while the engine holds the snapshot. The last three are for a crash that memory caused
+/// ([`analytics::crash::MemoryCrash`]).
 #[wasm_bindgen]
-pub fn engine_crash_event(message: &str, source: &str) -> Option<String> {
-    analytics::crash::crash_batch(message, source)
+pub fn engine_crash_event(
+    message: &str,
+    source: &str,
+    memory_domain: Option<String>,
+    memory_confidence: Option<String>,
+    memory_refused_ms_before: Option<u32>,
+) -> Option<String> {
+    let memory = memory_domain
+        .zip(memory_confidence)
+        .zip(memory_refused_ms_before)
+        .map(
+            |((domain, confidence), refused_ms_before)| analytics::crash::MemoryCrash {
+                domain,
+                confidence,
+                refused_ms_before,
+            },
+        );
+    analytics::crash::crash_batch(message, source, memory)
         .map(|(url, body)| serde_json::json!({ "url": url, "body": body }).to_string())
+}
+
+/// The size in bytes of the last allocation the engine's memory refused, zero for none. For
+/// boot.js's crash watchdog, on the page thread: a refusal aborts the engine with no text.
+#[wasm_bindgen]
+pub fn engine_refused_allocation() -> usize {
+    crate::memory::refused_allocation()
+}
+
+/// When that was, in milliseconds since the Unix epoch, zero for never.
+#[wasm_bindgen]
+pub fn engine_refused_allocation_at() -> f64 {
+    crate::memory::refused_allocation_at() as f64
 }
 
 /// Round-trip the page's object through JSON rather than `serde_wasm_bindgen::from_value`: that
@@ -892,9 +927,13 @@ pub(crate) fn page_has_focus() -> bool {
     PAGE_HAS_FOCUS.load(Ordering::Relaxed)
 }
 
-/// Background frames still count as an inactive viewport for performance sampling.
-pub(crate) fn viewport_active() -> bool {
-    VIEWPORT_FPS_CAP.load(Ordering::Relaxed) == usize::MAX
+/// Whether the viewport is active and stayed active since the last call. Background frames count
+/// as an inactive viewport. A hidden tab may stop the animation frames that release the next
+/// frame, so the tab can be shown again before any frame sees it inactive: that frame's delta
+/// spans the hidden time and must not be sampled.
+pub(crate) fn viewport_active_since_last_frame() -> bool {
+    let went_inactive = VIEWPORT_WENT_INACTIVE.swap(false, Ordering::Relaxed);
+    VIEWPORT_FPS_CAP.load(Ordering::Relaxed) == usize::MAX && !went_inactive
 }
 
 /// Takes the HUD cost windows the page stored since the last take, summed; `None` when none

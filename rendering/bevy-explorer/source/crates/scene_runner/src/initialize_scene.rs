@@ -126,7 +126,7 @@ impl Plugin for SceneLifecyclePlugin {
         app.add_event::<PlayerParcelChanged>();
         app.add_systems(PostUpdate, player_parcel_report());
 
-        app.add_systems(PostUpdate, realm_lifecycle_systems().in_set(RealmLifecycle));
+        app.add_systems(PostUpdate, realm_lifecycle_systems());
     }
 }
 
@@ -140,14 +140,15 @@ fn player_parcel_report() -> ScheduleConfigs<ScheduleSystem> {
 }
 
 /// The realm lifecycle, in the order the plugin runs it.
-fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
+pub(crate) fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
     (
         process_realm_change,
         load_active_entities.run_if(not(resource_exists::<WorldHold>)),
         process_scene_lifecycle,
     )
         .chain()
-        .into_configs()
+        .in_set(RealmLifecycle)
+        .before(bevy::transform::TransformSystem::TransformPropagate)
 }
 
 #[derive(Component, Debug)]
@@ -1748,6 +1749,43 @@ impl ListedParcels {
     }
 }
 
+/// A World can cover thousands of parcels with one scene. Walk its pointers only as
+/// far as the listed hashes require, keeping earlier matches for later URNs.
+fn missing_scene_urns<'a>(
+    urns: &[String],
+    pointers: impl Iterator<Item = &'a PointerResult>,
+) -> (Vec<IpfsPath>, HashMap<String, String>) {
+    let mut available = HashSet::new();
+    let mut placed = pointers.filter_map(|pointer| match pointer {
+        PointerResult::Nothing => None,
+        PointerResult::Exists { hash, .. } => Some(hash.as_str()),
+    });
+    let mut paths = Vec::new();
+    let mut lookup = HashMap::new();
+    for urn in urns {
+        let Ok(path) = IpfsPath::new_from_urn::<EntityDefinition>(urn) else {
+            continue;
+        };
+        let Ok(Some(hash)) = path.context_free_hash() else {
+            continue;
+        };
+        if available.contains(hash.as_str()) {
+            continue;
+        }
+        for found in placed.by_ref() {
+            available.insert(found);
+            if found == hash {
+                break;
+            }
+        }
+        if !available.contains(hash.as_str()) {
+            paths.push(path);
+            lookup.insert(hash, urn.clone());
+        }
+    }
+    (paths, lookup)
+}
+
 fn load_active_entities(
     current_realm: Res<CurrentRealm>,
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
@@ -2048,42 +2086,9 @@ fn load_active_entities(
                 ));
             }
         } else {
-            // TODO perf might be worth caching available and required
-            let available_hashes = pointers
-                .pointers
-                .values()
-                .flat_map(|ptr| match ptr {
-                    PointerResult::Nothing => None,
-                    PointerResult::Exists { hash, .. } => Some(hash.as_str()),
-                })
-                .collect::<HashSet<_>>();
-
-            let required_hashes_and_urns = current_realm
-                .config
-                .scenes_urn
-                .as_ref()
-                .unwrap()
-                .iter()
-                .flat_map(|urn| {
-                    IpfsPath::new_from_urn::<EntityDefinition>(urn)
-                        .ok()
-                        .and_then(|path| {
-                            path.context_free_hash()
-                                .unwrap_or_default()
-                                .map(|hash| (hash, path, urn))
-                        })
-                })
-                .filter(|(hash, ..)| !available_hashes.contains(hash.as_str()))
-                .collect::<Vec<_>>();
-
-            let required_paths = required_hashes_and_urns
-                .iter()
-                .map(|(_, path, _)| path.clone())
-                .collect::<Vec<_>>();
-            let lookup = HashMap::from_iter(
-                required_hashes_and_urns
-                    .into_iter()
-                    .map(|(hash, _, urn)| (hash, urn.clone())),
+            let (required_paths, lookup) = missing_scene_urns(
+                current_realm.config.scenes_urn.as_ref().unwrap(),
+                pointers.pointers.values(),
             );
 
             // issue request if either parcels or urns are non-empty, so that we populate `PointerResult::Nothing`s
@@ -2272,7 +2277,7 @@ pub struct WaveSlotSince(Duration);
 pub fn process_scene_lifecycle(
     mut commands: Commands,
     portables: Res<PortableScenes>,
-    focus: Query<&GlobalTransform, With<PrimaryUser>>,
+    focus: Query<(&GlobalTransform, Option<&OutOfWorld>), With<PrimaryUser>>,
     camera: Query<&GlobalTransform, (With<PrimaryCamera>, With<Camera>)>,
     scene_entities: Query<
         (
@@ -2310,7 +2315,7 @@ pub fn process_scene_lifecycle(
     let mut required_scene_ids: HashMap<(String, Option<String>), bool> = HashMap::new();
 
     // add nearby scenes to requirements
-    let Ok(focus) = focus.single() else {
+    let Ok((focus, out_of_world)) = focus.single() else {
         return;
     };
     let player_parcel = vec3_to_parcel(focus.translation());
@@ -2488,6 +2493,14 @@ pub fn process_scene_lifecycle(
                 true
             }
             None => {
+                // Read the departing hierarchy before the queued recursive despawn.
+                // During a teleport the partition can still describe the old location.
+                if range.stand_ins
+                    && !out_of_world.is_some_and(OutOfWorld::shows_loading_screen)
+                    && maybe_ctx.is_some()
+                {
+                    commands.run_system_cached_with(crate::scene_lod::keep_scene_draws, entity);
+                }
                 if let Ok(mut commands) = commands.get_entity(entity) {
                     info!("despawning {:?}", entity);
                     commands.despawn();
@@ -2685,6 +2698,10 @@ pub fn process_scene_lifecycle(
 )]
 pub struct SceneHash(pub String);
 
+pub(crate) fn scene_is_parked(root: &Transform) -> bool {
+    root.translation.y < 0.0
+}
+
 /// Raises a scene from its parking spot below the world once it is ready (its fifth tick, broken
 /// or frozen), and in preview mode lays the grid plane under each of its parcels. Until then a
 /// loading scene shows nothing of its own and its stand-in (the near LOD, else the far LOD, else
@@ -2716,7 +2733,7 @@ fn animate_ready_scene(
         // or paused by the inspector. Without the frozen case, a scene frozen before tick 5 has its
         // (already-spawned) main.crdt content stuck underground and looks empty until unfrozen.
         let frozen = ctx.blocked.contains(FROZEN_BLOCK);
-        if transform.translation.y < 0.0 && (ctx.tick_number >= 5 || ctx.broken() || frozen) {
+        if scene_is_parked(&transform) && (ctx.tick_number >= 5 || ctx.broken() || frozen) {
             transform.translation.y = 0.0;
         }
 
