@@ -5,8 +5,8 @@ import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
 import { useAssetOptions } from '../../../hooks/useAssetOptions';
 import { Block } from '../../Block';
-import { useBlueprintTabs } from '../../Blueprints';
 import { Container } from '../../Container';
+import { useEditorTools } from '../../EditorTools';
 import { FileUploadField, Dropdown, Label, InfoTooltip } from '../../ui';
 import { Button } from '../../Button';
 import { Message, MessageType } from '../../ui/Message';
@@ -21,9 +21,7 @@ import {
   isModel,
   VISIBLE_COLLIDER_TRIANGLE_LIMIT,
 } from './utils';
-import { getConfig } from '../../../lib/logic/config';
 import { activateTool } from '../../../lib/tools/active';
-import { getEnabledEditorTools } from '../../../lib/tools/registry';
 import { useVisibleTriangles } from './useVisibleTriangles';
 import type { Props } from './types';
 
@@ -34,8 +32,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const projectFiles = useAppSelector(selectProjectFiles);
   const modelOptions = useAssetOptions(ACCEPTED_FILE_TYPES['model']);
   const { GltfContainer } = sdk.components;
-  // The tools work in the scene, so an open blueprint has none, as in the toolbar.
-  const isDocument = !!useBlueprintTabs()?.document;
+  const tools = useEditorTools();
 
   const hasGltf = useHasComponent(entity, GltfContainer);
   const handleInputValidation = useCallback(
@@ -80,7 +77,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   if (!hasGltf) return null;
 
   const { src } = GltfContainer.get(entity);
-  const tools = isDocument ? [] : getEnabledEditorTools(getConfig().experimentalTools);
   const editor = tools.find(tool => tool.editModel?.applies(src));
 
   return (

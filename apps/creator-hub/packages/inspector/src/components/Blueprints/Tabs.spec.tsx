@@ -34,6 +34,7 @@ function createFakeDocuments(state: Partial<DocumentsState>) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    isDirty: async (id: string) => !!current.tabs.find(tab => tab.id === id)?.isDirty,
     restore: vi.fn(async () => {}),
     open: vi.fn(async (_id: string, _top?: Entity) => {}),
     activate: vi.fn(async (active: string | null) => update({ active })),

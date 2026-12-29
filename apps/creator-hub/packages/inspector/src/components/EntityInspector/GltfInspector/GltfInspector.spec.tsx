@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import GltfInspector from './GltfInspector';
 
-const mocks = vi.hoisted(() => ({ document: null as object | null }));
+const mocks = vi.hoisted(() => ({
+  document: null as object | null,
+  tool: {},
+}));
 
 vi.mock('../../Blueprints', () => ({ useBlueprintTabs: () => ({ document: mocks.document }) }));
 vi.mock('../../../hooks/sdk/useSdk', () => ({
@@ -28,18 +31,25 @@ vi.mock('../../ui', () => ({
   InfoTooltip: () => null,
 }));
 vi.mock('../../../lib/tools/registry', () => ({
-  getEnabledEditorTools: () => [{ editModel: { label: 'Edit shape', applies: () => true } }],
+  getEnabledEditorTools: () => [mocks.tool],
+  registerEditorTool: () => {},
 }));
 
 describe('the tool that edits a model', () => {
   afterEach(cleanup);
 
-  it('should be offered in the scene, and not in an open blueprint', () => {
+  it('should be offered in the scene, and in an open blueprint if the tool works there', () => {
+    const editModel = { label: 'Edit shape', applies: () => true };
+    mocks.tool = { editModel };
     render(<GltfInspector entity={512 as Entity} />);
     expect(screen.getByRole('button', { name: 'Edit shape' })).toBeTruthy();
     cleanup();
     mocks.document = {};
     render(<GltfInspector entity={512 as Entity} />);
     expect(screen.queryByRole('button', { name: 'Edit shape' })).toBeNull();
+    cleanup();
+    mocks.tool = { editModel, worksInBlueprints: true };
+    render(<GltfInspector entity={512 as Entity} />);
+    expect(screen.getByRole('button', { name: 'Edit shape' })).toBeTruthy();
   });
 });

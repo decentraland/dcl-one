@@ -1,3 +1,8 @@
+/* What floats over the viewport starts below the bar. */
+:global(.Renderer):has(> .bar) {
+  --viewport-bar: 42px;
+}
+
 .bar {
   position: absolute;
   top: 2px;

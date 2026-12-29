@@ -831,7 +831,10 @@ export function registerBevyRenderer(): void {
           showSpawnGizmo();
         });
       bevy.setOutlined = highlights.setOutlined;
-      bevy.setSelectionVisible = highlights.setVisible;
+      bevy.setSelectionVisible = visible => {
+        highlights.setVisible(visible);
+        toolSurface.setMarksVisible(visible);
+      };
       bevy.getBounds = async top => {
         const { engine, Transform } = bevy.context;
         const isWithin = (entity: Entity | undefined): boolean =>

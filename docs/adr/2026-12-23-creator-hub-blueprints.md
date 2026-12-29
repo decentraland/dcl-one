@@ -87,6 +87,10 @@ entity inside it, and an **override** is a value changed on one copy.
     copy's value to it, goes into its tab as well, as one step of that tab's undo, and the other
     edits there stay. The applied value wins over an edit of the same property. A file changed by
     another program doesn't: the tab keeps its edits and says so.
+    An undo in a tab leaves the files that the undone edit added, such as a model: the saved
+    blueprint and its copies can use them by then, and that undo doesn't change those.
+    An editor tool works in a tab when it says so (`EditorTool.worksInBlueprints`), as Blocks
+    does. The others show no button there.
 13. **The picture is taken by the viewport itself,** when a blueprint is created or saved, when a
     change is applied to it, and when one without a picture is first opened, such as after a git
     pull. The blueprint is shown alone for some frames, as in its tab but without grid, gizmo and

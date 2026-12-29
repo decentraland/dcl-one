@@ -19,7 +19,7 @@ import {
 } from '../../lib/sdk/blueprints';
 import { canOpenDocuments } from '../../lib/data-layer/host';
 import { ROOT } from '../../lib/sdk/tree';
-import { deactivateTool } from '../../lib/tools/active';
+import { deactivateTool, settleTool } from '../../lib/tools/active';
 import { onHistoryApplied, registerPendingWork } from '../../lib/tools/history';
 import { selectAssetCatalog } from '../../redux/app';
 import {
@@ -76,6 +76,7 @@ const SceneSession = withSdk<SessionProps>(props => {
           dataLayer,
           rendererEngine,
           motion: createMotion(sdk),
+          settleEdits: settleTool,
           onEvent: onDocumentEvent,
           onActivate: document => {
             deactivateTool();

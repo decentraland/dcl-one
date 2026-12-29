@@ -19,6 +19,8 @@ import { createInspectorEngine } from '../inspector-engine';
 import { createOperations } from '../operations';
 import { isSceneEntity, isStaged } from '../stage';
 import { ROOT } from '../tree';
+import { blocksTool } from '../../tools/blocks';
+import { createToolContext } from '../../tools/context';
 import type { Clip } from './clipboard';
 import { copyEntities } from './clipboard';
 import { findCopy } from './copies';
@@ -45,7 +47,11 @@ function createStorage() {
   return storage;
 }
 
-async function openEditor(storage = createStorage(), motion?: Motion) {
+async function openEditor(
+  storage = createStorage(),
+  motion?: Motion,
+  settleEdits?: () => Promise<void>,
+) {
   const dataLayer = (await createLocalDataLayer(
     createFileSystemInterface(storage),
   )) as LocalDataLayer;
@@ -75,6 +81,7 @@ async function openEditor(storage = createStorage(), motion?: Motion) {
     rendererEngine,
     onActivate,
     motion,
+    settleEdits,
     onEvent: event => events.push(event),
   });
   const find = (name: string, own = engine) =>
@@ -564,6 +571,121 @@ describe('the open blueprints', () => {
     await settle(250);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(false);
     expect(editor.events).toMatchObject([{ kind: 'saved', kept: [] }]);
+  });
+});
+
+describe('a tool in an open blueprint', () => {
+  const GLTF = 'core::GltfContainer';
+  const TRANSFORM = 'core::Transform';
+  const fileOf = (name: string) => `assets/blocks/${name}.glb`;
+  const contextOf = ({ scene, dataLayer, documents }: Editor) => {
+    const document = documents.getActive();
+    const { engine, operations } = document?.sdk ?? scene;
+    return createToolContext({
+      manifest: blocksTool.manifest,
+      engine,
+      operations,
+      dataLayer: (document?.dataLayer ?? dataLayer) as never,
+      surface: null,
+    });
+  };
+  const draw = (editor: Editor, name: string, parent?: Entity) =>
+    contextOf(editor).commit({
+      files: { [fileOf(name)]: new Uint8Array([1]) },
+      ecs: [
+        {
+          op: 'createEntity',
+          ref: 'block',
+          name: 'Block',
+          parent,
+          components: {
+            [TRANSFORM]: { position: { x: 6, y: 0, z: 6 } },
+            [GLTF]: { src: fileOf(name) },
+          },
+        },
+      ],
+    });
+  const reshape = (editor: Editor, entity: Entity, name: string) =>
+    contextOf(editor).commit({
+      files: { [fileOf(name)]: new Uint8Array([2]) },
+      ecs: [{ op: 'put', entity, component: GLTF, value: { src: fileOf(name) } }],
+    });
+  const modelsOf = (editor: Editor) => {
+    const { GltfContainer } = editor.components;
+    return [...editor.engine.getEntitiesWith(GltfContainer)].map(([, { src }]) => src).sort();
+  };
+
+  it('should add to the blueprint, and to every copy once that is saved', async () => {
+    const editor = await openEditor();
+    const { id, first } = await addGates(editor);
+    await editor.documents.open(id, first);
+    await draw(editor, 'one');
+    await settle();
+    expect(modelsOf(editor)).toEqual([]);
+    await editor.documents.save(id);
+    expect(modelsOf(editor)).toEqual([fileOf('one'), fileOf('one')]);
+  });
+
+  it('should add to the blueprint, not beside it, when it opened inside something else', async () => {
+    const editor = await openEditor();
+    const { id, first } = await addGates(editor);
+    const shelf = editor.operations.addChild(ROOT, 'Shelf');
+    editor.operations.setParent(first, shelf);
+    await editor.operations.dispatch();
+    await editor.documents.open(id, first);
+    const document = editor.documents.getActive()!;
+    expect(document.stageRoot).not.toBe(document.top);
+    await draw(editor, 'one', document.stageRoot);
+    await editor.documents.save(id);
+    expect(modelsOf(editor)).toEqual([fileOf('one'), fileOf('one')]);
+  });
+
+  it('should leave the files of what is saved when the edit is undone', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    await draw(editor, 'one');
+    await editor.documents.save(id);
+    await undo(editor);
+    expect(editor.find('Block', editor.documents.getActive()!.sdk.engine)).toBeUndefined();
+    await editor.documents.close(id);
+    expect(modelsOf(editor)).toEqual([fileOf('one'), fileOf('one')]);
+    expect(await editor.storage.exists(fileOf('one'))).toBe(true);
+  });
+
+  it('should change the blueprint made from a block, and no other block of the scene', async () => {
+    const editor = await openEditor();
+    await draw(editor, 'one');
+    await draw(editor, 'one');
+    await draw(editor, 'other');
+    await editor.session.create([editor.find('Block')!], 'Wall');
+    const [id] = editor.session.getState().blueprints.keys();
+    await editor.documents.open(id);
+    await reshape(editor, editor.documents.getActive()!.top, 'two');
+    await editor.documents.save(id);
+    expect(modelsOf(editor)).toEqual(['one', 'other', 'two'].map(fileOf));
+  });
+
+  it('should not delete the one that holds the rest', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    const { top } = editor.documents.getActive()!;
+    const removal = contextOf(editor).commit({ ecs: [{ op: 'removeEntity', entity: top }] });
+    await expect(removal).rejects.toThrow('holds the rest of the blueprint');
+  });
+
+  it('should have its last edit counted and saved, also while that is being written', async () => {
+    let edit: Promise<void> = Promise.resolve();
+    const editor = await openEditor(undefined, undefined, () => edit);
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    edit = settle().then(() => draw(editor, 'one'));
+    expect(await editor.documents.isDirty(id)).toBe(true);
+    edit = settle().then(() => draw(editor, 'two'));
+    await editor.documents.save(id);
+    expect(modelsOf(editor)).toEqual(['one', 'one', 'two', 'two'].map(fileOf));
+    expect(await editor.documents.isDirty(id)).toBe(false);
   });
 });
 

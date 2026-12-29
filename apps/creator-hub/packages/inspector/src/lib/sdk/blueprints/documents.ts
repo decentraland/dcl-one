@@ -56,6 +56,8 @@ type Options = {
   onEvent: (event: DocumentEvent) => void;
   /** Called with what the panels edit from now on: a blueprint, or null for the scene. */
   onActivate: (document: OpenDocument | null) => void;
+  /** Waits for the edits that are still being made, such as by a tool that writes a file first. */
+  settleEdits?: () => Promise<void>;
   /** How it looks when something else comes on screen. Without it, that is from one to the other. */
   motion?: Motion;
 };
@@ -101,6 +103,7 @@ export type Documents = ReturnType<typeof createDocuments>;
 /** The blueprints that are open next to the scene, one of which can be on screen. */
 export function createDocuments(options: Options) {
   const { scene, session, dataLayer, rendererEngine, onEvent, onActivate, motion } = options;
+  const settleEdits = options.settleEdits ?? (async () => {});
   const entries = new Map<string, Entry>();
   const drafts = createDrafts(dataLayer.fs);
   const pictures = createPictures(dataLayer.fs);
@@ -295,6 +298,7 @@ export function createDocuments(options: Options) {
   const save = async (id: string) => {
     const entry = getEntry(id);
     const { document } = entry;
+    await settleEdits();
     const blueprint = await document.build();
     if (!document.isDirty()) return;
     try {
@@ -492,6 +496,7 @@ export function createDocuments(options: Options) {
     const { document, from } = getEntry(id);
     const next = from !== null && entries.has(from) ? from : null;
     if (active === id) await activate(next);
+    await settleEdits();
     entries.delete(id);
     // What was opened from it goes back to where it would have.
     for (const entry of entries.values()) if (entry.from === id) entry.from = next;
@@ -538,6 +543,15 @@ export function createDocuments(options: Options) {
     },
     activate: (id: string | null) => enqueue(() => activate(id)),
     save: (id: string) => enqueue(() => save(id)),
+    /** Whether it has edits that are not saved, also one that was made a moment ago. */
+    isDirty(id: string) {
+      return enqueue(async () => {
+        const document = entries.get(id)?.document;
+        await settleEdits();
+        await document?.flush();
+        return !!document?.isDirty();
+      });
+    },
     /** Closes the tab with what isn't saved in it, and goes back to where it was opened from. */
     close: (id: string) => enqueue(() => close(id)),
     /** Goes back to the version in the file, as one undo step. */

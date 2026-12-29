@@ -6,7 +6,7 @@ import { connectCrdtToEngine } from '../connect-stream';
 import type { SdkContextValue } from '../context';
 import { createEnumEntityId } from '../enum-entity';
 import { createInspectorEngine } from '../inspector-engine';
-import { getNodes, isRoot } from '../nodes';
+import { isRoot } from '../nodes';
 import { createOperations } from '../operations';
 import { onBeforeDispatch } from '../operations/before-dispatch';
 import setParent from '../operations/set-parent';
@@ -39,6 +39,8 @@ export type OpenDocument = {
   /** The version on disk, as its entities would write it. */
   getSaved: () => string;
   isDirty: () => boolean;
+  /** Resolves once every edit so far is in it, and `isDirty` counts them. */
+  flush: () => Promise<void>;
   /** The blueprint with every edit so far. */
   build: () => Promise<Blueprint>;
   /** Tells it that this is what is on disk now. */
@@ -169,6 +171,7 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
     stageRoot: getStageRoot(engine, top),
     getSaved: () => saved,
     isDirty: () => isDirty,
+    flush,
     async build() {
       await flush();
       return buildNow();
@@ -227,8 +230,16 @@ const nextTask = () => new Promise(resolve => setTimeout(resolve, 0));
 
 /** Moves what was added next to the top into it, where it is: a blueprint has one top. */
 function gather(engine: IEngine, top: Entity): void {
-  const loose = getNodes(engine)
-    .find(({ entity }) => entity === ROOT)
-    ?.children.filter(entity => entity !== top && !isRoot(entity));
-  for (const entity of loose ?? []) setParent(engine)(entity, top);
+  const Transform = getTransforms(engine);
+  const path = new Set([ROOT, top]);
+  for (let at = top; at !== ROOT; path.add(at)) at = (Transform.get(at).parent ?? ROOT) as Entity;
+  // Beside the top, or beside one of the entities that hold it where it stands.
+  const loose = [...engine.getEntitiesWith(Transform)].filter(
+    ([entity, { parent }]) =>
+      parent !== top &&
+      path.has((parent ?? ROOT) as Entity) &&
+      !path.has(entity) &&
+      !isRoot(entity),
+  );
+  for (const [entity] of loose) setParent(engine)(entity, top);
 }

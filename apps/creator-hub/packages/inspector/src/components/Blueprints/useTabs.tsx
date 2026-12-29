@@ -41,18 +41,20 @@ export function useTabs({ documents, isLoaded, run }: Options) {
     const getTab = (id: string) => documents.getState().tabs.find(tab => tab.id === id);
 
     /** Goes on with `id` saved or not, as the creator wants. */
-    const askToSave = (id: string, next: () => Promise<void>) => {
-      const tab = getTab(id);
-      if (!tab?.isDirty) return void run(next);
-      setQuestion({
-        id,
-        name: tab.name,
-        onAnswer: async isSaved => {
-          if (isSaved) await documents.save(id);
-          await next();
-        },
+    const askToSave = (id: string, next: () => Promise<void>) =>
+      void run(async () => {
+        const isDirty = await documents.isDirty(id);
+        const tab = getTab(id);
+        if (!tab || !isDirty) return next();
+        setQuestion({
+          id,
+          name: tab.name,
+          onAnswer: async isSaved => {
+            if (isSaved) await documents.save(id);
+            await next();
+          },
+        });
       });
-    };
 
     return {
       ...state,

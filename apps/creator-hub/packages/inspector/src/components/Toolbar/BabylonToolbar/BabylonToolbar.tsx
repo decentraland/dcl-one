@@ -114,7 +114,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
         <BiRedo />
       </ToolbarButton>
       <Gizmos />
-      {!isDocument && <EditorToolButtons variant="babylon" />}
+      <EditorToolButtons variant="babylon" />
       <Preferences />
       <div className="RightContent">
         {!isDocument && (

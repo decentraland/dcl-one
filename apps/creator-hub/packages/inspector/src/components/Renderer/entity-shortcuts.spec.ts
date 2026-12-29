@@ -42,6 +42,25 @@ function createSdk(selected: Entity[]) {
   } as unknown as SdkContextValue;
 }
 
+const openTab = () => {
+  const { engine, components } = createEngineContext();
+  const operations = createOperations(engine);
+  components.Nodes.createOrReplace(ROOT, { value: [{ entity: ROOT, children: [] }] });
+  const door = operations.addChild(ROOT, 'Door');
+  operations.updateSelectedEntity(door);
+  const namesOf = () => [...engine.getEntitiesWith(components.Name)].map(([, { value }]) => value);
+  return {
+    sdk: {
+      engine,
+      components,
+      operations,
+      renderer: { camera: { setControlEnabled: () => {} } },
+    } as unknown as SdkContextValue,
+    door,
+    namesOf,
+  };
+};
+
 describe('entity shortcuts', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -74,21 +93,6 @@ describe('entity shortcuts', () => {
   });
 
   describe('when what was copied is pasted', () => {
-    const openTab = () => {
-      const { engine, components } = createEngineContext();
-      const operations = createOperations(engine);
-      components.Nodes.createOrReplace(ROOT, { value: [{ entity: ROOT, children: [] }] });
-      const door = operations.addChild(ROOT, 'Door');
-      operations.updateSelectedEntity(door);
-      const namesOf = () =>
-        [...engine.getEntitiesWith(components.Name)].map(([, { value }]) => value);
-      return {
-        sdk: { engine, components, operations } as unknown as SdkContextValue,
-        door,
-        namesOf,
-      };
-    };
-
     it('should put it beside the original', () => {
       const { sdk, door, namesOf } = openTab();
 
@@ -103,6 +107,26 @@ describe('entity shortcuts', () => {
 
       expect(copySelectedEntities(openTab().sdk).clip !== null).toBe(isOn);
     });
+  });
+
+  // An editor tool selects the root while it is open.
+  it.each([
+    ['Delete', deleteSelectedEntities],
+    ['Duplicate', duplicateSelectedEntities],
+    [
+      'Copy and paste',
+      (sdk: SdkContextValue) => pasteBeside(sdk, copySelectedEntities(sdk).entities),
+    ],
+  ])('should leave the scene as it is on %s with only its root selected', (_, run) => {
+    const { sdk, namesOf } = openTab();
+    sdk.operations.updateSelectedEntity(ROOT);
+    const before = JSON.stringify(sdk.components.Nodes.get(ROOT));
+
+    run(sdk);
+
+    expect(namesOf()).toEqual(['Door']);
+    expect(JSON.stringify(sdk.components.Nodes.get(ROOT))).toBe(before);
+    expect(sdk.operations.getSelectedEntities()).toEqual([ROOT]);
   });
 
   describe('when the delete shortcut runs with only the scene root selected', () => {

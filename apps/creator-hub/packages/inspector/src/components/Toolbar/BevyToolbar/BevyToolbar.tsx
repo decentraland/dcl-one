@@ -188,7 +188,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
           </ToolButton>
         </ToolGroup>
         <BevyGizmos />
-        {!isDocument && <EditorToolButtons variant="bevy" />}
+        <EditorToolButtons variant="bevy" />
         {audio && (
           <ToolFrame>
             <ToolButton

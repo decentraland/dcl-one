@@ -4,6 +4,7 @@ import type { DataLayerRpcServer, FileSystemInterface } from '../types';
 import { readPreferencesFromFile, serializeInspectorPreferences } from '../../logic/preferences/io';
 import type { AssetData } from '../../logic/catalog';
 import type { InspectorPreferences } from '../../logic/preferences/types';
+import { isBlueprintPath } from '../../sdk/blueprints/format';
 import { EditorComponentNames } from '../../sdk/components/types';
 import {
   getRelativeResourcePath,
@@ -98,6 +99,13 @@ async function isListed(fs: FileSystemInterface, filePath: string): Promise<bool
     return false;
   }
 }
+
+/**
+ * Whether the undo in an open blueprint can take the file back. One that it added, such as a model,
+ * can be in the saved blueprint and its copies by then, which that undo doesn't change.
+ */
+const isOwnFile = ({ path, prevValue }: FileOperation) =>
+  prevValue !== null || isBlueprintPath(path);
 
 /** `document`: the engine holds something else than the scene, which this keeps. */
 export async function initRpcMethods(
@@ -303,7 +311,7 @@ export async function initRpcMethods(
           }
           throw error;
         } finally {
-          undoRedoProvider.addUndoFile(undoAcc, editFollows);
+          undoRedoProvider.addUndoFile(document ? undoAcc.filter(isOwnFile) : undoAcc, editFollows);
         }
         return {};
       });

@@ -6,6 +6,7 @@ import { Event } from '../../lib/logic/analytics';
 import { duplicateEntities, takeSelectionGizmo } from '../../lib/logic/duplicate-entities';
 import { trackEntityAction } from '../../lib/logic/entity-analytics';
 import type { SdkContextValue } from '../../lib/sdk/context';
+import { isRoot } from '../../lib/sdk/nodes';
 
 /**
  * What was copied. In another tab the same numbers are other entities, or none, so it gets `clip`,
@@ -13,8 +14,13 @@ import type { SdkContextValue } from '../../lib/sdk/context';
  */
 export type Copied = { engine: IEngine; entities: readonly Entity[]; clip: Clip | null };
 
-export function copySelectedEntities({ engine, operations }: SdkContextValue): Copied {
-  const entities = [...operations.getSelectedEntities()];
+/** Without the root, which is selected while an editor tool is open. */
+const getSelected = ({ operations }: SdkContextValue) =>
+  operations.getSelectedEntities().filter(entity => !isRoot(entity));
+
+export function copySelectedEntities(sdk: SdkContextValue): Copied {
+  const { engine } = sdk;
+  const entities = getSelected(sdk);
   return { engine, entities, clip: areBlueprintsEnabled() ? copyEntities(engine, entities) : null };
 }
 
@@ -29,8 +35,9 @@ export function deleteSelectedEntities(sdk: SdkContextValue) {
 }
 
 export function duplicateSelectedEntities(sdk: SdkContextValue) {
+  const selectedEntities = getSelected(sdk);
+  if (!selectedEntities.length) return;
   sdk.renderer.camera.setControlEnabled(false);
-  const selectedEntities = sdk.operations.getSelectedEntities();
   const preferredGizmo = takeSelectionGizmo(sdk, selectedEntities);
   const insertAfter =
     selectedEntities.length > 1 ? selectedEntities[selectedEntities.length - 1] : undefined;
@@ -43,6 +50,7 @@ export function duplicateSelectedEntities(sdk: SdkContextValue) {
 
 /** Pastes beside the originals, in their own tab. */
 export function pasteBeside(sdk: SdkContextValue, entities: readonly Entity[]) {
+  if (!entities.length) return;
   const preferredGizmo = takeSelectionGizmo(sdk, sdk.operations.getSelectedEntities());
   const insertAfter = entities.length > 1 ? entities[entities.length - 1] : undefined;
   duplicateEntities(sdk, entities, preferredGizmo, insertAfter);
