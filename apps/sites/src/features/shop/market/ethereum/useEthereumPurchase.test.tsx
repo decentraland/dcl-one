@@ -244,6 +244,38 @@ describe("useEthereumPurchase", () => {
       expect(told.mock.calls[0]).toEqual([2]);
     });
 
+    it("should tell while the purchase is on its way, and never the page of an account that signed in after", async () => {
+      const { env: paid, switchTo } = paying();
+      listedAt(5n);
+      // Once the purchase is out, its watch waits here for the test.
+      let look = () => {};
+      const env = { ...paid, sleep: () => (chain.sent.length < 2 ? Promise.resolve() : new Promise<void>((resolve) => (look = resolve))) };
+      const broadcast = chain.broadcast;
+      // The authorization confirms; the purchase stays on its way.
+      let bought: Hex | null = null;
+      chain.broadcast = (raw) => {
+        const hash = broadcast(raw);
+        if (chain.sent.length === 2) chain.receipts.delete((bought = hash));
+        return hash;
+      };
+      const [buyer, other] = [vi.fn(), vi.fn()];
+      const { result, rerender } = renderHook(({ onBuySent }) => useEthereumPurchase(parcel("5"), env, { onBuySent }), { wrapper, initialProps: { onBuySent: buyer } });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "buy"]));
+      await act(async () => void result.current.confirm());
+      await waitFor(() => expect(result.current.send).toMatchObject({ kind: "sending", steps: [{ state: "confirmed" }, { step: "buy", state: "sent" }] }));
+      expect(buyer).toHaveBeenCalled();
+      // The next account's page is drawn before that store is ended. What it still tells is about the account that bought.
+      buyer.mockClear();
+      capability.on = false;
+      wallet.account = `0x${"b2".repeat(20)}`;
+      rerender({ onBuySent: other });
+      chain.receipts.set(bought!, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      await act(async () => look());
+      await waitFor(() => expect(buyer).toHaveBeenCalled());
+      expect(other).not.toHaveBeenCalled();
+      act(() => switchTo(wallet.account));
+    });
+
     it("should tell it of a purchase found already sent", async () => {
       const { env } = paying();
       listedAt(5n);

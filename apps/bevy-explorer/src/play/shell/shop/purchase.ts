@@ -49,6 +49,7 @@ import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags, readRemoteFlags, remoteFlag } from '@dcl/one-ui/apps/shop/remote-flags'
 import { parseEvmAddress } from '@shop/model/address'
 import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
+import { belowRelayMinimum } from '@shop/payment/rule'
 import { isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
@@ -2039,7 +2040,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (refused?.code === 'groupTooLarge') return `That's more than ${MAX_PURCHASE_UNITS} items at once. Buy some of them first.`
     const creditsBuys = !refused && partition.groups.length > 0 && partition.groups.every((g) => g.key.method === 'credits' && g.total.method === 'credits')
     // Weighed on its own: an item the Credits can't buy may still be bought with MANA.
-    const mana = manaBalance != null ? await manaFlow.quoteMana(cartLines, offers, session, buyer, c, balance?.balanceCents ?? null, manaBalance) : null
+    const manaTerms = manaBalance != null ? await manaFlow.quoteMana(cartLines, offers, session, buyer, c, balance?.balanceCents ?? null, manaBalance) : null
+    // MANA alone goes only through the relay here: a price below the relay's minimum leaves it out, but still sizes a split.
+    const mana = manaTerms?.relayed ? manaTerms : null
     // Credits and MANA together for a cart (CartSplitQuote), weighed before the whole cart is refused: a line only Credits pay
     // and a line only MANA pays can be bought together where neither way pays the whole cart. Only for a cart, from a HUD
     // that takes its parts by their receipts, with both balances read.
@@ -2050,6 +2053,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // An unread Credits balance only stands aside for MANA that pays; otherwise the terms couldn't be read, as before.
     if (!balance && !mana?.pays) throw creditsUnread
     if (!creditsBuys && !mana && !mixed) {
+      const cheap = priced.findIndex(({ offer }) => !offer.eligibility.allowed.includes('credits') && belowRelayMinimum(offer))
+      if (cheap >= 0) return `${named(cheap)} is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.`
       return single ? "This item can't be bought with Credits. You can still buy it on the website." : `${named(refused?.index ?? 0)} can't be bought with Credits here. You can still buy it on the website.`
     }
     // Each line's unit price, as the partition charges it (whole credits).
@@ -2081,12 +2086,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const parts: QuotePart[] = creditsBuys ? partition.groups.map((group) => partOf(group, priced)) : []
     const items = cartLines.flatMap((_, i) => unitsFor(i))
     op.displays = items
-    const manaQuote: ManaQuote | null = mana
+    const manaQuote: ManaQuote | null = manaTerms
       ? {
-          parts: mana.sales.map((sale) => ({ part: partOf(sale.group, mana.priced), terms: sale.terms, fingerprint: sale.fingerprint, price: sale.price })),
-          price: mana.price,
-          balance: mana.balance,
-          pays: mana.pays
+          parts: manaTerms.sales.map((sale) => ({ part: partOf(sale.group, manaTerms.priced), terms: sale.terms, fingerprint: sale.fingerprint, price: sale.price })),
+          price: manaTerms.price,
+          balance: manaTerms.balance,
+          pays: manaTerms.pays
         }
       : null
     const cartSplit: CartSplitQuote | null = mixed
@@ -2123,7 +2128,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       total: creditsBuys ? creditsCeil(partition.totals.credits.charged) : 0,
       balance: balance?.credits ?? 0,
       ...(balance ? {} : { creditsUnread: true as const }),
-      ...(manaQuote ? { mana: manaQuote } : {}),
+      ...(manaQuote && (mana || split) ? { mana: manaQuote } : {}),
       ...(split ? { split } : {}),
       ...(cartSplit ? { cartSplit } : {})
     }
@@ -2158,7 +2163,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       manaLines.length > 0 ? manaFlow.quoteMana(manaLines, offers, session, buyer, c, balanceCents, manaBalance) : Promise.resolve(null),
       splitLine ? manaFlow.quoteMana([splitLine], offers, session, buyer, c, balanceCents, manaBalance) : Promise.resolve(null)
     ])
-    if (manaLines.length > 0 && !mana) return null
+    if (manaLines.length > 0 && !mana?.relayed) return null
     let split: { group: CartGroup; terms: SplitQuote; priceWei: bigint } | null = null
     const asCredits = (ids: string[]) => ids.map((id) => priced.find((p) => p.line.id === id)!).map((p) => ({ line: { ...p.line, method: 'credits' as const }, offer: p.offer }))
     if (plan.split) {

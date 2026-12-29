@@ -17,7 +17,7 @@ import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capa
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
-import { useScrollTopOnChange, useUrlFilters } from "../navigation";
+import { pageParams, useScrollTopOnChange, useUrlFilters } from "../navigation";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery, networkRequestedIn } from "../lib/itemsGrid";
@@ -36,13 +36,6 @@ const SEO_TITLE = "Browse Collectibles";
 const seoSearchTitle = (query: string) => `Search results for “${query}”`;
 const EMPTY_SEARCH_BEFORE = "We couldn't find any results for “";
 const EMPTY_SEARCH_AFTER = "”. Try a different search or explore the Shop.";
-
-function pageParams(params: URLSearchParams, page: number): URLSearchParams {
-  const next = new URLSearchParams(params);
-  if (page === 0) next.delete("page");
-  else next.set("page", String(page + 1));
-  return next;
-}
 
 export type ItemsProps = {
   contracts?: string[];
