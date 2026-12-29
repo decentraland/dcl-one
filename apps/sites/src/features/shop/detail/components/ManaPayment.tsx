@@ -1,10 +1,11 @@
 // The MANA a connected wallet pays a purchase with, in the dialogs paid in MANA only (LandTradeBuy, LegacyOrderBuy).
 import { Alert, Button, ShopManaText } from "@dcl/one-ui";
-import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 
 import { ManaShortWarning } from "../../checkout/components/CheckoutDialog";
 import { useManaBalance } from "../../credits/hooks";
+import { manaNetworkOf } from "../../market/components/kit";
 
 /** What the wallet's balance says of the price. Only `covers` lets the purchase start: pressing Buy may ask for an approval, which costs gas. */
 export type ManaPayment = {
@@ -13,7 +14,7 @@ export type ManaPayment = {
   covers: boolean;
   /** The balance, when it was read and is less than the price. */
   short: ManaWei | null;
-  /** The balance is being read, for the first time or again after a read that failed. */
+  /** The balance is being read: for the first time, again after a read that failed, or again because it is no longer fresh. */
   reading: boolean;
   failed: boolean;
   retry(): void;
@@ -24,11 +25,14 @@ export function useManaPayment(account: string | null, chainId: ChainId, price: 
   const balance = useManaBalance(account, chainId);
   const read = balance.isSuccess ? (balance.data as ManaWei) : null;
   const failed = balance.isError && !balance.isFetching;
+  const enough = read !== null && read >= price;
+  // An old balance that covered the price may not any more: it starts nothing until its new read answers.
+  const rechecking = balance.isStale && balance.isFetching;
   return {
     held: read,
-    covers: read !== null && read >= price,
-    short: read !== null && read < price ? read : null,
-    reading: !!account && read === null && !failed,
+    covers: enough && !rechecking,
+    short: read !== null && !enough ? read : null,
+    reading: !!account && !failed && (read === null || (enough && rechecking)),
     failed,
     retry: () => void balance.refetch(),
   };
@@ -58,7 +62,7 @@ export function ManaPaymentNote({ payment, chainId }: { payment: ManaPayment; ch
   if (payment.short !== null) return <ManaShortWarning balance={payment.short} chainId={chainId} />;
   return (
     <Alert tone="info">
-      Paid with <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> from your wallet on <b>{chainLabel(chainId)}</b>. Your wallet also pays the network fee.
+      Paid with <ShopManaText network={manaNetworkOf(chainId)} /> from your wallet on <b>{chainLabel(chainId)}</b>. Your wallet also pays the network fee.
     </Alert>
   );
 }
