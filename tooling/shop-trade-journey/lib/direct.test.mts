@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, permissionsNow, permit, permitMana, permitOnly } from "./direct.mts";
+import { cancelCall, cancelLeftOpen, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -232,6 +232,17 @@ describe("a wallet's permissions on Sepolia", () => {
     await permit(c, x, { what: "MANA", for: SEPOLIA.marketplace }, false);
     assert.deepEqual(calls.map((r) => r.args[1]), [5n, 0n, 9n, 0n]);
   });
+  it("are neither on nor off with MANA allowed up to an amount, so a use case that starts from either sets it", async () => {
+    const { c, x, mana } = onSepolia();
+    const market = { what: "MANA", for: SEPOLIA.marketplace } as const;
+    const seen = async () => [await isSet(c, x, market, true), await isSet(c, x, market, false), await permissionsOf(c, x)];
+    await permitMana(c, x, SEPOLIA.marketplace, 5n);
+    assert.deepEqual(await seen(), [false, false, [{ ...market, partly: true }]]);
+    assert.deepEqual([await permit(c, x, market, true), mana.get(SEPOLIA.marketplace.toLowerCase()), await seen()], [true, maxUint256, [true, false, [market]]]);
+    // One with no limit stays on as it is spent, on a token that counts it down.
+    mana.set(SEPOLIA.marketplace.toLowerCase(), maxUint256 - 5n);
+    assert.deepEqual([await permit(c, x, market, true), await permit(c, x, market, false), await seen()], [false, true, [false, true, []]]);
+  });
 });
 
 describe("cancelLeftOpen, with a rental", () => {
@@ -243,6 +254,14 @@ describe("cancelLeftOpen, with a rental", () => {
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
     assert.deepEqual(calls.map((r) => [r.to, r.functionName, r.args[1]]), [[SEPOLIA_RENTALS, "bumpAssetIndex", 1n]]);
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: [] });
+  });
+  it("tells of one signed for a later count, and takes down what opens as it goes", async () => {
+    const { c, x, wallet, counts, calls } = onSepolia();
+    const listing = (index: string) => ({ what: `to rent it at ${index}`, contract: SEPOLIA_LAND as Hex, tokenId: "1", index });
+    counts.set("1", 3n);
+    wallet.rentals.push(listing("6"), listing("4"), listing("3"));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 2, left: ["what A was asked to rent it at 6 may still be open: it opens when the count of its LAND, now 5, gets to 6"] });
+    assert.equal(calls.length, 2);
   });
   it("counts the last listing of a LAND, not one it took down before", async () => {
     const { c, x, wallet, counts, calls } = onSepolia();

@@ -24,13 +24,13 @@ import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
-import { nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
+import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { capAmoy } from "./lib/fees.mts";
 import { forecast, forecastText, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
-import { dearNow, modeOf, whyStop, type Mode } from "./lib/mode.mts";
+import { dearNow, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -299,6 +299,7 @@ async function main(): Promise<boolean> {
     return () => back(sent[p.name]);
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
+  const atItsTurn = turns<BatchRow>(INDEXED_MS);
   let full: string | null = null;
   const dear = (on: Place) => dearNow(on, setup.at[on.name].chain);
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
@@ -307,10 +308,14 @@ async function main(): Promise<boolean> {
     const on = placeFor(scenario);
     const { chain, maxBatchGas } = setup.at[on.name];
     const relayHolds = async () => (on === AMOY && setup.site.payTo ? chain.getBalance({ address: setup.site.payTo }).catch(() => null) : null);
-    const stop = asked[n] || !gas || scenario === PREFLIGHT ? null : (on === AMOY ? full : null) ?? whyStop(spent[on.name], maxBatchGas, await relayHolds(), on.coin) ?? (await dear(on));
+    const stops = async (): Promise<BatchRow | null> => {
+      const why = scenario === PREFLIGHT ? null : (on === AMOY ? full : null) ?? whyStop(spent[on.name], maxBatchGas, await relayHolds(), on.coin) ?? (await dear(on));
+      return why === null ? null : { of: useCaseOf(scenario, gas), pending: why };
+    };
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
-    // One that sends may have used up what the next one waits for.
-    const row = asked[n] ?? (gas && !stop ? await waits(scenario) : null) ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
+    const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
+    // One that sends may have used up what the next one waits for, or freed it.
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => sent[on.name].length }) : (asked[n] ?? (await run()));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);

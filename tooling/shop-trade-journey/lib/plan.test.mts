@@ -30,6 +30,14 @@ describe("the plan", () => {
     // A day after a batch that put it back, renting the LAND out again needs it once more.
     assert.deepEqual([sent("UC-30b"), sent("UC-30b", both({ allows: { holds: true } }))], [["UC-30b setup: A, allow items", "UC-30b cleanup: A, take a rental down", "end, Sepolia cleanup: A, disallow"], ["UC-30b cleanup: A, take a rental down"]]);
   });
+  it("counts what MANA allowed up to an amount takes to set, and to put back", () => {
+    const market = (allows: "partly" | boolean) => sent("UC-27a", both({}, { allows: { market: allows } })).filter((t) => t.includes(": B, ") && /allow/.test(t));
+    // Sepolia's MANA takes another amount only from none.
+    assert.deepEqual(market(false), ["UC-27a setup: B, allow MANA", "end, Sepolia cleanup: B, disallow"]);
+    assert.deepEqual(market("partly"), ["UC-27a setup: B, disallow", "UC-27a setup: B, allow MANA", "end, Sepolia cleanup: B, disallow", "end, Sepolia cleanup: B, allow MANA"]);
+    assert.deepEqual(market(true), []);
+    assert.deepEqual(sent("UC-18a", both({ allows: { items: true } }, { allows: { market: "partly" } })).filter((t) => /: B, (dis)?allow/.test(t)), ["UC-18a setup: B, allow MANA", "end, Amoy cleanup: B, allow MANA"]);
+  });
   it("cancels what nobody took, and not what somebody did", () => {
     const start = both({ allows: { items: true } }, { allows: { market: true } });
     assert.deepEqual(plan("UC-13b UC-11b UC-15a UC-19a", start).map((e) => e.cancels), [["A cancels its listing"], [], [], ["B cancels its offer", "A cancels its listing"]]);

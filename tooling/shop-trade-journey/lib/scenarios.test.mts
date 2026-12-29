@@ -58,6 +58,7 @@ describe("the use cases in a run that sends", () => {
     const asks = (id: string, gas = true) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", { gas, a, b });
     const starts = sending.filter((s) => s.on === SEPOLIA && onPaper(s, true).some((x) => x.name === "A holds a LAND that isn't on sale")).map((s) => s.id);
     assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a"]);
+    assert.deepEqual(CASES.filter((s) => s.mayBeFreed).map((s) => s.id), starts);
     for (const id of starts) assert.deepEqual([/^a LAND of A's or B's/.test((await asks(id))!), await asks(id, false)], [true, null], id);
     for (const owner of [a, b]) {
       [lands, offers] = [[{ owner, tokenId: "1" }], []];

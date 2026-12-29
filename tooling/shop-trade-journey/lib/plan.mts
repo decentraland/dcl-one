@@ -36,9 +36,17 @@ const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
 };
-/** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows. `others`: how many other
- * permissions it has on. */
-export type Wallet = { gas: number; mana: number; tokens: number; allows: Partial<Record<Allowed, boolean>>; others?: number };
+/** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
+ * `others`: how many other permissions it has on. */
+export type Wallet = { gas: number; mana: number; tokens: number; allows: Partial<Record<Allowed, Allows>>; others?: number };
+export type Allows = boolean | "partly";
+/** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
+const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { does: string; gas: Gas }[] => {
+  const stop = { does: `Stops letting ${CALLED[what]}`, gas: "disallow" } as const;
+  if (was === is) return [];
+  if (!is) return [stop];
+  return [...(was && on === "Sepolia" ? [stop] : []), { does: `Lets ${CALLED[what]}`, gas: what === "items" || what === "holds" ? "allow items" : "allow MANA" }];
+};
 export type Start = Record<Place["name"], Record<Who, Wallet>>;
 
 /** The price that all of it is for, in MANA. */
@@ -83,8 +91,7 @@ class Pages {
   /** The harness leaves a permission as the case needs it, from the wallet and with no page. */
   given(x: Who, what: Allowed, on: boolean) {
     const { allows } = this.#at[x];
-    if (!!allows[what] === on) return;
-    this.send("setup", x, `${on ? "Lets" : "Stops letting"} ${CALLED[what]}`, on ? (what === "items" || what === "holds" ? "allow items" : "allow MANA") : "disallow");
+    for (const { does, gas } of toLeave(this.entry.on, what, allows[what] ?? false, on)) this.send("setup", x, does, gas);
     allows[what] = on;
   }
   allows(x: Who, what: Allowed, { relay = true, exactly = "" } = {}) {
@@ -477,8 +484,7 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     for (const x of ["A", "B"] as const) {
       for (let n = now[on][x].others ?? 0; n < (start[on][x].others ?? 0); n++) back.send("cleanup", x, "Turns on again a permission it had", "allow items");
       for (const what of Object.keys(CALLED) as Allowed[]) {
-        const was = !!start[on][x].allows[what];
-        if (was !== !!now[on][x].allows[what]) back.send("cleanup", x, `${was ? "Lets" : "Stops letting"} ${CALLED[what]}, as before`, was ? (what === "items" || what === "holds" ? "allow items" : "allow MANA") : "disallow");
+        for (const { does, gas } of toLeave(on, what, now[on][x].allows[what] ?? false, start[on][x].allows[what] ?? false)) back.send("cleanup", x, `${does}, as before`, gas);
       }
     }
     if (back.entry.sends.length) entries.push(back.entry);

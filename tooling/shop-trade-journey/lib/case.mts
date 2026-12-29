@@ -1,7 +1,7 @@
 // What the catalogue's use cases share: how a variant is written, what the ones that can't run yet wait for, and the
 // checks that many of them make.
 import type { StepTools } from "./evidence.mts";
-import { isOn, permit, type Permission } from "./direct.mts";
+import { isSet, permit, type Permission } from "./direct.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
 
@@ -20,7 +20,7 @@ export const DOLLARS = "dollar prices, which can't be checked on this site";
 /** The permission as the case needs it: turned on or off in a run that sends, and only looked at in one that doesn't. */
 export async function startsWith(c: Context, x: Person, p: Permission, on: boolean): Promise<string> {
   const changed = c.gas && (await permit(c, x, p, on));
-  if (!c.gas && (await isOn(c, x, p)) !== on) throw new Error(`the permission is ${on ? "off" : "on"}`);
+  if (!c.gas && !(await isSet(c, x, p, on))) throw new Error(`the permission isn't fully ${on ? "on" : "off"}`);
   return `The permission is ${on ? "on" : "off"}${changed ? ", which it wasn't before" : ""}`;
 }
 /** `x` starts with, or without, the permission for a contract to spend its MANA. */

@@ -53,6 +53,40 @@ export const tooDear = (gwei: number, most: number, on: Place["name"] = "Amoy"):
 export const dearNow = (on: Place, client: Parameters<typeof gweiNow>[1]): Promise<string | null> =>
   gweiNow(on.chain.id, client).then((gwei) => tooDear(gwei, gweiLimit(on.chain.id), on.name), (e: unknown) => `${on.name}'s price of gas can't be read: ${maskAddresses(plainError(e))}`);
 
+const ASKS_EVERY = 5_000;
+/** A use case of a run that sends, at its turn. */
+type Turn<T> = {
+  /** What it waits for, and why the batch starts nothing else. */
+  waits: () => Promise<T | null>; stops: () => Promise<T | null>;
+  mayBeFreed?: boolean;
+  run: () => Promise<T>;
+  /** How many transactions the batch has sent on its testnet. */
+  sent: () => number;
+};
+/** Runs each use case of a batch at its turn, or says why it doesn't start. The one before may have just freed what it waits
+ * for, and the Shop takes up to `lag` to see that: until then it is asked again. */
+export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }): (on: Place["name"], turn: Turn<T>) => Promise<T> {
+  const unseen: Partial<Record<Place["name"], number>> = {};
+  return async (on, { waits, stops, mayBeFreed, run, sent }) => {
+    // A batch that starts nothing else has nothing to wait for.
+    const until = mayBeFreed && !(await stops()) ? (unseen[on] ?? 0) : 0;
+    let why = await waits();
+    while (why !== null && clock.now() + ASKS_EVERY <= until) {
+      await clock.sleep(ASKS_EVERY);
+      why = await waits();
+    }
+    // Read last, since the wait can be long.
+    why ??= await stops();
+    if (why !== null) return why;
+    const before = sent();
+    try {
+      return await run();
+    } finally {
+      if (sent() > before) unseen[on] = clock.now() + lag;
+    }
+  };
+}
+
 /** The relay pays for most of what the Shop sends: with less than this, a run could stop halfway. */
 export const LEAST_RELAY_POL = 0.1;
 /** Why a batch that spends gas starts no other run there, or null. `relay`: what the relay's account holds, where the site names

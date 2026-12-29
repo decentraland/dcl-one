@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { capAmoy, MAX_GWEI } from "./fees.mts";
-import { dearNow, modeOf, tooDear, whyStop } from "./mode.mts";
+import { dearNow, modeOf, tooDear, turns, whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
 describe("modeOf", () => {
@@ -67,5 +67,47 @@ describe("whyStop", () => {
     // Sepolia has no relay, and its gas is worth so little that four decimals would say nothing.
     assert.equal(whyStop(0.04, 0.05, null, "ETH"), null);
     assert.match(whyStop(0.0500001, 0.05, null, "ETH")!, /already spent 0\.05000010 ETH on gas, over its limit of 0\.05/);
+  });
+});
+
+describe("turns, in a run that sends", () => {
+  /** A batch whose use cases say in turn what `waits` and `stops` say here, and then the last of each. */
+  const batch = () => {
+    let now = 1_000_000;
+    const at = turns<string>(30_000, { now: () => now, sleep: async (ms) => void (now += ms) });
+    let sent = 0;
+    const next = (answers: (string | null)[], seen: { times: number }) => async () => answers[Math.min(seen.times++, answers.length - 1)]!;
+    return async ({ on = "Sepolia", waits = [null], stops = [null], mayBeFreed = true, sends = 0 }: { on?: "Amoy" | "Sepolia"; waits?: (string | null)[]; stops?: (string | null)[]; mayBeFreed?: boolean; sends?: number }) => {
+      const asked = { times: 0 };
+      const said = await at(on, { waits: next(waits, asked), stops: next(stops, { times: 0 }), mayBeFreed, sent: () => sent, run: async () => ((sent += sends), "ran") });
+      return [said, asked.times] as const;
+    };
+  };
+  const LAND = "waits for a LAND";
+  it("asks at its turn, and once more for what the one before may have freed", async () => {
+    const turn = batch();
+    assert.deepEqual(await turn({ waits: [LAND, null] }), [LAND, 1], "nothing was sent yet");
+    assert.deepEqual(await turn({ sends: 1 }), ["ran", 1]);
+    assert.deepEqual(await turn({ waits: [LAND, LAND, null] }), ["ran", 3]);
+  });
+  it("gives up once the Shop has had its time, and starts it when nothing was sent since", async () => {
+    const turn = batch();
+    await turn({ sends: 1 });
+    assert.deepEqual(await turn({ waits: [LAND] }), [LAND, 7], "at once, and then every five seconds for thirty");
+    await turn({ sends: 0 });
+    assert.deepEqual(await turn({ waits: [LAND] }), [LAND, 1]);
+  });
+  it("asks once for what no other can free, on the other testnet, or in a batch that starts nothing else", async () => {
+    const turn = batch();
+    await turn({ sends: 1 });
+    assert.deepEqual(await turn({ waits: ["a day has to pass", null], mayBeFreed: false }), ["a day has to pass", 1]);
+    assert.deepEqual(await turn({ waits: [LAND, null], on: "Amoy" }), [LAND, 1]);
+    assert.deepEqual(await turn({ waits: [LAND, null], stops: ["over its limit"] }), [LAND, 1]);
+  });
+  it("reads the limits of the batch last, after the wait", async () => {
+    const turn = batch();
+    assert.deepEqual(await turn({ stops: ["over its limit"] }), ["over its limit", 1]);
+    await turn({ sends: 1 });
+    assert.deepEqual(await turn({ waits: [LAND, null], stops: [null, "too dear"] }), ["too dear", 2]);
   });
 });

@@ -40,10 +40,13 @@ async function give(c: Chain, x: Sender, p: Permission, much: bigint): Promise<v
   if (much && placeOf(c.chain.chain.id) === SEPOLIA && (await given(c, x, p))) await approve(0n);
   await approve(much);
 }
-export const isOn = async (c: Chain, x: Pick<Sender, "address">, p: Permission): Promise<boolean> => (await given(c, x, p)) > 0n;
+/** Whether it is fully on, or fully off. MANA allowed up to an amount is neither: a use case that starts from it could be asked
+ * for more. */
+export const isSet = async (c: Chain, x: Pick<Sender, "address">, p: Permission, on: boolean): Promise<boolean> => (await given(c, x, p)) === (on ? full(p) : 0n);
+const full = (p: Permission) => (p.what === "MANA" ? maxUint256 : 1n);
 /** Turns it on or off when it isn't so already, and says whether it had to. */
 export async function permit(c: Chain, x: Sender, p: Permission, on: boolean): Promise<boolean> {
-  if ((await isOn(c, x, p)) === on) return false;
+  if (await isSet(c, x, p, on)) return false;
   await give(c, x, p, on ? maxUint256 : 0n);
   return true;
 }
@@ -52,9 +55,12 @@ function all(c: Chain): Permission[] {
   const { spenders, collections } = placeOf(c.chain.chain.id);
   return spenders.flatMap((spender) => [{ what: "MANA" as const, for: spender }, ...(collections.length ? collections : [undefined]).map((of) => ({ what: "items" as const, for: spender, ...(of ? { of } : {}) }))]);
 }
-/** Those that `x` has on, of all of them. */
-export async function permissionsOf(c: Chain, x: Pick<Sender, "address">): Promise<Permission[]> {
-  const on = await Promise.all(all(c).map(async (p) => ((await isOn(c, x, p)) ? [p] : [])));
+/** Those that `x` has on, of all of them. `partly`: up to an amount of MANA. */
+export async function permissionsOf(c: Chain, x: Pick<Sender, "address">): Promise<(Permission & { partly?: true })[]> {
+  const on = await Promise.all(all(c).map(async (p) => {
+    const much = await given(c, x, p);
+    return !much ? [] : much === full(p) ? [p] : [{ ...p, partly: true as const }];
+  }));
   return on.flat();
 }
 /** Lets a contract spend this much of its MANA, and no more. */
@@ -148,12 +154,14 @@ export async function cancelLeftOpen(c: Context, x: Person): Promise<{ cancelled
   // Every rental listing of a LAND ends as its count grows, which a rental or a removal does too. One signed for the next
   // count opens then: each is looked at in turn, and a node that is behind doesn't hide what was just taken down.
   const ended = new Map<string, bigint>();
-  for (const r of x.wallet.rentals) {
+  for (const r of [...x.wallet.rentals].sort((one, other) => Number(BigInt(one.index) - BigInt(other.index)))) {
     const land = `${r.contract}:${r.tokenId}`;
     try {
       const args = [r.contract, BigInt(r.tokenId)] as const;
       const [read, known] = [BigInt(await c.chain.readContract({ address: SEPOLIA_RENTALS, abi: COUNTS, functionName: "getAssetIndex", args: [...args, x.address] })), ended.get(land) ?? 0n];
-      if ((read > known ? read : known) !== BigInt(r.index)) continue;
+      const count = read > known ? read : known;
+      if (count > BigInt(r.index)) continue;
+      if (count < BigInt(r.index)) throw new Error(`it opens when the count of its LAND, now ${count}, gets to ${r.index}`);
       await call(c, x, SEPOLIA_RENTALS, encodeFunctionData({ abi: CALLS, functionName: "bumpAssetIndex", args }));
       ended.set(land, BigInt(r.index) + 1n);
       cancelled++;

@@ -1073,6 +1073,7 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
 /** What a run that sends does with a LAND starts with a free one, and each rental keeps one for its days. */
 const needsLand = (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
   ...s,
+  mayBeFreed: true,
   pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, SEPOLIA_LAND, a)) && !(await freeToken(sites, SEPOLIA_LAND, b)) ? "a LAND of A's or B's that is not on sale, for rent, rented or with an offer on it" : null),
 });
 export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needsLand), ...NAMES, ...MORE_NAMES, ...WEARABLES, ...ESTATES_OWN].map((s) => ({ ...s, on: SEPOLIA }));

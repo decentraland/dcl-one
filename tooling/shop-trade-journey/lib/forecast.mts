@@ -8,7 +8,7 @@ import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
 import { LEAST_RELAY_POL, tooDear } from "./mode.mts";
 import { AMOY, SEPOLIA, type Place } from "./places.mts";
-import { costBy, costOf, measured, planOf, relayCalls, shortOf, type Cost, type Entry, type Holds, type Price, type Sent, type Short, type Start, type Wallet } from "./plan.mts";
+import { costBy, costOf, measured, planOf, relayCalls, shortOf, type Allows, type Cost, type Entry, type Holds, type Price, type Sent, type Short, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 import { idleTokens, offersOn, type Item } from "./shop.mts";
 import { STORE } from "./stops.mts";
@@ -27,7 +27,10 @@ async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex
   const { chain } = at[place.name];
   const of = place === AMOY ? item.contract.toLowerCase() : SEPOLIA_LAND;
   const [funds, idle, on] = await Promise.all([fundsOf(chain, address), idleTokens(origin, of, address), permissionsOf({ chain, item }, { address })]);
-  const allowed = (what: "MANA" | "items", spender: string) => on.some((p) => p.what === what && p.for === spender && (what === "MANA" || (p.of ?? of) === of));
+  const allowed = (what: "MANA" | "items", spender: string): Allows => {
+    const p = on.find((q) => q.what === what && q.for === spender && (what === "MANA" || (q.of ?? of) === of));
+    return p?.partly ? "partly" : !!p;
+  };
   const allows = {
     market: allowed("MANA", place.marketplace), items: allowed("items", place.marketplace),
     ...(place === AMOY ? { store: allowed("MANA", STORE) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS) }),
