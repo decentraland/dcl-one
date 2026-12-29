@@ -70,10 +70,37 @@ jobs:
     timeout-minutes: 10
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
       index: ${{ steps.index.outputs.run }}
     steps:
+      # A slow start is a reason to keep two Web jobs. Read only this attempt, before checkout.
+      - name: Check the initial runner wait
+        if: github.event_name == 'pull_request'
+        id: web-queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime
+          import json, os, subprocess
+
+          run = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          path = f"{run}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']}/jobs"
+          quick = False
+          try:
+              data = subprocess.check_output(['gh', 'api', path], timeout=5, stderr=subprocess.DEVNULL)
+              job, = [j for j in json.loads(data)['jobs'] if j['name'] == 'Changes']
+              start, created = (datetime.strptime(job[k], '%Y-%m-%dT%H:%M:%SZ') for k in ('started_at', 'created_at'))
+              wait = (start - created).total_seconds()
+              quick = 0 <= wait <= 30
+              print(f"Changes waited {wait:.0f} s for a runner.")
+          except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+              print("Runner wait unavailable. Keep the standard Web plan.")
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'quick={str(quick).lower()}', file=output)
+          PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
@@ -492,7 +519,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}
+        # Only split units when this PR explicitly skips Rust. Missing outputs keep two jobs.
+        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","play","play-unit"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
@@ -530,7 +558,7 @@ jobs:
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play'
+        if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
@@ -539,9 +567,9 @@ jobs:
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites'
+        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test
+        run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
@@ -556,8 +584,9 @@ jobs:
         if: matrix.app == 'play' || matrix.app == 'contracts'
         timeout-minutes: 15
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
+      # Keep both Sites shards free of the serial type and generator checks.
       - name: Check Sites types and generated artifacts
-        if: ${{ !cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure') }}
+        if: ${{ !cancelled() && (matrix.app == 'contracts' || matrix.app == 'play-unit' || (matrix.app == 'sites' && needs.changes.outputs.split-web != 'true')) && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
           nix develop --command pnpm --dir apps/sites typecheck

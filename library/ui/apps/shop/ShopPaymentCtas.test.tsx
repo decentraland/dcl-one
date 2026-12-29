@@ -70,18 +70,58 @@ describe('ShopPaymentCtas', () => {
   it('should show MANA that cannot pay on a disabled button described by its reason', () => {
     const onPay = vi.fn()
     render(
-      <ShopPaymentCtas
-        {...base}
-        rails={[]}
-        manaShortfall={{ manaWei: MANA, chainId: 1 }}
-        onPay={onPay}
-      />
+      <>
+        <ShopPaymentCtas
+          {...base}
+          rails={[]}
+          manaShortfall={{ manaWei: MANA, chainId: 1 }}
+          manaShortfallReasonId="why"
+          onPay={onPay}
+        />
+        <p id="why">It isn't enough.</p>
+      </>
     )
     const button = screen.getByTestId('pay-with-mana-disabled')
     expect(button).toBeDisabled()
-    expect(button).toHaveAccessibleDescription('Not enough MANA')
+    expect(button).toHaveAccessibleDescription("It isn't enough.")
     fireEvent.click(button)
     expect(onPay).not.toHaveBeenCalled()
+  })
+
+  it('should describe every button that is off by the reason said elsewhere', () => {
+    const { rerender } = render(
+      <>
+        <ShopPaymentCtas
+          {...base}
+          rails={[{ method: 'credits' }, { method: 'mana', manaWei: MANA, chainId: 137 }]}
+          busy
+          busyReasonId="busy"
+          onPay={vi.fn()}
+        />
+        <p id="busy">A purchase is still being confirmed</p>
+      </>
+    )
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toHaveAccessibleDescription('A purchase is still being confirmed')
+    }
+    rerender(
+      <>
+        <ShopPaymentCtas
+          {...base}
+          rails={[]}
+          creditsFallback={{ label: 'Checkout', onClick: vi.fn() }}
+          manaShortfall={{ manaWei: MANA, chainId: 1 }}
+          manaShortfallReasonId="why"
+          busy
+          busyReasonId="busy"
+          onPay={vi.fn()}
+        />
+        <p id="why">It isn't enough.</p>
+        <p id="busy">A purchase is still being confirmed</p>
+      </>
+    )
+    expect(screen.getByTestId('pay-with-credits-topup')).toHaveAccessibleDescription('A purchase is still being confirmed')
+    expect(screen.getByTestId('pay-with-mana-disabled')).toHaveAccessibleDescription("It isn't enough. A purchase is still being confirmed")
   })
 
   it('should disable every rail while busy and mark the group busy while working', () => {
