@@ -198,15 +198,19 @@ Code that serves none of these deliverables is removed, not kept for reference:
   pay in MANA, offered on the item page and at checkout, and so can a web2 (managed) account while it holds MANA on
   Polygon, where its in-app signer signs the relayed payment with no gas (`Session::pays_mana_on` in
   `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in `library/shop/model/settlement.ts` for what a buyer is
-  shown, the same in the web Shop and the in-world Shop). Credits and MANA together stay a web3 wallet's.
+  shown, the same in the web Shop and the in-world Shop). The relay takes no sale under `MIN_SALE_VALUE_IN_WEI`, a
+  dollar price weighed as the MANA it settles for: below it only a web3 wallet that pays its own gas is offered MANA
+  alone (`Authoritative::with_relay_minimum`; a client reads it from the offer's `mana.nativeGasRequired`), so not in
+  the in-world Shop. Credits and MANA together stay a web3 wallet's.
 - LAND and every secondary sale are MANA-only, and priced in MANA: `POST /v1/trades` refuses a resale or bid priced
   in dollars (USD-pegged MANA), which only a creator's item order may be. A web2 account may pay such a line too
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it
-  settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental), it is asked for a
-  web3 wallet, except for a token on sale on Ethereum, on its own page behind `dapps-shop-ethereum-by-email`, as
-  above. A resale is bought from its own page: the web cart takes none, and one saved before waits there unpriced until
-  removed or bought on its page. No contract sells an item new on Ethereum: its page says it is not for sale, no card or
-  outfit adds it to the cart, and one saved before waits there like a resale. The in-world Shop sells neither.
+  settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental, a price under the
+  relay's minimum), it is asked for a web3 wallet, except for a token on sale on Ethereum, on its own page behind
+  `dapps-shop-ethereum-by-email`, as above. A resale is bought from its own page: the web cart takes none, and one saved
+  before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its page
+  says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
+  in-world Shop sells neither.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient. An
   exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.
 

@@ -59,9 +59,9 @@ export default defineConfig({
         extends: true,
         test: {
           name: "play-shared",
-          // Reuse the worker while Vitest gives each file a fresh VM context. Recycle
-          // workers to bound retained modules. Host and checkout tests rely on Node globals.
-          pool: "vmThreads",
+          // The calendar tests change TZ at runtime. Date observes that change in a process,
+          // but not in a worker thread. Each file still gets its own VM context.
+          pool: "vmForks",
           include: ["../../../../library/ui/apps/hud/**/*.test.{ts,tsx}", "../../../../library/explorer-core/**/*.test.{ts,tsx}"],
           setupFiles: ["test/setup.ts"],
           css: false,

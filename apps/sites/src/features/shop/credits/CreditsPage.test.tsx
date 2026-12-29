@@ -269,6 +269,46 @@ describe("the credits page", () => {
     expect(takeTopUpReturn()).toBeNull();
   });
 
+  it("a pack whose checkout can't start takes nobody's way back", async () => {
+    const attempt = stashBuyNowTopUp({ path: "/shop/item/0xc0/7", account: BOOK.buyer, lineId: "line-7", credits: 12 });
+    bindBuyNowTopUp(attempt, "order-1");
+    const { openExternal } = renderCredits({ handlers: { createPackOrder: () => ({ status: 500, body: { error: "down" } }) } });
+    await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[0]!));
+    await waitFor(() => expect(screen.queryByTestId("credits-hero")).toBeNull());
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).not.toBeNull();
+    expect(takeTopUpReturn(Date.now(), "order-1")?.path).toBe("/shop/item/0xc0/7?buy=resume");
+  });
+
+  describe("the browser's Back from Stripe", () => {
+    const comeBack = (persisted: boolean) => act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted })));
+
+    it("finds the packs ready to buy again", async () => {
+      const { openExternal } = renderCredits();
+      await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[0]!));
+      await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
+      // The page is still there while the checkout opens.
+      await comeBack(false);
+      expect(screen.getByText("Redirecting to secure checkout…")).toBeInTheDocument();
+      await comeBack(true);
+      expect(screen.queryByText("Redirecting to secure checkout…")).toBeNull();
+      await act(async () => fireEvent.click(screen.getAllByTestId("pack")[1]!));
+      await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
+    });
+
+    it("an order answered only then opens no checkout, and is no error", async () => {
+      let answer!: (created: unknown) => void;
+      const { openExternal, demo } = renderCredits({ handlers: { createPackOrder: () => new Promise((resolve) => (answer = resolve)) } });
+      await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[0]!));
+      await waitFor(() => expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(true));
+      await comeBack(true);
+      await act(async () => answer({ orderId: "order-9", url: "https://checkout.stripe.com/c/pay/late" }));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(screen.getByTestId("credits-hero")).toBeInTheDocument();
+    });
+  });
+
   it("paid but not landed yet: 'on the way', never an error", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "pending" }) } });
     expect((await screen.findByTestId("credits-pending")).textContent).toContain("Your Credits are on the way");

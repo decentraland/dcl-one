@@ -2,6 +2,7 @@
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -14,7 +15,9 @@ import { MANA, sale } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, COUPON_MANAGER_ABI, COUPON_MANAGERS } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
+import { CurrencyTips } from "@dcl/one-ui";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { ManaAmount } from "@/features/shop/market/components/kit";
 import { SellerDiscountModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
@@ -1143,6 +1146,25 @@ describe("Store tiles", () => {
     // The totals add up what was paid on both networks.
     for (const mark of document.querySelectorAll("[data-network]")) expect(mark).toHaveAttribute("data-network", "ethereum");
     expect(document.querySelectorAll("[data-network]").length).toBeGreaterThan(0);
+  });
+
+  it("name no network on the marks of their totals, which add up both", async () => {
+    const stats = { sold: 12, mints: 10, resales: 2, earningsWei: 30n * 10n ** 18n, partial: false, listed: 3, classic: 1, neverListed: 0, soldOut: 0, royalties: { resales: 2, volumeWei: 7n * 10n ** 18n, paidWei: null } } as unknown as StoreStats;
+    const trend = { sold: { current: 12, previous: 8, pct: 50 }, earnings: { current: 30, previous: 0, pct: null }, collectors: { total: 4, repeat: 1, repeatPct: 25, top: [], topSharePct: 0 }, buyers: [], quietDays: null, royalties: null };
+    render(
+      <CurrencyTips chains={{ ethereum: 1, polygon: 137 }}>
+        <ManaAmount wei={10n ** 18n} network="ethereum" />
+        <StoreTiles period="7d" stats={stats} trend={trend} />
+      </CurrencyTips>,
+    );
+    const user = userEvent.setup();
+    const tips: (string | null)[] = [];
+    for (const mark of document.querySelectorAll("[data-network] svg, .mk-stat__foot svg")) {
+      await user.hover(mark);
+      tips.push(screen.queryByRole("tooltip")?.textContent ?? null);
+      await user.unhover(mark);
+    }
+    expect(tips).toEqual(["MANA on Ethereum", null, null, null]);
   });
 });
 

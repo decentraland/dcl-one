@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { removeSentToken } from "@shop/cart/sentToken";
-import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
@@ -41,6 +41,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { manaNetworkOf } from "../../market/components/kit";
 import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
 import { CHECKING_FEE, useWalletFee, WalletFeeNote } from "./WalletFee";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
@@ -137,12 +138,12 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
-  // The MANA that pays, on the trade's network: the head's balance.
-  const mana = useManaPayment(provider ? wallet.account : null, chainId, shown);
+  // The MANA that pays, on the trade's network: the head's balance. Not read before the trade says which network that is.
+  const mana = useManaPayment(provider && current ? wallet.account : null, chainId, shown);
   // The ETH that pays the network fee on Ethereum: Buy waits while it falls short, never while it can't be told. The trade as
   // an email account would buy it.
   const fee = useWalletFee(provider && !blocked && current ? { kind: "trade", trade: current, manaQuote: null } : null, provider ? wallet.account : null, chainId);
-  const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
+  const manaNetwork = manaNetworkOf(chainId);
   const close = () => {
     if (!busy) onClose();
   };
