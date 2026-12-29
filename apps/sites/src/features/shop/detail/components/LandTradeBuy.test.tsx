@@ -758,14 +758,19 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
   });
 
   it("offline, says at once that the balance can't be read, and reads it once back online", async () => {
-    onTestFinished(() => onlineManager.setOnline(true));
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    onTestFinished(() => {
+      online.mockRestore();
+      onlineManager.setOnline(true);
+    });
     onlineManager.setOnline(false);
     open({ mana: PRICE });
     expect(await screen.findByTestId("mana-unread")).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
     expect(screen.getByTestId("order-buy")).toBeDisabled();
     expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
     asksNothing();
-    act(() => onlineManager.setOnline(true));
+    online.mockReturnValue(true);
+    act(() => void window.dispatchEvent(new Event("online")));
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     expect(screen.queryByTestId("mana-unread")).toBeNull();
   });
