@@ -2897,7 +2897,9 @@ intents, and the object pass recreates the changed due/creator indexes.
 Event notification delivery is owned by Social in
 `social.event_notification_intents`. Explore inserts an event transition snapshot
 through qualified SQL in the same transaction as the event change; Social owns
-recipient progress and completion. This shared-database edge has no reverse Rust
+recipient progress and completion. Moderation and community rows queued before the
+snapshot kept the event's `world` flag lack it, and so do their notices; reminders
+and starts read the current event. This shared-database edge has no reverse Rust
 dependency or internal HTTP transport. No event foreign key is used: committed
 host notices must survive removal of a mirrored catalogue row.
 
@@ -4349,7 +4351,7 @@ and, through `chain_index::curations` ("Committee curations"),
 and the `collections` cursor of `shop.chain_cursor` (`indexer`, `network`,
 `chain_id`, for the chain that read is bound to; the readiness columns are
 "Builder chain state workload"'s). Changing a column it reads updates this
-section and root `AGENTS.md`'s builder paragraph in the same change.
+section and `docs/ownership/builder.md` in the same change.
 
 One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
 source's readiness and published fold, the catalogue's rows and their
@@ -7051,7 +7053,7 @@ never waits for a connection; one that finds every routing slot taken is dropped
 
 Inputs are a community uuid from the packet topic and the sender's LiveKit identity, lowercased
 (member addresses are stored lowercase). No table, index or column is added. Changing a column
-either query reads updates this section and the root `AGENTS.md` comms ownership in the same
+either query reads updates this section and `docs/ownership/comms.md` in the same
 change.
 
 ## Profile image jobs workload
@@ -7177,7 +7179,7 @@ Invariants:
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
   another schema's table: changing `entity_type`, `entity_id`, `entity_pointers` or
-  `entity_timestamp` there updates the trigger, this section and the root `AGENTS.md` ownership
+  `entity_timestamp` there updates the trigger, this section and `docs/ownership/social.md`
   in the same change.
 
 The two tables, the four indexes, the two functions and the trigger are new objects: an
@@ -8823,7 +8825,7 @@ Social crate. It writes nothing there. The shared notification path
 (`shared::notifications`) does not carry the receipt: its delivery rows hang
 off an inbox entry, go only to that account email under its opt-outs, and
 render Social's one template. Changing those columns updates this section and
-`AGENTS.md`.
+`docs/ownership/shop.md`.
 
 Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's

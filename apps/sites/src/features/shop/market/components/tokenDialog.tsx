@@ -87,7 +87,7 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
 }
 
 /** `title`: the dialog's own meanwhile, in place of what it was opened for. */
-export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; action?: ReactNode; closeLabel?: "Close" };
+export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; /** It takes the place of a screen in use, by itself: read out at once. */ interrupts?: boolean; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -146,7 +146,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   return (
     <DialogBody testId={testId}>
       {asset}
-      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning>{block.text}</DialogWarning>}
+      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning alert={block.interrupts}>{block.text}</DialogWarning>}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
           {block.closeLabel ?? (block.action ? "Cancel" : "Close")}

@@ -1870,6 +1870,60 @@ describe("the token route (one existing copy)", () => {
     expect(screen.queryByTestId("cta-make-offer")).toBeNull();
   });
 
+  describe("a NAME, for its owner", () => {
+    const REGISTRAR = BOOK.registrar.contract.toLowerCase();
+    const at = (action: string) => `/shop/token/${REGISTRAR}/${TOKEN_ID}/${action}`;
+    const SELL = ["Put on sale", at("sell")];
+    const TRANSFER = ["Transfer", at("transfer")];
+    const EDIT = ["Edit price", at("sell")];
+    const REMOVE = ["Remove from sale", at("cancel")];
+    const HUB = ["Manage in Creator Hub", "/download/creator-hub"];
+    const nameOf = (owner: string, onSale: boolean) => {
+      const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+      const row = catalogFixtures.tokenNft(owner, onSale);
+      const nft = { ...row.nft, chainId: 1, network: "ETHEREUM", category: "ens", contractAddress: REGISTRAR, itemId: null, data: { ens: { subdomain: "nacho" } } };
+      return {
+        "/v1/nfts": (url: URL) => {
+          if (!url.searchParams.get("tokenId")) return nfts(url);
+          const asked = url.searchParams.get("owner");
+          return asked && asked.toLowerCase() !== owner.toLowerCase() ? { data: [], total: 0 } : { data: [{ ...row, nft }], total: 1 };
+        },
+      };
+    };
+
+    it.each([
+      ["a wallet, not on sale", "web3", false, false, false, [SELL, TRANSFER, HUB]],
+      ["a wallet, on sale", "web3", false, true, false, [EDIT, REMOVE, HUB]],
+      ["a wallet, reported as stolen", "web3", false, false, true, [TRANSFER, HUB]],
+      ["an email account that sends on Ethereum, not on sale", "web2", true, false, false, [TRANSFER, HUB]],
+      ["an email account that sends on Ethereum, on sale", "web2", true, true, false, [REMOVE, HUB]],
+      ["an email account that doesn't send on Ethereum", "web2", false, false, false, [HUB]],
+    ] as const)("%s: its actions are on its page, each with a look of its own", async (_, session, sends, onSale, reported, actions) => {
+      capability.on = sends;
+      onTestFinished(() => void (capability.on = false));
+      tokenPage({
+        session,
+        host: fixtureHost(session, RESELLER),
+        contract: REGISTRAR,
+        overrides: { ...nameOf(RESELLER, onSale), [`/v1/reported-tokens/1/${REGISTRAR}/${TOKEN_ID}`]: { ok: true, data: { reported } } },
+      });
+      const manage = await screen.findByTestId("manage-actions");
+      if (reported) await within(manage).findByTestId("token-reported");
+      await waitFor(() => expect(within(manage).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual(actions));
+      const looks = within(manage).getAllByRole("link").map((link) => link.dataset.variant);
+      expect(new Set(looks).size).toBe(looks.length);
+      expect(manage).not.toHaveTextContent("You own this copy.");
+    });
+
+    it("anyone else has none of them", async () => {
+      tokenPage({ session: "web3", contract: REGISTRAR, overrides: nameOf(RESELLER, false) });
+      await screen.findByTestId("detail-tags");
+      await screen.findByRole("link", { name: /^Owner / });
+      expect(screen.queryByTestId("manage-actions")).toBeNull();
+      expect(screen.queryByRole("link", { name: "Manage in Creator Hub" })).toBeNull();
+    });
+  });
+
   describe("a copy reported as stolen", () => {
     const REPORT = `/v1/reported-tokens/137/${COLLECTION}/${TOKEN_ID}`;
     const answer = (reported: boolean | null) => ({ [REPORT]: { ok: true, data: { reported } } });
@@ -2014,7 +2068,7 @@ describe("the token route (one existing copy)", () => {
       tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 137, network: "MATIC", category: "ens" }) });
       const manage = await screen.findByTestId("manage-actions");
       await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
-      expect(manage.textContent).toContain("You own this");
+      expect(within(manage).getAllByRole("link").map((link) => link.textContent)).toEqual(["Manage in Creator Hub"]);
     });
 
     it.each([

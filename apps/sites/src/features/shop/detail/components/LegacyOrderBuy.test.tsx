@@ -35,6 +35,9 @@ vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn()
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
 vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
+// ETH/USD as the fee row shows it: none unless a test sets it (no feed is read).
+const ethUsd = vi.hoisted(() => ({ rate: null as { rate: bigint; decimals: number } | null }));
+vi.mock("../../market/ethereum/usd", async (original) => ({ ...(await original<typeof import("../../market/ethereum/usd")>()), useEthUsd: () => ethUsd.rate }));
 beforeEach(() => {
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
@@ -898,6 +901,15 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     expect(executeLegacyOrder).toHaveBeenCalledOnce();
+  });
+
+  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
   });
 
   it("reads an Estate's fee only once its parcels are read, with the fingerprint they give", async () => {

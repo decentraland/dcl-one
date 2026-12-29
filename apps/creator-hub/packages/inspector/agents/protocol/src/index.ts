@@ -150,6 +150,12 @@ export interface AvatarHitbox {
   scale: BusVec3;
 }
 
+/** A line of the scene's log. `text` may span several lines (an error's stack). */
+export interface SceneLogEntry {
+  level: 'log' | 'warn' | 'error';
+  text: string;
+}
+
 /**
  * agent → inspector (`to: 'page'`). Viewport interaction results:
  *  - `pick`: entity under the click (entity 0 = clean miss / deselect).
@@ -247,6 +253,11 @@ export type AgentToPage =
   // each NEW error so the host can notify the user and stop the scene (#1448).
   // `message` is the error's first log line.
   | { kind: 'scene-error'; message: string }
+  // What the inspected scene logged since the last report, for the editor's console.
+  // `instance` names the scene instance that wrote it: a reload starts another one,
+  // reported with no entries as soon as it starts, so the host can tell a run's lines
+  // from those the next instance writes while it loads.
+  | { kind: 'scene-logs'; instance: number; entries: SceneLogEntry[] }
   // The scene entity under the pointer while editing is OFF (Interact toggled on),
   // so the host can show its PointerEvents hover hint — e.g. "Press E" (#1476). The
   // engine's own hover-hint HUD isn't mounted in the editor. `entity` 0 = pointer
