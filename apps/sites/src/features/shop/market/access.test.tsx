@@ -194,8 +194,8 @@ describe("a page a signed-out visitor opens too (renting a LAND)", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
   afterEach(() => vi.unstubAllGlobals());
 
-  function page(session: SessionKind) {
-    primeRemoteFlags({ "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": false });
+  function page(session: SessionKind, marketplace: boolean | null = true) {
+    primeRemoteFlags(marketplace === null ? null : { "dapps-shop-marketplace-features": marketplace, "dapps-shop-ethereum-by-email": false });
     const router = createMemoryRouter(
       [
         { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail signedOut><p>PAGE</p></MarketplaceGate> },
@@ -214,6 +214,16 @@ describe("a page a signed-out visitor opens too (renting a LAND)", () => {
   it("draws it for a signed-out visitor, whom the page asks to sign in before anything is sent", () => {
     expect(page("signedOut")()).toBe("/shop/page");
     expect(screen.getByText("PAGE")).toBeInTheDocument();
+  });
+
+  it("sends a signed-out visitor to the overview while the Marketplace is off", () => {
+    expect(page("signedOut", false)()).toBe("/shop/overview");
+    expect(screen.queryByText("PAGE")).toBeNull();
+  });
+
+  it("draws nothing for a signed-out visitor while the switch isn't known", () => {
+    expect(page("signedOut", null)()).toBe("/shop/page");
+    expect(screen.queryByText("PAGE")).toBeNull();
   });
 
   it("still sends an email account that can't send on Ethereum to the overview", () => {

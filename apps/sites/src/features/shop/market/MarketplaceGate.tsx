@@ -17,8 +17,8 @@ import { useEthereumAfterSignIn, useSignerAway } from "./signerAway";
  * its own address (`useEthereumByEmail`), which taking a listing down there needs and nothing more. An `emailTrading` page
  * also opens to an account whose signer isn't here (`signerAway.ts`), a wallet's too: its dialog says what to do first. Once
  * let in, that account stays in for as long as the page is open, so a switch turned off meanwhile never takes away what a
- * sale or a removal under way shows; the page starts no new one. `signedOut`: a signed-out visitor opens it too, and the page
- * asks it to sign in before anything is sent.
+ * sale or a removal under way shows; the page starts no new one. `signedOut`: a signed-out visitor opens it too while the
+ * Marketplace is on, and the page asks it to sign in before anything is sent.
  */
 export function MarketplaceGate({ audience, emailTrading = false, ethereumByEmail = false, signedOut = false, children }: { audience: MarketplaceAudience; emailTrading?: boolean; ethereumByEmail?: boolean; signedOut?: boolean; children: ReactNode }) {
   const access = useMarketplaceAccess(audience);
@@ -34,9 +34,10 @@ export function MarketplaceGate({ audience, emailTrading = false, ethereumByEmai
   const lets =
     (emailTrading && (email === "on" || (walletAway && everyone === "on"))) ||
     (ethereumByEmail && everyone === "on" && (sends || (emailTrading && sendsAfterSignIn)));
+  const visitor = signedOut && session.kind === "signedOut";
   if (lets && here !== null && admitted !== here) setAdmitted(here);
-  if (access === "on" || (here !== null && (admitted === here || lets)) || (signedOut && session.kind === "signedOut")) return <>{children}</>;
-  if (access === "pending" || (emailTrading && (email === "pending" || (walletAway && everyone === "pending")))) return null;
+  if (access === "on" || (here !== null && (admitted === here || lets)) || (visitor && everyone === "on")) return <>{children}</>;
+  if (access === "pending" || (visitor && everyone === "pending") || (emailTrading && (email === "pending" || (walletAway && everyone === "pending")))) return null;
   if (ethereumByEmail && session.kind === "web2" && (everyone === "pending" || ethereumFlag === null)) return null;
   return <Navigate to={shopPath("overview")} replace />;
 }
