@@ -422,7 +422,7 @@ Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist y
 
 Rust normally runs in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
-targets. The nine-shard Linux Actions plan divides mandatory inventory
+targets. The six-shard Linux Actions plan divides mandatory inventory
 checks across its shards by sorted target kind and name. This selection comes from
 the required names, so a missing executable still fails its assigned shard.
 Every shard checks the two provisioned targets. Local shards keep the full
@@ -473,16 +473,16 @@ full runs keep two web jobs, including when selection is unavailable. A
 contracts-only run still uses one job.
 
 When a Linux-only pull request explicitly needs Rust and meets the same
-30-second queue threshold, the Rust matrix uses nine shards with two
-concurrent binaries per runner. Shop then runs in seven slices. The scheduler
+30-second queue threshold, the Rust matrix uses six shards with two
+concurrent binaries per runner. Shop then runs in three slices. The scheduler
 accounts for link work and the separate socket phase. Each platform otherwise
 uses three shards. A slow start or unavailable measurement keeps the usual matrix.
 A fast start can still precede congestion. With both splits a PR requests
-14 Web and Rust jobs in place of five.
+10 Web and Rust jobs in place of five.
 
 Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
-recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
+recorded in `tooling/catalyst-test-durations.tsv`, so all shards take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to
 the shard it lengthens least, with the `node_*` and `sockets_*` groups spread
 across the shards, and each shard starts its longest binaries first. The scheduler

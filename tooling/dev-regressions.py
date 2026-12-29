@@ -622,7 +622,7 @@ def inventory_targets(required=()):
         return shared | extra
     external_shard(os.environ)  # Validate both settings before slicing.
     index, total = map(int, (os.environ.get("CATALYST_TEST_SHARD") or "1/1").split("/"))
-    if total != 9:
+    if total != 6:
         return shared | extra
     pinned = {(name, kind) for name, kind, _ in EXTERNAL}
     selected = pinned.copy()

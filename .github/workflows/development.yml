@@ -142,15 +142,14 @@ jobs:
         shard: [1, 2, 3]
         include: >-
           ${{ fromJSON(needs.changes.outputs.split-rust == 'true' && '[
-            {"os":"ubuntu-26.04","shard":4}, {"os":"ubuntu-26.04","shard":5}, {"os":"ubuntu-26.04","shard":6},
-            {"os":"ubuntu-26.04","shard":7}, {"os":"ubuntu-26.04","shard":8}, {"os":"ubuntu-26.04","shard":9}
+            {"os":"ubuntu-26.04","shard":4}, {"os":"ubuntu-26.04","shard":5}, {"os":"ubuntu-26.04","shard":6}
           ]' || '[]') }}
     runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
       || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
       || matrix.os }}
     timeout-minutes: 100
     env:
-      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && 9 || 3 }}
+      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && 6 || 3 }}
       CATALYST_TEST_JOBS: ${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && '2' || '' }}
       CATALYST_TEST_PROVISIONED_SHARD: '1'
       # The doc-tests run in one shard (tooling/catalyst-test.sh).
