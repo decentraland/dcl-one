@@ -103,6 +103,18 @@ describe("OffersApproval", () => {
     expect(did.refresh).toHaveBeenCalledOnce();
   });
 
+  it("should say that another transaction goes first over a failure whose turned-down step was kept, link it and look again", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 1n }] } });
+    await mount();
+    // A step of it went: the banner opens what became of it.
+    fireEvent.click(await screen.findByRole("button", { name: "View status" }));
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
   it("should keep the way back to one on its way", async () => {
     show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "sent" }] } });
     await mount();

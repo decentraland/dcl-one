@@ -4,7 +4,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
+import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, shopEthereumWaits, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { removeSentToken } from "@shop/cart/sentToken";
@@ -256,11 +256,14 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
   if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} busy={view.busy} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
+  // A failure that a new read finds behind another send (a step of it was kept): the screen says so, links that send and
+  // reads again, as the notice would over nothing sent.
+  const failedBehind = view.send?.kind === "failed" && !!view.waitsForAnother;
   if (view.send)
     return (
       <ShopEthereumSend
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={failedBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         changed={changed}
@@ -269,8 +272,11 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
+        waits={failedBehind && shopEthereumWaits(view.waitsForAnother)}
         onCheckAgain={
-          view.send.kind !== "unconfirmed" || view.tryAgain || (canPutAway && !listed.retry)
+          failedBehind
+            ? () => void view.refresh()
+            : view.send.kind !== "unconfirmed" || view.tryAgain || (canPutAway && !listed.retry)
             ? undefined
             : () => {
                 // What couldn't be read of the listing may be what a new try waits for.

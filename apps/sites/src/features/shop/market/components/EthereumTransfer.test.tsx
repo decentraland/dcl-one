@@ -1018,6 +1018,19 @@ describe("an email account's transfer on Ethereum", () => {
       expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     });
 
+    it("should say that an earlier transfer to someone else may still go through, not that it is on its way, when a failed transfer waits for one", async () => {
+      const reverted = { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } as const;
+      show({ review: null, send: reverted, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: true }, txUrl: "https://etherscan.io/tx/0x4ec0" });
+      open({ category: "parcel" });
+      await toAddress();
+      expect(
+        await screen.findByText("An earlier transfer to someone else may still go through, so a new try can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/on its way, so a new try/)).toBeNull();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
+    });
+
     it("should link the other send, and keep it with a busy Check again while Check again reads, once Try again over a reverted transfer meets it", async () => {
       const reverted = { kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "failed", fee: 10n ** 14n }] } as const;
       // The transfer that reverted: this screen's own link once nothing goes first.

@@ -2,7 +2,7 @@
 // (market/ethereum), after the dialog's address step (TransferDialog). The address is read once more with the network
 // fee, a NAME's two steps and what the store read of the address; then how it goes, on the Ethereum screens the account's
 // purchases use. What was sent is the store's: closing and opening the dialog again, or a reload, comes back to it.
-import { GeneralVerified, ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks, type ShopEthereumRefusal, type ShopEthereumSentStep } from "@dcl/one-ui";
+import { GeneralVerified, ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, shopEthereumWaits, formatEth, shopEthereumChecks, type ShopEthereumRefusal, type ShopEthereumSentStep } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -267,7 +267,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         stillHeld={view.stillHeld}
         stillGiven={view.stillGiven}
         halfway={view.halfway}
-        waits={waiting}
+        waits={shopEthereumWaits(wait)}
         onConfirmFee={() => void view.confirmFee()}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}

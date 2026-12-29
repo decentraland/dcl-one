@@ -203,6 +203,22 @@ describe("an email account's rent on Ethereum", () => {
     expect(screen.queryByText(/Nothing was sent/)).toBeNull();
   });
 
+  it("should say that another transaction goes first over a failure whose turned-down step was kept, link it and look again", async () => {
+    show({
+      review: null,
+      waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false },
+      txUrl: "https://etherscan.io/tx/0xf",
+      send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "confirmed", fee: 10n ** 14n }, { step: "rent", state: "failed", fee: 10n ** 14n }] },
+    });
+    open();
+    await rent();
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
   it("should say how a rent that went out stands", async () => {
     show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "confirmed", fee: 1n }, { step: "rent", state: "failed", fee: 1n }] } });
     open();

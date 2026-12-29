@@ -1,7 +1,7 @@
 // What every dialog of an account's action on Ethereum (market/ethereum/actions.ts) does around its own review: it reads the
 // review again as it opens, stays on what it started, and shows the screens of the purchase store under way. The dialog
 // brings what is reviewed, its words and how it ended.
-import { ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, formatEth, shopEthereumChecks, type ShopEthereumPurpose } from "@dcl/one-ui";
+import { ShopEthereumFundsCheck, ShopEthereumNotice, ShopEthereumSend, shopEthereumWaits, formatEth, shopEthereumChecks, type ShopEthereumPurpose } from "@dcl/one-ui";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -70,12 +70,15 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
   // Another send of the same token goes first (`nonceFor`).
   else if (action && nothingSent && view.waitsForAnother) screen = <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} busy={view.busy} onClose={onClose} />;
   else if (funding.dialog) screen = funding.dialog;
-  else if (view.send)
+  else if (view.send) {
+    // A failure that a new read finds behind another send (a step of it was kept): the screen says so, links that send and
+    // reads again, as the notice would over nothing sent.
+    const failedBehind = view.send.kind === "failed" && !!view.waitsForAnother;
     screen = (
       <ShopEthereumSend
         purpose={purpose}
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={failedBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy || checking}
         onConfirmFee={onConfirmFee ?? (() => void view.confirmFee())}
@@ -83,10 +86,12 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        waits={failedBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={failedBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );
+  }
 
   const fundsReady = view.funds !== "checking" && shopEthereumChecks(view.funds).eth.state === "ready";
   const review = view.review;

@@ -1076,6 +1076,24 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.queryByText(/Another transaction from your account/)).toBeNull()
   })
 
+  it('should say that an earlier transfer to someone else may still go through, not that it is on its way, when that is what a failed try or a new fee waits for', () => {
+    const EARLIER =
+      "An earlier transfer to someone else may still go through, so a new try can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."
+    const reverted = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(100) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0xe" waits="earlier-transfer" onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByText(EARLIER).closest('[data-tone="warning"]')).not.toBeNull()
+    expect(screen.queryByText(/on its way|once it ends/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    const moved = { kind: 'fee-moved', steps: [{ step: 'transfer', state: 'waiting' }], confirmedMax: micro(3800), fee: { likely: micro(1600), max: micro(5100) }, ethBalance: micro(21000) } as const
+    rerender(<ShopEthereumSend purpose="transfer" state={moved} txUrl="https://etherscan.io/tx/0xd" waits="earlier-transfer" onConfirmFee={noop} onCheckAgain={noop} onClose={noop} />)
+    expect(
+      screen.getByText(
+        "An earlier transfer to someone else may still go through, so your transfer can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/on its way|once it ends/)).toBeNull()
+  })
+
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
     const onTryAgain = vi.fn()
     const { rerender } = render(

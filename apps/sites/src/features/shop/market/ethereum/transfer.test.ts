@@ -1038,6 +1038,25 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected" }, stillOut: [ANA] });
     });
 
+    it("should name who the one still out is for as the read answers, not as it last said, when that is somebody else at the same count", async () => {
+      await lose(ANA);
+      const s = store(transfer(BETO));
+      await s.refresh();
+      signer.signTransaction = async () => Promise.reject(new Error("the wallet didn't load"));
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, stillOut: [ANA] });
+      // Another tab's records now name somebody else for the transfer still out: still one, as before.
+      const toAna = purchaseKey(transfer(ANA), TEST_CHAIN);
+      records.write(account, records.read(account).map((r) => (r.purchase === toAna ? { ...r, purchase: purchaseKey(transfer(SOMEBODY), TEST_CHAIN) } : r)));
+      chain.estimate = () => {
+        throw new RpcError("timeout", null);
+      };
+      const reading = s.refresh();
+      expect(s.snapshot()).toMatchObject({ busy: true, stillOut: [ANA] });
+      await reading;
+      expect(s.snapshot()).toMatchObject({ busy: false, send: { kind: "failed", reason: "rejected" }, stillOut: [SOMEBODY] });
+    });
+
     it("should keep saying it when the failed try is read again and waits for another send", async () => {
       await lose(ANA);
       const s = store(transfer(BETO));
@@ -1325,6 +1344,8 @@ describe("a transfer on Ethereum", () => {
       chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 500_001n);
       await s.refresh();
       expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [{ step: "record", state: "confirmed", fee: expect.any(BigInt) }, { step: "transfer", state: "waiting" }] }, halfway: true });
+      // The lost transfer can still go through: the screen says nothing more was sent, not that the transfer wasn't.
+      expect(s.snapshot().stillOut).toEqual([ANA]);
       expect(raws).toHaveLength(2);
     });
 

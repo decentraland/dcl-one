@@ -746,6 +746,15 @@ describe("when an email account accepts an offer on Ethereum", () => {
     expect(did.refresh).toHaveBeenCalled();
   });
 
+  it("should say that another send goes first over a failure whose turned-down step was kept, link it and look again", async () => {
+    s.views.acceptOffer = view({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "accept", state: "failed", fee: 1n }] } });
+    open(await offer());
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalled();
+  });
+
   it("should ask for nothing after a reload while another offer it accepted for the token may still go through", async () => {
     s.rival = { hash: "0x1", earlierTransfer: false };
     const kept = [{ hash: "0x1" }];

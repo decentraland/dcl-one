@@ -133,9 +133,10 @@ export type ShopEthereumSendProps = {
   /**
    * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. With
    * `onCheckAgain`, over a new fee or a failure, the screen says so, links that send (`txUrl`) and reads again in place of
-   * the fee or of a new try.
+   * the fee or of a new try. `'earlier-transfer'`: that send is an earlier transfer of the same token to someone else,
+   * which may not end by itself, and the screen says so in those words.
    */
-  waits?: boolean
+  waits?: boolean | 'earlier-transfer'
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -304,6 +305,18 @@ const isHalfDone = ({ state, cleared }: ShopEthereumSentStep) => state === 'wait
 
 /** What a half done authorization leaves the account's other offers without. */
 const OFFERS_LEFT = "Until the authorization goes through, sellers can't accept the offers you have open."
+
+/** `waits` from the send the store waits for, if any: an earlier transfer of the token is told in its own words. */
+export const shopEthereumWaits = (wait: { earlierTransfer: boolean } | null): boolean | 'earlier-transfer' => (wait === null ? false : wait.earlierTransfer ? 'earlier-transfer' : true)
+
+/** Why `what` can't be sent yet, behind another send of the account (`waits`). */
+const behindAnother = (waits: boolean | 'earlier-transfer', what: string) =>
+  waits === 'earlier-transfer'
+    ? `An earlier transfer to someone else may still go through, so ${what} can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it.`
+    : `Another transaction from your account is on its way, so ${what} can't be sent yet. Check again once it ends.`
+
+/** Whether a cleared authorization is the one open offers count on: a purchase's and a rental's are for other contracts. */
+const leavesOffers = (purpose: ShopEthereumPurpose) => purpose !== 'purchase' && purpose !== 'rent'
 
 function StepIcon({ state }: { state: ShopEthereumSentStep['state'] }) {
   if (state === 'confirmed') return <GeneralCheck className={styles.stepIcon} data-state={state} size={20} aria-hidden="true" focusable="false" />
@@ -507,7 +520,7 @@ function halfwayLeft(
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, left: string | null): string {
   const why = whyFailed(state, charged, purpose)
   if (left) return `${why} ${left}`
-  const offers = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
+  const offers = leavesOffers(purpose) && state.steps.some((step) => step.cleared)
   return offers ? `${why} ${OFFERS_LEFT}` : why
 }
 
@@ -523,18 +536,18 @@ function notSentLead(
   stillOut: readonly string[],
   left: string | null
 ): string {
-  // A NAME's record step that went in this try was sent: it is the transfer that wasn't. What that leaves is `left`. A step
-  // that was turned down is an earlier try's, kept as a failure is read again: nothing went after it, however the screen
-  // was reached (Try again, Check again, or opened again).
-  const turnedDown = steps.some((step) => step.state === 'failed')
-  const subject = steps.some(isRecordGiven) ? 'the transfer' : 'this try'
-  const why = turnedDown
+  // A NAME's record step that went, in this try or in the lost one it was kept from, and a step that was turned down (an
+  // earlier try's, kept as a failure is read again): nothing went after it, however the screen was reached (Try again, Check
+  // again, or opened again). Saying the transfer wasn't sent would deny the one that can still go through. What a record
+  // that went leaves is `left`.
+  const nothingMore = steps.some((step) => step.state === 'failed' || isRecordGiven(step))
+  const why = nothingMore
     ? cause
       ? `${REFUSED[cause]}, so nothing more was sent.`
       : 'Nothing more was sent.'
     : cause
-      ? `${REFUSED[cause]}, so ${subject} wasn't sent.`
-      : `${subject[0]!.toUpperCase()}${subject.slice(1)} was stopped before it was sent.`
+      ? `${REFUSED[cause]}, so this try wasn't sent.`
+      : 'This try was stopped before it was sent.'
   const lead = cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
   return left ? `${lead} ${left}` : lead
 }
@@ -628,7 +641,7 @@ function Body({
       <>
         <Status>
           {sentSome
-            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && purpose !== 'purchase' ? ` ${OFFERS_LEFT}` : ''}`
+            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && leavesOffers(purpose) ? ` ${OFFERS_LEFT}` : ''}`
             : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : state.replaces ? `This try wasn't sent. ${REPLACES}` : 'Nothing was sent and nothing was charged.'}`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
@@ -659,7 +672,7 @@ function Body({
           </Alert>
         ) : waitFirst ? (
           <Alert tone="warning" role="status">
-            {`Another transaction from your account is on its way, so ${sentSome ? 'the rest' : thing} can't be sent yet. Check again once it ends.`}
+            {behindAnother(waits, sentSome ? 'the rest' : thing)}
           </Alert>
         ) : short ? (
           <Alert
@@ -703,7 +716,7 @@ function Body({
   if (state.kind === 'failed') {
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
-    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits)
+    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits !== false)
     const approved = approvedIn(state) && !rentSaysApprovalStays(state, purpose)
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
@@ -724,7 +737,7 @@ function Body({
         {/* Why a new try can't go yet, or at all, in the same warning box as a lost transfer's; the note under it only explains. */}
         {behind ? (
           <Alert tone="warning" role="status">
-            Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.
+            {behindAnother(waits, 'a new try')}
           </Alert>
         ) : onRetry && retryNote ? (
           <Alert tone="warning">{retryNote}</Alert>

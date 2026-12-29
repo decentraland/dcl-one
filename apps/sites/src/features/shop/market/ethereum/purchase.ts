@@ -374,8 +374,15 @@ export class EthereumPurchaseStore {
     // opened again meanwhile: the other send it waits for, where the token went, and what the try left. Any other screen
     // starts from none of it.
     const keeps = this.view.send?.kind === "failed" || this.view.send?.kind === "fee-moved";
+    // A try the network lost, read again: what it had out may have landed since.
+    const out = this.view.send?.kind === "unconfirmed" ? this.stepsOut() : [];
     this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), ...(keeps ? {} : UNREAD_LEFT) });
     const result = await this.latestPlan();
+    // A refusal may be the lost step's own doing (the NAME it registered is now taken): its records say how it ended first.
+    if (result.kind === "ended" && out.length > 0 && (await this.landed(out)) && (await this.fromRecords(mine, Infinity))) {
+      if (mine()) this.set({ busy: false });
+      return;
+    }
     this.plan = result.kind === "plan" ? result.plan : null;
     const wentTo = result.kind === "ended" && result.cause === "moved" ? await this.whereItWent() : null;
     // A failure is on screen after a read that ends it again, waits for another send, or can't tell: what can still go and
@@ -406,6 +413,19 @@ export class EthereumPurchaseStore {
     const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : send?.kind === "unconfirmed" ? this.screenSteps(false, true) : [];
     const went = (step: ShopEthereumSentStep) => step.state === "confirmed" || step.state === "failed" || step.cleared === true;
     return steps.some(went) ? steps.map((step) => (went(step) ? step : { step: step.step, state: "waiting" as const })) : [];
+  }
+
+  /** The hashes of this purchase's steps its records still have out. */
+  private stepsOut(): Hex[] {
+    return recordsOf(this.deps.records.show(this.deps.account), this.key)
+      .filter(unresolved)
+      .map((r) => r.hash);
+  }
+
+  /** Whether one of those steps was mined since, read from the chain into the records. */
+  private async landed(out: readonly Hex[]): Promise<boolean> {
+    const all = await this.resolved();
+    return recordsOf(all, this.key).some((r) => out.includes(r.hash) && (r.outcome === "success" || r.outcome === "reverted"));
   }
 
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */

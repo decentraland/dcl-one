@@ -443,6 +443,17 @@ describe("EthereumPay", () => {
       mount();
       expect(screen.getByTestId("ethereum-send")).toHaveTextContent("MANA authorized");
     });
+
+    it("should say so over a failure whose turned-down step was kept, link that send and look again when asked", () => {
+      show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "buy", state: "failed", fee: 1n }] } });
+      mount();
+      expect(screen.getByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
+    });
   });
 
   it("should read neither the listing nor the Estate while it is closed and only follows a purchase", async () => {
