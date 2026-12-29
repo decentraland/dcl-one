@@ -47,9 +47,14 @@ export async function atCardPage(x: Person, s: StepTools): Promise<void> {
     throw charging.has(page) ? new Error(CHARGES) : e;
   });
   isATest(x);
-  const byCard = page.getByTestId("card-accordion-item");
-  await appears(page, s, number(x).or(byCard).first());
-  if (!(await number(x).isVisible())) await byCard.click();
+  // With other ways to pay beside it, the card's form is in the page and hidden until its row is chosen.
+  const byCard = page.getByText("Card", { exact: true }).filter({ visible: true }).first();
+  await appears(page, s, number(x).filter({ visible: true }).or(byCard).first());
+  if (!(await number(x).isVisible())) {
+    // Something see-through covers the row and takes the press, as it takes a person's.
+    const row = (await byCard.boundingBox())!;
+    await page.mouse.click(row.x + row.width / 2, row.y + row.height / 2);
+  }
   await number(x).waitFor({ timeout: PAGE_MS });
   await s.shot("Stripe's page, in its test mode");
 }
