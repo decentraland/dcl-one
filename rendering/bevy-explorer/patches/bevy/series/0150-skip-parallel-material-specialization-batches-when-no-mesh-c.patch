@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000
+Subject: Skip parallel material specialization batches when no mesh changed
+Date: 1980-01-01T00:00:00+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/material.rs b/crates/bevy_pbr/src/material.rs
+index 700cc8a97a14216fefaeafae879a6389915755dd..9024757d6f1721a2dfe0eb0b3fbc27ad910a6d65 100644
+--- a/crates/bevy_pbr/src/material.rs
++++ b/crates/bevy_pbr/src/material.rs
+@@ -1257,6 +1257,12 @@ pub fn check_entities_needing_specialization<M>(
+ {
+     entities_needing_specialization.clear();
+ 
++    // Most material types have no changes in a frame. Avoid scheduling parallel
++    // batches for them, but always clear the previous frame's entities first.
++    if needs_specialization.is_empty() {
++        return;
++    }
++
+     needs_specialization
+         .par_iter()
+         .for_each(|entity| par_local.borrow_local_mut().push(entity));
+@@ -2131,6 +2137,30 @@ mod specialization_tests {
+     use super::*;
+     use bevy_render::MainWorld;
+ 
++    #[test]
++    fn an_idle_scan_clears_previous_matches_and_the_next_change_is_detected() {
++        type Matches = EntitiesNeedingSpecialization<StandardMaterial>;
++        let mut main = MainWorld::default();
++        main.init_resource::<Matches>();
++        let mut scan = Schedule::default();
++        scan.add_systems(check_entities_needing_specialization::<StandardMaterial>);
++        let mesh = main
++            .spawn((
++                Mesh3d::default(),
++                MeshMaterial3d::<StandardMaterial>::default(),
++            ))
++            .id();
++
++        scan.run(&mut main);
++        assert_eq!(main.resource::<Matches>().entities, [mesh]);
++        scan.run(&mut main);
++        assert!(main.resource::<Matches>().is_empty());
++
++        main.entity_mut(mesh).insert(Mesh3d::default());
++        scan.run(&mut main);
++        assert_eq!(main.resource::<Matches>().entities, [mesh]);
++    }
++
+     #[test]
+     fn visible_material_added_after_the_scan_specializes_until_its_tick_arrives() {
+         let mut main = MainWorld::default();

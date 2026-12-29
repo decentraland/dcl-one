@@ -107,6 +107,10 @@ across workers:
   keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
+- `check_entities_needing_specialization` clears the previous frame's matches before
+  checking for changes. An empty query skips the parallel batches for that material type.
+  With changes, the parallel scan still visits every match, including the first one.
+  The check can scan the unchanged prefix twice when the first match comes late.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
   replaces `EntitySpecializationTicks` for 3D materials.
   A mesh can become visible with a material added after the `PostUpdate` specialization
