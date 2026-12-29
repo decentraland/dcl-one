@@ -128,7 +128,8 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
     await step(dt, [up])
     await step(dt, [down])
     await step(dt, [up])
-    assert.ok(await apexOver(25) > 2.5, 'both jumps should be spent')
+    // past JUMP_TO_GLIDE_TIME, so only the release keeps the glider closed
+    assert.ok(await apexOver(38) > 2.5, 'both jumps should be spent')
     await step(dt, [down, up])
     for (let i = 0; i < 10; i++) {
       await step()
