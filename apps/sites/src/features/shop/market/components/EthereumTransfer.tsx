@@ -37,6 +37,14 @@ function sameWait(a: EthereumPurchaseView["waitsForAnother"], b: EthereumPurchas
   return a === b || (a !== null && b !== null && a.txUrl === b.txUrl && a.earlierTransfer === b.earlierTransfer);
 }
 
+/** What a read last said a try left: the transfers sent before that can still go, and a NAME's transfer left halfway. */
+type Left = Pick<EthereumPurchaseView, "stillOut" | "stillHeld" | "stillGiven" | "halfway">;
+
+/** Two such answers that say the same: the hook gives new values at each render. */
+function sameLeft(a: Left, b: Left): boolean {
+  return a.stillHeld === b.stillHeld && a.stillGiven === b.stillGiven && a.halfway === b.halfway && a.stillOut.length === b.stillOut.length && a.stillOut.every((to, i) => to === b.stillOut[i]);
+}
+
 function addressChoice(addresses: readonly string[]) {
   return addresses.map((address, i) => (
     <span key={address}>
@@ -133,6 +141,11 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // and the fee's screen keeps this one meanwhile, so its warning, link and Check again don't turn into Confirm the new fee.
   const [lastWait, setLastWait] = useState(view.waitsForAnother);
   if (!sameWait(lastWait, view.waitsForAnother) && (view.waitsForAnother !== null || !view.busy)) setLastWait(view.waitsForAnother);
+  // What the last read said the try left, kept the same way: a read starts with none of it known, and the screen's lead would
+  // say meanwhile that we couldn't check who has a NAME, and drop what can still go.
+  const nowLeft: Left = { stillOut: view.stillOut, stillHeld: view.stillHeld, stillGiven: view.stillGiven, halfway: view.halfway };
+  const [lastLeft, setLastLeft] = useState(nowLeft);
+  if (!sameLeft(lastLeft, nowLeft) && (nowLeft.halfway || nowLeft.stillOut.length > 0 || !view.busy)) setLastLeft(nowLeft);
   const opened = useRef(false);
   useLayoutEffect(() => {
     if (opened.current) return;
@@ -248,11 +261,13 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   // Not while it waits for another send, which a new try would meet too: it is read again instead (Check again).
   // Check again over a new fee, or over a failed transfer behind another send (a refusal because that send goes first, or a
   // new try of a failed one that met it), reads with no wait known until it answers (above): the screen keeps the last one
-  // meanwhile, with its link and a busy Check again.
+  // meanwhile, with its link and a busy Check again, and what the try left, so the lead says the same until the read answers.
   const behindRefused = failed?.reason === "rejected" && failed.cause === "another-pending";
-  const wait = (view.send?.kind === "fee-moved" || failed !== null) && view.busy ? lastWait : view.waitsForAnother;
+  const readsAgain = (view.send?.kind === "fee-moved" || failed !== null) && view.busy;
+  const wait = readsAgain ? lastWait : view.waitsForAnother;
+  const left = readsAgain ? lastLeft : nowLeft;
   const waiting = wait !== null;
-  const retryable = failed !== null && !waiting && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
+  const retryable = failed !== null && !waiting && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && left.stillHeld !== false && view.wentTo === null;
   // A new fee whose balance the last read couldn't tell, as after Buy ETH, or that is being read: it can be read again until
   // the balance is known (the screen offers that in place of the fee while the ETH it last read is short).
   const feeUnread = view.send?.kind === "fee-moved" && (view.funds === "checking" || view.funds.eth === null);
@@ -268,10 +283,10 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         usd={view.usd}
         busy={view.busy || ((view.send.kind === "unconfirmed" || retryable) && estateReading)}
         wentTo={view.wentTo}
-        stillOut={view.stillOut}
-        stillHeld={view.stillHeld}
-        stillGiven={view.stillGiven}
-        halfway={view.halfway}
+        stillOut={left.stillOut}
+        stillHeld={left.stillHeld}
+        stillGiven={left.stillGiven}
+        halfway={left.halfway}
         waits={waiting}
         onConfirmFee={() => void view.confirmFee()}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}

@@ -923,17 +923,24 @@ describe("an email account's transfer on Ethereum", () => {
 
     it("should keep the link and a busy Check again while Check again reads over a NAME's rest refused for another send", async () => {
       const refused = { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] } as const;
-      const halfway = { stillHeld: true, stillGiven: true, halfway: true, txUrl: "https://etherscan.io/tx/0x4ec0" } as const;
+      const halfway = { stillHeld: true, stillGiven: true, halfway: true, stillOut: ["0xa1…b2"], txUrl: "https://etherscan.io/tx/0x4ec0" } as const;
       show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, ...halfway });
       const dialog = open();
       await toAddress();
       expect(await screen.findByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
-      // Check again: the store reads with no wait known until it answers.
-      show({ review: null, send: refused, waitsForAnother: null, busy: true, ...halfway });
+      const [lead] = screen.getAllByRole("status");
+      const before = lead!.textContent;
+      expect(before).toMatch(/The NAME is still yours/);
+      expect(before).toMatch(/What you sent before to 0xa1…b2 can still go through/);
+      // Check again: the store reads with no wait known until it answers, and with none of what the try left known either.
+      show({ review: null, send: refused, waitsForAnother: null, busy: true, stillHeld: null, stillGiven: null, halfway: false, stillOut: [], txUrl: halfway.txUrl });
       dialog.rerender();
       expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
       expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // The lead says the same until the read answers.
+      expect(screen.getAllByRole("status")[0]).toHaveTextContent(before!);
+      expect(screen.queryByText(/We couldn't check who has the NAME/)).toBeNull();
       // The same send still goes first.
       show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, busy: false, ...halfway });
       dialog.rerender();
@@ -957,9 +964,12 @@ describe("an email account's transfer on Ethereum", () => {
       expect(await screen.findByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
       expect(screen.getByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      // Check again: the store reads with no wait known until it answers.
-      show({ review: null, send: reverted, waitsForAnother: null, busy: true, ...own });
+      const lead = screen.getAllByRole("status")[0]!.textContent;
+      expect(lead).toMatch(/The NAME is still yours/);
+      // Check again: the store reads with no wait known until it answers, and with none of what the try left known either.
+      show({ review: null, send: reverted, waitsForAnother: null, busy: true, stillHeld: null, stillGiven: null, halfway: false, stillOut: [], txUrl: own.txUrl });
       dialog.rerender();
+      expect(screen.getAllByRole("status")[0]).toHaveTextContent(lead!);
       expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
       expect(screen.getByText(/Another transaction from your account is on its way/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
