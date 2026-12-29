@@ -16,6 +16,7 @@ use bevy::{
 };
 use common::{
     base_domain::{self, Service},
+    self_preview::SelfPreview,
     util::{reqwest_client, TaskCompat, TaskExt},
 };
 use comms::profile::CurrentUserProfile;
@@ -255,9 +256,14 @@ fn drive(
     mut state: ResMut<ReferralRegistration>,
     wallet: Res<Wallet>,
     current: Res<CurrentUserProfile>,
+    preview: Res<SelfPreview>,
 ) {
     if state.awaiting.is_none() && state.task.is_none() {
         return;
+    }
+    // a self-preview session publishes no profile, so the report would wait out HOLD_TIMEOUT
+    if preview.active {
+        state.hold_until = None;
     }
     state.drive_at(
         &wallet,
@@ -724,6 +730,32 @@ mod tests {
             now,
         );
         assert!(!state.holds_login_report_at(now));
+        assert!(state.awaiting.is_some());
+    }
+
+    #[test]
+    fn a_self_preview_session_releases_login_hold_without_dropping_registration() {
+        use bevy::ecs::system::RunSystemOnce;
+        let wallet = signed_wallet();
+        let mut state = ReferralRegistration::default();
+        state.login_completed(
+            &wallet,
+            false,
+            true,
+            &LaunchReferrer::from_option(Some(INVITER)),
+        );
+        assert!(state.holds_login_report());
+        let mut app = App::new();
+        app.insert_resource(state)
+            .insert_resource(wallet)
+            .init_resource::<CurrentUserProfile>()
+            .insert_resource(SelfPreview(system_bridge::SelfPreviewOptions {
+                active: true,
+                ..Default::default()
+            }));
+        app.world_mut().run_system_once(drive).unwrap();
+        let state = app.world().resource::<ReferralRegistration>();
+        assert!(!state.holds_login_report());
         assert!(state.awaiting.is_some());
     }
 

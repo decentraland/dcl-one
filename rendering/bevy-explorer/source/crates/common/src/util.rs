@@ -99,6 +99,11 @@ impl AsH160 for String {
     }
 }
 
+/// A letter, digit, `.`, `_` or `-`: a character any URL, URN segment or file name takes as is.
+pub fn is_plain_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
 pub fn format_address(address: Address, name: Option<&str>) -> String {
     let str_address = format!("{address:x}");
     let str_address = str_address

@@ -9,10 +9,11 @@ use bevy::{
 };
 use common::{
     rpc::RpcResultSender,
+    self_preview::SelfPreview,
     util::{TaskCompat, TaskExt},
 };
 use ipfs::IpfsAssetServer;
-use system_bridge::{OutfitsData, SystemApi};
+use system_bridge::{DeployOutfitsError, DeployOutfitsResult, OutfitsData, SystemApi};
 use wallet::Wallet;
 
 use super::{deploy_entity, CurrentUserProfile};
@@ -21,11 +22,13 @@ use super::{deploy_entity, CurrentUserProfile};
 pub const MAX_OUTFIT_SLOT: u32 = 9;
 /// Slots past this one need a name in `namesForExtraSlots`.
 const MAX_FREE_OUTFIT_SLOT: u32 = 4;
+/// What a save answers in a self-preview session, which publishes nothing.
+const PREVIEW_REFUSAL: &str = "Outfits are not saved while previewing unpublished items.";
 
 /// A deploy in flight, and who waits on its result.
 type PendingOutfitsDeploy = (
     Task<Result<(), String>>,
-    RpcResultSender<Result<(), String>>,
+    RpcResultSender<DeployOutfitsResult>,
 );
 
 #[derive(Resource, Default)]
@@ -33,6 +36,8 @@ pub struct OutfitsState {
     deploys: Vec<PendingOutfitsDeploy>,
     /// The outcome of the last deploy that settled, for the debug panel.
     pub last_deploy: Option<Result<(), String>>,
+    /// Saves a self-preview session refused, for the debug panel.
+    pub(crate) refused: u32,
 }
 
 impl OutfitsState {
@@ -94,24 +99,34 @@ pub fn process_outfits(
     current: Res<CurrentUserProfile>,
     wallet: Res<Wallet>,
     ipfas: IpfsAssetServer,
+    preview: Res<SelfPreview>,
 ) {
+    let previewing = preview.active;
     for request in requests.read() {
         if let SystemApi::DeployOutfits(expected, outfits, sender) = request {
+            if previewing {
+                state.refused += 1;
+                sender.send(Err(DeployOutfitsError {
+                    message: PREVIEW_REFUSAL.to_owned(),
+                    preview_refusal: true,
+                }));
+                continue;
+            }
             let account = match expected_account(expected, &wallet, &current) {
                 Ok(account) => account,
                 Err(e) => {
-                    sender.send(Err(e));
+                    sender.send(Err(DeployOutfitsError::failed(e)));
                     continue;
                 }
             };
             if let Err(e) = check_outfits(outfits) {
-                sender.send(Err(e));
+                sender.send(Err(DeployOutfitsError::failed(e)));
                 continue;
             }
             let metadata = match serde_json::to_value(outfits) {
                 Ok(metadata) => metadata,
                 Err(e) => {
-                    sender.send(Err(e.to_string()));
+                    sender.send(Err(DeployOutfitsError::failed(e.to_string())));
                     continue;
                 }
             };
@@ -144,13 +159,14 @@ pub fn process_outfits(
             Err(e) => error!("failed to deploy outfits: {e}"),
         }
         state.last_deploy = Some(result.clone());
-        sender.send(result);
+        sender.send(result.map_err(DeployOutfitsError::failed));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
     use system_bridge::{OutfitColor, OutfitColored, OutfitData, OutfitSlotData};
 
     fn slot(slot: u32) -> OutfitSlotData {
@@ -205,6 +221,49 @@ mod tests {
     #[test]
     fn a_slot_past_nine_is_refused() {
         assert!(check_outfits(&outfits(&[10])).is_err());
+    }
+
+    /// A self-preview session answers a save with the refusal the HUD shows, and starts no deploy.
+    #[test]
+    fn a_preview_session_refuses_to_save_outfits() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ipfs::IpfsIoPlugin {
+                preview: false,
+                starting_realm: None,
+                content_server_override: None,
+                num_slots: 1,
+            },
+        ))
+        .add_event::<SystemApi>()
+        .init_resource::<OutfitsState>()
+        .init_resource::<CurrentUserProfile>()
+        .init_resource::<Wallet>()
+        .insert_resource(SelfPreview(system_bridge::SelfPreviewOptions {
+            active: true,
+            wearables: Some(vec![
+                "urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()
+            ]),
+            ..Default::default()
+        }));
+        let (sender, mut reply) = RpcResultSender::channel();
+        app.world_mut().send_event(SystemApi::DeployOutfits(
+            "0x0000000000000000000000000000000000000001".to_owned(),
+            outfits(&[0]),
+            sender,
+        ));
+        app.world_mut().run_system_once(process_outfits).unwrap();
+        assert_eq!(
+            reply.poll_once().unwrap().unwrap(),
+            Err(DeployOutfitsError {
+                message: PREVIEW_REFUSAL.to_owned(),
+                preview_refusal: true,
+            })
+        );
+        let state = app.world().resource::<OutfitsState>();
+        assert_eq!((state.refused, state.deploys_in_flight()), (1, 0));
     }
 
     #[test]

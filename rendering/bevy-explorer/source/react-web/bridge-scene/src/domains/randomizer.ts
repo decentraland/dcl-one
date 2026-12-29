@@ -43,7 +43,7 @@ function reset(): void {
 }
 
 async function loadBaseItems(address: string): Promise<RollItem[]> {
-  const page = await fetchWearablesPage(address, { page: 0, pageSize: BASE_PAGE_SIZE, collectionTypes: ['base-wearable'] })
+  const page = await fetchWearablesPage(address, { page: 0, pageSize: BASE_PAGE_SIZE, ownedOnly: true, collectionTypes: ['base-wearable'] })
   return page.items
 }
 
@@ -57,6 +57,7 @@ async function loadOwnedTotals(address: string, bodyShape: string): Promise<Arra
         page: 0,
         pageSize: 1,
         category,
+        ownedOnly: true,
         collectionTypes: OWNED_COLLECTIONS,
         includeEntities: false
       })
@@ -92,6 +93,7 @@ async function loadOwnedPage(address: string, categories: string[], index: numbe
     page: Math.floor(index / OWNED_PAGE_SIZE),
     pageSize: OWNED_PAGE_SIZE,
     categories,
+    ownedOnly: true,
     collectionTypes: OWNED_COLLECTIONS
   })
   return { categories, items: page.items, offset: index % OWNED_PAGE_SIZE }

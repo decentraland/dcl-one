@@ -301,5 +301,29 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "string",
     "delivery": "launch",
     "doc": "Override the remote feature flags, a comma list: `name` forces a flag on, `name:variant` on with that variant, `-name` off; `-*` ignores the service entirely (nothing is fetched and every flag not forced on is off). Names the client does not read are dropped. A link may set it: a flag only hides or shows a feature, never a permission"
+  },
+  {
+    "name": "selfPreviewBuilderCollections",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Self preview: comma-separated builder collection ids (UUIDs), checked and reported; their items are not listed yet, and they alone change nothing else in the session"
+  },
+  {
+    "name": "selfPreviewWearables",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only these. Profile changes stay local to the session and an account's outfit saves are refused (a guest's stay in the session, as always): nothing is deployed, and other players see the last published profile"
+  },
+  {
+    "name": "selfPreviewEmotes",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base emotes and these. Saves nothing, as `--self-preview-wearables`"
+  },
+  {
+    "name": "forceOpenBackpack",
+    "kind": "flag",
+    "delivery": "launch",
+    "doc": "Open the Backpack once the player first lands in the world"
   }
 ]

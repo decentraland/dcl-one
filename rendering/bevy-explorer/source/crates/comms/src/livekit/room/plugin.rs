@@ -465,15 +465,17 @@ fn process_channel_control(
 }
 
 /// Outgoing messages are published only while the room is connected; otherwise they wait in
-/// the transport's bounded channel and go out once it is (again).
+/// the transport's bounded channel and go out once it is (again). The scene loop runs this in apps
+/// without online comms too: `Populated` comes first so that, with no room, the runtime they lack is
+/// not required.
 pub fn process_network_message(
-    rooms: Query<
+    rooms: Populated<
         (&mut LivekitRoom, &mut LivekitNetworkMessage),
         (With<Connected>, Without<RoomSuspended>),
     >,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    for (mut room, mut network_message) in rooms {
+    for (mut room, mut network_message) in rooms.into_inner() {
         loop {
             match network_message.try_recv() {
                 Ok(outgoing) => {

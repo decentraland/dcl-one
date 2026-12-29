@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use assets::EmbedAssetsPlugin;
 use bevy::{
-    app::{ScheduleRunnerPlugin, TaskPoolThreadAssignmentPolicy},
+    app::{PluginGroupBuilder, ScheduleRunnerPlugin, TaskPoolThreadAssignmentPolicy},
     log::LogPlugin,
     prelude::*,
     render::{render_resource::PipelineCompilationMode, RenderPlugin},
@@ -45,57 +45,64 @@ pub fn offline_app_with_comms(
     content_server: String,
     comms: impl Plugin,
 ) -> App {
-    let mut app = App::new();
-    app.add_plugins(
-        DefaultPlugins
-            .set(TaskPoolPlugin {
-                task_pool_options: TaskPoolOptions {
-                    io: TaskPoolThreadAssignmentPolicy {
-                        min_threads: 4,
-                        max_threads: 4,
-                        percent: 0.25,
-                        on_thread_spawn: None,
-                        on_thread_destroy: None,
-                    },
-                    ..Default::default()
+    let engine = engine_plugins(&config, realm, content_server);
+    assemble(config, engine, comms)
+}
+
+/// Bevy's plugins, set up to render without a window and to load through the ipfs module.
+fn engine_plugins(config: &AppConfig, realm: &str, content_server: String) -> PluginGroupBuilder {
+    DefaultPlugins
+        .set(TaskPoolPlugin {
+            task_pool_options: TaskPoolOptions {
+                io: TaskPoolThreadAssignmentPolicy {
+                    min_threads: 4,
+                    max_threads: 4,
+                    percent: 0.25,
+                    on_thread_spawn: None,
+                    on_thread_destroy: None,
                 },
-            })
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
                 ..Default::default()
-            })
-            .set(bevy::asset::AssetPlugin {
-                // asset loads go through the ipfs module
-                unapproved_path_mode: bevy::asset::UnapprovedPathMode::Allow,
-                ..Default::default()
-            })
-            .set(
-                bevy::gltf::GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
-                    .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
-            )
-            // with async compilation a draw whose pipeline is still compiling is skipped, so the
-            // first frames a new camera type renders, and their readbacks, come back incomplete
-            .set(RenderPlugin {
-                pipeline_compilation_mode: PipelineCompilationMode::Sync,
-                ..default()
-            })
-            .disable::<WinitPlugin>()
-            .set(LogPlugin {
-                filter: "wgpu=error,naga=error,bevy_animation=error,avatar=info,ipfs=warn"
-                    .to_string(),
-                ..default()
-            })
-            .build()
-            .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
-                preview: false,
-                starting_realm: Some(map_realm_name(realm)),
-                content_server_override: Some(content_server),
-                num_slots: config.max_concurrent_remotes,
-            })
-            .add_before::<IpfsIoPlugin>(NftReaderPlugin),
-    );
+            },
+        })
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..Default::default()
+        })
+        .set(bevy::asset::AssetPlugin {
+            // asset loads go through the ipfs module
+            unapproved_path_mode: bevy::asset::UnapprovedPathMode::Allow,
+            ..Default::default()
+        })
+        .set(
+            bevy::gltf::GltfPlugin::default()
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
+        )
+        // with async compilation a draw whose pipeline is still compiling is skipped, so the
+        // first frames a new camera type renders, and their readbacks, come back incomplete
+        .set(RenderPlugin {
+            pipeline_compilation_mode: PipelineCompilationMode::Sync,
+            ..default()
+        })
+        .disable::<WinitPlugin>()
+        .set(LogPlugin {
+            filter: "wgpu=error,naga=error,bevy_animation=error,avatar=info,ipfs=warn".to_string(),
+            ..default()
+        })
+        .build()
+        .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
+            preview: false,
+            starting_realm: Some(map_realm_name(realm)),
+            content_server_override: Some(content_server),
+            num_slots: config.max_concurrent_remotes,
+        })
+        .add_before::<IpfsIoPlugin>(NftReaderPlugin)
+}
+
+fn assemble(config: AppConfig, engine: PluginGroupBuilder, comms: impl Plugin) -> App {
+    let mut app = App::new();
+    app.add_plugins(engine);
 
     app.add_plugins(EmbedAssetsPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
@@ -149,4 +156,42 @@ pub fn offline_app_with_comms(
         .insert_resource(DiscardPlayerUpdates(true));
 
     app
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::render::settings::{RenderCreation, WgpuSettings};
+
+    use super::*;
+
+    /// The systems of the plugins every offline app adds find their resources, with the local
+    /// scene comms alone as with all of comms.
+    #[test]
+    fn an_offline_app_without_online_comms_updates() {
+        let config = AppConfig::default();
+        let engine = engine_plugins(
+            &config,
+            "https://realm.example.test/main",
+            "https://content.example.test".to_owned(),
+        )
+        // no graphics device: the world's own systems run all the same
+        .set(RenderPlugin {
+            render_creation: RenderCreation::Automatic(WgpuSettings {
+                backends: None,
+                ..default()
+            }),
+            ..default()
+        })
+        // the log subscriber is process-wide, and the benchmark log test installs its own
+        .disable::<LogPlugin>();
+        let mut app = assemble(config, engine, comms::LocalSceneCommsPlugin);
+        // what every offline renderer adds for the scene and avatar systems
+        app.add_plugins(collectibles::CollectiblesPlugin);
+        // emotes load their sounds; the renderers' audio plugin would open an audio device here
+        app.init_asset::<bevy_kira_audio::AudioSource>();
+        app.finish();
+        app.cleanup();
+        app.update();
+        app.update();
+    }
 }

@@ -256,6 +256,7 @@ export type PageToScene =
   | PassportPreviewZoomRequest
   | PassportPreviewEmoteRequest
   | GetOutfitsRequest
+  | GetSelfPreviewRequest
   | SaveOutfitRequest
   | DeleteOutfitRequest
   | EquipOutfitRequest
@@ -1388,6 +1389,17 @@ export interface PlatformBanCheckedMessage {
 export interface SceneBanMessage {
   kind: 'sceneBan'
   ban: SceneBanNotice
+}
+
+/** The self-preview session (scene → page), on `hello` and on `getSelfPreview`. While `active`,
+ *  nothing the player changes in their profile, look or outfits is saved. */
+export interface SelfPreviewMessage {
+  kind: 'selfPreview'
+  active: boolean
+}
+
+export interface GetSelfPreviewRequest {
+  kind: 'getSelfPreview'
 }
 
 /** The engine no longer needs the password prompt answered (its realm change is over). */
@@ -2883,6 +2895,8 @@ export interface OutfitSaveFailedMessage {
   slot: number
   action: 'save' | 'delete'
   message: string
+  /** Why the engine did not deploy the change, in its words; absent when the change never reached it. */
+  refusal?: string
 }
 
 /** A save, a delete, a preview or an equip of the saved outfit in `slot` runs in the scene from
@@ -3293,6 +3307,7 @@ export type SceneToPage =
   | AutoGraphicsMessage
   | PlatformBanCheckedMessage
   | SceneBanMessage
+  | SelfPreviewMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

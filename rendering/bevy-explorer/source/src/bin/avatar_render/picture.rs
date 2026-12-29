@@ -45,9 +45,7 @@ pub fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id != "."
         && id != ".."
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && id.chars().all(common::util::is_plain_id_char)
 }
 
 /// Runs frames uncapped only while a job is active; the scene loop's limiter sleeps the rest.
