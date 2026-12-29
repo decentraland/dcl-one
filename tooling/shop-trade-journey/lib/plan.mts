@@ -464,6 +464,17 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "A", "Transfers a LAND to B", "transfer a LAND");
     p.gives("A");
   },
+  // The Estate isn't one of the tokens that the plan follows: the run says so, if A has none.
+  "UC-44d": (p) => {
+    p.send("use case", "A", "Lets the Rentals contract hold its Estates", "allow items");
+    p.rental();
+    p.endsRental();
+    p.send("cleanup", "A", "Stops letting the Rentals contract hold its Estates", "disallow");
+  },
+  "UC-44e": (p) => {
+    p.send("use case", "A", "Transfers its Estate to B", "transfer a LAND");
+    p.send("use case", "B", "Sends the Estate back to A", "transfer a LAND");
+  },
 };
 
 /** What a kind of call costs, in POL or ETH. */

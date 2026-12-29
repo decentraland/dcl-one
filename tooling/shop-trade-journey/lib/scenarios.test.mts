@@ -44,14 +44,14 @@ describe("the use cases in a run that sends", () => {
   });
   it("wait for the notice of every LAND that arrives", () => {
     const told = sending.flatMap((s) => onPaper(s, true).filter((x) => x.name.endsWith("it received the land")).map((x) => `${s.id} ${x.actor}`));
-    assert.deepEqual(told, ["UC-25a B", "UC-25b B", "UC-25c B", "UC-27a B", "UC-30a A", "UC-31a B"]);
+    assert.deepEqual(told, ["UC-25a B", "UC-25b B", "UC-25c B", "UC-27a B", "UC-30a A", "UC-31a B", "UC-44e B"]);
   });
   it("turn on the permission to rent a LAND out again, which an earlier batch may have put back to off", () => {
     const names = (sends: boolean) => onPaper(CASES.find((s) => s.id === "UC-30b")!, sends).map((x) => x.name);
     const on = "A lets the Rentals contract use its LAND";
     assert.deepEqual([names(true).indexOf(on), names(false).indexOf(on)], [1, -1]);
   });
-  it("wait when neither A nor B has a free LAND, for what starts with one", async (t) => {
+  it("wait when neither A nor B has a free LAND or Estate, for what starts with one", async (t) => {
     const [a, b] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
     let lands: { owner: string; tokenId: string; order?: object }[] = [];
     let offers: string[] = [];
@@ -63,10 +63,10 @@ describe("the use cases in a run that sends", () => {
       return Response.json({ data: lands.filter((l) => l.owner === q.get("owner")).map(({ order, ...nft }) => ({ nft, order })) });
     });
     const asks = (id: string, gas = true) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", { gas, a, b });
-    const starts = sending.filter((s) => s.on === SEPOLIA && onPaper(s, true).some((x) => x.name === "A holds a LAND that isn't on sale")).map((s) => s.id);
-    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a"]);
+    const starts = sending.filter((s) => s.on === SEPOLIA && s.id !== "UC-25b" && onPaper(s, true).some((x) => /^A holds (a LAND|an Estate) that isn't on sale$/.test(x.name))).map((s) => s.id);
+    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a", "UC-44d", "UC-44e"]);
     assert.deepEqual(CASES.filter((s) => s.mayBeFreed).map((s) => s.id), starts);
-    for (const id of starts) assert.deepEqual([/^a LAND of A's or B's/.test((await asks(id))!), await asks(id, false)], [true, null], id);
+    for (const id of starts) assert.deepEqual([(await asks(id))!.startsWith(`${id.startsWith("UC-44") ? "an Estate" : "a LAND"} of A's or B's`), await asks(id, false)], [true, null], id);
     for (const owner of [a, b]) {
       [lands, offers] = [[{ owner, tokenId: "1" }], []];
       assert.equal(await asks("UC-31a"), null);

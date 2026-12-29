@@ -22,7 +22,7 @@ const LAND_BY_EMAIL = `${INBOX}, and that account's own ETH, MANA and LAND on Se
 const BY_SOCIAL = "a social account the tests can use, with its own ETH and MANA on Sepolia";
 const NAME = "a NAME of our own on Sepolia";
 const WEARABLE = "a wearable of our own on Sepolia, where nobody sells one";
-const ESTATE = "an Estate of our own on Sepolia";
+const ESTATE = "Sepolia's Estate registry, which has no fingerprint V2 yet: the Shop needs it to sell or rent an Estate";
 
 type Land = { row: ResaleRow; size: number | null; estate: string | null };
 const itsToken = (l: Land): Token => ({ contract: l.row.nft.contractAddress, tokenId: l.row.nft.tokenId });
@@ -103,6 +103,32 @@ async function estatesOff(sites: string): Promise<string | null> {
   if (error && !/revert/i.test(error.message ?? "")) throw new Error(`Sepolia's RPC answers: ${error.message}`);
   return "Sepolia's Estate registry, which has no fingerprint V2 yet: the Shop needs it to sell an Estate";
 }
+/** An Estate goes with its parcels: how many it has before `steps`, and the same after them. */
+const withParcels = (c: Context, estate: () => Token, steps: Step[]): Step[] => {
+  let parcels!: bigint;
+  const size = () => c.chain.readContract({ address: SEPOLIA_ESTATES, abi: ESTATES, functionName: "getEstateSize", args: [BigInt(estate().tokenId)] });
+  return [
+    {
+      name: "It has parcels", part: "given",
+      actor: "Chain",
+      async run() {
+        parcels = await size();
+        if (!parcels) throw new Error("it has none");
+        return `It has ${parcels}`;
+      },
+    },
+    ...steps,
+    {
+      name: "It still has all of its parcels", part: "then",
+      actor: "Chain",
+      async run() {
+        const now = await size();
+        if (now !== parcels) throw new Error(`it has ${now}, and it had ${parcels}`);
+        return `It has ${now}`;
+      },
+    },
+  ];
+};
 const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
   {
     v: "a", title: "a parcel, for the first time", roles: buyer, staged: STAGED_LISTING, sends: "both",
@@ -110,30 +136,7 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
   },
   {
     v: "b", title: "an Estate", roles: buyer, staged: STAGED_LISTING, sends: "both", pending: estatesOff,
-    steps(c) {
-      let parcels!: bigint;
-      const size = (t: Token) => c.chain.readContract({ address: SEPOLIA_ESTATES, abi: ESTATES, functionName: "getEstateSize", args: [BigInt(t.tokenId)] });
-      return buysFromA(c, ownsEstate, ON_ESTATE, allowsMarketplace(c, c.b, false, SEPOLIA), [paysMarketplace(c)], (estate) => [
-        {
-          name: "It has parcels", part: "given",
-          actor: "Chain",
-          async run() {
-            parcels = await size(estate());
-            if (!parcels) throw new Error("it has none");
-            return `It has ${parcels}`;
-          },
-        },
-        {
-          name: "It still has all of its parcels", part: "then",
-          actor: "Chain",
-          async run() {
-            const now = await size(estate());
-            if (now !== parcels) throw new Error(`it has ${now}, and it had ${parcels}`);
-            return `It has ${now}`;
-          },
-        },
-      ]);
-    },
+    steps: (c) => buysFromA(c, ownsEstate, ON_ESTATE, allowsMarketplace(c, c.b, false, SEPOLIA), [paysMarketplace(c)], (estate) => withParcels(c, estate, [])),
   },
   {
     v: "c", title: "an earlier, smaller permission for the MANA", roles: buyer, staged: `${STAGED_LISTING} And the permission that B gave before.`, sends: "both",
@@ -1067,16 +1070,71 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
   { v: "a", title: "make an offer on one", roles: { b: "makes the offer" }, note: "Goes up to the signature: the Estate is someone else's.", pending: estatesOff, steps: (c) => [offersOn(c, c.b, "B makes an offer on an Estate of someone else's", async () => itsToken(await findLand(c, "category=estate&first=50", "Estate with parcels", (l) => !!l.size && l.row.nft.owner.toLowerCase() !== c.b.address.toLowerCase())), ON_ESTATE)] },
   waits("b", "sell it, and take it down", ESTATE, "A owns an Estate", "A puts it on sale, and takes it down", "It can't be bought any more", { a: "owns the Estate" }),
   waits("c", "accept an offer on it", ESTATE, "B has an offer on A's Estate", "A accepts it", "B owns it on chain, with its parcels", { a: "owns the Estate" }),
-  waits("d", "rent it out, and rent it", ESTATE, "A lists its Estate for rent", "B rents it for a day", "B can publish on its parcels", { a: "owns the Estate" }),
-  waits("e", "transfer it", ESTATE, "A owns an Estate", "A transfers it to B", "B owns it on chain, with its parcels", { a: "owns the Estate" }),
+  {
+    v: "d", title: "rent it out, and take it down", roles: { a: "owns the Estate" }, sends: "both",
+    steps(c) {
+      let estate!: Token;
+      return [
+        ownsEstate(c, c.a, (t) => (estate = t)),
+        rentalsPermission(c, c.a, false, SEPOLIA_ESTATES),
+        {
+          name: "A lets the Rentals contract use it, and signs the price per day and the periods", part: "when",
+          actor: "A",
+          stops: letsSell(SEPOLIA_ESTATES, true, SEPOLIA_RENTALS, SEPOLIA),
+          asks: [letsSell(SEPOLIA_ESTATES, true, SEPOLIA_RENTALS, SEPOLIA), (asked) => rentsOut(estate, DAY_AND_WEEK!)(asked)],
+          run: (s) => rentsItOut(c, c.a, estate, DAY_AND_WEEK!, s),
+        },
+        canRent(c, c.b, () => estate, DAY_AND_WEEK!),
+        {
+          name: "A removes it, and pays the fee", part: "when",
+          actor: "A",
+          stops: (asked) => stopsRenting(estate)(asked),
+          run: (s) => stopsRentingOut(c, c.a, estate, s),
+        },
+        cantRent(c, c.b, () => estate),
+      ];
+    },
+  },
+  {
+    v: "e", title: "transfer it", roles: { a: "owns the Estate", b: "gets it, and sends it back" }, sends: "both",
+    steps(c) {
+      let estate!: Token;
+      const sends = (from: Person, to: Person) => async (s: StepTools) => {
+        await opensTransfer(c, from, estate, s);
+        await sendTo(from.page, to.address, s);
+        await finishSending(from.page, s);
+      };
+      return [
+        ownsEstate(c, c.a, (t) => (estate = t)),
+        ...withParcels(c, () => estate, [
+          {
+            name: "A transfers it to B's address, and pays the fee", part: "when",
+            actor: "A",
+            stops: (asked) => transfers(estate, c.a.address, c.b.address, true, SEPOLIA)(asked),
+            run: sends(c.a, c.b),
+          },
+          ...ownedAfter(c, () => estate, { from: c.a, to: c.b }),
+          landReceived(c, c.b, () => estate),
+        ]),
+        {
+          name: "B sends it back to A, which the other use cases need to own one", part: "when",
+          actor: "B",
+          stops: (asked) => transfers(estate, c.b.address, c.a.address, true, SEPOLIA)(asked),
+          run: sends(c.b, c.a),
+        },
+        ...ownedAfter(c, () => estate, { from: c.b, to: c.a }).slice(0, 1),
+      ];
+    },
+  },
   byEmail("f", "an email account buys one, and makes an offer on another", `${LAND_BY_EMAIL}; ${ESTATE}`, ["A signs in with the code from the email", "A buys the Estate from its own address, and makes an offer on another", "A owns it on chain, with its parcels"], "buys the Estate"),
   byEmail("g", "an email account sells it, rents it out and transfers it", `${INBOX}; ${ESTATE}`, ["A signs in with the code from the email", "A puts it on sale and takes it down, does the same for rent, and transfers it", "The other account owns it on chain, with its parcels"], "owns the Estate"),
+  waits("h", "rent it", ESTATE, "A has its Estate for rent", "B rents it for a day", "B can publish on its parcels", { a: "owns the Estate" }),
 ]);
 
 /** What a run that sends does with a LAND starts with a free one, and each rental keeps one for its days. */
-const needsLand = (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
+const needs = (contract: string, called: string) => (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
   ...s,
   mayBeFreed: true,
-  pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, SEPOLIA_LAND, a)) && !(await freeToken(sites, SEPOLIA_LAND, b)) ? "a LAND of A's or B's that is not on sale, for rent, rented or with an offer on it" : null),
+  pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, contract, a)) && !(await freeToken(sites, contract, b)) ? `${called} of A's or B's that is not on sale, for rent, rented or with an offer on it` : null),
 });
-export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needsLand), ...NAMES, ...MORE_NAMES, ...WEARABLES, ...ESTATES_OWN].map((s) => ({ ...s, on: SEPOLIA }));
+export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needs(SEPOLIA_LAND, "a LAND")), ...NAMES, ...MORE_NAMES, ...WEARABLES, ...ESTATES_OWN.map(needs(SEPOLIA_ESTATES, "an Estate"))].map((s) => ({ ...s, on: SEPOLIA }));
