@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::abi::getNonceCall;
 use super::rpc::{Rpc, RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
+use crate::chain_index::rpc::is_endpoint_error;
 use crate::http::Outbound;
 use crate::shared::cache::TtlMap;
 
@@ -88,9 +89,17 @@ pub fn address_in_slot(word: &[u8]) -> Option<Address> {
 const IMMUTABLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DOMAIN_SEPARATOR_CACHE_CAP: usize = 4096;
 
+/// EIP-1474: the request is over a limit of the node's.
+const LIMIT_EXCEEDED: i64 = -32005;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainError {
+    /// The node did not answer the call, a request over its limit included:
+    /// never a property of the call.
     Transport(String),
+    /// The node answered with a JSON-RPC error that names no revert (gas above
+    /// its cap).
+    Response(String),
     /// The target reverted (an `eth_estimateGas`/`eth_call` refusal); the
     /// message is the node's, for the client.
     Revert(String),
@@ -100,7 +109,7 @@ impl std::fmt::Display for ChainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ChainError::Transport(m) => write!(f, "rpc unavailable: {m}"),
-            ChainError::Revert(m) => write!(f, "{m}"),
+            ChainError::Response(m) | ChainError::Revert(m) => write!(f, "{m}"),
         }
     }
 }
@@ -108,9 +117,16 @@ impl std::fmt::Display for ChainError {
 impl From<RpcError> for ChainError {
     fn from(e: RpcError) -> Self {
         if e.is_execution_revert() {
-            ChainError::Revert(e.message().to_string())
-        } else {
-            ChainError::Transport(e.to_string())
+            return ChainError::Revert(e.message().to_string());
+        }
+        match e {
+            RpcError::Transport(message) => ChainError::Transport(message),
+            RpcError::Response { code, message }
+                if code == LIMIT_EXCEEDED || is_endpoint_error(code, &message) =>
+            {
+                ChainError::Transport(message)
+            }
+            response @ RpcError::Response { .. } => ChainError::Response(response.to_string()),
         }
     }
 }
@@ -215,10 +231,6 @@ impl ChainComponent {
             .ok_or_else(|| ChainError::Transport(format!("eth_getCode non-hex: {hex_code}")))
     }
 
-    pub async fn is_contract(&self, address: Address) -> Result<bool, ChainError> {
-        Ok(!self.get_code(address).await?.is_empty())
-    }
-
     pub async fn get_storage_at(
         &self,
         address: Address,
@@ -270,6 +282,13 @@ impl ChainComponent {
     pub async fn gas_price(&self) -> Result<u128, ChainError> {
         let hex_price = self.rpc.call_hex("eth_gasPrice", json!([])).await?;
         Ok(parse_quantity_u128(&hex_price)?)
+    }
+
+    /// What `address` holds to pay gas with, in wei.
+    pub async fn native_balance(&self, address: Address) -> Result<u128, ChainError> {
+        let params = json!([format!("{address:#x}"), "latest"]);
+        let balance = self.rpc.call_hex("eth_getBalance", params).await?;
+        Ok(parse_quantity_u128(&balance)?)
     }
 }
 

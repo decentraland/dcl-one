@@ -88,6 +88,8 @@ export type ShopCardProps = {
    * default; the catalogue variant picks its own by the viewport.
    */
   flapSize?: 'regular' | 'large'
+  /** The corner flap's colour: the rarity's, or `neutral` for what has none, as the design draws a LAND's. */
+  flapTone?: 'rarity' | 'neutral'
   /** A sale's tag over the thumbnail, e.g. "-20%", drawn as the design system's discount-badge. */
   discount?: string
   /** A corner ribbon over the thumbnail's bottom right, e.g. "On sale": a word to a line along the diagonal. */
@@ -97,8 +99,12 @@ export type ShopCardProps = {
   badges?: ReactNode
   /** The price as the caller decided it: a `ShopCardPrice`, or the caller's own price line. */
   price?: ReactNode
-  /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
-  priceAlign?: 'start' | 'end'
+  /**
+   * `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `bottom` puts it
+   * closer to the tags and, where it still doesn't fit beside them, at the card's bottom on a wide window, so a row of
+   * such cards keeps its prices on one line. `end` by default.
+   */
+  priceAlign?: 'start' | 'end' | 'bottom'
   /**
    * The price is a status (Not for sale, Sold out) rather than an amount: a smaller grey label that keeps to the tags'
    * row, wrapping inside its own box when they leave it little room, rather than dropping under them.
@@ -186,6 +192,7 @@ function ShopCardBody({
   rarityDescription,
   categoryIcon,
   flapSize = 'regular',
+  flapTone = 'rarity',
   discount,
   ribbon,
   creator,
@@ -278,6 +285,7 @@ function ShopCardBody({
       data-disabled={onSelect && selectDisabled || undefined}
       data-rarity={tint}
       data-flap={flapSize === 'large' ? 'large' : undefined}
+      data-flap-tone={flapTone === 'neutral' ? 'neutral' : undefined}
       data-compact={compactAction != null || undefined}
       data-note={note != null || undefined}
     >
@@ -363,7 +371,7 @@ function ShopCardBody({
         <span
           className={styles.meta}
           data-chips={actions != null || undefined}
-          data-price-align={priceAlign === 'start' ? 'start' : undefined}
+          data-price-align={priceAlign === 'end' ? undefined : priceAlign}
           data-price-status={priceStatus || undefined}
         >
           <span className={styles.tags}>

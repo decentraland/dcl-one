@@ -444,14 +444,25 @@ jobs:
       - name: Test the patched Bevy crates
         run: |
           cp Cargo.lock ../bevy/Cargo.lock
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
-          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
-            --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform -p bevy_text --lib \
+            --features bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes --target-dir target/fork-tests
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
+      # The crate the colliders use. Its code is the same on every system, so one job tests it.
+      - name: Test the patched parry crate
+        if: runner.os == 'Linux'
+        env:
+          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise parry
+          cp Cargo.lock ../forks/parry/Cargo.lock
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-parry.jsonl
+          cargo test --manifest-path ../forks/parry/Cargo.toml -p parry3d-f64 --lib --target-dir target/fork-tests
       - name: Take the scene runtime from its job
         if: runner.os == 'Linux'
         uses: ./.github/actions/bevy-explorer-scene-runtime
@@ -465,8 +476,10 @@ jobs:
           # Reports belong to this run, including when an older target was restored.
           rm -rf target/cargo-timings
           # Build both the sidecar and its tests with the embedded runtime on Linux.
+          test_runner=()
           runtime_features=()
           if [ "$RUNNER_OS" = Linux ]; then
+            test_runner=(python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" --parallel-avatar target/cargo-messages/native-tests.jsonl)
             runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)
           fi
           # The dcl_deno_ipc integration test makes Cargo build the sidecar in this invocation.
@@ -476,7 +489,7 @@ jobs:
             cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
           fi
           python3 "$GITHUB_WORKSPACE/tooling/dev-regressions.py" --bevy-artifacts target/cargo-messages/native-tests.jsonl
-          cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
+          "${test_runner[@]}" cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
       - name: Test environment and shadow shader pipelines
         if: runner.os == 'Linux'
         env:

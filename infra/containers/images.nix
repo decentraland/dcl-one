@@ -28,8 +28,9 @@ let
   # NRO statistics under CC BY 4.0 (attribution to nro.net, the package's NRO_LICENSE), so the image
   # carries NRO_LICENSE and a NOTICE with both attributions beside the data. Country to continent:
   # GeoNames' `countryInfo.txt` (CC BY 4.0), which GeoNames serves unversioned, so it is the Wayback
-  # Machine's raw snapshot (`id_`) of one timestamp. To update either pin, see
-  # services/catalyst/docs/metrics/pulse.md.
+  # Machine's raw snapshot (`id_`) of one timestamp, with GeoNames' current file as the second URL for
+  # when the Wayback Machine refuses; the hash decides which bytes are accepted. To update either pin,
+  # see services/catalyst/docs/metrics/pulse.md.
   pulseGeoDb = pkgs.runCommand "foundation-pulse-geo-db" { } ''
     mkdir -p "$out/share/dcl-one/geo"
     tar -xzf ${pkgs.fetchurl {
@@ -41,7 +42,10 @@ let
       package/NRO_LICENSE
     install -m444 ${pkgs.fetchurl {
       name = "countryInfo-20261118110012.txt";
-      url = "https://web.archive.org/web/20261118110012id_/https://download.geonames.org/export/dump/countryInfo.txt";
+      urls = [
+        "https://web.archive.org/web/20261118110012id_/https://download.geonames.org/export/dump/countryInfo.txt"
+        "https://download.geonames.org/export/dump/countryInfo.txt"
+      ];
       hash = "sha256-efj1nqAcu0BDi/GFbdbC/yAfA/j8ctBTCyZGqvYD7wQ=";
     }} "$out/share/dcl-one/geo/countryInfo.txt"
     cat > "$out/share/dcl-one/geo/NOTICE" <<'NOTICE_END'

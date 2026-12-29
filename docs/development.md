@@ -177,13 +177,13 @@ Status values:
 | Banned-name policy `dcl-lists` (`POST /banned-names`, every 15 minutes). `EXPLORER_LISTS_SOURCE_URL`. Worlds reads the effective banned names. Status: mirror | `explore/src/api/lists.rs`, `worlds/src/core/names.rs` | `@decentraland/apis` | Publish ban additions and lifts through local authority and verify the public list and Worlds checks with the origin unavailable. |
 | Curated points of interest (`POST /dcl-lists/pois`). The node uses stored parcels and operator edits for both the list and derived place categories. Status: served by the node | `explore/src/api/lists.rs`, `explore/src/places/poi.rs` | `@decentraland/apis` | The server uses [manual POI publication](../tooling/migration/README.md#curated-points-of-interest). Explorer's direct default still reads the upstream, as listed under direct client reads. |
 | Explorer wallet denylist `config` (`/denylist.json`, every five minutes). `EXPLORER_DENYLIST_SOURCE_URL`. The node serves the mirrored wallets with local overrides and checks the effective set for referral eligibility. Status: mirror | `explore/src/api/denylist.rs`, `social/src/communities/referral.rs` | `@decentraland/apis` | Adopt the effective set into local authority and verify that additions and removals reach the route and referral check with the origin unavailable. |
-| Comms wallet denylist `config` (`/denylist.json`, five-minute cache on admission). `DENY_LIST_URL` or `DENYLIST_JSON_URL`. Status: mirror (the dev mirror profile leaves both unset) | `comms/src/deny_list.rs`, `comms/src/archipelago/mod.rs` | `@decentraland/apis` | Admission reads an authoritative policy with equivalent wallet coverage, update and removal bounds, and tested startup and refresh failure behavior. |
+| Comms wallet denylist `config` (`/denylist.json`, five-minute cache on admission, with the node's local overrides). `DENY_LIST_URL` or `DENYLIST_JSON_URL`. Status: mirror (the dev mirror profile leaves both unset) | `comms/src/deny_list.rs`, `comms/src/archipelago/mod.rs` | `@decentraland/apis` | Admission reads an authoritative policy with equivalent wallet coverage, update and removal bounds, and tested startup and refresh failure behavior. |
 | Content moderation `asset-bundle-registry` (`/denylist`, every 120 seconds). `DENYLIST_URLS`. Content retains one stored snapshot per URL and applies those IDs alongside operator denials. Status: mirror (the dev mirror profile leaves this setting unset) | `content/src/denylist.rs`, `src/serve.rs` | `@decentraland/apis` | A local policy preserves the effective content denials and propagates additions and lifts through content and blob checks, including on cold replicas and after restart. |
 | Registry moderation feed `asset-bundle-registry` (`GET /denylist`, fresh upstream GET including for HEAD, with identical anonymous polls sharing a pending read in its first second, per replica). `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). The node merges the response with operator denials. Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Publish the complete denylist from local authority with compatible records. Verify that pollers receive additions and lifts, and that a failed read cannot publish a partial success. |
 | Scene lease authorizations `decentraland.github.io` (`/linker-server-authorizations/authorizations.json`, five-minute cache). `LEASE_AUTHORIZATIONS_URL`. The gatekeeper evaluates lease plots, holders, dates and development-only entries. Status: mirror (the dev mirror profile leaves this setting unset) | `comms/src/gatekeeper/admission/scene_policy.rs`, `comms/src/gatekeeper/moderation/maintenance.rs` | `@decentraland/apis` | A local authority preserves the active grants and their expiry and revocation, with admission and moderation checks exercised on failure and restart. |
 | Explorer flags `feature-flags` (`/explorer.json`). The [shared publisher](adr/2026-12-15-shared-feature-flags.md) uses `EXPLORER_FEATURE_FLAGS_SOURCE_URL`. Every replica applies local overrides, including with mirrors disabled. | `explore/src/api/flag_publisher.rs` | `@decentraland/apis` | No target yet |
 | Event Foundation names `feature-flags` (`/events.json`). `EVENTS_FEATURE_FLAGS_URL` enables publication independently of `EXPLORER_MIRRORS_ENABLED`. The shared publisher uses the site origin and the optional `X-Address-Hash` from `EVENTS_FEATURE_FLAGS_USER_ID`. Event reads refresh stored names every five minutes. Status is mirror. | `explore/src/api/flag_publisher.rs`, `explore/src/events/foundation.rs` | `@decentraland/apis` | No target yet |
-| Asset-bundle registry `asset-bundle-registry` (`/entities/{active,versions,status}`, `/worlds/{name}/manifest`, `/queues/status`). `EXPLORER_REGISTRY_METADATA_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | The local abgen runtime with native Registry state ([registry ADR](adr/2026-11-09-registry-local-catalyst.md)) |
+| Asset-bundle registry `asset-bundle-registry` (`/entities/{active,versions,status}`, `/worlds/{name}/manifest`, `/queues/status`). `EXPLORER_REGISTRY_METADATA_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Blank: the node answers from its own rows ([registry ADR](adr/2026-12-25-registry-local-reads.md)), with `ASSET_BUNDLES_DIR` set and `ABGEN_UPSTREAM_AB_CDN` or `ABGEN_RESULT_CDN` holding the conversions of its active entities, those synced from other nodes included |
 | Asset-bundle CDN `ab-cdn` (`/{key}`). `ABGEN_UPSTREAM_AB_CDN`. Status: mirror | `explore/src/api/ab_cdn.rs` | `@decentraland/apis` | Empty: every object comes from this node's cache and abgen (`config/src/explore.rs`). `AB_CDN_STORE_ON_REQUEST=false`: requests store nothing, for when the conversion job is the only publisher |
 | Satellite map JPEGs at `/satellite-maps/sections/{sx},{sy}/{version}/{level}/{x},{y}.jpg` and `/satellite-maps/manifest.json`. Status: locally published with upstream fallback | `explore/src/api/satellite_maps.rs` | `@decentraland/apis` | `SATELLITE_MAPS_PUBLISHED_DIR` serves retained Bevy captures and overlays local section versions on the manifest. With `AB_CDN_ENABLED` and `SATELLITE_MAPS_UPSTREAM_URL`, Catalyst also reads the upstream KTX2 tiles at their current section versions and caches converted JPEGs in `<AB_CDN_CACHE_DIR>/satellite-maps` under `SATELLITE_MAPS_CACHE_MAX_BYTES`. The map's base chunks are read at `/satellite-maps/base/{version}/{col},{row}.jpg` from the set the upstream manifest names, or, while it names none, from `SATELLITE_MAPS_BASE_SOURCE_URL` at the commit `SATELLITE_MAPS_BASE_SOURCE_VERSION` (the mirror posture sets both; island and journey set neither). See [publisher setup](../infra/containers/README.md#genesis-city-satellite-images). |
 | Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_UPSTREAM_REALM`, `BVIMPOSTERS_REALMS`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
@@ -250,7 +250,7 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    `Retry-After` in whole seconds, rounded up. IPv6 clients are grouped by /64. A client is a public socket
    peer, or the public `X-Real-IP` of a peer in `HTTP_TRUSTED_PROXY_CIDRS`. A request from an unlisted
    private or loopback peer, or one whose trusted proxy forwards no address or a private one, names no
-   client and is not burst-limited; the first request without a distinct public client address logs one
+   client and is not burst-limited; the first such request, on this or another limit per client, logs one
    warning naming `HTTP_TRUSTED_PROXY_CIDRS`. Windows start when the relay state is created; replicas have
    independent limits. This is separate from the atomic per-wallet daily quota. Exhausted authenticated
    wallets are refused before gas reads and simulation, with the reservation still enforcing the quota
@@ -382,6 +382,62 @@ in the settings moves it for a second stack on the machine. `foundation-dev env`
 transaction relay's burst limit and the deploy and referral quotas count per client; a front that drops
 `X-Forwarded-For` leaves every client sharing one bucket.
 
+## Focused tests
+
+Run from the root with the relevant packages installed. The default compares
+the working tree with HEAD, including staged changes and new, non-ignored files.
+It runs against the files on disk. A renamed file contributes both paths.
+
+```sh
+make test-affected PLAN=1
+make test-affected
+make test-affected FILES='library/shop/cart/store.test.ts apps/sites/src/features/shop/cart/store.test.ts'
+make test-affected FILES=services/catalyst/shop/src/market/catalog.rs PLAN=1
+make test-affected FILES='apps/sites/src/routes/routes/$slug.loader.test.ts' PLAN=1
+make test-affected BASE=origin/main PLAN=1
+```
+
+`FILES` selects specific current paths relative to the repository root.
+In a POSIX shell, single-quote paths containing `$` as shown above. Make
+preserves the literal dollar sign.
+`BASE` compares the working tree against the merge base of HEAD and the named
+ref, including committed changes. Pick the actual target branch, for example
+`upstream/main` in a fork. Use one option at a time. `PLAN=1` prints each test
+or filter and the paths that selected it without building or running tests.
+
+- Sites, Play and shared UI use their installed Vitest runners. The selector
+  looks for changed tests, adjacent tests named after the source and literal
+  references from tests. It also knows about several cross-package file readers.
+  It runs the selected project directly, including shop-core through Play.
+  Matching tests outside the mapped projects appear as separate checks.
+  Use the package checks separately for generated files, types and other hosts.
+- Catalyst workspace Rust files select a library module or integration target.
+  The runner builds and lists the selected target before running matching tests.
+  The Catalyst root package enables `test-support`. External workspace members
+  run from the Catalyst workspace with `-p` to use its pinned Rust toolchain.
+  Missing modules, binary-only sources and filters without matching tests
+  remain pending. Other filters in the same target still run.
+  A root module, custom module path or test in another crate can require an
+  explicit Cargo command. Supply the [test services](../README.md#test) when
+  needed. A test may skip its service-dependent assertions without them.
+- Python tooling selects a changed unittest module or its matching test file.
+
+The selector is a first check. Transitive imports, computed paths, shared
+setup, schema changes and other workspaces need individual review. A path
+without a focused selection is printed for a separate check. The runner reports
+each group as passed, pending or failed. A failure leaves the remaining groups
+free to run. The command returns a nonzero status after the last group if
+anything failed or still needs a separate check.
+Markdown documentation outside Sites content is skipped. A clean checkout
+has nothing to run.
+
+An invocation selects at most 20 files or Rust filters. A Cargo target with
+more than 100 matching cases stops after listing. Narrow a large selection
+with `FILES` or run the relevant case directly. Vitest workers, Cargo build
+jobs and Rust test threads are each limited to two. Separate invocations can
+run concurrently. Each attempted group appends its target, selection count,
+elapsed seconds and outcome to `.agent-work/test-affected.jsonl`.
+
 ## Validation
 
 ```sh
@@ -407,11 +463,25 @@ delete `.git/hooks/pre-commit` and `.git/hooks/pre-push`, then run `git lfs upda
 CI runs the Rust suites in `nix develop .#ci`: the toolchain, the services the tests
 start and the build tools, without the web and media tools.
 
+Web tests and contracts use `nix develop .#web` with the same Node and pnpm
+versions as the default shell. The job restores its own Nix snapshot and
+uses Chrome from the Linux runner. Only the Sites job on main saves a new
+snapshot. A missing snapshot builds the shell from its pinned inputs.
+
 The `tooling/tests` suite runs in its own job, Tooling tests, beside smoke. It needs
 only the dev shell: its PostgreSQL tests start their own clusters with the shell's
 binaries. It includes the workflow tests, so the CI gate requires it. The Changes job
 also runs some of them on every pull request, because they read files outside the path
 list of `development.yml`.
+
+Marking a draft ready still runs Development and Explorer. On the first
+ready event, Development can reuse the previous draft's Web checks for the
+same PR and merge commit. The previous Development run, its gate and every
+expected Web job and test step must have passed on the first attempt. CI gate
+links to that run when Web is skipped. A new merge commit, missing evidence,
+a fork or the `ci:macos` label keeps normal scheduling. Choose **Re-run all
+jobs** to run the checks again. Smoke and the other jobs keep their usual
+selection.
 
 The Rust job sets `FOUNDATION_DEV_DISPOSABLE_POSTGRES=1`. A cluster that
 `foundation-dev` initializes with it set runs without durability (`fsync`,
@@ -451,7 +521,22 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+always run the Rust tests.
+
+A pull request that explicitly skips Rust and needs full web tests can split
+the work if Changes waited at most 30 seconds for a runner. Before checkout,
+Changes reads its creation and start times for the current attempt. A missing
+timestamp or a failed read keeps the two full jobs. A short initial wait
+cannot rule out a later queue, particularly when many PRs arrive at once.
+
+On a qualifying run, two Linux jobs split the Sites unit tests, with three
+workers per job. A third runs the Play units and the Sites type and generator
+checks. A fourth runs both browser suites and checks Play types. This repeats
+setup on two additional runners. Each type check runs once. Other
+full runs keep two web jobs, including when selection is unavailable. A
+contracts-only run still uses one job.
+
+The Rust tests run in three shards. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to

@@ -25,6 +25,9 @@
 //! served by `/v1/coupons` (`coupons`). Listing pages read current proofs
 //! from their own snapshot.
 
+#[path = "item_listings.rs"]
+mod item_listings;
+pub(crate) use item_listings::{get_item_listings, get_token_resale};
 #[path = "shop_queries.rs"]
 mod queries;
 use queries::ReferenceItem;
@@ -74,7 +77,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::catalog::{
-    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_items,
+    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, TradeScope, escape_like, unified_trades_cte_scoped,
 };
 use super::catalogue::CatalogueRead;
 use super::item_offer;
@@ -85,8 +88,8 @@ use super::readers::{self, Ttl};
 use super::search::{self, CreatorProfile};
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
-    ApiError, ChainId, DataTotal, Network, Params, body_shapes_for_genders, emote_play_mode_clause,
-    network_and_chain, where_from,
+    ApiError, ChainId, DataTotal, NETWORK_VALUES, Network, Params, body_shapes_for_genders,
+    emote_play_mode_clause, network_and_chain, where_from,
 };
 use super::{MarketplaceState, SharedState};
 
@@ -261,6 +264,9 @@ pub struct ShopCatalogFilters {
     /// `emoteHasSound` / `emoteHasGeometry`: emotes with sound / with props.
     pub emote_has_sound: bool,
     pub emote_has_geometry: bool,
+    /// `network` (`ETHEREUM` | `MATIC`): that network's items alone. Only the
+    /// unified feed reads it ([`parse_unified_filters`]).
+    pub network: Option<Network>,
 }
 
 impl Default for ShopCatalogFilters {
@@ -286,6 +292,7 @@ impl Default for ShopCatalogFilters {
             emote_loop: None,
             emote_has_sound: false,
             emote_has_geometry: false,
+            network: None,
         }
     }
 }
@@ -457,6 +464,7 @@ pub fn parse_shop_filters(pairs: &[(String, String)]) -> ShopCatalogFilters {
         wearable_categories: csv(p.get_string("wearableCategory", None)),
         is_smart: p.get_boolean("isSmart"),
         wearable_genders: Vec::new(),
+        network: None,
         min_price_credits: p.get_number("minPriceCredits", None),
         max_price_credits: p.get_number("maxPriceCredits", None),
         search: p.get_string("search", None),
@@ -498,6 +506,10 @@ pub fn parse_unified_filters(pairs: &[(String, String)]) -> UnifiedCatalogFilter
     let p = Params::new(pairs);
     let mut base = parse_shop_filters(pairs);
     base.wearable_genders = parse_wearable_genders(&p);
+    base.network = p
+        .get_value("network", NETWORK_VALUES, None)
+        .as_deref()
+        .and_then(Network::parse);
     let contract_addresses = contract_address_list(&p);
     if contract_addresses.is_some() {
         base.contract_address = None;
@@ -697,6 +709,7 @@ pub struct ShopListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
     pub creator: String,
@@ -796,6 +809,7 @@ pub struct UnifiedListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     /// `None` is "not an emote", `false` is "plays once"; the key always reaches the wire.
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
@@ -841,6 +855,7 @@ pub struct UnifiedItem {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
@@ -1033,6 +1048,7 @@ pub async fn shop_listings(
                 rarity: l.rarity,
                 category: l.category,
                 wearable_category: l.wearable_category,
+                is_smart: l.is_smart,
                 gender: l.gender,
                 creator: l.creator,
                 seller: l.seller,
@@ -1328,7 +1344,7 @@ pub async fn trending_items(
     Ok(rank_trending(items, &signals, first))
 }
 
-/// The trending rounds' rows: [`items_by_keys`] on one catalogue read.
+/// The trending and suggested rounds' rows: [`items_by_keys`] on one catalogue read.
 struct KeysOnRead<'r> {
     state: &'r MarketplaceState,
     read: &'r mut CatalogueRead,
@@ -2154,6 +2170,10 @@ mod items_by_keys_parity;
 mod discounted_scope_parity;
 
 #[cfg(test)]
+#[path = "creator_scope_parity.rs"]
+mod creator_scope_parity;
+
+#[cfg(test)]
 #[path = "item_offer_tests.rs"]
 mod item_offer_tests;
 
@@ -2204,8 +2224,12 @@ mod tests {
             ("includeLegacySecondary", "true"),
             ("source", "legacy"),
             ("discounted", "false"),
+            ("network", "ETHEREUM"),
         ]));
         assert_eq!(f.base.wearable_genders, vec!["male", "female"]);
+        assert_eq!(f.base.network, Some(Network::Ethereum));
+        let unknown = parse_unified_filters(&pairs(&[("network", "SOLANA")]));
+        assert_eq!(unknown.base.network, None);
         assert_eq!(
             f.contract_addresses,
             Some(vec![
@@ -2843,6 +2867,7 @@ mod tests {
             rarity: "common".into(),
             category: "wearable".into(),
             wearable_category: None,
+            is_smart: false,
             emote_loop: None,
             gender: None,
             creator: String::new(),
@@ -2963,6 +2988,116 @@ mod tests {
             }
             Ok(rows)
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suggested_batches_stop_on_supply_or_graph_exhaustion() {
+        use super::super::neighbours::Scored;
+        use super::recommendations::{hydrate_suggested, suggested_tail_limit};
+        use tokio::time::Instant;
+
+        assert_eq!(suggested_tail_limit(12, 36, 12, 200), 0);
+        assert_eq!(suggested_tail_limit(12, 35, 0, 200), 0);
+        assert_eq!(suggested_tail_limit(12, 36, 0, 1), 14);
+        assert_eq!(suggested_tail_limit(40, 120, 0, 270), 556);
+        let budget = suggested_tail_limit(12, 36, 0, 200);
+        assert_eq!(budget, 640);
+        // The networks share each contract and item ID. The probe refuses
+        // a second lookup of any full key.
+        let scored: Vec<_> = (0..budget)
+            .map(|i| Scored {
+                network: if i % 2 == 0 { "matic" } else { "ethereum" }.into(),
+                id: format!("0xa-{}", i / 2),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        for (start, calls, count) in [(0, 1, 128), (127, 2, 513), (636, 2, 4), (640, 2, 0)] {
+            let available: HashSet<_> = scored[start..]
+                .iter()
+                .map(|s| {
+                    let (contract, item) = s.id.rsplit_once('-').unwrap();
+                    (s.network.clone(), contract.to_owned(), item.to_owned())
+                })
+                .collect();
+            let mut probe = Masked {
+                available: &available,
+                seen: HashSet::new(),
+                calls: 0,
+            };
+            let now = Instant::now();
+            let rows = hydrate_suggested(&scored, 36, &mut probe, Some(now))
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
+            assert_eq!(probe.calls, 0);
+            let end = now + std::time::Duration::from_millis(250);
+            let rows = hydrate_suggested(&scored, 36, &mut probe, Some(end))
+                .await
+                .unwrap();
+            assert_eq!(probe.calls, calls);
+            assert_eq!(rows.len(), count);
+            for s in &scored[start..start + count] {
+                assert!(rows.contains_key(&format!("{}:{}", s.network, s.id)));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suggested_tail_keeps_matches_at_the_deadline_but_propagates_a_late_error() {
+        use super::super::neighbours::Scored;
+        use super::recommendations::{HydrateKeys, hydrate_suggested};
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        struct Delayed {
+            first: bool,
+            delay: Duration,
+        }
+        impl HydrateKeys for Delayed {
+            type Error = ();
+            async fn hydrate(
+                &mut self,
+                keys: Vec<trending_sales::ItemKey>,
+            ) -> Result<Vec<UnifiedItem>, ()> {
+                if !self.first {
+                    return Err(());
+                }
+                self.first = false;
+                tokio::time::advance(self.delay).await;
+                Ok(vec![unified_item(&keys[0].1, &keys[0].2)])
+            }
+        }
+        let scored: Vec<_> = (0..129)
+            .map(|i| Scored {
+                network: "matic".into(),
+                id: format!("0xa-{i}"),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        let budget = Duration::from_millis(250);
+        let mut probe = Delayed {
+            first: true,
+            delay: budget,
+        };
+        let end = Some(Instant::now() + budget);
+        let rows = hydrate_suggested(&scored, 36, &mut probe, end)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let mut probe = Delayed {
+            first: true,
+            delay: Duration::ZERO,
+        };
+        let end = Some(Instant::now() + budget);
+        assert!(
+            hydrate_suggested(&scored, 36, &mut probe, end)
+                .await
+                .is_err()
+        );
     }
 
     /// Hydrating the trending keys in rounds (`TrendingRounds`) ranks what

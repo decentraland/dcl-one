@@ -457,7 +457,6 @@ async fn node_on_pool(mut settings: Settings, pool: PgPool) -> Node {
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
         opensea: opensea::Runtime::default(),
-        runtime_config: runtime_config::RuntimeConfigState::default(),
         registry_denylist: Default::default(),
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
@@ -1957,9 +1956,9 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
 }
 
 /// With no Registry or asset-bundle CDN configured (an island, or a bare
-/// node) neither reader sends a request: the boot entity reads know no
-/// converted entity, the other Registry reads are unavailable and every
-/// object is this node's own.
+/// node) neither reader sends a request: the Registry reads are the
+/// database's to answer, which this node cannot reach, and every object is
+/// this node's own.
 #[tokio::test]
 async fn no_registry_or_cdn_source_reads_nothing_upstream() {
     let config = crate::config::Config::parse_for_tests(&[
@@ -1995,7 +1994,14 @@ async fn no_registry_or_cdn_source_reads_nothing_upstream() {
             Some(json!({"pointers": ["0,0"]})),
         )
         .await;
-        assert_eq!((status, body), (StatusCode::OK, json!([])), "{path}");
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::BAD_GATEWAY,
+                json!({"ok": false, "message": "Registry service unavailable"})
+            ),
+            "{path}"
+        );
     }
     let (status, _) = call_json(
         &app,
@@ -2004,7 +2010,7 @@ async fn no_registry_or_cdn_source_reads_nothing_upstream() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
     let (status, _, _) = call(&app, "GET", "/ab-cdn/v49/assets/bafy_mac", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(mock.hits.lock().is_empty(), "{:?}", mock.hits.lock());
@@ -2049,8 +2055,121 @@ fn opensea_reads_no_chain_or_cryptokitties_without_an_rpc_upstream() {
 }
 
 #[tokio::test]
+async fn realm_about_only_advertises_a_configured_fixed_adapter() {
+    let fixed = "archipelago:wss://node.example/ws";
+    let derived = "archipelago:archipelago:wss://node.example/ws";
+    let adapter = "fixed-adapter:archipelago:wss://node.example/ws";
+    let offline = "offline:offline";
+    for (configured, pinned, expected, expected_fixed) in [
+        (Some(adapter), None, adapter, None),
+        (Some(adapter), Some("  "), adapter, None),
+        (Some(""), Some("  "), offline, None),
+        (None, Some(fixed), derived, Some(fixed)),
+        (
+            None,
+            Some(" archipelago:wss://node.example/ws/ "),
+            "archipelago:archipelago:wss://node.example/ws/",
+            Some("archipelago:wss://node.example/ws/"),
+        ),
+        (Some(adapter), Some(fixed), adapter, Some(fixed)),
+        (Some(" "), Some(fixed), derived, Some(fixed)),
+        (Some(offline), Some(fixed), offline, None),
+        (Some(" offline:offline "), Some(fixed), offline, None),
+        (
+            Some("v3:offline:offline"),
+            Some(fixed),
+            "v3:offline:offline",
+            None,
+        ),
+        (
+            Some("fixed-adapter:offline:offline"),
+            Some(fixed),
+            "fixed-adapter:offline:offline",
+            None,
+        ),
+        (Some(offline), None, offline, None),
+        (None, Some(offline), offline, None),
+        (Some(" "), None, offline, None),
+        (None, None, offline, None),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", "https://node.example"),
+            ("REALM_NAME", "other"),
+        ];
+        if let Some(value) = configured {
+            vars.push(("COMMS_ADAPTER", value));
+        }
+        if let Some(value) = pinned {
+            vars.push(("COMMS_FIXED_ADAPTER", value));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(&config, Sources::defaults())).await;
+        node.state.content.sync.set_state(SyncState::Syncing);
+        let app = router(node.state.clone());
+        for alias in ["main/about", "main", "about"] {
+            let path = format!("/realm-provider-ea/{alias}");
+            let (status, doc) = call_json(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(doc["configurations"]["realmName"], "other", "{path}");
+            assert_eq!(doc["comms"]["adapter"], expected, "{path}");
+            assert_eq!(
+                doc["comms"].get("fixedAdapter"),
+                expected_fixed.map(Value::from).as_ref(),
+                "{path} with {configured:?} and {pinned:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn realm_discovery_keeps_the_serving_node_and_its_name() {
+    let origin = "https://node.example";
+    for (configured, expected) in [
+        (None, "main"),
+        (Some("  "), "main"),
+        (Some("main"), "main"),
+        (Some(" other "), "other"),
+    ] {
+        let mut vars = vec![
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("PUBLIC_URL", origin),
+        ];
+        if let Some(name) = configured {
+            vars.push(("REALM_NAME", name));
+        }
+        let config = Config::parse_env_for_tests(vars).unwrap();
+        let node = node_without_db(Settings::from_config(&config, Sources::defaults())).await;
+        node.state.content.sync.set_state(SyncState::Syncing);
+        let app = router(node.state.clone());
+        for path in [
+            "/realm-provider-ea/main/about",
+            "/realm-provider-ea/main/about?catalyst=https%3A%2F%2Fother.example",
+            "/realm-provider-ea/main",
+            "/realm-provider-ea/about",
+        ] {
+            let (status, doc) = call_json(&app, "GET", path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(doc["configurations"]["realmName"], expected, "{path}");
+            assert_eq!(doc["healthy"], true, "{path}");
+            assert_eq!(doc["acceptingUsers"], true, "{path}");
+            assert_eq!(doc["comms"]["usersCount"], 0, "{path}");
+        }
+        let (status, realms) = call_json(&app, "GET", "/realm-provider-ea/realms", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            realms,
+            json!([{"serverName": expected, "url": origin, "usersCount": 0}])
+        );
+    }
+}
+
+#[tokio::test]
 async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
-    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    // The captured document includes an explicit fixed adapter.
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.comms_fixed_adapter = Some("archipelago:wss://node.example/ws".into());
+    let node = node_without_db(settings).await;
     let app = router(node.state.clone());
 
     let ping = app
@@ -2069,7 +2188,7 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
     );
 
     let (status, ours) = call_json(&app, "GET", "/realm-provider-ea/main/about", None).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let theirs: Value = serde_json::from_str(include_str!("about-upstream.json")).unwrap();
     assert_eq!(key_set(&ours), key_set(&theirs));
     assert_eq!(key_set(&ours["content"]), key_set(&theirs["content"]));
@@ -2097,7 +2216,8 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
 
     node.state.content.sync.set_state(SyncState::Syncing);
     for path in ["/realm-provider-ea/main", "/realm-provider-ea/about"] {
-        let (_, doc) = call_json(&app, "GET", path, None).await;
+        let (status, doc) = call_json(&app, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(doc["healthy"], true, "{path}");
         assert_eq!(doc["content"]["synchronizationStatus"], "Syncing");
     }
@@ -2124,6 +2244,55 @@ async fn realm_about_keeps_the_upstream_shape_and_reflects_the_sync_state() {
             .map(String::from)
             .collect()
     );
+}
+
+#[tokio::test]
+async fn realm_provider_probes_use_the_server_key_and_keep_metrics_private() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let service = service_routers(node.state.clone())
+        .into_iter()
+        .find(|(prefix, _)| *prefix == realm_provider::PREFIX)
+        .unwrap()
+        .1;
+    for (app, prefix) in [
+        (service, ""),
+        (router(node.state.clone()), "/realm-provider-ea"),
+    ] {
+        for (path, expected) in [("/ping", "/ping"), ("/health/live", "alive")] {
+            let (status, headers, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+            assert_eq!(body, expected.as_bytes());
+        }
+        for path in ["/health/ready", "/health/startup"] {
+            let path = format!("{prefix}{path}");
+            let (status, headers, body) = call(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "application/health+json; charset=utf-8"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"status": "pass", "details": {"server": {"status": "pass"}}})
+            );
+            assert_eq!(
+                call(&app, "POST", &path, None).await.0,
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+            let (status, _, body) = call(&app, "HEAD", &path, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.is_empty());
+        }
+        let (status, doc) = call_json(&app, "GET", &format!("{prefix}/status"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(doc["currentTime"].is_i64());
+        for path in ["/metrics", "/health/unknown", "/main/preview-wearables"] {
+            let (status, _, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, b"Not found");
+        }
+    }
 }
 
 struct MutableRealmCore {
@@ -2162,21 +2331,30 @@ async fn realm_discovery_cases(with_core: bool) {
     }
     let cases = if with_core {
         vec![
-            (true, 42, true),
-            (true, 0, true),
-            (false, 42, true),
-            (true, 42, false),
+            (true, 42, SyncState::Syncing, "Syncing"),
+            (true, 0, SyncState::Syncing, "Syncing"),
+            (false, 42, SyncState::Syncing, "Syncing"),
+            (true, 42, SyncState::Bootstrapping, "Bootstrapping"),
+            // Partial sync already advertises Syncing on the wire.
+            (
+                true,
+                42,
+                SyncState::PartiallySynced {
+                    ready_types: vec!["scene".into()],
+                },
+                "Syncing",
+            ),
+            (true, 42, SyncState::Failed, "Failed"),
+            (false, 0, SyncState::Failed, "Failed"),
+            (true, 3, SyncState::Syncing, "Syncing"),
         ]
     } else {
-        vec![(false, 0, true)]
+        vec![(false, 0, SyncState::Syncing, "Syncing")]
     };
-    for (core_healthy, count, syncing) in cases {
+    for (core_healthy, count, state, wire_state) in cases {
         *core.status.lock() = (core_healthy, count);
-        node.state.content.sync.set_state(if syncing {
-            SyncState::Syncing
-        } else {
-            SyncState::Bootstrapping
-        });
+        let syncing = wire_state == "Syncing";
+        node.state.content.sync.set_state(state);
         for path in [
             "/realm-provider-ea/main/about",
             "/realm-provider-ea/main",
@@ -2184,10 +2362,19 @@ async fn realm_discovery_cases(with_core: bool) {
         ] {
             let before = core.probes.load(Ordering::SeqCst);
             let (status, doc) = call_json(&app, "GET", path, None).await;
-            assert_eq!(status, StatusCode::OK);
+            let expected = if syncing && core_healthy {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            assert_eq!(status, expected, "{path} {wire_state} comms={core_healthy}");
             assert_eq!(doc["comms"]["healthy"], core_healthy, "{path}");
             assert_eq!(doc["comms"]["usersCount"], count, "{path}");
             assert_eq!(doc["bff"]["userCount"], count, "{path}");
+            assert_eq!(
+                doc["content"]["synchronizationStatus"], wire_state,
+                "{path}"
+            );
             assert_eq!(doc["content"]["healthy"], syncing, "{path}");
             assert_eq!(doc["healthy"], syncing && core_healthy, "{path}");
             assert_eq!(doc["acceptingUsers"], syncing && core_healthy, "{path}");
@@ -2208,6 +2395,12 @@ async fn realm_discovery_cases(with_core: bool) {
             core.probes.load(Ordering::SeqCst) - before,
             usize::from(with_core)
         );
+        // The service probe is independent of discovery eligibility and does not sample Pulse.
+        let before = core.probes.load(Ordering::SeqCst);
+        let (status, probe) = call_json(&app, "GET", "/realm-provider-ea/health/ready", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probe["status"], "pass");
+        assert_eq!(core.probes.load(Ordering::SeqCst), before);
     }
 }
 
@@ -2669,6 +2862,41 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
         doc,
         json!({"users": [{"wallet": "0x0000000000000000000000000000000000000002"}, {"wallet": "0xlocal"}]})
     );
+    for (wallet, entry) in [
+        ("0xABC0000000000000000000000000000000000001", Some(false)),
+        ("0xLocal", Some(true)),
+        ("0x0000000000000000000000000000000000000002", None),
+    ] {
+        assert_eq!(node.state.denylist.local(wallet), entry, "{wallet}");
+    }
+    let mirrored = "0x0000000000000000000000000000000000000002";
+    for (wallet, present, done, entry) in [
+        ("0xLocal", false, denylist::LocalEntry::Undone, None),
+        (
+            "0xLocal",
+            false,
+            denylist::LocalEntry::Exempted,
+            Some(false),
+        ),
+        ("0xLocal", true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, false, denylist::LocalEntry::Exempted, Some(false)),
+    ] {
+        assert_eq!(
+            denylist::set_local(&db.pool, wallet, present)
+                .await
+                .unwrap(),
+            done,
+            "{wallet}"
+        );
+        node.state.denylist.reload(&db.pool).await.unwrap();
+        assert_eq!(
+            node.state.denylist.local(wallet),
+            entry,
+            "taking off a wallet undoes the operator's own entry and exempts any other"
+        );
+    }
+    denylist::clear_local(&db.pool, mirrored).await.unwrap();
     assert!(
         !node
             .state
@@ -6890,11 +7118,33 @@ async fn registry_keeps_moderation_independent_of_metadata_on_every_route() {
             )
             .await;
             if mode == "metadata-disabled" {
-                if boot {
-                    assert_eq!((status, payload), (StatusCode::OK, json!([])));
-                } else {
-                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                }
+                let expected = match path {
+                    "entities/status" => (
+                        StatusCode::BAD_REQUEST,
+                        json!({"ok": false, "message": "Invalid Auth Chain"}),
+                    ),
+                    "entities/status/test" => (
+                        StatusCode::NOT_FOUND,
+                        json!({
+                            "ok": false,
+                            "message": "No active entity found for the provided id or pointer"
+                        }),
+                    ),
+                    "queues/status" => (
+                        StatusCode::OK,
+                        json!({
+                            "windowsPendingJobs": [],
+                            "macPendingJobs": [],
+                            "webglPendingJobs": []
+                        }),
+                    ),
+                    "worlds/missing.eth/manifest" => (
+                        StatusCode::OK,
+                        json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0}),
+                    ),
+                    _ => (StatusCode::OK, json!([])),
+                };
+                assert_eq!((status, payload), expected, "{path}");
             } else {
                 assert_eq!(
                     (status, payload),
@@ -7167,7 +7417,7 @@ async fn registry_boot_reads_take_the_registry_pointer_rule() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.status(), admitted(&node), "{path}");
         }
     }
     // Only the two admitted reads (one per path, with a source) reached it.
@@ -7299,6 +7549,16 @@ async fn registry_active_entities_validators_describe_the_filtered_answer() {
     assert_eq!(response.headers()["etag"], "\"backend\"");
 }
 
+/// What a node without a database answers a boot read that passed the request
+/// rules: the source's answer, else the failed read of its own rows.
+fn admitted(node: &Node) -> StatusCode {
+    if node.state.settings.sources.registry.is_empty() {
+        StatusCode::BAD_GATEWAY
+    } else {
+        StatusCode::OK
+    }
+}
+
 /// The boot reads cap their body at 1 MiB, with or without a source and
 /// before any backend call: unity-explorer's largest read (every parcel of a
 /// world at the coordinate bound) fits, a body just over the cap is a 413.
@@ -7323,9 +7583,9 @@ async fn registry_boot_reads_cap_the_request_body() {
         let node = node_without_db(Settings::for_tests(sources)).await;
         let app = router(node.state.clone());
         for path in ["/entities/active", "/entities/versions"] {
-            let path = format!("/asset-bundle-registry{path}");
+            let path = format!("/asset-bundle-registry{path}?world_name=example.dcl.eth");
             for (body, expected) in [
-                (world.clone(), StatusCode::OK),
+                (world.clone(), admitted(&node)),
                 (over.clone(), StatusCode::PAYLOAD_TOO_LARGE),
             ] {
                 let response = app

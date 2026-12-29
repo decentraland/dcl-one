@@ -19,7 +19,15 @@
 //!   transaction of the debit). The first log of a salt settles the group's
 //!   purchase (its charged cents, the ledger key `credit-used:<salt>`), any
 //!   later log a remainder the buyer spent directly, at the credit's oracle
-//!   rate rounded up to whole credits. The authorization becomes `consumed`
+//!   rate rounded up to whole credits. A first log that consumed more than
+//!   the purchase's share of its credit (`purchase_wei`, stored when the
+//!   credit was signed) also debits that part, priced as a remainder is
+//!   ([`first_use_excess_credits`]), as a ledger effect of its own
+//!   (`credit-used:<salt>:headroom`): the purchase's hold covers the charge
+//!   alone, so when the wallet cannot cover that part the charge is debited
+//!   and settled without it, the part stays on the row (`unpaid_credits`)
+//!   and the reconciler's full pass retries it ([`settle_unpaid_headroom`]).
+//!   The authorization becomes `consumed`
 //!   whatever it was (`retired`, `released`, `expired`: a cancel or an expiry
 //!   is not proof a signed credit went unused), and its hash is queued for
 //!   revocation. A debit the balance cannot cover rolls back and is retried
@@ -39,7 +47,9 @@
 //!   receipt re-sends its recorded bytes; one that can never mine (two dead
 //!   looks ten minutes apart) returns to `pending` and is signed again.
 //!   Every later write is fenced on the status and hash the pass read, so a
-//!   stale pass cannot move a row backwards or overwrite its outcome.
+//!   stale pass cannot move a row backwards or overwrite its outcome. A
+//!   `pending` row is retried until its credit expires, then closed `failed`
+//!   ([`close_expired`]): an expired credit can no longer be spent.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -72,6 +82,7 @@ pub const GATE_TTL: Duration = Duration::from_secs(60);
 pub const JOB_NAME: &str = "credits-settlement";
 /// Revocations one pass drives at most.
 const REVOCATIONS_PER_PASS: i64 = 20;
+/// Failures after which a `sent` row leaves the sweep. A `pending` one stays until its credit expires.
 const REVOCATION_MAX_ATTEMPTS: i32 = 10;
 const REVOCATION_GAS_CAP: u64 = 300_000;
 /// How far apart two dead looks at a recorded revocation must be before the
@@ -85,24 +96,28 @@ const REVOCATION_DEAD_RELEASE_MAX_AGE_DAYS: i32 = 7;
 /// Logs one settlement statement lists (keyset over the log key).
 const SETTLE_BATCH: i64 = 200;
 
-/// The shared upstream managers v2 refuses to issue credits for
-/// (docs/shop/CONTRACTS.md, "Refuse shared managers").
-pub const SHARED_MANAGERS: [&str; 4] = [
-    "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5",
-    "0xe9f961e6ded4e1476bbee4faab886d63a2493eb9",
-    "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3",
-    "0x037566bc90f85e76587e1b07f9184585f09c1420",
+/// The registry's Polygon CreditsManager. Keep historical payment evidence
+/// recognizable regardless of which service now signs for the contract.
+pub const HANDOVER_MANAGER: Address = crate::policy_entry::SHARED_UPSTREAM_MANAGERS[0];
+
+/// The deprecated Polygon manager and both shared Amoy managers never issue here.
+pub const SHARED_MANAGERS: [Address; 3] = [
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[1],
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[2],
+    crate::policy_entry::SHARED_UPSTREAM_MANAGERS[3],
 ];
 
-/// Why `CREDITS_MANAGER_CONTRACT` issues nothing when it names a manager
-/// this node does not own; `None` when it names one it does.
-pub fn shared_manager(manager: Address) -> Option<String> {
-    let lower = format!("{manager:#x}");
-    SHARED_MANAGERS.contains(&lower.as_str()).then(|| {
-        format!(
-            "CREDITS_MANAGER_CONTRACT {lower} is a shared upstream manager (docs/shop/CONTRACTS.md)"
-        )
-    })
+pub(super) fn handover_manager(contract: &str) -> bool {
+    contract.parse::<Address>().ok() == Some(HANDOVER_MANAGER)
+}
+
+/// Selecting a registry entry alone conveys no signing authority.
+pub(super) fn shared_manager(manager: Address, handover_block: Option<i64>) -> Option<String> {
+    if SHARED_MANAGERS.contains(&manager) {
+        return Some("CREDITS_MANAGER_CONTRACT is a shared upstream manager".into());
+    }
+    (manager == HANDOVER_MANAGER && handover_block.is_none())
+        .then(|| "the shared upstream manager requires CREDITS_MANAGER_HANDOVER_BLOCK".into())
 }
 
 /// The pass-through NAME executors (CORAL/Squid and Across), whose
@@ -192,6 +207,7 @@ pub trait IssuanceGate: Send + Sync {
 
 /// The gate over a JSON-RPC endpoint of the credits chain.
 pub struct ChainGate {
+    handover_block: Option<i64>,
     chain: Arc<ChainComponent>,
     chain_id: u64,
     memo: TtlMap<(Address, Address), Result<(), String>>,
@@ -204,10 +220,16 @@ impl ChainGate {
         Self {
             chain,
             chain_id,
+            handover_block: None,
             memo: TtlMap::new(GATE_TTL),
             publication_memo: TtlMap::new(GATE_TTL),
             name_route_memo: TtlMap::new(GATE_TTL),
         }
+    }
+
+    pub(super) fn with_handover(mut self, block: Option<i64>) -> Self {
+        self.handover_block = block;
+        self
     }
 
     async fn evaluate_name_route(
@@ -383,7 +405,7 @@ impl ChainGate {
     }
 
     async fn evaluate(&self, manager: Address, signer: Address) -> Result<(), String> {
-        if let Some(refusal) = shared_manager(manager) {
+        if let Some(refusal) = shared_manager(manager, self.handover_block) {
             return Err(refusal);
         }
         let chain =
@@ -620,7 +642,9 @@ const CANDIDATES_SQL: &str = "SELECT u.block_number, u.log_index, u.salt, u.send
      LIMIT $7";
 
 /// Settles the logs of `(since, through]` not yet settled, in log order;
-/// every attempt is reported, a refused debit with `consumed: false`.
+/// every attempt is reported, a refused debit with `consumed: false`. The
+/// full pass (`since < 0`) then retries the headroom debits still unpaid
+/// ([`settle_unpaid_headroom`]).
 pub async fn settle(
     credits: &Credits,
     chain_id: i64,
@@ -643,6 +667,17 @@ pub async fn settle_fenced(
     fence: Option<&crate::jobs::Fence>,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
     let mut out = Vec::new();
+    // The full pass retries only the headroom an earlier pass left unpaid,
+    // not what its own logs are about to leave.
+    let started: Option<chrono::NaiveDateTime> = if since < 0 {
+        Some(
+            sqlx::query_scalar("SELECT timezone('UTC', now())")
+                .fetch_one(&credits.pool)
+                .await?,
+        )
+    } else {
+        None
+    };
     let (mut after_block, mut after_log) = (-1i64, -1i32);
     loop {
         let rows = sqlx::query(CANDIDATES_SQL)
@@ -674,9 +709,17 @@ pub async fn settle_fenced(
             );
         }
         if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
-            return Ok(out);
+            break;
         }
     }
+    // The full pass also retries the headroom of purchases already settled,
+    // after the logs: a purchase's charge comes before any headroom.
+    if let Some(started) = started {
+        out.extend(
+            settle_unpaid_headroom(credits, chain_id, contract, through, started, fence).await?,
+        );
+    }
+    Ok(out)
 }
 
 /// Whole credits a remainder of `value_wei` costs at the credit's oracle
@@ -698,6 +741,100 @@ pub fn remainder_credits(
         Some(charge) => charge.credits_ceil(),
         None => i64::from(!value.is_zero()),
     })
+}
+
+/// Whole credits a credit's first use costs on top of its purchase's charge:
+/// the part of `value_wei` above `purchase_wei`, the purchase's share of the
+/// signed `amount_wei` as stored when the credit was signed
+/// (`CreditSizing::purchase_share`), priced as [`remainder_credits`] prices a
+/// later use, so headroom costs the same in whichever log it is spent. The
+/// consumption counts up to `amount_wei`, so a credit signed without headroom
+/// (its share is its whole value) adds nothing whatever the log says. A row
+/// without a share (signed before the column, or by a build that does not
+/// write it) adds nothing either: the flat charge, never above the quote.
+/// `None` when a part above the share cannot be priced (no rate on the row,
+/// or a value that does not parse or overflows).
+pub fn first_use_excess_credits(
+    value_wei: &str,
+    amount_wei: &str,
+    purchase_wei: Option<&str>,
+    oracle_rate: Option<&str>,
+    oracle_decimals: Option<i16>,
+) -> Option<i64> {
+    let Some(purchase_wei) = purchase_wei else {
+        return Some(0);
+    };
+    let value = U256::from_str_radix(value_wei, 10).ok()?;
+    let signed = U256::from_str_radix(amount_wei, 10).ok()?;
+    let share = U256::from_str_radix(purchase_wei, 10).ok()?;
+    let excess = value.min(signed).saturating_sub(share);
+    if excess.is_zero() {
+        return Some(0);
+    }
+    remainder_credits(&excess.to_string(), oracle_rate, oracle_decimals)
+}
+
+/// The ledger key of the headroom a first use consumed, beside its
+/// purchase's (`tx_ref`, `credit-used:<salt>`).
+fn headroom_key(tx_ref: &str) -> String {
+    format!("{tx_ref}:headroom")
+}
+
+/// The kind a retried headroom debit reports ([`settle_unpaid_headroom`]).
+pub const HEADROOM: &str = "headroom";
+
+/// The purchases of `contract` at or below `through`, settled before `$7`,
+/// whose first use still owes headroom, in log order after `($4, $5)`: the
+/// partial `usage_settlements_unpaid_idx` holds only those rows.
+const UNPAID_HEADROOM_SQL: &str = "SELECT s.block_number, s.log_index \
+     FROM credits.usage_settlements s \
+     JOIN credits.usages u ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
+     WHERE s.unpaid_credits IS NOT NULL AND s.chain_id = $1 AND u.contract = $2 AND s.block_number <= $3 \
+       AND (s.block_number, s.log_index) > ($4, $5) AND s.settled_at < $7 \
+     ORDER BY s.block_number, s.log_index \
+     LIMIT $6";
+
+/// Retries the headroom debits of purchases settled before `before` that
+/// earlier passes left unpaid: each in its own
+/// transaction, with the settlement row locked, under the key the first
+/// attempt used, so two passes debit once. A debit that lands moves the
+/// row's `unpaid_credits` into its `debited_credits`; one the wallet still
+/// cannot cover changes nothing and is reported with `consumed: false`.
+pub async fn settle_unpaid_headroom(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    through: i64,
+    before: chrono::NaiveDateTime,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    let mut out = Vec::new();
+    let (mut after_block, mut after_log) = (-1i64, -1i32);
+    loop {
+        let rows: Vec<(i64, i32)> = sqlx::query_as(UNPAID_HEADROOM_SQL)
+            .bind(chain_id)
+            .bind(contract)
+            .bind(through)
+            .bind(after_block)
+            .bind(after_log)
+            .bind(SETTLE_BATCH)
+            .bind(before)
+            .fetch_all(&credits.pool)
+            .await?;
+        let n = rows.len();
+        for (block_number, log_index) in rows {
+            (after_block, after_log) = (block_number, log_index);
+            if let Some(diff) = credits
+                .settle_headroom(chain_id, block_number, log_index, fence)
+                .await?
+            {
+                out.push(diff);
+            }
+        }
+        if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
+            return Ok(out);
+        }
+    }
 }
 
 /// The kind of a log left for later: an earlier use of its credit is not
@@ -840,12 +977,93 @@ fn settled_lines(
 }
 
 impl Credits {
-    /// One log's settlement in one transaction: the authorization row is
-    /// locked, the kind decided from the settlements already recorded, the
-    /// status flipped to `consumed` (so its own pledge no longer counts as
-    /// held against the debit), the debit made under an idempotency key, the
+    /// One retry of the headroom the purchase settled at `(block_number,
+    /// log_index)` still owes; `None` when another pass paid it meanwhile.
+    /// No hold ever covered the headroom, so the debit is measured against
+    /// the balance net of the wallet's live pledges.
+    async fn settle_headroom(
+        &self,
+        chain_id: i64,
+        block_number: i64,
+        log_index: i32,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> Result<Option<CreditUsageDiff>, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT authorization_id, address, tx_ref, unpaid_credits::text FROM credits.usage_settlements \
+             WHERE chain_id = $1 AND block_number = $2 AND log_index = $3 FOR UPDATE",
+        )
+        .bind(chain_id)
+        .bind(block_number)
+        .bind(log_index)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((salt, address, tx_ref, Some(unpaid))) = row else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        let key = headroom_key(&tx_ref);
+        let spent = match self
+            .settle_in_tx(&mut tx, &address, &unpaid, &key, Some(&key), false)
+            .await
+        {
+            Ok(spent) => spent,
+            Err(ApiError::Database(e)) => return Err(ApiError::Database(e)),
+            Err(e) => {
+                tx.rollback().await?;
+                tracing::error!(credit = %salt, %address, credits = %unpaid, error = %e, "credit-used headroom debit FAILED again: the wallet cannot cover what its credit's first use consumed above the purchase; retried by the reconciler's full pass");
+                return Ok(Some(CreditUsageDiff {
+                    credit_id: salt,
+                    address,
+                    debited: unpaid,
+                    consumed: false,
+                    replayed: false,
+                    new_balance: String::new(),
+                    kind: HEADROOM.to_string(),
+                }));
+            }
+        };
+        sqlx::query(
+            "UPDATE credits.usage_settlements SET debited_credits = debited_credits + unpaid_credits, unpaid_credits = NULL \
+             WHERE chain_id = $1 AND block_number = $2 AND log_index = $3",
+        )
+        .bind(chain_id)
+        .bind(block_number)
+        .bind(log_index)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(fence) = fence {
+            fence
+                .check(&mut tx)
+                .await
+                .map_err(|refused| match refused {
+                    crate::jobs::FenceError::Database(e) => ApiError::from(e),
+                    fenced => ApiError::conflict(fenced.to_string()),
+                })?;
+        }
+        tx.commit().await?;
+        tracing::info!(credit = %salt, %address, credits = %unpaid, "credits-settlement: the headroom a credit's first use consumed is now debited");
+        Ok(Some(CreditUsageDiff {
+            credit_id: salt,
+            address,
+            debited: unpaid,
+            consumed: true,
+            replayed: spent.replayed,
+            new_balance: spent.available,
+            kind: HEADROOM.to_string(),
+        }))
+    }
+
+    /// One log's settlement in one transaction: the wallet row and then the
+    /// authorization row are locked, in a reservation's order, the kind
+    /// decided from the settlements already recorded, the status flipped to
+    /// `consumed` (so its own pledge no longer counts as held against the
+    /// debit), the debit made under an idempotency key, the
     /// settlement row inserted and the revocation queued. A concurrent
-    /// pass loses on the settlement PK and moves nothing.
+    /// pass loses on the settlement PK and moves nothing. A first use that
+    /// consumed headroom debits it after the charge, behind a savepoint: a
+    /// wallet that cannot cover it still pays and settles the purchase, and
+    /// the row keeps the part as `unpaid_credits`.
     async fn settle_usage(
         &self,
         chain_id: i64,
@@ -854,16 +1072,23 @@ impl Credits {
         fence: Option<&crate::jobs::Fence>,
     ) -> Result<CreditUsageDiff, ApiError> {
         let mut tx = self.pool.begin().await?;
-        // The settlement facts are read in their own statements once the lock
-        // is held, at a pinned READ COMMITTED: a statement that waited for
-        // the lock still reads from the snapshot it started with, so a count
+        // The settlement facts are read in their own statements once the locks
+        // are held, at a pinned READ COMMITTED: a statement that waited for
+        // a lock still reads from the snapshot it started with, so a count
         // taken alongside the lock could miss the settlement the previous
         // holder just committed, and two passes would both settle a purchase.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "SELECT 1 FROM credits.wallets WHERE address = \
+                 (SELECT address FROM credits.authorizations WHERE id = $1) FOR UPDATE",
+        )
+        .bind(&c.salt)
+        .execute(&mut *tx)
+        .await?;
         let row = sqlx::query(
-            "SELECT address, usd_cents, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
+            "SELECT address, usd_cents, amount_wei::text AS amount_wei, purchase_wei::text AS purchase_wei, oracle_rate::text AS oracle_rate, oracle_decimals, credit_hash, status, trade_id \
              FROM credits.authorizations WHERE id = $1 FOR UPDATE",
         )
         .bind(&c.salt)
@@ -871,6 +1096,8 @@ impl Credits {
         .await?;
         let address: String = row.get("address");
         let usd_cents: i64 = row.get("usd_cents");
+        let amount_wei: String = row.get("amount_wei");
+        let purchase_wei: Option<String> = row.get("purchase_wei");
         let oracle_rate: Option<String> = row.get("oracle_rate");
         let oracle_decimals: Option<i16> = row.get("oracle_decimals");
         let credit_hash: Option<String> = row.get("credit_hash");
@@ -880,7 +1107,7 @@ impl Credits {
         // A later log of an already consumed credit (a remainder) moves no pledge.
         let newly_consumed = status != "consumed";
         let trade_id: Option<String> = row.get("trade_id");
-        // Another pass settled this log while this one waited for the lock.
+        // Another pass settled this log while this one waited for the locks.
         if let Some(recorded) = sqlx::query(
             "SELECT kind, debited_credits::text AS debited FROM credits.usage_settlements \
              WHERE chain_id = $1 AND block_number = $2 AND log_index = $3",
@@ -961,14 +1188,32 @@ impl Credits {
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
-        let (paid_as, credits) = if settled == 0 {
-            ("purchase", UsdCents::new(usd_cents).credits_ceil())
+        // The headroom a first use consumed is a debit of its own, after the charge.
+        let (paid_as, credits, headroom) = if settled == 0 {
+            let headroom = match first_use_excess_credits(
+                &c.value_wei,
+                &amount_wei,
+                purchase_wei.as_deref(),
+                oracle_rate.as_deref(),
+                oracle_decimals,
+            ) {
+                Some(credits) => credits,
+                None => {
+                    tracing::error!(credit = %c.salt, value = %c.value_wei, signed = %amount_wei, purchase = ?purchase_wei, "credits-settlement: a first use consumed more than its purchase's share and it cannot be priced (no oracle rate, or a value out of range); the charge alone is debited");
+                    0
+                }
+            };
+            (
+                "purchase",
+                UsdCents::new(usd_cents).credits_ceil(),
+                headroom,
+            )
         } else {
             match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
-                Some(credits) => ("remainder", credits),
+                Some(credits) => ("remainder", credits, 0),
                 None => {
                     tracing::error!(credit = %c.salt, value = %c.value_wei, "credits-settlement: a remainder was spent on a credit without an oracle rate; nothing to price it with");
-                    ("remainder", 0)
+                    ("remainder", 0, 0)
                 }
             }
         };
@@ -1007,6 +1252,9 @@ impl Credits {
         } else {
             paid_as
         };
+        // A credit's first use pays with the price it held; a remainder, or a
+        // use after the hold ended, holds nothing.
+        let was_held = settled == 0 && newly_consumed && !recovered;
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
         // the one being paid, not a hold against it. A refused debit rolls
@@ -1017,7 +1265,7 @@ impl Credits {
             .execute(&mut *tx)
             .await?;
         let spent = match self
-            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key))
+            .settle_in_tx(&mut tx, &address, &amount, &key, Some(&key), was_held)
             .await
         {
             Ok(spent) => spent,
@@ -1055,9 +1303,49 @@ impl Credits {
                 });
             }
         };
+        // The hold covered the charge alone, so the headroom is tried behind
+        // a savepoint, as a debit without a hold (measured against the balance
+        // net of the wallet's live pledges, whatever the charge was measured
+        // against): refused, it takes back only its own claim, the charge
+        // and the settlement stand, and the row carries what is still owed.
+        let mut spent = spent;
+        let mut unpaid: Option<String> = None;
+        let mut amount = amount;
+        if headroom > 0 {
+            let owed = headroom.to_string();
+            let key = headroom_key(&key);
+            let mut savepoint = sqlx::Acquire::begin(&mut *tx).await?;
+            match self
+                .settle_in_tx(&mut savepoint, &address, &owed, &key, Some(&key), false)
+                .await
+            {
+                Ok(paid) => {
+                    savepoint.commit().await?;
+                    amount = credits.saturating_add(headroom).to_string();
+                    spent.available = paid.available;
+                }
+                Err(ApiError::Database(e)) => return Err(ApiError::Database(e)),
+                Err(e) => {
+                    savepoint.rollback().await?;
+                    tracing::error!(credit = %c.salt, %address, kind, credits = %owed, error = %e, "credit-used headroom debit FAILED: the purchase's charge is debited, but the wallet cannot cover what the use consumed above it; retried by the reconciler's full pass");
+                    alerts::record(
+                        &mut tx,
+                        alerts::UNPAID_CONSUMPTION,
+                        &format!("{chain_id}:{}:{}:headroom", c.block_number, c.log_index),
+                        serde_json::json!({
+                            "salt": c.salt, "address": address, "status": status, "kind": kind,
+                            "debitedCredits": owed, "chargedCredits": amount, "headroom": true,
+                            "txHash": c.tx_hash, "valueWei": c.value_wei,
+                        }),
+                    )
+                    .await?;
+                    unpaid = Some(owed);
+                }
+            }
+        }
         sqlx::query(
-            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10)",
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name, unpaid_credits) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10, $11::numeric)",
         )
         .bind(chain_id)
         .bind(c.block_number)
@@ -1069,6 +1357,7 @@ impl Credits {
         .bind(&amount)
         .bind(&key)
         .bind(other_credit.as_ref().and_then(|(_, _, name)| name.as_deref()))
+        .bind(unpaid.as_deref())
         .execute(&mut *tx)
         .await?;
         if let Some((data_hash, _, name)) = &other_credit {
@@ -1270,6 +1559,19 @@ pub struct RevocationOutcome {
     pub errors: usize,
     /// Recorded sends that can never mine, returned to `pending` to be signed again.
     pub released: usize,
+    /// Rows with nothing to do yet: a send waiting for its receipt.
+    pub waiting: usize,
+    /// `pending` rows closed because their credit expired after they were queued.
+    pub expired: usize,
+}
+
+impl RevocationOutcome {
+    /// Every row the pass drove failed, as while the RPC is down. A recorded send the node
+    /// refuses to take again (a revoker without funds) counts as waiting, not as failed.
+    pub(super) fn all_failed(&self) -> bool {
+        self.errors > 0
+            && self.sent + self.confirmed + self.failed + self.released + self.waiting == 0
+    }
 }
 
 /// One unfinished `credits.revocations` row as a pass read it.
@@ -1316,6 +1618,7 @@ pub struct Revoker {
     pub credits: Credits,
     pub signer: Arc<DirectSigner>,
     pub chain_id: i64,
+    pub(super) handover_block: Option<i64>,
 }
 
 impl Revoker {
@@ -1341,6 +1644,7 @@ impl Revoker {
             credits,
             signer: Arc::new(signer),
             chain_id,
+            handover_block: None,
         })
     }
 
@@ -1348,7 +1652,33 @@ impl Revoker {
     /// `sent` row; every chain call runs with no transaction open.
     pub async fn run_pass(&self, ctx: Option<&JobContext>) -> Result<RevocationOutcome, ApiError> {
         let mut outcome = RevocationOutcome::default();
+        // Upkeep: its failure must not hold back the revocations that still count.
+        match close_expired(&self.credits.pool, self.chain_id).await {
+            Ok(closed) => {
+                outcome.expired = closed;
+                // Counted now: the pass can still fail, and these rows are not closed again.
+                metrics::revocations_expired(closed);
+            }
+            Err(e) => tracing::warn!(error = %e, "closing expired credit revocations failed"),
+        }
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
+        if !rows.is_empty()
+            && let Some(first) = self.handover_block
+        {
+            let bound = super::usage::cursor(&self.credits.pool, self.chain_id)
+                .await?
+                .is_some_and(|c| {
+                    c.handover_block == Some(first)
+                        && handover_manager(&c.contract)
+                        && c.full_replay_started
+                        && c.last_block >= first
+                });
+            if self.chain_id != super::usage::CHAIN_POLYGON || !bound {
+                return Err(ApiError::Internal(
+                    "revocation cursor does not match the manager handover".into(),
+                ));
+            }
+        }
         for r in rows {
             if ctx.is_some_and(|c| c.is_cancelled()) {
                 break;
@@ -1359,13 +1689,18 @@ impl Revoker {
                 RevocationStep::Failed => outcome.failed += 1,
                 RevocationStep::Error => outcome.errors += 1,
                 RevocationStep::Released => outcome.released += 1,
-                RevocationStep::Nothing => {}
+                RevocationStep::Nothing => outcome.waiting += 1,
             }
         }
         if let Some(ctx) = ctx {
             ctx.progress(format!(
-                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released",
-                outcome.sent, outcome.confirmed, outcome.failed, outcome.errors, outcome.released
+                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released, {} expired",
+                outcome.sent,
+                outcome.confirmed,
+                outcome.failed,
+                outcome.errors,
+                outcome.released,
+                outcome.expired
             ));
         }
         Ok(outcome)
@@ -1375,6 +1710,10 @@ impl Revoker {
     /// that state (the status and, past `pending`, the recorded hash), so a
     /// pass working from a stale read changes nothing another pass moved.
     pub(super) async fn step(&self, row: &RevocationRow) -> Result<RevocationStep, ApiError> {
+        // A queued row cannot select the manager on the other side of a handover.
+        if handover_manager(&row.contract) != self.handover_block.is_some() {
+            return Ok(RevocationStep::Nothing);
+        }
         if row.status == "pending" {
             return self.broadcast(row).await;
         }
@@ -1585,8 +1924,7 @@ impl Revoker {
     /// Notes a failure before anything was recorded, on a row still `pending`.
     async fn note_pending_error(&self, credit_hash: &str, error: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "UPDATE credits.revocations SET last_error = $2, attempts = attempts + 1, \
-                 updated_at = timezone('UTC', now()) \
+            "UPDATE credits.revocations SET last_error = $2, updated_at = timezone('UTC', now()) \
              WHERE credit_hash = $1 AND status = 'pending'",
         )
         .bind(credit_hash)
@@ -1620,9 +1958,26 @@ impl Revoker {
     }
 }
 
+/// Closes as `failed` every `pending` row whose credit has expired: nothing is left to revoke.
+/// Answers how many were queued while their credit could still be spent.
+async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
+    let in_time: Vec<bool> = sqlx::query_scalar(
+        "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
+             last_error = concat_ws(': ', 'the credit expired before it was revoked', r.last_error) \
+         FROM credits.authorizations a \
+         WHERE r.status = 'pending' AND r.chain_id = $1 AND a.id = r.authorization_id \
+           AND a.expires_at <= timezone('UTC', now()) \
+         RETURNING r.created_at < a.expires_at",
+    )
+    .bind(chain)
+    .fetch_all(pool)
+    .await?;
+    Ok(in_time.into_iter().filter(|in_time| *in_time).count())
+}
+
 /// The record step of a revocation's broadcast: `pending` to `sent` with the
-/// signed transaction, before it is sent. `false` when the row is no longer
-/// `pending`, and then nothing may be sent.
+/// signed transaction, before it is sent, with every attempt ahead of it.
+/// `false` when the row is no longer `pending`, and then nothing may be sent.
 pub(super) async fn record_revocation_send(
     pool: &sqlx::PgPool,
     credit_hash: &str,
@@ -1631,7 +1986,7 @@ pub(super) async fn record_revocation_send(
     let res = sqlx::query(
         "UPDATE credits.revocations SET status = 'sent', tx_hash = $2, signed_tx = $3, \
              sent_at = timezone('UTC', now()), dead_seen_at = NULL, last_error = NULL, \
-             updated_at = timezone('UTC', now()) \
+             attempts = 0, updated_at = timezone('UTC', now()) \
          WHERE credit_hash = $1 AND status = 'pending'",
     )
     .bind(credit_hash)
@@ -1659,7 +2014,7 @@ pub(super) async fn release_dead_revocation(
     )
     .bind(credit_hash)
     .bind(tx_hash)
-    .bind(format!("recorded transaction {tx_hash} can never mine; signed again"))
+    .bind(format!("recorded transaction {tx_hash} can never mine"))
     .bind(f64::from(REVOCATION_DEAD_CONFIRM_SECS))
     .execute(pool)
     .await?;
@@ -1773,7 +2128,9 @@ pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super:
         );
         return;
     };
-    let cfg = schedule(state.settings.checkout_worker_interval);
+    // A live credit stays spendable until its revocation lands: retry within a minute.
+    let cfg = schedule(state.settings.checkout_worker_interval)
+        .with_error_backoff(Duration::from_secs(60));
     group.register(JOB_NAME, cfg, move |ctx| {
         let revoker = revoker.clone();
         async move {
@@ -1781,7 +2138,12 @@ pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super:
                 .run_pass(Some(&ctx))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
+            metrics::revocations(&outcome);
+            anyhow::ensure!(
+                !outcome.all_failed(),
+                "all {} revocations failed; see credits.revocations.last_error",
+                outcome.errors
+            );
             Ok(())
         }
     });
@@ -2006,6 +2368,59 @@ mod tests {
     }
 
     #[test]
+    fn a_first_use_pays_for_the_headroom_it_consumed() {
+        // 6.00 USD at 0.30 USD/MANA: 20 MANA, 20.4 with the 2% buffer, 30.6 signed at 150%.
+        let (rate, signed) = (Some("300000000000000000"), "30600000000000000000");
+        let share = Some("20400000000000000000");
+        let excess = |value: &str, amount: &str, purchase| {
+            first_use_excess_credits(value, amount, purchase, rate, Some(18))
+        };
+        assert_eq!(
+            excess("30000000000000000000", signed, share),
+            Some(29),
+            "9.6 MANA over the purchase's share is 2.88 USD: 29 credits"
+        );
+        assert_eq!(excess("20400000000000000000", signed, share), Some(0));
+        assert_eq!(excess("20400000000000000001", signed, share), Some(1));
+        assert_eq!(
+            excess("30000000000000000000", signed, Some("24480000000000000000")),
+            Some(17),
+            "a share raised to the need the credit was signed for: 5.52 MANA, 1.656 USD"
+        );
+        assert_eq!(
+            excess("30000000000000000000", signed, Some(signed)),
+            Some(0),
+            "a credit signed without headroom is all its purchase's"
+        );
+        assert_eq!(
+            excess("40000000000000000000", "20400000000000000000", share),
+            Some(0),
+            "consumption counts up to the signed value"
+        );
+        assert_eq!(
+            excess("30000000000000000000", signed, None),
+            Some(0),
+            "a row without a share keeps the flat charge"
+        );
+        assert_eq!(
+            first_use_excess_credits("30000000000000000000", signed, None, None, None),
+            Some(0),
+            "and needs no rate for it"
+        );
+        assert_eq!(
+            first_use_excess_credits("20400000000000000000", signed, share, None, None),
+            Some(0),
+            "nor does a use inside the share"
+        );
+        assert_eq!(
+            first_use_excess_credits("30000000000000000000", signed, share, None, None),
+            None,
+            "a part above the share with no rate cannot be priced"
+        );
+        assert_eq!(excess("x", signed, share), None);
+    }
+
+    #[test]
     fn a_settled_purchase_reports_each_line_with_its_share_of_the_mana() {
         let line = |position: i32, charged_cents: i64, trade: &str| GroupLineCharge {
             position,
@@ -2077,7 +2492,7 @@ async fn revocation_batch(
     chain: i64,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND attempts < $2)"
+        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2))"
     ).bind(chain).bind(REVOCATION_MAX_ATTEMPTS).fetch_one(pool).await? {
         return Ok(Vec::new());
     }
@@ -2089,11 +2504,11 @@ async fn revocation_batch(
             sweep.started_at = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
                 .fetch_one(&mut *sweep.tx)
                 .await?;
-            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND created_at <= $3")
+            let upper: Option<String> = sqlx::query_scalar("SELECT max(credit_hash) FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND created_at <= $3")
                 .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(sweep.started_at).fetch_one(&mut *sweep.tx).await?;
             sweep.key_ceiling = vec![upper.unwrap_or_default()];
         }
-        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND attempts < $2 AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
+        rows = sqlx::query("SELECT credit_hash, contract, status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE status IN ('pending', 'sent') AND chain_id = $1 AND (status = 'pending' OR attempts < $2) AND credit_hash > $3 AND credit_hash <= $4 AND created_at <= $6 ORDER BY credit_hash LIMIT $5")
             .bind(chain).bind(REVOCATION_MAX_ATTEMPTS).bind(&sweep.key_position[0]).bind(&sweep.key_ceiling[0]).bind(REVOCATIONS_PER_PASS).bind(sweep.started_at)
             .fetch_all(&mut *sweep.tx).await?;
         if let Some(last) = rows.last() {

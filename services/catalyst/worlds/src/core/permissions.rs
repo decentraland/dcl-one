@@ -84,6 +84,19 @@ fn parse_path_address(raw: &str) -> Result<Address, ApiError> {
     parse_address(raw)
 }
 
+/// The live holder of `world` (503 while the authority cannot answer, as other owner reads)
+/// and whether the grants recorded under the `stored` owner apply: after a transfer they are
+/// not the holder's, and they are dropped when the holder is recorded.
+async fn holder_and_grants(
+    state: &SharedState,
+    world: &WorldName,
+    stored: Option<&Address>,
+) -> Result<(Option<Address>, bool), ApiError> {
+    let holder = state.policy.current_owner(world).await?;
+    let ended = matches!((stored, &holder), (Some(stored), Some(holder)) if stored != holder);
+    Ok((holder, !ended))
+}
+
 /// GET /world/{world_name}/permissions
 pub async fn get_permissions(
     State(state): State<SharedState>,
@@ -95,13 +108,26 @@ pub async fn get_permissions(
     // `getAccessForWorld` reads through `getRawWorldRecords`, whose deny-list
     // filter leaves such a world out: its access reads as the default.
     let denied = store::raw_records_exclude(&state.pool, &state.names, &world).await;
-    let access = record
+    let mut access = record
         .as_ref()
         .filter(|_| !denied)
         .map(|w| w.access.clone())
         .unwrap_or_default();
-    // The live holder; 503 while the authority cannot answer, as other owner reads.
-    let owner = state.policy.current_owner(&world).await?;
+    let stored = record.as_ref().and_then(|w| w.owner.as_ref());
+    let (owner, grants_apply) = holder_and_grants(&state, &world, stored).await?;
+    let records = if grants_apply {
+        records
+    } else {
+        if let AccessSetting::AllowList {
+            wallets,
+            communities,
+        } = &mut access
+        {
+            wallets.clear();
+            communities.clear();
+        }
+        Vec::new()
+    };
 
     let mut deployment_wallets = Vec::new();
     let mut streaming_wallets = Vec::new();
@@ -162,12 +188,18 @@ async fn owner_decision(
     signer: &Address,
 ) -> Result<(), ApiError> {
     match state.policy.is_owner(world, signer).await {
-        PermissionDecision::Allowed => Ok(()),
+        PermissionDecision::Allowed => {}
         PermissionDecision::Refused(
             crate::shared::identity::AuthorityNotEstablished::RefusedLacksAuthority { .. },
-        ) => Err(not_owner(world)),
-        PermissionDecision::Refused(undetermined) => Err(undetermined.into()),
+        ) => return Err(not_owner(world)),
+        PermissionDecision::Refused(undetermined) => return Err(undetermined.into()),
     }
+    // A new holder's first edit: the grants on the row are the previous owner's.
+    if let Some(previous) = store::adopt_owner(&state.pool, world, signer).await? {
+        state.policy.note_owner(world, Some(signer));
+        state.revoke_unless_admitted(world, &previous).await;
+    }
+    Ok(())
 }
 
 /// The strict (6.x) signed fetch of the owner-gated routes. Upstream runs it
@@ -299,7 +331,11 @@ pub async fn post_permissions(
                 .await?;
         }
         "access" => {
-            let access = access_from_metadata(meta, state.settings.access_caps)?;
+            let (meta, caps) = (meta.clone(), state.settings.access_caps);
+            // The secret's bcrypt hash is CPU-bound: keep it off the async workers.
+            let access = tokio::task::spawn_blocking(move || access_from_metadata(&meta, caps))
+                .await
+                .map_err(|e| ApiError::internal(format!("read access: {e}")))??;
             if let AccessSetting::AllowList { communities, .. } = &access {
                 require_community_member(&state, &auth.signer, communities).await?;
             }
@@ -781,7 +817,9 @@ pub async fn get_allowed_parcels_for_permission(
     let world = parse_world(&world_name)?;
     let (limit, offset) = pagination(&q);
     let bbox = bounding_box(&q)?;
-    let (total, parcels) = store::parcels_for_permission(
+    // Read before the grants, so a transfer recorded in between hides them.
+    let stored = store::recorded_owner(&state.pool, &world).await?;
+    let granted = store::parcels_for_permission(
         &state.pool,
         &world,
         permission,
@@ -790,8 +828,9 @@ pub async fn get_allowed_parcels_for_permission(
         offset,
         bbox,
     )
-    .await?
-    .ok_or_else(|| {
+    .await?;
+    let applies = granted.is_some() && holder_and_grants(&state, &world, stored.as_ref()).await?.1;
+    let (total, parcels) = granted.filter(|_| applies).ok_or_else(|| {
         ApiError::not_found(format!(
             "Address {raw_address} does not have {permission_name} permission for world {}.",
             world.display()
@@ -820,7 +859,8 @@ pub async fn get_addresses_for_parcel_permission(
     };
     let world = parse_world(&world_name)?;
     let (limit, offset) = pagination(&q);
-    let (total, addresses) = store::addresses_for_parcel_permission(
+    let stored = store::recorded_owner(&state.pool, &world).await?;
+    let (mut total, mut addresses) = store::addresses_for_parcel_permission(
         &state.pool,
         &world,
         permission,
@@ -829,6 +869,9 @@ pub async fn get_addresses_for_parcel_permission(
         offset,
     )
     .await?;
+    if total > 0 && !holder_and_grants(&state, &world, stored.as_ref()).await?.1 {
+        (total, addresses) = (0, Vec::new());
+    }
     Ok(Json(json!({ "total": total, "addresses": addresses })))
 }
 

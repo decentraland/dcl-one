@@ -22,7 +22,7 @@ import { landNetwork } from "@shop/land/contracts";
 import { manaToken } from "@shop/market/lib/contracts";
 import { NAME_PRICE_WEI } from "@shop/names/name";
 import { approveCallData, sendRequestParams, type EthereumPurchaseIntent } from "@shop/market/lib/sendIntent";
-import { currentWalletKind, managedShopProvider, playShopWallet, sitesWalletKind, web3Usable } from "./shop-wallet";
+import { currentWalletKind, managedShopProvider, playShopWallet, signerAway, sitesWalletKind, web3Usable } from "./shop-wallet";
 
 const ACCOUNT = "0x" + "ab".repeat(20);
 
@@ -112,6 +112,24 @@ describe("the identity's kind from this browser's facts", () => {
     expect(web3Usable(me)).toBe(false);
     expect(playShopWallet().marketplace?.(ACCOUNT)).toBe(false);
   });
+
+  it("tells how an account signed in once nothing here signs as it, and never of a sign-in it only guesses", () => {
+    // By email, with its in-app session gone; a browser wallet here isn't its signer.
+    facts.recorded = "managed";
+    expect(signerAway(me)).toBe("managed");
+    facts.injected = true;
+    expect(signerAway(me)).toBe("managed");
+    facts.inApp = { address: ACCOUNT, token: "example-session-1" };
+    expect(signerAway(me)).toBeNull();
+    facts.inApp = null;
+    // With a wallet: here, then WalletConnect or an extension that is gone.
+    facts.recorded = "web3";
+    expect(signerAway(me)).toBeNull();
+    facts.injected = false;
+    expect(signerAway(me)).toBe("web3");
+    facts.recorded = null;
+    expect(signerAway(me)).toBeNull();
+  });
 });
 
 describe("the in-app wallet's Ethereum purchases", () => {
@@ -192,11 +210,31 @@ describe("the in-app wallet's signature for a confirmed operation", () => {
     ],
   };
   const signedIn = (token: string) => (facts.inApp = { address: ACCOUNT, token });
+  // The web Shop's word on a resale step, here one that always holds: what it decides is tested beside it (resaleAuthority).
+  const allow = vi.fn(async () => () => true);
+  const provider = (sign: Parameters<typeof managedShopProvider>[1], check: Parameters<typeof managedShopProvider>[2]) => managedShopProvider(ACCOUNT, sign, check, undefined, undefined, allow);
+
+  it("is refused, with nothing signed, by a wallet no host handed the web Shop's word on a resale step", async () => {
+    signedIn("example-session-1");
+    const sign = vi.fn(async () => "0xsigned");
+    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("asks the web Shop's word with the step it is, and holds to its answer until the signature is handed back", async () => {
+    signedIn("example-session-1");
+    let holds = true;
+    const sign = vi.fn(async () => ((holds = false), "0xsigned"));
+    const word = vi.fn(async () => () => holds);
+    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined, undefined, undefined, word), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ name: "ReviewEndedError" });
+    expect(word).toHaveBeenCalledWith(ACCOUNT, expect.objectContaining({ kind: "operatorGrant" }), expect.anything(), { kind: "resale", step: "grant", chainId: 137, contract: collection, tokenId: null });
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
 
   it("is signed under the sign-in there when it was asked, which the signer gets to hold to", async () => {
     signedIn("example-session-1");
     const sign = vi.fn(async () => "0xsigned");
-    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined), confirmIntent(grant), () => true).request(request)).resolves.toBe("0xsigned");
+    await expect(intentProvider(provider(sign, async () => undefined), confirmIntent(grant), () => true).request(request)).resolves.toBe("0xsigned");
     expect(sign).toHaveBeenCalledWith(expect.anything(), ACCOUNT, { live: expect.any(Function), signIn: { kind: "thirdweb", token: "example-session-1" } });
   });
 
@@ -204,14 +242,14 @@ describe("the in-app wallet's signature for a confirmed operation", () => {
     signedIn("example-session-1");
     const sign = vi.fn(async () => "0xsigned");
     const check = vi.fn(async () => void signedIn("example-session-2"));
-    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, check), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
+    await expect(intentProvider(provider(sign, check), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
     expect(sign).not.toHaveBeenCalled();
   });
 
   it("is not handed back when the sign-in changed while the signer signed", async () => {
     signedIn("example-session-1");
     const sign = vi.fn(async () => (signedIn("example-session-2"), "0xsigned"));
-    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
+    await expect(intentProvider(provider(sign, async () => undefined), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
     expect(sign).toHaveBeenCalledTimes(1);
   });
 
@@ -220,7 +258,7 @@ describe("the in-app wallet's signature for a confirmed operation", () => {
     let live = true;
     const sign = vi.fn(async () => "0xsigned");
     const check = vi.fn(async () => void (live = false));
-    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, check), confirmIntent(grant), () => live).request(request)).rejects.toMatchObject({ name: "ReviewEndedError" });
+    await expect(intentProvider(provider(sign, check), confirmIntent(grant), () => live).request(request)).rejects.toMatchObject({ name: "ReviewEndedError" });
     expect(sign).not.toHaveBeenCalled();
   });
 });

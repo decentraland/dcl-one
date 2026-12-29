@@ -4,16 +4,21 @@ import { readFileSync } from "node:fs";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { join } from "node:path";
 
-import { QueryClient, type InfiniteData } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { concat, decodeFunctionData, encodeAbiParameters, keccak256, recoverTypedDataAddress, toBytes, type Hex } from "viem";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { CHAIN } from "@shop/model/chain";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { BOOK } from "@shop/payment/fixtures";
 import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
-import type { MyAsset } from "@shop/market/lib/api";
+import type { NftResult } from "@catalyst-api/market/NftResult";
+import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { myLandKey } from "@shop/land/my-land";
+import type { MyAsset, MyAssetsCategory } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
+import { WalletAccountChangedError } from "../../market/lib/tx";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { issueTokens } from "./issue";
 import { fakeChain, fakeShop, fakeWallet, noWait } from "../../market/testing";
@@ -38,13 +43,14 @@ import {
 } from "./coupons";
 import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
-import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, RelistFailedError, type ImportItem } from "./import";
-import { patchManageCaches } from "./manage-cache";
+import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, prepareImportRow, RelistFailedError, type ImportItem } from "./import";
+import { myAssetsKey, patchManageCaches, type ManagePatch } from "./manage-cache";
+import { parcelResult, saleOrder } from "../../land/fixtures";
 import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
 import { standardLeafHash, standardMerkleRoot } from "./merkle";
 import { fetchSellerSales } from "@shop/market/sales";
-import { buildStoreMetadata, draftFromStore, isValidLink, storeUrn } from "@shop/market/creatorStore";
+import { buildStoreMetadata, draftFromStore, emptyStore, isValidLink, storeUrn } from "@shop/market/creatorStore";
 import { fetchStore, saveStore } from "./store";
 
 const FIXTURES = join(__dirname, "../../../../../../../services/catalyst/tests/fixtures/shop/offchain-marketplace-contract@87350c63e/derived");
@@ -116,6 +122,17 @@ describe("creator sales (coupons)", () => {
     expect(signer.toLowerCase()).toBe(wallet.address);
   });
 
+  it("asks for no discount once the wallet moves while the signature indexes are read", async () => {
+    for (const named of [true, false]) {
+      const wallet = fakeWallet();
+      const account = named ? wallet.address : undefined;
+      const readIndexes = async () => ((wallet.address = BOOK.reseller), { contractSignatureIndex: 0, signerSignatureIndex: 1 });
+      const sale = createCollectionSale({ review: reviewAttempt(), provider: wallet, account, chainId: CHAIN.POLYGON, collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY }, { now: () => NOW, readIndexes });
+      await expect(sale).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+      expect(wallet.signed).toHaveLength(0);
+    }
+  });
+
   it("refuses terms the contract or the product would refuse before signing", () => {
     const base = { collections: [BOOK.collection], discountPct: 30, endsAtMs: NOW + DAY };
     const problem = (terms: object) => {
@@ -155,6 +172,8 @@ describe("creator sales (coupons)", () => {
       state: null,
       status: "active",
     };
+    await expect(endSale({ review: reviewAttempt(), provider: wallet, sale: { ...sale, signer: BOOK.reseller }, wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect(wallet.sent).toHaveLength(0);
     await endSale({ review: reviewAttempt(), provider: wallet, sale, wait: noWait });
     expect(wallet.sent[0]!.to).toBe(COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe(selectors.CouponManager!.functions[Object.keys(selectors.CouponManager!.functions).find((k) => k.startsWith("cancelSignature("))!]);
@@ -189,8 +208,17 @@ function importItem(listingType: "primary" | "secondary", over: Partial<ImportIt
 }
 
 /** A creator's classic MANA order of `itemId`, as the importable list shows item 7 at 3 MANA: the old listing an import takes down. */
+/** `classicOrder`, signed by `wallet` as it reads: a creator's MANA listing of an item, as the import finds it. */
+async function signedClassicOrder(wallet: ReturnType<typeof fakeWallet>, itemId = "7"): Promise<Trade> {
+  const { tradeTypedData } = await import("../../market/lib/trades");
+  const order = await classicOrder(wallet, itemId);
+  const typed = tradeTypedData(order, latestOffChainMarketplace(CHAIN.POLYGON));
+  const json = JSON.stringify({ ...typed, types: { EIP712Domain: [], ...typed.types } }, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
+  return { ...order, signature: (await wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, json] } as never)) as string };
+}
+
 async function classicOrder(wallet: ReturnType<typeof fakeWallet>, itemId = "7"): Promise<Trade> {
-  const signed = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId, chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+  const signed = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId, chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY }, { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) });
   const mana = { ...signed.received[0]!, assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(CHAIN.POLYGON).address, amount: "3000000000000000000" } as Trade["received"][number];
   return { ...signed, id: "old-1", contract: latestOffChainMarketplace(CHAIN.POLYGON).address, received: [mana] };
 }
@@ -214,23 +242,29 @@ describe("listing import is restricted to eligible primary inventory", () => {
 
   describe("what it tells of the old listing's cancellation", () => {
     const HASH = `0x${"a".repeat(64)}`;
+    /** What `fakeWallet` answers its first send with. */
+    const SENT = `0x${"1".padStart(64, "0")}`;
     const answered = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
     const noAnswer = async () => {
       throw new TypeError("Failed to fetch");
     };
     const no = Object.assign(new Error("User rejected"), { code: 4001 });
 
-    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean; relayOnly?: boolean }, string[]]>([
+    it.each<[string, { relay?: () => Promise<Response>; declines?: string; reverts?: boolean; relayOnly?: boolean; endsOnceSigned?: boolean }, string[]]>([
       ["signs, the relay answers nothing sure and they decline to read the network", { relay: answered(null, 502), declines: "eth_chainId" }, ["may-be-sent"]],
       ["signs, and the relay fails saying what a wallet would", { relay: answered({ message: "User rejected" }, 502) }, ["may-be-sent"]],
       ["signs, and the relay's answer is lost with a revert's name", { relay: () => Promise.reject(Object.assign(new Error("lost"), { name: "TxRevertedError" })) }, ["may-be-sent"]],
       ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
       ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
       ["signs, the relay sends nothing and they decline to send it themselves", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs in-app, and the relay says it sent nothing", { relay: answered({ ok: false, error: "quota_reached", not_sent: true }, 429), relayOnly: true }, ["may-be-sent", "not-sent"]],
+      ["signs in-app, and the relay refuses without saying so", { relay: answered({ ok: false, error: "quota_reached" }, 429), relayOnly: true }, ["may-be-sent"]],
+      ["signs in-app, and the review ends before the relay is handed it", { relay: noAnswer, relayOnly: true, endsOnceSigned: true }, ["may-be-sent", "not-sent"]],
+      ["signs, the relay sends nothing, and what the wallet then sends reverts", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), reverts: true }, ["may-be-sent", "may-be-sent"]],
       ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, relay only, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true, relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
-    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts, relayOnly }, expected) => {
+    ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts, relayOnly, endsOnceSigned }, expected) => {
       const wallet = fakeWallet();
       const market = latestOffChainMarketplace(CHAIN.POLYGON);
       restore = fakeChain({
@@ -238,7 +272,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
           [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
           [BOOK.collection]: { abi: (await import("@shop/market/lib/contracts")).COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
         },
-        reverted: new Set(reverts ? [HASH] : []),
+        reverted: new Set(reverts ? [HASH, SENT] : []),
       });
       const old = await classicOrder(wallet);
       const shop = fakeShop([
@@ -251,7 +285,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       if (declines) wallet.failNext(declines, no);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, relayOnly, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
+        await expect(importListing(importItem("primary"), 15, { review: { live: () => !(endsOnceSigned && steps.length > 0) }, provider: wallet, relayOnly, wait: noWait, sleep: async () => {}, onCancellation: (s) => steps.push(s) })).rejects.toBeInstanceOf(Error);
       } finally {
         setShopClient(null);
       }
@@ -295,7 +329,47 @@ describe("listing import is restricted to eligible primary inventory", () => {
       }
     });
 
-    it("when a wallet that pays its own gas declines", async () => {
+    it.each([
+      ["through the wallet itself, reporting nothing", true, 0],
+      ["through the new listing's binding, which would report it", false, 1],
+    ])("%s, for a browser wallet", async (_, direct, reported) => {
+      const wallet = fakeWallet();
+      const market = latestOffChainMarketplace(CHAIN.POLYGON);
+      restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+      const trade = await classicOrder(wallet);
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: trade } }) }]);
+      const { setShopClient } = await import("@shop/api/document-client");
+      const { confirmIntent, intentProvider } = await import("@shop/market/lib/intentProvider");
+      const { setIntentMismatchReporter } = await import("@shop/market/lib/intentReports");
+      setShopClient(shop.client);
+      globalThis.fetch = noAnswer as typeof fetch;
+      const reports: unknown[] = [];
+      setIntentMismatchReporter((r) => reports.push(r));
+      const listing = confirmIntent({
+        kind: "listing",
+        account: wallet.address,
+        chainId: CHAIN.POLYGON,
+        asset: { kind: "item", contract: BOOK.collection, itemId: 7n },
+        price: { kind: "usdPegged", wei: 1n },
+        beneficiary: wallet.address,
+        uses: 1,
+        expiresAtMs: Date.now() + DAY,
+      });
+      try {
+        const provider = intentProvider(wallet, listing, () => true);
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, wallet: direct ? wallet : undefined, wait: noWait })).rejects.toThrow("Failed to fetch");
+        expect(reports).toHaveLength(reported);
+      } finally {
+        setIntentMismatchReporter(null);
+        setShopClient(null);
+      }
+    });
+
+    it.each([
+      ["when a wallet that pays its own gas declines", no],
+      ["when the page refused before that wallet got it", new WalletAccountChangedError()],
+      ["when the page found that wallet on another network first", refusedBeforeWallet(new WrongNetworkError(137, 1))],
+    ])("%s", async (_what, refusal) => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
       restore = fakeChain({ contracts: { [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
@@ -303,10 +377,10 @@ describe("listing import is restricted to eligible primary inventory", () => {
       const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address, received: [{ ...old.received[0]!, contractAddress: manaToken(CHAIN.ETHEREUM).address }] } } }) }]);
       const { setShopClient } = await import("@shop/api/document-client");
       setShopClient(shop.client);
-      wallet.failNext("eth_sendTransaction", no);
+      wallet.failNext("eth_sendTransaction", refusal);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
+        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(refusal);
       } finally {
         setShopClient(null);
       }
@@ -382,6 +456,33 @@ describe("listing import is restricted to eligible primary inventory", () => {
     }
   });
 
+  it.each<[string, boolean]>([
+    ["lets the Shop sell the collection", false],
+    ["signs the new listing", true],
+  ])("an import %s from no other account than the one that confirmed it", async (_what, minter) => {
+    const wallet = fakeWallet();
+    const seller = wallet.address;
+    const market = latestOffChainMarketplace(CHAIN.POLYGON);
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n }, [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? minter : 0n) } } });
+    const old = await classicOrder(wallet);
+    const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) }]);
+    let relayed = 0;
+    globalThis.fetch = (async () => (relayed++, new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` })))) as typeof fetch;
+    wallet.signed.length = 0;
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (relayed > 0 && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(shop.client);
+    try {
+      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, account: seller, wait: noWait })).rejects.toMatchObject({ name: "RelistFailedError", original: { name: "WalletAccountChangedError" } });
+    } finally {
+      setShopClient(null);
+    }
+    // The old listing's cancellation, and nothing after it.
+    expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
+  });
+
   it("postListingWithRetry retries only the conflict and stops when aborted", async () => {
     const conflict = Object.assign(new Error("already an open order"), {});
     const post = vi.fn().mockRejectedValueOnce(conflict).mockResolvedValue({ id: "t" });
@@ -419,6 +520,13 @@ describe("listing import is restricted to eligible primary inventory", () => {
     sleep.mockClear();
     expect(await postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post: settling, sleep })).toEqual({ id: "accepted" });
     expect(sleep.mock.calls).toEqual([[3000], [3000], [4000]]);
+
+    const review = reviewAttempt();
+    const stopped = vi.fn().mockRejectedValue(refusal);
+    const endReview = vi.fn(async () => review.revoke());
+    await expect(postListingWithRetry(signed, { review, cancelledOrder, post: stopped, sleep: endReview })).rejects.toBe(refusal);
+    expect(endReview.mock.calls).toEqual([[3000]]);
+    expect(stopped).toHaveBeenCalledTimes(1);
   });
 
   it("postListingWithRetry returns a listing the Shop accepted, even when its signal aborts meanwhile", async () => {
@@ -494,7 +602,7 @@ describe("the store entity", () => {
     expect(await hashV1(gen(1_000_000))).toBe("bafybeibzkbowoigzk4wlvh2sybr3yn2ywbeuuxivvac6tt2matk4l5jvpi");
   });
 
-  it("reads the active store entity, keeps only https links, and an empty store on failure", async () => {
+  it("reads the active store entity and keeps only https links", async () => {
     const peer = "https://node.test";
     const fetchImpl = vi.fn(async () =>
       Response.json([
@@ -507,11 +615,24 @@ describe("the store entity", () => {
     const store = await fetchStore(BOOK.creator, { base: peer, fetchImpl: fetchImpl as unknown as typeof fetch });
     expect(store).toEqual({ cover: `${peer}/content/contents/bafkcover`, coverHash: "bafkcover", description: "Hi", links: { website: "", twitter: "https://www.twitter.com/me", discord: "", facebook: "" } });
     expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ pointers: [storeUrn(BOOK.creator)] });
-    expect(await fetchStore(BOOK.creator, { base: peer, fetchImpl: (async () => { throw new Error("down"); }) as typeof fetch })).toMatchObject({ description: "" });
     expect(draftFromStore(store).coverName).toBe("cover/bafkcover");
     expect(isValidLink("discord", "https://discord.gg/abc")).toBe(true);
     expect(isValidLink("discord", "https://evil.example")).toBe(false);
     expect(buildStoreMetadata(BOOK.creator.toUpperCase(), draftFromStore(store))).toMatchObject({ owner: BOOK.creator, links: [{ name: "twitter" }], version: 1 });
+  });
+
+  it("answers an empty store only when the server lists none for the account", async () => {
+    const read = (answer: () => Promise<Response>) => fetchStore(BOOK.creator, { base: "https://node.test", fetchImpl: answer as typeof fetch });
+    expect(await read(async () => Response.json([]))).toEqual(emptyStore());
+    await expect(read(async () => Response.json([], { status: 503 }))).rejects.toThrow();
+    await expect(read(async () => Response.json({ error: "busy" }))).rejects.toThrow();
+    await expect(read(async () => new Response("<html>"))).rejects.toThrow();
+    await expect(read(async () => Response.json([{ content: [] }]))).rejects.toThrow();
+    await expect(
+      read(async () => {
+        throw new Error("down");
+      }),
+    ).rejects.toThrow("down");
   });
 
   it("deploys a STORE entity signed on top of the owner's auth chain; refuses another account's identity", async () => {
@@ -680,6 +801,38 @@ describe("creations and sale state", () => {
     expect(sanitizeCollectionName("dcl://neon_nights")).toBe("Neon Nights");
   });
 
+  it.each([
+    [{}, 730, false],
+    [{ cap: 250 }, 250, true],
+  ])("reads a seller's sales past the 100 rows the server gives at once (%o)", async (opts, read, truncated) => {
+    const rows = Array.from({ length: 730 }, (_, i) => ({ id: `s${i}`, itemId: "7", contractAddress: BOOK.collection, buyer: BOOK.buyer, chainId: 137, network: "MATIC", price: "1", seller: BOOK.creator, timestamp: NOW, tokenId: "1", txHash: "0x", type: "mint" }));
+    const shop = fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => {
+      const skip = Number(url.searchParams.get("skip") ?? 0);
+      return { body: { data: rows.slice(skip, skip + Math.min(100, Number(url.searchParams.get("first")))), total: rows.length } };
+    } }]);
+    const out = await fetchSellerSales({ seller: BOOK.creator }, opts, shop.client);
+    expect(out).toMatchObject({ total: 730, truncated });
+    expect(out.rows.map((row) => row.id)).toEqual(rows.slice(0, read).map((row) => row.id));
+  });
+
+  it("asks for a seller's sales one page at a time, and says so when it stops before the server's own count does", async () => {
+    let [running, most, asked] = [0, 0, 0];
+    const client = {
+      market: {
+        sales: async ({ first }: { first: number }) => {
+          most = Math.max(most, ++running);
+          asked += 1;
+          await Promise.resolve();
+          running -= 1;
+          // A seller of more: the server counts to 5,000 and no further.
+          return { data: Array.from({ length: Math.min(100, first) }, (_, i) => ({ id: `s${i}`, contractAddress: BOOK.collection, price: "1", timestamp: NOW })), total: 5000 };
+        },
+      },
+    } as unknown as Parameters<typeof fetchSellerSales>[2];
+    const out = await fetchSellerSales({ seller: BOOK.creator }, {}, client);
+    expect([out.rows.length, out.truncated, asked, most]).toEqual([2000, true, 20, 1]);
+  });
+
   it("caps a seller's sales read and says it was cut short", async () => {
     const rows = Array.from({ length: 3 }, (_, i) => ({ id: `s${i}`, itemId: "7", contractAddress: BOOK.collection, buyer: BOOK.buyer, chainId: 137, network: "MATIC", price: "1", seller: BOOK.creator, timestamp: NOW, tokenId: "1", txHash: "0x", type: "mint" }));
     const shop = fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: ({ url }) => ({ body: { data: rows.slice(0, Number(url.searchParams.get("first"))), total: 10 } }) }]);
@@ -728,18 +881,340 @@ describe("capabilities and caches", () => {
   it("patches an owned token's listing with its MANA price, and drops a transferred one", () => {
     const qc = new QueryClient();
     const asset: MyAsset = { id: "a", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
-    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
+    qc.setQueryData(["my-assets", BOOK.buyer, "wearables"], { items: [asset], total: 1 });
     qc.setQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer], asset);
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" });
     expect(qc.getQueryData<MyAsset>(["owned-token", BOOK.collection, "42", BOOK.buyer])?.listing).toEqual({ tradeId: "t1", orderId: "", price: { kind: "mana", wei: 5n } });
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
-    expect(qc.getQueryData<InfiniteData<{ items: MyAsset[]; total: number }>>(["my-assets", BOOK.buyer, "wearables"])?.pages[0]).toEqual({ items: [], total: 0 });
+    expect(qc.getQueryData(["my-assets", BOOK.buyer, "wearables"])).toEqual({ items: [], total: 0 });
     expect(qc.getQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer])).toBeNull();
+  });
+
+  it("takes a sold LAND off the account's own list, whatever the case of its address, and leaves the LAND it rents alone", () => {
+    const qc = new QueryClient();
+    const [sold, kept] = [parcelResult({ x: 1, y: 2, order: saleOrder("5") }), parcelResult({ x: 3, y: 4, order: saleOrder("7") })];
+    const own = myLandKey(BOOK.buyer, "owned");
+    const rented = { active: [], ended: [] };
+    const listed = () => qc.getQueryData<{ results: NftResult[]; total: number }>(own)!;
+    qc.setQueryData(own, { results: [sold, kept], total: 2 });
+    qc.setQueryData(myLandKey(BOOK.buyer, "rented"), rented);
+    const target = { address: BOOK.buyer.toUpperCase().replace("0X", "0x"), contractAddress: sold.nft.contractAddress.toUpperCase().replace("0X", "0x"), tokenId: sold.nft.tokenId };
+    patchManageCaches(qc, target, { kind: "removed" });
+    expect(listed().results.map((r) => r.order?.price)).toEqual([undefined, "7"]);
+    patchManageCaches(qc, target, { kind: "gone" });
+    expect(listed()).toEqual({ results: [kept], total: 1 });
+    expect(qc.getQueryData(myLandKey(BOOK.buyer, "rented"))).toBe(rented);
+  });
+
+  it.each([["held by the list", true], ["of another kind", false]])("leaves the LAND it had yet to read again still to be read, after a token is gone: %s", (_, held) => {
+    const qc = new QueryClient();
+    const [land, bought] = [parcelResult({ x: 1, y: 2 }), parcelResult({ x: 3, y: 4 })];
+    const own = myLandKey(BOOK.buyer, "owned");
+    const before = { results: [land, bought], total: 2 };
+    qc.setQueryData(own, before, { updatedAt: 1 });
+    void qc.invalidateQueries({ queryKey: own });
+    const token = held ? { contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId } : { contractAddress: BOOK.collection, tokenId: "42" };
+    patchManageCaches(qc, { address: BOOK.buyer, ...token }, { kind: "gone" });
+    expect(qc.getQueryState(own)!.isInvalidated).toBe(true);
+    if (held) expect(qc.getQueryData<{ results: NftResult[] }>(own)!.results).toEqual([bought]);
+    else expect([qc.getQueryData(own), qc.getQueryState(own)!.dataUpdatedAt]).toEqual([before, 1]);
+  });
+
+  it("has the LAND it was reading as a token went read again, as that read is dropped", async () => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const own = myLandKey(BOOK.buyer, "owned");
+    qc.setQueryData(own, { results: [land], total: 1 });
+    let dropped = false;
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise(() => signal.addEventListener("abort", () => (dropped = true))));
+    onTestFinished(new QueryObserver(qc, { queryKey: own, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(qc.getQueryState(own)!.fetchStatus).toBe("fetching"));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "gone" });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    expect([dropped, qc.getQueryState(own)!.isInvalidated]).toEqual([true, true]);
+    expect(qc.getQueryData<{ results: NftResult[] }>(own)!.results).toEqual([]);
+  });
+
+  it("takes a token that is gone off the page that has it, and leaves the list's others as they were read", () => {
+    const qc = new QueryClient();
+    const land = [1, 2, 3].map((x) => parcelResult({ x, y: 1 }));
+    const asset = (tokenId: string): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
+    const own = myLandKey(BOOK.buyer, "owned");
+    const mine = ["my-assets", BOOK.buyer, "wearables"];
+    const second = { results: land.slice(2), total: 3 };
+    const last = { items: [asset("3")], total: 3 };
+    qc.setQueryData([...own, 0], { results: land.slice(0, 2), total: 3 }, { updatedAt: 1 });
+    qc.setQueryData([...own, 1], second, { updatedAt: 1 });
+    qc.setQueryData([...mine, 0], { items: [asset("1"), asset("2")], total: 3 }, { updatedAt: 1 });
+    qc.setQueryData([...mine, 1], last, { updatedAt: 1 });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land[0]!.nft.contractAddress, tokenId: land[0]!.nft.tokenId }, { kind: "gone" });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "1" }, { kind: "gone" });
+    expect(qc.getQueryData([...own, 0])).toEqual({ results: [land[1]], total: 2 });
+    expect(qc.getQueryData([...mine, 0])).toEqual({ items: [asset("2")], total: 2 });
+    // They are read again when they open, as the page that had it: an item of each moved one place up.
+    expect([[...own, 0], [...own, 1], [...mine, 0], [...mine, 1]].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, true, true]);
+    expect([[...own, 1], [...mine, 1]].map((key) => [qc.getQueryData(key), qc.getQueryState(key)!.dataUpdatedAt])).toEqual([[second, 1], [last, 1]]);
+  });
+
+  describe("the account's lists by status", () => {
+    const asset = (tokenId: string, over: Partial<MyAsset> = {}): MyAsset => ({ id: tokenId, contractAddress: BOOK.collection, tokenId, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null, ...over });
+    const price = (wei: bigint) => ({ kind: "mana", wei: wei as never }) as const;
+    const sold = (tokenId: string, wei = 5n) => asset(tokenId, { isOnSale: true, listing: { tradeId: "t1", orderId: "", price: price(wei) } });
+    const page = (status: "all" | "on_sale" | "not_for_sale", index = 0, { address = BOOK.buyer as string, category = "wearable" as MyAssetsCategory } = {}) => [...myAssetsKey(address, category, status, "newest"), index];
+    const target = { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" };
+    const listed: ManagePatch = { kind: "listed", price: price(5n), tradeId: "t1" };
+
+    it.each([
+      { change: "is put on sale", patch: listed, leaves: "not_for_sale", joins: "on_sale", before: asset("42"), after: sold("42") },
+      { change: "is taken off sale", patch: { kind: "removed" } as ManagePatch, leaves: "on_sale", joins: "not_for_sale", before: sold("42"), after: asset("42", { listing: undefined }) },
+    ] as const)("take a token that $change off the one it leaves, and forget the one it joins", ({ patch, leaves, joins, before, after }) => {
+      const qc = new QueryClient();
+      const other = page(joins, 0, { category: "emote" });
+      const theirs = page(joins, 0, { address: BOOK.creator });
+      qc.setQueryData(page("all"), { items: [before, asset("1")], total: 2 });
+      qc.setQueryData(page(leaves), { items: [before, asset("1")], total: 50 });
+      qc.setQueryData(page(leaves, 1), { items: [asset("2")], total: 50 });
+      for (const key of [page(joins), page(joins, 1), other, theirs]) qc.setQueryData(key, { items: [asset("3")], total: 49 });
+      patchManageCaches(qc, target, patch);
+      expect(qc.getQueryData(page("all"))).toEqual({ items: [after, asset("1")], total: 2 });
+      expect(qc.getQueryData(page(leaves))).toEqual({ items: [asset("1")], total: 49 });
+      expect(qc.getQueryData(page(leaves, 1))).toEqual({ items: [asset("2")], total: 50 });
+      expect([page(joins), page(joins, 1)].map((key) => qc.getQueryState(key)!)).toMatchObject([{ status: "pending", data: undefined }, { status: "pending", data: undefined }]);
+      // Neither another category's list nor another account's can hold it.
+      expect([other, theirs].map((key) => qc.getQueryData(key))).toEqual([{ items: [asset("3")], total: 49 }, { items: [asset("3")], total: 49 }]);
+      expect([page("all"), page(leaves), page(leaves, 1), other, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, true, true, false]);
+    });
+
+    it("keep every page of On Sale after a new price for a token one of them holds", () => {
+      const qc = new QueryClient();
+      const second = { items: [sold("9")], total: 49 };
+      qc.setQueryData(page("on_sale"), { items: [sold("42", 3n)], total: 49 });
+      qc.setQueryData(page("on_sale", 1), second);
+      patchManageCaches(qc, target, listed);
+      expect([page("on_sale"), page("on_sale", 1)].map((key) => qc.getQueryData(key))).toEqual([{ items: [sold("42", 5n)], total: 49 }, second]);
+    });
+
+    it.each([
+      ["an emote", "emote", [true, false]],
+      ["one whose category isn't known", undefined, [false, false]],
+    ])("forget only the list that a token no list holds can join: %s", (_, category, kept) => {
+      const qc = new QueryClient();
+      const lists = [page("on_sale"), page("on_sale", 0, { category: "emote" })];
+      for (const key of lists) qc.setQueryData(key, { items: [], total: 0 });
+      patchManageCaches(qc, { ...target, category }, listed);
+      expect(lists.map((key) => qc.getQueryData(key) !== undefined)).toEqual(kept);
+    });
+
+    it.each<[string, ManagePatch, number]>([
+      ["is put on sale", listed, 0],
+      ["is taken off sale", { kind: "removed" }, 1],
+      ["is gone", { kind: "gone" }, 0],
+    ])("read again at once only the list on screen that a token joins, after it %s", async (_, patch, reads) => {
+      const qc = new QueryClient();
+      const lists = [page("all"), page("on_sale"), page("not_for_sale")];
+      const asked: unknown[] = [];
+      for (const queryKey of lists) {
+        const answer = { items: queryKey[3] === "not_for_sale" ? [] : [sold("42")], total: queryKey[3] === "not_for_sale" ? 0 : 1 };
+        onTestFinished(new QueryObserver(qc, { queryKey, queryFn: async () => (asked.push(queryKey[3]), answer), staleTime: 60_000 }).subscribe(() => {}));
+      }
+      await vi.waitFor(() => expect(lists.every((key) => qc.getQueryState(key)!.status === "success")).toBe(true));
+      asked.length = 0;
+      patchManageCaches(qc, target, patch);
+      expect(asked).toEqual(reads ? ["not_for_sale"] : []);
+      expect(lists.map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, !reads]);
+    });
+  });
+
+  it.each([
+    ["a page of its items", ["my-assets", BOOK.buyer, "wearable", "all", 1]],
+    ["the token", ["owned-token", BOOK.collection, "42", BOOK.buyer]],
+    ["what is on sale of its items", ["secondary-sale-state", "42"]],
+  ])("starts %s again when the change stops its first read", async (_, queryKey) => {
+    const qc = new QueryClient();
+    const answers: Array<(value: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push(resolve))));
+    const closed = [...queryKey, "closed"];
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    void qc.prefetchQuery({ queryKey: closed, queryFn });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(3));
+    answers[0]!("before the change");
+    answers[2]!({ items: [], total: 0 });
+    await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 0 }));
+    // One that isn't on screen waits until it is.
+    expect([qc.getQueryState(closed)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 3]);
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is put on sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }],
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("reads again the pages of LAND it was reading as a token %s, had any or not, and drops what they were answering", async (_, patch) => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const other = parcelResult({ x: 5, y: 5 });
+    const target = { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId };
+    // The first and the third were never read; the second was, a while ago.
+    const pages = [0, 1, 2].map((page) => [...myLandKey(BOOK.buyer, "owned"), page]);
+    const cached = { results: [other], total: 49 };
+    qc.setQueryData(pages[1]!, cached, { updatedAt: 1 });
+    const answers: Array<[unknown, (value: unknown) => void]> = [];
+    const queryFn = vi.fn(({ queryKey, signal }: { queryKey: readonly unknown[]; signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push([queryKey.at(-1), resolve]))));
+    for (const queryKey of pages.slice(0, 2)) onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    void qc.prefetchQuery({ queryKey: pages[2]!, queryFn });
+    await vi.waitFor(() => expect(answers.map(([page]) => page)).toEqual([0, 1, 2]));
+    patchManageCaches(qc, target, patch);
+    await vi.waitFor(() => expect(answers.slice(3).map(([page]) => page).sort()).toEqual([0, 1]));
+    for (const [, answer] of answers.slice(0, 3)) answer({ results: [land], total: 1 });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(pages.map((key) => qc.getQueryData(key))).toEqual([undefined, cached, undefined]);
+    for (const [, answer] of answers.slice(3)) answer({ results: [other], total: 1 });
+    await vi.waitFor(() => expect(pages.slice(0, 2).map((key) => qc.getQueryData(key))).toEqual([{ results: [other], total: 1 }, { results: [other], total: 1 }]));
+    // One that isn't on screen waits until it is.
+    expect([qc.getQueryState(pages[2]!)!.fetchStatus, queryFn.mock.calls.length]).toEqual(["idle", 5]);
+  });
+
+  it("reads again a page that doesn't hold the token when the change stops a later read of it, and drops what it was answering", async () => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 1];
+    qc.setQueryData(queryKey, { items: [], total: 48 }, { updatedAt: 1 });
+    const answers: Array<(value: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>((resolve) => (signal.addEventListener("abort", () => {}), answers.push(resolve))));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    // Another one, which isn't on screen: it waits until it is.
+    const closed = ["my-assets", BOOK.buyer, "wearable", "all", 2];
+    qc.setQueryData(closed, { items: [], total: 48 }, { updatedAt: 1 });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    const later = vi.fn(() => new Promise<unknown>(() => {}));
+    void qc.prefetchQuery({ queryKey: closed, queryFn: later });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "listed", price: { kind: "mana", wei: 5n as never } });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(later).toHaveBeenCalledOnce();
+    answers[0]!({ items: [], total: 40 });
+    answers[1]!({ items: [], total: 49 });
+    await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual({ items: [], total: 49 }));
+    expect(answers).toHaveLength(2);
+  });
+
+  it("leaves a list that couldn't be read as it is, for who opens it to try again", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 0];
+    const queryFn = vi.fn(() => Promise.reject(new Error("down")));
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(qc.getQueryState(queryKey)!.status).toBe("error"));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    expect([qc.getQueryState(queryKey)!.status, queryFn.mock.calls.length]).toEqual(["error", 1]);
+  });
+
+  it("writes to a page it was reading again and reads it again once, and leaves the token as written", async () => {
+    const qc = new QueryClient();
+    const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const [page, token] = [["my-assets", BOOK.buyer, "wearable", "all", 0], ["owned-token", BOOK.collection, "42", BOOK.buyer]];
+    qc.setQueryData(page, { items: [asset], total: 2 }, { updatedAt: 1 });
+    qc.setQueryData(token, asset, { updatedAt: 1 });
+    const queryFn = vi.fn(({ signal }: { queryKey: readonly unknown[]; signal: AbortSignal }) => new Promise<unknown>(() => signal.addEventListener("abort", () => {})));
+    for (const queryKey of [page, token]) onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    queryFn.mockClear();
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect([qc.getQueryData(page), qc.getQueryData(token)]).toEqual([{ items: [], total: 1 }, null]);
+    expect(queryFn.mock.calls.map(([{ queryKey }]) => queryKey)).toEqual([page]);
+  });
+
+  it.each<[string, { page: number; total: number; has?: boolean; again: boolean }]>([
+    ["the page it was on, with others after it", { page: 0, total: 97, again: true }],
+    ["a page after or before it, with others after that one", { page: 1, total: 97, has: false, again: true }],
+    ["the last page", { page: 1, total: 50, again: false }],
+    ["the last page when it is full", { page: 1, total: 96, again: false }],
+    ["the last page, which didn't have it", { page: 1, total: 50, has: false, again: false }],
+  ])("reads the page on screen again once a token is gone only when that moves another onto it: %s", (_, { page, total, has = true, again }) => {
+    const asset = (id: number): MyAsset => ({ id: `${id}`, contractAddress: BOOK.collection, tokenId: `${id}`, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
+    const rows = Array.from({ length: Math.min(48, total - page * 48) }, (_, i) => i);
+    const lands = rows.map((x) => parcelResult({ x, y: 1 }));
+    const elsewhere = parcelResult({ x: 99, y: 99 });
+    for (const [queryKey, data, target] of [
+      [["my-assets", BOOK.buyer, "wearable", "all", page], { items: rows.map(asset), total }, { contractAddress: BOOK.collection, tokenId: has ? "0" : "99" }],
+      [[...myLandKey(BOOK.buyer, "owned"), page], { results: lands, total }, { contractAddress: elsewhere.nft.contractAddress, tokenId: (has ? lands[0]! : elsewhere).nft.tokenId }],
+    ] as const) {
+      const qc = new QueryClient();
+      const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
+      qc.setQueryData(queryKey, data);
+      onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
+      patchManageCaches(qc, { address: BOOK.buyer, ...target }, { kind: "gone" });
+      expect([queryKey[0], queryFn.mock.calls.length]).toEqual([queryKey[0], again ? 1 : 0]);
+      expect(qc.getQueryData(queryKey)).toMatchObject({ total: has ? total - 1 : total });
+    }
+  });
+
+  it.each<[string, ManagePatch, number]>([
+    ["not_for_sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }, 1],
+    ["all", { kind: "listed", price: { kind: "mana", wei: 5n as never } }, 0],
+    ["on_sale", { kind: "removed" }, 1],
+    ["all", { kind: "removed" }, 0],
+  ])("reads the page on screen of %s again after a change of a token's sale only when it leaves the list: %o", (status, patch, reads) => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", status, 0];
+    const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const others = Array.from({ length: 47 }, (_, i) => ({ ...asset, id: `9${i}`, tokenId: `9${i}` }));
+    const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
+    qc.setQueryData(queryKey, { items: [asset, ...others], total: 49 });
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, patch);
+    expect(queryFn).toHaveBeenCalledTimes(reads);
+  });
+
+  it.each<[string, ManagePatch]>([
+    ["is taken off sale", { kind: "removed" }],
+    ["is gone", { kind: "gone" }],
+  ])("has a page of the account's LAND that doesn't hold the token read again the next time it opens, and not before, after it %s", async (_, patch) => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const queryKey = [...myLandKey(BOOK.buyer, "owned"), 1];
+    const read = vi.fn(async () => ({ results: [land], total: 49 }));
+    const close = new QueryObserver(qc, { queryKey, queryFn: read, staleTime: 60_000 }).subscribe(() => {});
+    onTestFinished(close);
+    await vi.waitFor(() => expect(qc.getQueryState(queryKey)!.status).toBe("success"));
+    read.mockClear();
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: `${land.nft.tokenId}9` }, patch);
+    expect(qc.getQueryState(queryKey)!.isInvalidated).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("reads the account's LAND again once a new listing is up, and nobody else's", () => {
+    const qc = new QueryClient();
+    const land = parcelResult();
+    const [mine, theirs] = [myLandKey(BOOK.buyer, "owned"), myLandKey(BOOK.creator, "owned")];
+    for (const key of [mine, theirs]) qc.setQueryData(key, { results: [land], total: 1 });
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: land.nft.contractAddress, tokenId: land.nft.tokenId }, { kind: "listed", price: { kind: "mana", wei: 5n as never } });
+    expect([mine, theirs].map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, false]);
+  });
+
+  it("reads both LAND lists again after a purchase", () => {
+    const qc = new QueryClient();
+    const keys = [myLandKey(BOOK.buyer, "owned"), myLandKey(BOOK.buyer, "rented"), ["private", BOOK.buyer, "shop", "other"]];
+    for (const key of keys) qc.setQueryData(key, { results: [], total: 0 });
+    invalidateAfterPurchase(qc, { contractAddress: BOOK.collection, tokenId: "42" });
+    expect(keys.map((key) => qc.getQueryState(key)!.isInvalidated)).toEqual([true, true, false]);
   });
 });
 
 describe("an email account's in-app signer in the creator's store, which pays no fee", () => {
   const relayDown = async () => new Response(JSON.stringify(null), { status: 502 });
+
+  it("never pays from another account than the one that confirmed the copies, once the relay sends nothing", async () => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    let relayed = 0;
+    globalThis.fetch = async () => (relayed++, new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 }));
+    const account = wallet.address;
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (relayed > 0 && request.method === "eth_accounts" ? Promise.resolve([BOOK.reseller]) : answer(request));
+    await expect(issueTokens({ provider: wallet, review: reviewAttempt(), account, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait })).rejects.toMatchObject({ name: "WalletAccountChangedError" });
+    expect([relayed, wallet.signed.length, wallet.sent.length]).toEqual([1, 1, 0]);
+  });
 
   it("issues copies through the relay only: when the relay sends nothing, the wallet is never asked to send it", async () => {
     const wallet = fakeWallet();
@@ -750,9 +1225,33 @@ describe("an email account's in-app signer in the creator's store, which pays no
       issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", relayOnly, wait: noWait });
     await expect(issue(true)).rejects.toBeInstanceOf(MetaTransactionError);
     expect(wallet.sent).toHaveLength(0);
-    // A wallet that pays its own gas still sends it when the relay can't.
+    await expect(issue(false)).rejects.toMatchObject({ notSent: false });
+    expect(wallet.sent).toHaveLength(0);
+    // Only a definite refusal can fall through to a paid mint.
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
     await issue(false).catch(() => {});
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each([false, true])("never pays for a throttled mint or prompts during cooldown (not_sent %s)", async (notSent) => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    const issue = () => issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited", ...(notSent ? { not_sent: true } : {}) }), { status: 429, headers: { "Retry-After": "10" } }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(notSent ? 1_700_000_020_000 : 1_700_000_000_000);
+      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent });
+      const signed = wallet.signed.length;
+      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent: true });
+      expect(wallet.signed).toHaveLength(signed);
+      expect(posts).toHaveLength(1);
+      expect(wallet.sent).toHaveLength(0);
+    } finally {
+      vi.advanceTimersByTime(10000);
+      vi.useRealTimers();
+    }
   });
 
   /** The relay's requests, answered with `answer`. */
@@ -763,6 +1262,7 @@ describe("an email account's in-app signer in the creator's store, which pays no
   };
 
   it.each<[string, (old: Trade) => Trade]>([
+    ["an individually owned token", (old) => ({ ...old, sent: [{ ...old.sent[0]!, assetType: TRADE_ASSET.ERC721, tokenId: "7" } as Trade["sent"][number]] })],
     ["another item of the collection", (old) => ({ ...old, sent: [{ ...old.sent[0]!, itemId: "8" } as Trade["sent"][number]] })],
     ["another collection", (old) => ({ ...old, sent: [{ ...old.sent[0]!, contractAddress: "0x00000000000000000000000000000000000000c2" } as Trade["sent"][number]] })],
     ["another MANA price", (old) => ({ ...old, received: [{ ...old.received[0]!, amount: "4000000000000000000" } as Trade["received"][number]] })],
@@ -804,23 +1304,11 @@ describe("an email account's in-app signer in the creator's store, which pays no
     expect(wallet.sent).toHaveLength(0);
   });
 
-  it("imports a creation with an email account's in-app signer: the relayed cancellation, then the listing as confirmed", async () => {
+  /** An email account's in-app signer over `wallet`'s key, after the page's real check: the primary types it signed, the methods it was asked. */
+  async function inAppSigner(wallet: ReturnType<typeof fakeWallet>) {
     const { managedShopProvider } = await import("@/data/lib/auth/shop-wallet");
-    const { confirmIntent, intentProvider } = await import("@shop/market/lib/intentProvider");
-    const { primaryListingUses, usdCentsToUsdWei } = await import("../../market/lib/trades");
-    const wallet = fakeWallet();
-    const market = latestOffChainMarketplace(CHAIN.POLYGON);
-    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
-    restore = fakeChain({
-      contracts: {
-        [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
-      },
-    });
-    const old = await classicOrder(wallet);
-    const signed: string[] = [];
     const { managedTypedDataCheck } = await import("@/data/lib/auth/managed-typed-data");
-    // The in-app signer signs with the account's own key, after the page's real check of what it is asked to sign.
+    const signed: string[] = [];
     const inApp = managedShopProvider(
       wallet.address,
       async (typed) => {
@@ -832,28 +1320,64 @@ describe("an email account's in-app signer in the creator's store, which pays no
     const asked: string[] = [];
     const request = inApp.request.bind(inApp);
     inApp.request = ((args: { method: string; params?: unknown }) => (asked.push(args.method), request(args as never))) as typeof inApp.request;
-    const expiresAtMs = Date.now() + 30 * DAY;
-    const confirmed = confirmIntent({
+    return { inApp, signed, asked };
+  }
+
+  /** The listing an import confirms for item 7, at 15 credits paid to `account`. */
+  async function confirmedListing(account: string, expiresAtMs: number) {
+    const { confirmIntent } = await import("@shop/market/lib/intentProvider");
+    const { primaryListingUses, usdCentsToUsdWei } = await import("../../market/lib/trades");
+    return confirmIntent({
       kind: "listing",
-      account: wallet.address,
+      account,
       chainId: CHAIN.POLYGON,
       asset: { kind: "item", contract: BOOK.collection, itemId: 7n },
       price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(150)) },
-      beneficiary: wallet.address,
+      beneficiary: account,
       uses: primaryListingUses(25),
       expiresAtMs,
     });
+  }
+
+  it("imports a creation with an email account's in-app signer: the old listing cancelled as read, then the listing as confirmed", async () => {
+    const { confirmIntent, intentProvider } = await import("@shop/market/lib/intentProvider");
+    const { onChainTrade } = await import("../../market/lib/trades");
+    const wallet = fakeWallet();
+    const market = latestOffChainMarketplace(CHAIN.POLYGON);
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({
+      contracts: {
+        [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+      },
+    });
     const { setShopClient } = await import("@shop/api/document-client");
-    setShopClient(
-      fakeShop([
-        { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: old } }) },
-        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "new-1", contract: market.address } } }) },
-      ]).client,
-    );
+    const old = await signedClassicOrder(wallet);
+    const shop = fakeShop([
+      { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: old } }) },
+      { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "new-1", contract: market.address } } }) },
+    ]);
+    setShopClient(shop.client);
+    const { inApp, signed, asked } = await inAppSigner(wallet);
+    const expiresAtMs = Date.now() + 30 * DAY;
     const posts = relayCounting(async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` })));
     let created: Trade;
     try {
-      created = await importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: intentProvider(inApp, confirmed, () => true), relayOnly: true, expiresAtMs, wait: noWait, sleep: async () => {} });
+      const prepared = await prepareImportRow(importItem("primary"), wallet.address);
+      const reads = shop.requests.length;
+      const account = wallet.address.toLowerCase();
+      const cancel = confirmIntent({ kind: "tradeCancel", account, chainId: CHAIN.POLYGON, venue: market.address, trade: onChainTrade(prepared, account) as never });
+      created = await importListing(importItem("primary"), 15, {
+        review: reviewAttempt(),
+        provider: intentProvider(inApp, await confirmedListing(wallet.address, expiresAtMs), () => true),
+        prepared: { trade: prepared, provider: intentProvider(inApp, cancel, () => true) },
+        relayOnly: true,
+        expiresAtMs,
+        wait: noWait,
+        sleep: async () => {},
+      });
+      // Nothing was read again in its place: the one request after the preparation is the new listing's.
+      expect(shop.requests.slice(reads).map((r) => r.method)).toEqual(["POST"]);
     } finally {
       setShopClient(null);
     }
@@ -861,6 +1385,65 @@ describe("an email account's in-app signer in the creator's store, which pays no
     expect(signed).toEqual(["MetaTransaction", "Trade"]);
     expect(posts).toHaveLength(1);
     expect(asked).not.toContain("eth_sendTransaction");
+  });
+
+  it("cancels nothing for an email account through the listing's own confirmation, nor with no prepared listing", async () => {
+    const { intentProvider } = await import("@shop/market/lib/intentProvider");
+    const wallet = fakeWallet();
+    const market = latestOffChainMarketplace(CHAIN.POLYGON);
+    restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+    const old = await signedClassicOrder(wallet);
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: old } }) }]).client);
+    const { inApp, signed, asked } = await inAppSigner(wallet);
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` })));
+    try {
+      for (const provider of [intentProvider(inApp, await confirmedListing(wallet.address, Date.now() + DAY), () => true), inApp]) {
+        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(Error);
+      }
+    } finally {
+      setShopClient(null);
+    }
+    expect([signed.length, posts.length]).toEqual([0, 0]);
+    expect(asked).not.toContain("eth_sendTransaction");
+  });
+
+  describe("an email account's old listing, read before anything is confirmed", () => {
+    const serve = async (reply: () => { status?: number; body: unknown }) => {
+      const { setShopClient } = await import("@shop/api/document-client");
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply }]).client);
+      onTestFinished(() => setShopClient(null));
+    };
+
+    it("is the row's listing, signed by the account, frozen", async () => {
+      const wallet = fakeWallet();
+      const old = await signedClassicOrder(wallet);
+      await serve(() => ({ body: { ok: true, data: old } }));
+      const prepared = await prepareImportRow(importItem("primary"), wallet.address);
+      expect(prepared).toEqual(old);
+      expect(Object.isFrozen(prepared.received[0])).toBe(true);
+    });
+
+    it.each<[string, (old: Trade, wallet: ReturnType<typeof fakeWallet>) => Trade, string?]>([
+      ["signed for other terms", (old) => ({ ...old, checks: { ...old.checks, salt: `0x${"22".repeat(32)}` } })],
+      ["signed by nobody", (old) => ({ ...old, signature: `0x${"ab".repeat(65)}` })],
+      ["another account's", (old) => old, BOOK.reseller],
+      ["another MANA price", (old) => ({ ...old, received: [{ ...old.received[0]!, amount: "4000000000000000000" } as Trade["received"][number]] })],
+    ])("is refused when it is %s", async (_what, change, account) => {
+      const wallet = fakeWallet();
+      const old = change(await signedClassicOrder(wallet), wallet);
+      await serve(() => ({ body: { ok: true, data: old } }));
+      await expect(prepareImportRow(importItem("primary"), account ?? wallet.address)).rejects.toBeInstanceOf(OldListingChangedError);
+    });
+
+    it("is never taken as down when it is gone, and reads again when it couldn't be read", async () => {
+      await serve(() => ({ status: 404, body: { ok: false, message: "not found" } }));
+      await expect(prepareImportRow(importItem("primary"), BOOK.reseller)).rejects.toBeInstanceOf(OldListingChangedError);
+      await serve(() => ({ status: 500, body: { ok: false, message: "down" } }));
+      const failure = await prepareImportRow(importItem("primary"), BOOK.reseller).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(OldListingChangedError);
+    });
   });
 
   it("takes an imported item's old listing down through the relay only: when the relay sends nothing, nothing else is sent", async () => {

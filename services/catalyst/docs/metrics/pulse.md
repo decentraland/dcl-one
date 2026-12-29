@@ -2,7 +2,9 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
-Every family on this page except `pulse_enet_socket_errors_total` (below) renders from start-up,
+The port opens once Pulse holds its deployment lease, so a target that is down can be a Pulse that
+is [waiting to start](../comms/comms-crate.md#deployment-generation-ownership).
+Every family on this page except `pulse_enet_socket_errors_total` (below) renders once it opens,
 before its first event. The largest is `pulse_peer_rtt_seconds`: 14 transport and region pairs of
 13 series each (182 series). The shared `process_*` families are extra.
 This page does not list every family Pulse registers. These have no section here:
@@ -15,7 +17,7 @@ denominator for `pulse_cluster_lookups_refused_total`, which covers all four loo
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
-says otherwise. Every series renders from process start, a counter or gauge at 0 and a histogram or
+says otherwise. Every series renders as soon as the port opens, a counter or gauge at 0 and a histogram or
 summary with a count of 0, so a rate or a ratio reads `0`, not `no data`, before its first event.
 A gauge reads 0 until its first pass or event sets it, which is also its value while the feature it
 measures (clustering, NATS, scene listeners) is off. The exception is
@@ -248,8 +250,10 @@ fetched with `pkgs.fetchurl` by hash:
   file. The URL is
   `https://web.archive.org/web/<timestamp>id_/https://download.geonames.org/export/dump/countryInfo.txt`
   (`id_` asks for the file as archived); `https://archive.org/wayback/available?url=download.geonames.org/export/dump/countryInfo.txt`
-  lists a snapshot's timestamp. Update the timestamp in the file name and URL, and set `hash` the same
-  way.
+  lists a snapshot's timestamp. Update the timestamp in the file name and the first URL, and set `hash`
+  the same way. The second URL, GeoNames' current file, is tried only when the Wayback Machine refuses
+  the download (it answers HTTP 429 to build runners at times), and its bytes are accepted only while
+  they match `hash`; a newer GeoNames file fails the build instead of changing the data.
 
 After an update, check the files against the code with the ignored test
 `PULSE_GEO_DB_DIR=<folder with the three files> cargo test -p catalyst-comms --lib -- --ignored real_data`

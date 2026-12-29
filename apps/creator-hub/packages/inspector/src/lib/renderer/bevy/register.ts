@@ -7,6 +7,7 @@ import { onSceneBuildEvent } from '../../logic/scene-build-events';
 import { getSceneClient } from '../../rpc/scene';
 import { store } from '../../../redux/store';
 import { selectAssetCatalog } from '../../../redux/app';
+import { getScenePreviewRuns } from '../../../redux/ui';
 import {
   setEntityIdFloor,
   resetEntityIdFloor,
@@ -41,11 +42,13 @@ import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
 import { createPreviewBridge } from './preview-bridge';
 import { createSceneBaseBridge } from './scene-base-bridge';
+import { createSceneConsole } from './scene-console';
 import { createSceneRunBridge } from './scene-run-bridge';
 import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
+import { hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -469,10 +472,14 @@ export function registerBevyRenderer(): void {
           ctrl: modifiers.isMultiSelect() && !modifiers.isShift(),
           alt: false,
         }),
+        editorCamera: bevy.editorCamera,
         iframe: engine.iframe,
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,
         console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
+        canvasParent: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.querySelector('canvas')
+            ?.parentElement,
         releasePointerLock: () =>
           (liveEngineWindow as unknown as Window | null)?.document?.exitPointerLock?.(),
       });
@@ -544,7 +551,16 @@ export function registerBevyRenderer(): void {
       // Scene run/freeze: the toolbar toggle posts the intent to the agent, which
       // runs /freeze_scene or /unfreeze_scene on the pinned scene. Default frozen
       // (the agent freezes on boot); the toggle runs it live.
+      const sceneConsole = createSceneConsole({
+        // The host may be gone or predate the method; the inline console has the lines anyway.
+        send: output =>
+          void getSceneClient()
+            ?.pushSceneConsole(output)
+            .catch(() => {}),
+        getUserRuns: () => getScenePreviewRuns(store.getState()),
+      });
       const sceneRunBridge = createSceneRunBridge({
+        onSceneLogs: (instance, entries) => sceneConsole.receive(instance, entries),
         // The agent finished a Stop/reset: the reloaded scene is re-pinned +
         // re-frozen. Now — and ONLY now, not on a blind timeout — replay the editor
         // overrides + animation pause (#1421: without this the fresh GLTFs animate
@@ -589,6 +605,7 @@ export function registerBevyRenderer(): void {
           if (bevy.sceneRun.isRunning()) bevy.sceneRun.setRunning(false);
         },
       });
+      const offSceneConsole = sceneRunBridge.onStoppedChange(sceneConsole.setStopped);
       // Hot-reload on code changes (#1419) — decided from the bundler's own per-file
       // build events the host relays, so the editor's autosave rebuilds never reload
       // (#1391). See build-reload-bridge.ts.
@@ -810,7 +827,7 @@ export function registerBevyRenderer(): void {
         assets: {
           isValidSrc: src => {
             const catalog = selectAssetCatalog(store.getState());
-            return !!catalog?.assets.some(asset => asset.path === src);
+            return hasSceneFile(src, !!catalog?.assets.some(asset => asset.path === src));
           },
           onChange: onAssetCatalogChange,
         },
@@ -850,6 +867,7 @@ export function registerBevyRenderer(): void {
           spawnAreas.disconnect();
           disconnectBrokenAssets();
           avatarHitboxes?.disconnect();
+          offSceneConsole();
           sceneRunBridge.disconnect();
           cameraBridge.disconnect();
           dropPoint.disconnect();

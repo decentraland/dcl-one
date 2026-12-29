@@ -128,8 +128,8 @@ pub(crate) fn process_transform_and_parent_updates(
         for (scene_entity, entry) in std::mem::take(&mut updates.last_write) {
             // (formerly synced the return-crdt timestamp from the staged entry here;
             // redundant now that receive's sync_lww_timestamps_from + force_update's
-            // current-timestamp bump keep it correct, and harmful for engine-initiated
-            // writes whose staged timestamp is a fresh low value)
+            // current-timestamp bump keep it correct. A console write is staged at the
+            // timestamp the scene's store gave it, so its entry carries that same value)
 
             let (transform, new_target_parent) = if entry.is_some {
                 match DclTransformAndParent::from_reader(&mut DclReader::new(&entry.data)) {

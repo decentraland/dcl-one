@@ -85,8 +85,7 @@ pub fn payments_config(
     }
 }
 
-/// A trial (`CREDITS_TRIAL_MODE`) takes no MANA for credits: these routes would hand a client the
-/// relay's own signer as a pay-to address for a top-up the credits lane then refuses.
+/// In a trial, payment reads are disabled, including discovery of the relayer address.
 fn refuse_in_a_trial(state: &SharedState) -> Result<(), ApiError> {
     if state.settings.trial_mode {
         return Err(ApiError::Forbidden(

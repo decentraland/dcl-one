@@ -8,7 +8,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { ShopNamesHero } from "@dcl/one-ui";
-import { NAME_TAKEN_TEXT, nameClaimLine, type NameClaimStatus } from "./claimLine";
+import { NAME_UNCHECKED_TEXT, nameClaimLine, type NameClaimStatus } from "./claimLine";
 import { NAME_INVALID_TEXT, NAME_MAX_LENGTH } from "./names";
 import "./names.css";
 
@@ -56,7 +56,7 @@ function Fixture() {
             onClaim={() => undefined}
             claimLabel="Claim name for 100 Credits"
             {...nameClaimLine(status, value, { marketplace, resaleHref: "/shop/names?section=resale", retry: () => undefined })}
-            reserve={NAME_TAKEN_TEXT}
+            reserve={NAME_UNCHECKED_TEXT}
           />
         </div>
       </div>

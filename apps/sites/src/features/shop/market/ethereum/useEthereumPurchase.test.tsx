@@ -34,6 +34,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
 }));
 
 const { purchaseStore, resetEthereumPurchasesForTests, useEthereumPurchase } = await import("./useEthereumPurchase");
+const { useEthereumAction } = await import("../components/useEthereumAction");
 
 const ORDER = parseAbi(["function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
 const NAME: EthereumPurchase = { kind: "name", name: "juanito", item: { name: "juanito", kind: "NAME" } };
@@ -154,6 +155,37 @@ describe("useEthereumPurchase", () => {
       });
     });
 
+    it.each([
+      ["stay on what it sent, in an action's dialog", true],
+      ["go back to idle, anywhere else", false],
+    ])("should %s, when the capability goes mid-way, and sign nothing more", async (_, action) => {
+      const { env } = paying(() => capability.on);
+      // Its first step waits for its block until `mine`.
+      const mined = chain.broadcast;
+      let mine = () => {};
+      chain.broadcast = (raw) => {
+        const hash = mined(raw);
+        const receipt = chain.receipts.get(hash)!;
+        chain.receipts.delete(hash);
+        mine = () => void chain.receipts.set(hash, receipt);
+        return hash;
+      };
+      const slow = { ...env, sleep: () => new Promise<void>((resolve) => setTimeout(resolve, 5)) };
+      const reviewed = { purchase: NAME };
+      const useDialog = () => useEthereumAction({ reviewed, account: wallet.account, purpose: "unlist", done: "unlisted", feeTestId: "fee", onClose: () => {}, env: slow }).view;
+      const { result, rerender } = renderHook(action ? useDialog : () => useEthereumPurchase(NAME, slow), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "register"]));
+      act(() => void result.current.confirm());
+      await waitFor(() => expect(chain.sent).toHaveLength(1));
+      capability.on = false;
+      rerender();
+      expect(result.current).toMatchObject(action ? { send: { kind: "sending" }, mustStayOpen: true } : { send: null, mustStayOpen: false });
+      mine();
+      if (action) await waitFor(() => expect(result.current.send?.kind).toBe("failed"));
+      else await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(chain.sent).toHaveLength(1);
+    });
+
     it("should forget the in-app wallets of every account but the one signed in, also once the page is left", async () => {
       const { env, switchTo } = paying();
       const { unmount } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
@@ -193,6 +225,65 @@ describe("useEthereumPurchase", () => {
       listedAt(9n);
       rerender({ purchase: second });
       await waitFor(() => expect(result.current).toMatchObject({ send: null, review: { price: 9n } }));
+    });
+
+    it("should tell once the purchase itself was sent, not its authorization, also with the page left", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const told = vi.fn();
+      const { result, unmount } = renderHook(() => useEthereumPurchase(parcel("5"), env, { onBuySent: () => told(chain.sent.length) }), { wrapper });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "buy"]));
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        unmount();
+        return broadcast(raw);
+      };
+      await act(async () => void result.current.confirm());
+      await waitFor(() => expect(told).toHaveBeenCalled());
+      // Two were out by then: the authorization, which says nothing, and the purchase.
+      expect(told.mock.calls[0]).toEqual([2]);
+    });
+
+    it("should tell while the purchase is on its way, and never the page of an account that signed in after", async () => {
+      const { env: paid, switchTo } = paying();
+      listedAt(5n);
+      // Once the purchase is out, its watch waits here for the test.
+      let look = () => {};
+      const env = { ...paid, sleep: () => (chain.sent.length < 2 ? Promise.resolve() : new Promise<void>((resolve) => (look = resolve))) };
+      const broadcast = chain.broadcast;
+      // The authorization confirms; the purchase stays on its way.
+      let bought: Hex | null = null;
+      chain.broadcast = (raw) => {
+        const hash = broadcast(raw);
+        if (chain.sent.length === 2) chain.receipts.delete((bought = hash));
+        return hash;
+      };
+      const [buyer, other] = [vi.fn(), vi.fn()];
+      const { result, rerender } = renderHook(({ onBuySent }) => useEthereumPurchase(parcel("5"), env, { onBuySent }), { wrapper, initialProps: { onBuySent: buyer } });
+      await waitFor(() => expect(result.current.review?.steps).toEqual(["approve", "buy"]));
+      await act(async () => void result.current.confirm());
+      await waitFor(() => expect(result.current.send).toMatchObject({ kind: "sending", steps: [{ state: "confirmed" }, { step: "buy", state: "sent" }] }));
+      expect(buyer).toHaveBeenCalled();
+      // The next account's page is drawn before that store is ended. What it still tells is about the account that bought.
+      buyer.mockClear();
+      capability.on = false;
+      wallet.account = `0x${"b2".repeat(20)}`;
+      rerender({ onBuySent: other });
+      chain.receipts.set(bought!, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      await act(async () => look());
+      await waitFor(() => expect(buyer).toHaveBeenCalled());
+      expect(other).not.toHaveBeenCalled();
+      act(() => switchTo(wallet.account));
+    });
+
+    it("should tell it of a purchase found already sent", async () => {
+      const { env } = paying();
+      listedAt(5n);
+      const sent: SendRecord = { purchase: purchaseKey(parcel("5"), TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"0b".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: 1_800_000_000_000, outcome: "success", block: "1", settledAt: 1_800_000_000_000 };
+      env.records.write(wallet.account, [sent]);
+      const told = vi.fn();
+      renderHook(() => useEthereumPurchase(parcel("5"), env, { onBuySent: told }), { wrapper });
+      await waitFor(() => expect(told).toHaveBeenCalled());
     });
 
     it("should make its next review from the listing as the page holds it now", async () => {
@@ -281,7 +372,7 @@ describe("useEthereumPurchase", () => {
       env.records.write(wallet.account, [{ purchase: `${TEST_CHAIN}:name:another`, step: "buy", attempt: "a1", hash: hash as Hex, nonce: 4, maxFee: "1", sentAt: env.now() }]);
       chain.known.add(hash);
       const { result } = renderHook(() => useEthereumPurchase(NAME, env), { wrapper });
-      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}` }));
+      await waitFor(() => expect(result.current.waitsForAnother).toEqual({ txUrl: `https://etherscan.io/tx/${hash}`, earlierTransfer: false }));
       expect(result.current).toMatchObject({ review: null, send: null });
       chain.receipts.set(hash, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
       act(() => void result.current.refresh());

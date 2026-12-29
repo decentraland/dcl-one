@@ -54,6 +54,7 @@ import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
 import { LoadFailure, useShopAccountKind, useShopProvider } from "../../market/components/kit";
 import { reportShopFailure } from "../../market/lib/failureReport";
+import { WALLET_ON_ANOTHER_ACCOUNT, WalletAccountChangedError } from "../../market/lib/tx";
 import { SellerDiscountModal } from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
@@ -164,8 +165,9 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
     <StoreEndConfirm
       onKeep={onKeep}
       onEnded={onEnded}
+      errorText={(error) => (error instanceof WalletAccountChangedError ? WALLET_ON_ANOTHER_ACCOUNT : undefined)}
       onConfirm={async () => {
-        if (!provider) throw new Error("Sign in with your wallet to end the discount.");
+        if (!provider) throw new Error("The discount can't be ended from this account.");
         try {
           await endSale({ provider, review: attempts.begin(), sale });
         } catch (error) {
@@ -368,7 +370,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
     return href ? [{ type, href }] : [];
   });
   const items = (stats?.collections ?? []).reduce((n, c) => n + c.items.length, 0);
-  const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError;
+  const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError ? ownersRead.error : null;
   const salePick = saleable.find((c) => c.contractAddress === saleCollection) ?? (saleable.length === 1 ? saleable[0] : undefined);
   // `?discount=<collection>` (the link a discount announcement carries) opens the flow on that collection once it has
   // loaded, behind the same switch as every other way in, then leaves the URL so a refresh does not reopen it.
@@ -573,10 +575,11 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                       />
                     ) : null}
                     <StoreBuyers buyers={trend.buyers} profiles={profiles} onShown={setBuyersShown} buyerUsd={buyerUsd} accountHref={accountHref} />
-                    {/* Hidden when the read fails for any reason other than size: a panel that only says "unavailable" is noise. */}
+                    {/* Hidden when the read fails for good: a panel that only says "failed" is noise. */}
                     {owners || ownersUnavailable ? (
                       <StoreOwners
                         owners={owners}
+                        tooLarge={ownersUnavailable?.tooLarge}
                         sort={ownerSort}
                         onSort={(next) => {
                           setOwnerSort(next);

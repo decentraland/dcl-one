@@ -83,6 +83,14 @@ class HostAliasTest(unittest.TestCase):
         self.assertEqual(route("gateway.example.test", "/comms-gatekeeper-local/get-scene-adapter"),
                          ("/comms-gatekeeper/get-scene-adapter", "/get-scene-adapter"))
 
+    def test_name_stats_host_reads_holdings_from_the_worlds_server(self):
+        path = "/account-holdings/0x1234567890abcdef1234567890abcdef12345678"
+        for host in ["dcl-name-stats.example.test", "worlds-content-server.example.test"]:
+            with self.subTest(host=host):
+                self.assertEqual(route(host, path), ("/worlds-content-server" + path, path))
+        self.assertEqual(route("gateway.example.test", "/dcl-name-stats" + path),
+                         ("/worlds-content-server" + path, path))
+
     def test_badges_host_carries_upstreams_whole_surface(self):
         # <node>/badges is the badges base: upstream's own /badges/... paths
         # are prefixed on this host too. The node root aliases only the
@@ -283,8 +291,11 @@ class PrimaryUpstreamTest(unittest.TestCase):
             self.assertEqual(named[path], expected, path)
         policy = "proxy_next_upstream error timeout http_503;"
         self.assertEqual(config.count(policy), 6)
-        self.assertEqual(config.count("proxy_pass http://connector;\nproxy_connect_timeout 2s;\n"
-                                      + policy + "\nproxy_next_upstream_tries 2;"), 6)
+        self.assertEqual(config.count("proxy_pass http://connector;\n" + policy
+                                      + "\nproxy_next_upstream_tries 2;"), 6)
+        # Every destination takes the server-wide limit.
+        self.assertEqual(config.count("proxy_connect_timeout"), 1)
+        self.assertIn("proxy_connect_timeout 2s;", config)
         self.assertNotIn("non_idempotent", config)
         default, _, _ = self.targets({})
         self.assertNotIn(policy, default)

@@ -115,6 +115,69 @@ describe("useShopQuery's fetching state", () => {
   })
 })
 
+describe("an answer that couldn't be read again", () => {
+  const old = () => primeShopQuery(['grid'], 'old', Date.now() - 60_000)
+  const mount = (read: () => Promise<string>) => renderHook(() => useShopQuery(['grid'], read))
+  const failed = async () => {
+    const { result, unmount } = mount(() => Promise.reject(new Error('down')))
+    await act(settle)
+    expect(result.current).toMatchObject({ data: 'old', isOutdated: true })
+    unmount()
+  }
+
+  it('is outdated on the next visit too, until a read of it succeeds', async () => {
+    old()
+    await failed()
+    const next = deferred<string>()
+    const { result } = mount(() => next.promise)
+    expect(result.current).toMatchObject({ data: 'old', error: null, isOutdated: true })
+    await act(async () => {
+      next.resolve('new')
+      await settle()
+    })
+    expect(result.current).toMatchObject({ data: 'new', isOutdated: false })
+  })
+
+  it('is not outdated while it is first read again, nor after a read that was given up', async () => {
+    old()
+    const first = mount(() => new Promise<string>(() => {}))
+    expect(first.result.current).toMatchObject({ data: 'old', isOutdated: false })
+    first.unmount()
+    let give!: (error: Error) => void
+    const second = mount(() => new Promise<string>((_, reject) => (give = reject)))
+    second.unmount()
+    give(new Error('down'))
+    await settle()
+    const third = mount(() => new Promise<string>(() => {}))
+    expect(third.result.current).toMatchObject({ data: 'old', isOutdated: false })
+  })
+
+  it('is outdated when what failed was reading it ahead of the visit', async () => {
+    old()
+    prefetchShopQuery(['grid'], () => Promise.reject(new Error('down')))
+    await settle()
+    expect(mount(() => new Promise<string>(() => {})).result.current.isOutdated).toBe(true)
+  })
+
+  it('says so of a list by pages, and not of another list', async () => {
+    primeShopQuery(['list', 'a'], { items: ['a'], total: 1 }, Date.now() - 60_000)
+    primeShopQuery(['list', 'b'], { items: ['b'], total: 1 })
+    let read = (): Promise<{ items: string[]; total: number }> => Promise.reject(new Error('down'))
+    const { result, rerender } = renderHook(
+      ({ id }) => useInfiniteShopQuery<string>(['list', id], () => read()),
+      { initialProps: { id: 'a' } }
+    )
+    await act(settle)
+    expect(result.current).toMatchObject({ items: ['a'], isOutdated: true })
+    rerender({ id: 'b' })
+    expect(result.current).toMatchObject({ items: ['b'], isOutdated: false })
+    read = () => new Promise(() => {})
+    rerender({ id: 'a' })
+    await act(settle)
+    expect(result.current).toMatchObject({ items: ['a'], error: null, isOutdated: true })
+  })
+})
+
 describe("useInfiniteShopQuery's later pages", () => {
   it("keeps a page asked for as the first page lands, before the commit's effects run", async () => {
     // a layout effect runs at the first page's commit, before its passive effects: the gap a click can land in

@@ -6,7 +6,8 @@
 //! - **Settlement** (`settlement.rs`): a credit used on chain after its hold
 //!   was released or expired (the double-spend backstop: the debit is
 //!   re-applied); a used credit its wallet cannot cover (nothing is debited
-//!   and the fold retries it); a credit whose settled consumption reached
+//!   and the fold retries it), or whose first use consumed headroom the
+//!   wallet cannot cover (the purchase is debited, the rest retried); a credit whose settled consumption reached
 //!   [`CAP_NEAR_LIMIT_BPS`] of its signed MANA cap.
 //! - **The expiry sweep** ([`expiry_ctes`], run by the maintenance tick): a
 //!   credit the Shop reported submitting a transaction for that expired with
@@ -1033,6 +1034,11 @@ pub(crate) fn render(kind: &str, payload: &Value, shop: &str) -> String {
             text("debitedCredits"),
             usd("usdCents"),
         ),
+        UNPAID_CONSUMPTION if payload["headroom"] == true => format!(
+            ":rotating_light: Credits: credit {salt} was used on chain above its purchase's share, and wallet {address} cannot cover the {} credits that part costs; the purchase's {} credits were debited and the reconciler's full pass retries the rest. Tx {tx}.",
+            text("debitedCredits"),
+            text("chargedCredits"),
+        ),
         UNPAID_CONSUMPTION => format!(
             ":rotating_light: Credits: credit {salt} was used on chain, but wallet {address} cannot cover the {} credits it owes; nothing was debited and each settlement pass retries it. Tx {tx}.",
             text("debitedCredits"),
@@ -1271,8 +1277,23 @@ fn items_list(items: &[(&str, &str)], shop: &str) -> String {
     format!("{}{more}", shown.join(", "))
 }
 
+pub(super) fn shop_checkout_label(source: &str) -> Option<&'static str> {
+    match source {
+        "website:cart" => Some("  ·  Web  ·  Cart"),
+        "website:buy_now" => Some("  ·  Web  ·  Buy now"),
+        "mobile:cart" => Some("  ·  Mobile  ·  Cart"),
+        "mobile:buy_now" => Some("  ·  Mobile  ·  Buy now"),
+        "in_world:cart" => Some("  ·  In-world Shop  ·  Cart"),
+        "in_world:buy_now" => Some("  ·  In-world Shop  ·  Buy now"),
+        _ => None,
+    }
+}
+
 /// ` · via <surface>` when the checkout named one.
 fn via(payload: &Value) -> String {
+    if let Some(label) = payload["source"].as_str().and_then(shop_checkout_label) {
+        return label.to_owned();
+    }
     payload["source"]
         .as_str()
         .map(|source| match source {
@@ -1513,6 +1534,12 @@ mod unit_tests {
         assert_eq!(backoff(6), chrono::Duration::seconds(960));
         assert_eq!(backoff(7), MAX_BACKOFF);
         assert_eq!(backoff(i32::MAX), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn a_host_that_does_not_resolve_got_nothing() {
+        let error = crate::http::SendError::Unresolved("no answer".into());
+        assert!(before_send(&error));
     }
 
     #[test]

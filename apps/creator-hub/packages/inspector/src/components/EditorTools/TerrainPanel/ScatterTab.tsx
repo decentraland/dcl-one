@@ -12,7 +12,7 @@ import type { Props } from './controls';
 import type { TerrainAction } from '../../../lib/tools/terrain/session';
 
 import styles from './TerrainPanel.module.css';
-import { Hint, WithInfo } from './Hint';
+import { Hint, WithInfo } from '../shared/Hint';
 
 /** Where a model's copies may stand around water, as the scatter tab offers it. */
 const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [

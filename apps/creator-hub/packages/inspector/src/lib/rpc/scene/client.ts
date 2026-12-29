@@ -1,6 +1,7 @@
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 import type { NotificationRequest } from '../../../hooks/useSnackbar';
+import type { SceneConsoleOutput } from '../../renderer/bevy/scene-console';
 import type { RecordedEvent } from '../../recorder/types';
 
 enum Method {
@@ -20,6 +21,7 @@ enum Method {
   MENTION_ASSET = 'mention_asset',
   COPY_TO_CLIPBOARD = 'copy_to_clipboard',
   SET_CONSOLE_WINDOW_OPEN = 'set_console_window_open',
+  PUSH_SCENE_CONSOLE = 'push_scene_console',
   NOTIFY_SCENE_METADATA = 'notify_scene_metadata',
   NOTIFY_READY = 'notify_ready',
   NOTIFY_SCENE_EDITED = 'notify_scene_edited',
@@ -46,6 +48,7 @@ type Params = {
   [Method.MENTION_ASSET]: AssetMention;
   [Method.COPY_TO_CLIPBOARD]: { text: string };
   [Method.SET_CONSOLE_WINDOW_OPEN]: { open: boolean };
+  [Method.PUSH_SCENE_CONSOLE]: SceneConsoleOutput;
   [Method.NOTIFY_SCENE_METADATA]: SceneMetadataNotice;
   [Method.NOTIFY_READY]: Record<string, never>;
   [Method.NOTIFY_SCENE_EDITED]: Record<string, never>;
@@ -111,6 +114,7 @@ type Result = {
   [Method.MENTION_ASSET]: void;
   [Method.COPY_TO_CLIPBOARD]: void;
   [Method.SET_CONSOLE_WINDOW_OPEN]: void;
+  [Method.PUSH_SCENE_CONSOLE]: void;
   [Method.NOTIFY_SCENE_METADATA]: void;
   [Method.NOTIFY_READY]: void;
   [Method.NOTIFY_SCENE_EDITED]: void;
@@ -201,6 +205,12 @@ export class SceneClient extends RPC<Method, Params, Result> {
   // (dock it back into the inline tab).
   setConsoleWindowOpen = (open: boolean) => {
     return this.request('set_console_window_open', { open });
+  };
+
+  // What the scene played in the editor logs. The inspector's own console already has the lines;
+  // the host opens the console and shows them in its separate window.
+  pushSceneConsole = (output: SceneConsoleOutput) => {
+    return this.request('push_scene_console', output);
   };
 
   notifySceneMetadata = (metadata: SceneMetadataNotice) => {

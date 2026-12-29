@@ -992,6 +992,7 @@ impl SceneColliderData {
             skip_inside,
             include_sensors,
             skip,
+            None,
         )
     }
 
@@ -1015,6 +1016,29 @@ impl SceneColliderData {
             skip_inside,
             include_sensors,
             specific_collider,
+            None,
+        )
+    }
+
+    /// [`Self::cast_ray_nearest_flushed`] that passes through the colliders of every entity but
+    /// `only`, sensors and those it starts inside.
+    pub(crate) fn cast_ray_nearest_of_flushed(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        distance: f32,
+        collision_mask: impl Into<ColliderLayers>,
+        only: &HashSet<SceneEntityId>,
+    ) -> Option<RaycastResult> {
+        self.cast_ray_nearest_skipping(
+            origin,
+            direction,
+            distance,
+            collision_mask.into(),
+            true,
+            false,
+            None,
+            Some(only),
         )
     }
 
@@ -1028,6 +1052,7 @@ impl SceneColliderData {
         skip_inside: bool,
         include_sensors: bool,
         exclude: impl IntoIterator<Item = &'a ColliderId>,
+        only: Option<&HashSet<SceneEntityId>>,
     ) -> Option<RaycastResult> {
         let ray = Ray {
             origin: origin.as_dvec3().into(),
@@ -1049,8 +1074,11 @@ impl SceneColliderData {
                 .filter_map(|id| self.get_collider_handle(id)),
         );
 
-        let predicate =
-            move |h: ColliderHandle, c: &Collider| !skip.contains(&h) && self.meets(layers, h, c);
+        let wanted =
+            |h| only.is_none_or(|only| self.get_id(h).is_some_and(|id| only.contains(&id.entity)));
+        let predicate = move |h: ColliderHandle, c: &Collider| {
+            !skip.contains(&h) && self.meets(layers, h, c) && wanted(h)
+        };
         let filter = QueryFilter::default()
             .groups(layers.groups())
             .predicate(&predicate);
@@ -2778,7 +2806,7 @@ fn render_debug_colliders<T: ColliderType>(
     mut debug_materials: Local<Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
     mut gltf_resolver: GltfMeshResolver,
     scenes: Query<&RendererSceneContext>,
-    mut skinned_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
+    mut debug_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
 ) {
     gltf_resolver.begin_frame();
 
@@ -2789,7 +2817,7 @@ fn render_debug_colliders<T: ColliderType>(
             };
         }
         if debug.0 == 0 {
-            skinned_copies.clear();
+            debug_copies.clear();
         }
         return;
     }
@@ -2867,22 +2895,8 @@ fn render_debug_colliders<T: ColliderType>(
                 })),
                 MeshColliderShape::Plane => meshes.add(Rectangle::default().mesh()),
                 MeshColliderShape::Sphere => meshes.add(Sphere::default().mesh().uv(36, 18)),
-                // bevy crashes drawing a mesh with joints and weights but no skin, so a skinned
-                // mesh's collider draws a copy without them, shared by its instances
                 MeshColliderShape::Shape(_, h_mesh) => {
-                    if let Some(copy) = skinned_copies.get(&h_mesh.id()) {
-                        copy.clone()
-                    } else if let Some(copy) = meshes
-                        .get(h_mesh)
-                        .filter(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some())
-                        .map(skinned_debug_copy)
-                    {
-                        let copy = meshes.add(copy);
-                        skinned_copies.insert(h_mesh.id(), copy.clone());
-                        copy
-                    } else {
-                        h_mesh.clone()
-                    }
+                    drawable_debug_mesh(h_mesh, &mut debug_copies, &mut meshes)
                 }
                 MeshColliderShape::GltfShape { gltf_src, name } => {
                     let Ok(scene) = scenes.get(container.root) else {
@@ -2892,7 +2906,7 @@ fn render_debug_colliders<T: ColliderType>(
                     else {
                         continue;
                     };
-                    h_mesh
+                    drawable_debug_mesh(&h_mesh, &mut debug_copies, &mut meshes)
                 }
             };
 
@@ -2924,8 +2938,33 @@ fn render_debug_colliders<T: ColliderType>(
     }
 }
 
-/// A copy of a skinned mesh without its joints and weights, for the collider debug view.
-fn skinned_debug_copy(mesh_data: &Mesh) -> Mesh {
+/// The mesh the collider debug view draws for a glTF mesh. One with joints or morph targets
+/// cannot be drawn without a skin or morph weights: its colliders draw a copy without them, which
+/// they share through `copies`.
+fn drawable_debug_mesh(
+    h_mesh: &Handle<Mesh>,
+    copies: &mut HashMap<AssetId<Mesh>, Handle<Mesh>>,
+    meshes: &mut Assets<Mesh>,
+) -> Handle<Mesh> {
+    if let Some(copy) = copies.get(&h_mesh.id()) {
+        return copy.clone();
+    }
+    let Some(copy) = meshes
+        .get(h_mesh)
+        .filter(|mesh| {
+            mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some() || mesh.has_morph_targets()
+        })
+        .map(static_copy)
+    else {
+        return h_mesh.clone();
+    };
+    let copy = meshes.add(copy);
+    copies.insert(h_mesh.id(), copy.clone());
+    copy
+}
+
+/// A copy of a mesh without its joints, weights and morph targets.
+fn static_copy(mesh_data: &Mesh) -> Mesh {
     let mut new_mesh = Mesh::new(
         mesh_data.primitive_topology(),
         RenderAssetUsages::RENDER_WORLD,

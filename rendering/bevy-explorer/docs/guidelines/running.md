@@ -403,6 +403,21 @@ State, in every build:
   `preview`. Rendered URNs are normalised (lowercase, default wearables included); selected ones
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
+- `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
+  at full rate and return to full rate on leaving preview. With sampling enabled, the
+  remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
+  the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
+  The same camera ranking sets the next frame's pose rates. The next 100 rigs
+  run at up to 30 Hz, the following 100 at up to 15 Hz and the rest at up to 8 Hz.
+  Each group keeps its faster rate until it passes its cutoff by 10% (by default
+  through ranks 110, 220 and 330). Use `/ik crowd limit 10` to protect the nearest
+  ten in a close crowd and shift the other cutoffs to 110 and 210. A limit of
+  zero keeps all poses at full rate.
+  Photo mode, cinematic views and active scene texture cameras restore full rate for
+  all avatars without changing the switch. The reply gives the requested switch in
+  `enabled`. For the last completed frame, `active` says whether the camera permits
+  sampling and `held` counts avatars whose pose was held. Movement, transitions and
+  root events continue between samples. Held bones skip events.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;
@@ -445,15 +460,16 @@ State, in every build:
   emote markers and direct messages are left out; `/dm_history` has those.
 - `/time [hours] [speed] [--force] [--resume] [--day-cycle]`: the time of day. Bare, it reports
   `time H:M -> H:M, speed S (elapsed: <seconds since midnight>)`: the time the sky shows. While
-  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
+  the scene the player stands in, or the realm's fixed time, holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
-  until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
+  until a scene's or a realm's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
   `/time` that sets a time or a speed; `--resume` runs the clock again and hands the sky back.
   `--day-cycle` does the same and also puts the clock at the time the day cycle has reached: the
-  cycle starts at 10:00 with the engine and runs on at its own speed while the clock is stopped
-  or set elsewhere. The minimap's Auto switch sends it when turned on.
-  `/sky_state` adds `timeSource` (`skybox`, `scene` or `clock`), `dayCycleHour` (the cycle's
+  cycle follows UTC, a day every two hours from midnight, while the clock is stopped or set
+  elsewhere. Under `--autopilot` it starts at 10:00 with the engine instead, and under
+  `--test_scenes` it stands at 10:00. The minimap's Auto switch sends it when turned on.
+  `/sky_state` adds `timeSource` (`skybox`, `scene`, `realm` or `clock`), `dayCycleHour` (the cycle's
   time, where `--day-cycle` returns), `sceneLocked` and `overrideAllowed`, the Skybox debug
   section's readings.
 - `/permissions_in_force`: the permissions whose effect acts on the player now, as JSON:
@@ -461,7 +477,8 @@ State, in every build:
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
   `HideAvatarsNametags` while it hides the player's avatar, passport or nametag,
   `SetLocomotion` while it changes or blocks the player's movement). The HUD's permissions
-  popover lists the ones of the scene the player stands in under "In force now".
+  popover lists the ones of the scene the player stands in, and of each running portable, under
+  "In force now".
 - `/voice_state`: the mic (`available`, `enabled`, and `sceneBlocked` while the scene the player
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
@@ -732,10 +749,19 @@ State, in every build:
   engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
   the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
-  section's reading. On the web each row also carries the source's reopen state:
+  section's reading. `appliedVolume` is the last volume sent to the player's output (its own
+  volume, the Streaming Volume and its distance gain; 0 outside its scene) and `appliedPanning`
+  the last panning, 0 (left) to 1 (right), null for a player that is not spatial.
+  `spatial` holds a spatial player's `minDistance` and `maxDistance`, else null. On the web each
+  row also carries `panningRefused` (the source could not be loaded with CORS, so it plays
+  unpanned) and the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
   source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),
-  `retryGaveUp` and `lastError`.
+  `retryGaveUp` and `lastError`. `clips` lists the scene `AudioSource`s (`clipCount` of them):
+  each one's `entity`, `scene`, `clip`, what the scene asks (`requested`, `loop`), whether its
+  play has started (`playing`: kira has an instance natively, the page a graph on the web; a
+  queued play is not), its clip's `loadState` (`Loading`, `Loaded`, `Failed`) and the last
+  `AudioEvent` state the scene was sent (`lastEvent`, such as `MS_READY`).
 - `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
   lowered, the last frame, CPU and GPU medians (`gpuMs`, null when no frame had a GPU time), the display's
   frame time, the seconds left of the warm-up,
@@ -789,6 +815,19 @@ Movement:
   settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
   replaces fails with `move cancelled` either way. The player removed while it waits fails with
   `the player was removed`.
+- `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]`: walks the player to a
+  Decentraland world point through the movement scene (the controller portable by default), as a
+  scene's `walkPlayerTo` does, stopping within 0.5 m. It replies `arrived at (x, y, z)`, or fails
+  with `walk failed or timed out`. The movement scene applies the active `InputModifier`, which the
+  engine sends it in `AvatarMovementInfo.active_input_modifier`, so a modifier that disables
+  movement fails the walk. `--ignore-input-modifiers` (preview and editor mode only) sends every
+  scene no active input modifier in the broadcasts that carry that walk's target, so the movement
+  scene walks as it would with none; the scene's modifier is untouched and is sent again from the
+  first broadcast without the target, the frame the walk ends. Outside preview and editor mode the
+  flag fails with `--ignore-input-modifiers works only in preview or editor mode` and no walk
+  starts, as a published scene's freeze is not for a player to walk out of; the walk without the
+  flag works in every build. Only the engine's walk takes it: a scene's `walkPlayerTo` request has
+  no such field and always walks with the modifier.
 - `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
   out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
   and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
@@ -843,8 +882,66 @@ The HUD and input:
   engine answers it; one it never answers needs a page reload.
 - `/press_key <code> [--state down|up]`, with the key named as `KeyboardEvent.code` names it, and
   `/click_at <x> <y> [--button left|right|middle] [--normalized]`: logical pixels from the top
-  left, or 0 to 1 of the window with `--normalized`. It replies JSON: `x` and `y` in pixels,
+  left, or 0 to 1 of the window with `--normalized`; a coordinate that is no finite number is
+  refused. It replies JSON: `x` and `y` in pixels,
   `normalized`, `button`, `screen` and, on the web, `input` (`trusted` or `synthetic`).
+- `/drag_at <x1> <y1> <x2> <y2> [--button left|right|middle] [--normalized] [--frames N]`: press
+  at the first position, move to the second over `N` frames (one move a frame, 20 by default, 1
+  to 600) and release there, in the same coordinates as `/click_at`. Both positions must be
+  inside the window: one outside it is refused, since nothing there would take the release. Each
+  move is mouse motion, as a moving mouse's is, so the HUD, scene UI (press on one element,
+  release on another) and an entity's `PetDrag` get a person's drag. The release is queued with
+  the press natively, and always sent on the web, so it is played once the press has been. On the
+  web a failed move, or a page that draws no frame for a second (a hidden tab draws none),
+  releases where the last delivered move left the pointer, and the command fails with the first
+  error. The drag holds the mouse until it has replied: meanwhile `/drag_at`, `/click_at`,
+  `/hud_click` and `/hud_fill` fail with `{"refused": "a drag is in progress (drag_at); retry
+  when it completes", "cause": {"holder": "drag_at"}}`; `/press_key` is never refused. On the web
+  `/click_at`, `/hud_click` and `/hud_fill` hold the mouse the same way while they run (with a
+  test runner each waits for the runner's answers, and a fill holds it from its click to its
+  text): each of the four is refused until the holder has sent its last input, the refusal naming
+  it, as in `{"refused": "a fill is in progress (hud_fill); retry when it completes", "cause":
+  {"holder": "hud_fill"}}`. Natively
+  the gate takes in the pointer commands too: `/hover_entity` and `/click_entity` are refused the
+  same way during a drag, and `/drag_at` is refused, naming `hover_entity`, `click_entity` or
+  `click_entity --event down` as the holder, while one of them runs or holds a press. Natively
+  `/drag_at` is also refused while a `/hud_click` or `/hud_fill` has not replied (`{"refused": "a
+  HUD command holds the mouse (hud_fill); retry when it has replied", "cause": {"holder":
+  "hud_fill"}}`), since that command clicks once the page has said where its control is;
+  `/click_at`, `/hud_click` and `/hud_fill` do not refuse one another natively. On the web
+  the page runs the drag and the engine the pointer commands, and neither refuses the other. It
+  replies once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
+  (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. Without a DevTools
+  client the web's `synthetic` drag is the pointer and mouse events alone. Each carries what the
+  engine's window library reads from a real one: its offset on the element it lands on and, for
+  a move, its distance (`movementX`, `movementY`) and a coalesced copy of itself. So the world
+  gets the press where it was aimed, the cursor's path and the motion, and an entity's `PetDrag`
+  follows a `synthetic` drag too; a `synthetic` `/click_at` has the same offset. The press goes to
+  the element under it. Once an element has asked to capture the pointer, the moves and the
+  release after that go to that element wherever they land, as a person's drag's do, until it
+  lets the capture go or leaves the page. The engine's canvas asks at every press, so a
+  `synthetic` drag from the world that ends over the HUD still releases the engine's button. A
+  HUD surface that follows a drag past its own edge asks at the press or, as the map and the
+  lobby's rail do, at the move that takes the drag past its threshold, and gets its release
+  either way. With no capture each event goes to the element under it, and a release with
+  nothing under it goes to the element that took the press, if the page still has it. A move's
+  distance is in CSS pixels, which is what
+  Chrome on macOS reports for a `trusted` move too: at a pixel ratio of 2 a `synthetic` and a
+  `trusted` right-button drag of the same length turned the camera about as far. A browser that
+  reports a real mouse's distance in device pixels would turn it further for a real mouse than
+  for a `synthetic` drag; no such browser was measured. The press moves
+  no focus, no `click` follows a release on the pressed element, and the page gets no user
+  activation, so the browser refuses a `synthetic` press the pointer lock. A drag that starts over
+  the world is the left-drag camera's gesture too: with that setting on it starts the pan, as a
+  person's drag does, unless the pan refuses the press (`/left_drag_state` reads the setting, the
+  phase and the last refusal or interruption); the reply does not say whether the camera turned.
+  On the web the pan lasts only while the browser grants the pointer lock it asks for: once the
+  browser refuses or drops the lock the pan ends, a few frames in, and `/left_drag_state` gives
+  `browser lock dropped, or refused for a mouse or key press`. A right-button drag over the world
+  turns the camera while the button is down. One whose release comes within 0.25 s of its press
+  is also a tap of the camera lock, which toggles it: the camera then follows the mouse with no
+  button down, until the next tap. The default 20 frames take 0.17 s where the page draws 120
+  frames a second, so give a right-button drag more `--frames` than that.
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
   and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
   [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the
@@ -854,7 +951,9 @@ The HUD and input:
   JSON: `hit` (`entity`, `container`, `scene`, `playerDistance`, `cameraDistance`, or `null`), the
   hover `entries`, the pointer `events` the scene got (`event`, `button`, `tick`) and a `diagnosis`
   (`null`, `blocked by entity <id>`, `entity not live`, `input held by the HUD`,
-  `timed out waiting for target|hover|tick|release`). `--event down` keeps the press
+  `no PetDown came for the entity`, `timed out waiting for target|hover|tick|release`). A press that brings no `PetDown`
+  is released once the scene has ticked, not held until `--timeout-frames`; `entries` shows whether the
+  entity has a `PetDown` entry for the button in reach. `--event down` keeps the press
   held until `--event up` or `/hover_entity --clear`; other pointer commands are refused meanwhile
   (`src/automation/pointer.rs`). `--frames` is at most 1800, and a hover's deadline is never
   shorter than its frames plus 3, whatever `--timeout-frames` says.
@@ -874,12 +973,12 @@ The HUD and input:
 The accepted design makes these commands the client's agent surface in every build,
 so agents and tests share the same interface. Its native implementation asks the page where
 a control is, then clicks through CEF and types key by key (`src/react_hud_cef/automation.rs`),
-always `trusted`, and `/press_key` and `/click_at` feed the engine the window's own input events
+always `trusted`, and `/press_key`, `/click_at` and `/drag_at` feed the engine the window's own input events
 (`src/automation.rs`). On the web, `engine.js` runs the HUD and input commands in the page. There
 they get real input when a DevTools client has installed `window.__dclTrustedInput` (the web driver
 does, see below); elsewhere (the DevTools console, a page script) they fall back to DOM events,
 which prove the HUD's handlers but not the browser's input path, and give a page script nothing it
-lacks. `/hud_click`, `/hud_fill` and `/click_at` say which in `"input"`: `trusted` or `synthetic`.
+lacks. `/hud_click`, `/hud_fill`, `/click_at` and `/drag_at` say which in `"input"`: `trusted` or `synthetic`.
 Arguments are split on whitespace, and a double-quoted run is one argument, with `\"` and `\\`
 escaping inside it (`/chat nearby "two  words"`); a command typed in the chat input splits the
 same way. A command that takes JSON (the HUD commands, `/set_component`) takes the rest of the
@@ -888,7 +987,7 @@ has the rules every automation command follows. The preview-only
 commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 On the web, `/hover_entity`, `/click_entity`, `/raycast_stats` and `/raycast_budget` go to the engine
-through `engine_console_command` and write Bevy input events, unlike `/press_key` and `/click_at`,
+through `engine_console_command` and write Bevy input events, unlike `/press_key`, `/click_at` and `/drag_at`,
 which go through the page's trusted input; they need no DevTools client.
 
 **The loopback console contract.** The design requires every native build, including headless client mode, to carry a
@@ -907,12 +1006,13 @@ The headless client registers the state commands that have meaning without a win
 **Trusted input on the web: a stable contract.** A DevTools client that drives the page (the web
 driver in `local-harness/web-driver`, or a Playwright or Puppeteer script through `exposeBinding`
 and its own mouse and keyboard) installs `window.__dclTrustedInput(json)` in every frame of the
-page's origin. The page keeps the finding: `/hud_click`, `/hud_fill`, `/press_key` and `/click_at`
+page's origin. The page keeps the finding: `/hud_click`, `/hud_fill`, `/press_key`, `/click_at` and `/drag_at`
 locate the control and call the hook with one JSON string, `{"id", "op", ...}`:
 
 | `op` | fields |
 | --- | --- |
 | `click` | `x`, `y` (CSS pixels in the calling frame's viewport), `button`: `left`, `right` or `middle` |
+| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click`. `/drag_at` sends a `down`, a `move` each animation frame and an `up`, and the page sends no `click` between that `down` and `up` |
 | `key` | `code`, `key`, `keyCode` (Windows virtual key code), `text` (optional), `location` (0, 1 left, 2 right), `state` (optional, `down` or `up`; absent presses and releases) |
 | `insertText` | `text` |
 
@@ -937,7 +1037,8 @@ of the contract.
   invalid directive rejects the whole string. The debug panel's Log levels section shows both
   filters, applies directives and resets. The filter applies to every layer, so a filter that
   drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
-  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+  the profiler's spans, and one that drops `autopilot`, `perf_summary`, `scene_timing` or `perf`
+  drops benchmark log lines.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.
