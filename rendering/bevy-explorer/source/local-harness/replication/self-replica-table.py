@@ -133,8 +133,8 @@ any other profile every level); a median within its bar shows how many scenarios
 Ghost frames split into the start (its first second, and the second after a gap of more than 0.3 s
 in its frames or a hard reset) and the steady frames (the frames kept, above, past the start).
 Steady frames split again into the events' windows (0.15 s each way of a take-off, a landing, a
-start or stop of the player through 0.5 m/s, a turn of its path, faster than 90°/s for >= 50 ms,
-and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s), smooth motion (no
+start or stop of the player through 0.5 m/s, a turn of its path, its heading 50 ms after more than
+9° from its heading 50 ms before for >= 50 ms, and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s), smooth motion (no
 event, the player moving, |a| < 1 m/s² within 0.2 s each way of the playhead, no gap or hard reset
 by the first frame 0.075 s or more after, as far as Δv reads) and other moving frames (the player
 moving, in no event and not smooth: a curve, whose v²/r alone can pass 1 m/s², a change of speed
@@ -918,15 +918,17 @@ def lateral(speed, yaw, course):
     return speed * np.abs(np.sin(np.radians(yaw - course)))
 
 
-def path_turns(ts, vel, smask):
-    """The player's path turning: its horizontal heading turning faster than TURN_RATE for >= TURN_HOLD while it
-    moves, as (start, end) times (the corners of M9's E⊥; the facing's turns are `find_turns`')."""
-    sp = hnorm(vel)
+def path_turns(ts, vel_at, smask):
+    """The player's path turning: its horizontal heading TURN_HOLD after a moment more than TURN_RATE * 2 TURN_HOLD
+    from its heading TURN_HOLD before, moving at both, for >= TURN_HOLD, as (start, end) times (the corners of M9's
+    E⊥; the facing's turns are `find_turns`'). Key input turns at once, within the frames of one velocity, so a turn
+    is no rate held for a time."""
     if ts.size < 2:
         return []
-    rate = np.gradient(unwrap_deg(course_deg(vel)), ts)
-    return [(float(ts[a]), float(ts[b - 1])) for a, b in runs((np.abs(rate) > TURN_RATE) & (sp >= MOVING) & ~smask)
-            if (b - a) * GRID >= TURN_HOLD]
+    a, b = vel_at(ts - TURN_HOLD), vel_at(ts + TURN_HOLD)
+    turned = np.abs((course_deg(b) - course_deg(a) + 180) % 360 - 180)
+    on = (turned > TURN_RATE * 2 * TURN_HOLD) & (hnorm(a) >= MOVING) & (hnorm(b) >= MOVING) & ~smask
+    return [(float(ts[i]), float(ts[j - 1])) for i, j in runs(on) if (j - i) * GRID >= TURN_HOLD]
 
 
 def source_events(rec, ctx, ts, smask):
@@ -944,7 +946,7 @@ def source_events(rec, ctx, ts, smask):
     down = np.flatnonzero((sp[:-1] >= MOVING) & (sp[1:] < MOVING)) + 1
     ev += [("start", float(ts[i]), float(ts[i])) for i in up if not smask[i]]
     ev += [("stop", float(ts[i]), float(ts[i])) for i in down if not smask[i]]
-    ev += [("turn", a, b) for a, b in path_turns(ts, vel, smask)]
+    ev += [("turn", a, b) for a, b in path_turns(ts, src.vel, smask)]
     dv = hnorm(src.vel(ts + VJ_WINDOW / 2) - src.vel(ts - VJ_WINDOW / 2))
     ev += [("impulse", float(ts[a]), float(ts[b - 1])) for a, b in runs((dv >= IMPULSE) & ~smask)]
     return ev
