@@ -113,14 +113,18 @@ impl Plugin for AvatarMovementPlugin {
                 .after(SceneSets::PostLoop)
                 .before(SceneSets::RestrictedActions),
         );
-        app.add_systems(
-            ReceiveLateReply,
+        let pick_again = || {
             (
                 ActivePlayerComponent::<AvatarMovement>::pick_late_reply,
                 keep_late_walk_success,
             )
                 .chain()
-                .after(collect_late_reply),
+                .after(collect_late_reply)
+        };
+        app.add_systems(ReceiveLateReply, pick_again());
+        app.add_systems(
+            PostUpdate,
+            pick_again().before(PostUpdateSets::PlayerUpdate),
         );
 
         app.add_systems(

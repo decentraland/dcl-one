@@ -618,7 +618,6 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
-    late_reply::wait_after_loop(world, &mut schedule);
     world
         .resource_mut::<SceneUpdates>()
         .late

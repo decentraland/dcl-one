@@ -24,7 +24,7 @@ fn app(mode: LateReplyMode, fps: usize) -> App {
     config.graphics.fps_target = fps;
     app.add_plugins((TimePlugin, LoopPacingPlugin))
         .insert_resource(config)
-        .insert_resource(scene_updates(None))
+        .insert_resource(scene_updates(Some(Duration::from_secs(1) / fps as u32)))
         .init_resource::<CrdtExtractors>()
         .init_resource::<FrameCount>()
         .init_resource::<Toasts>()
@@ -168,35 +168,40 @@ fn off_and_poll_leave_a_late_reply_to_the_next_frame() {
 
 #[test]
 fn a_late_reply_ends_the_wait_in_the_frame_of_its_tick() {
-    let mut waits = app(LateReplyMode::Wait, SLOW_FPS);
-    let scene = movement_scene(&mut waits);
-    send_tick(&mut waits, scene, 0.0);
-    let reply = answer(&waits, scene, LATE);
-    run_scene_loop(waits.world_mut());
-    assert!(!in_flight(&waits, scene));
-    assert!(waited(&waits) < 250.0);
-    reply.join().unwrap();
+    for mode in [LateReplyMode::Collect, LateReplyMode::Step] {
+        let mut app = app(mode, SLOW_FPS);
+        let scene = movement_scene(&mut app);
+        send_tick(&mut app, scene, 0.0);
+        let reply = answer(&app, scene, LATE);
+        run_scene_loop(app.world_mut());
+        assert!(in_flight(&app, scene));
+        collect_late_reply(app.world_mut());
+        assert!(!in_flight(&app, scene));
+        assert!(waited(&app) < 250.0);
+        let updates = app.world().resource::<SceneUpdates>();
+        assert!(updates.late.received_after_pick);
+        reply.join().unwrap();
+    }
+}
 
-    let mut collects = app(LateReplyMode::Collect, SLOW_FPS);
-    let scene = movement_scene(&mut collects);
-    send_tick(&mut collects, scene, 0.0);
-    let reply = answer(&collects, scene, LATE);
-    run_scene_loop(collects.world_mut());
-    assert!(in_flight(&collects, scene));
-    collect_late_reply(collects.world_mut());
-    assert!(!in_flight(&collects, scene));
-    let updates = collects.world().resource::<SceneUpdates>();
-    assert!(updates.late.received_after_pick);
-    reply.join().unwrap();
+#[test]
+fn poll_takes_a_reply_that_came_after_the_loop() {
+    let mut app = app(LateReplyMode::Poll, SLOW_FPS);
+    let scene = movement_scene(&mut app);
+    send_tick(&mut app, scene, 0.0);
+    run_scene_loop(app.world_mut());
+    answer(&app, scene, Duration::ZERO).join().unwrap();
+    collect_late_reply(app.world_mut());
+    assert!(!in_flight(&app, scene));
 }
 
 #[test]
 fn a_scene_that_never_answers_holds_one_frame_for_the_bound() {
     // 50 fps: 5 ms
-    let mut app = app(LateReplyMode::Wait, 50);
+    let mut app = app(LateReplyMode::Step, 50);
     let scene = movement_scene(&mut app);
     send_tick(&mut app, scene, 0.0);
-    run_scene_loop(app.world_mut());
+    collect_late_reply(app.world_mut());
     assert!(in_flight(&app, scene));
     assert!(waited(&app) >= 5.0, "{}", waited(&app));
 
@@ -207,13 +212,13 @@ fn a_scene_that_never_answers_holds_one_frame_for_the_bound() {
         .trace
         .row = [0.0; FIELDS];
     send_tick(&mut app, scene, -1.0);
-    run_scene_loop(app.world_mut());
+    collect_late_reply(app.world_mut());
     assert_eq!(waited(&app), 0.0);
 }
 
 #[test]
 fn a_scene_that_is_gone_or_broken_is_not_waited_for() {
-    let mut app = app(LateReplyMode::Wait, SLOW_FPS);
+    let mut app = app(LateReplyMode::Step, SLOW_FPS);
     let scene = movement_scene(&mut app);
     send_tick(&mut app, scene, 0.0);
     assert_eq!(missing_reply(app.world()), Some(scene));
@@ -253,10 +258,10 @@ fn another_scenes_reply_waits_for_the_next_loop() {
 fn the_wait_is_a_quarter_of_the_frame_target() {
     let frame = Some(Duration::from_millis(16));
     let quarter = Duration::from_millis(4);
-    assert_eq!(LateReplyMode::Wait.limit(frame), quarter);
+    assert_eq!(LateReplyMode::Step.limit(frame), quarter);
     assert_eq!(LateReplyMode::Collect.limit(frame), quarter);
     assert_eq!(LateReplyMode::Poll.limit(frame), Duration::ZERO);
-    assert_eq!(LateReplyMode::Wait.limit(None), Duration::ZERO);
+    assert_eq!(LateReplyMode::Step.limit(None), Duration::ZERO);
     assert_eq!(
         LateReplyMode::parse("collect"),
         Some(LateReplyMode::Collect)

@@ -41,20 +41,21 @@ pub enum LateReplyMode {
     /// The reply waits for the next frame.
     #[default]
     Off,
-    /// Waits for it right after the scene loop.
-    Wait,
     /// Lets the rest of `Update` run while the scene computes, then receives it before `PostUpdate`
     /// moves the player, waiting if it is still missing.
     Collect,
-    /// As `Collect`, without the wait.
+    /// As `Collect`, right before the movement step, so that the first half of `PostUpdate` overlaps
+    /// the scene's work too.
+    Step,
+    /// As `Step`, without the wait.
     Poll,
 }
 
 impl LateReplyMode {
     const ALL: [(Self, &'static str); 4] = [
         (Self::Off, "off"),
-        (Self::Wait, "wait"),
         (Self::Collect, "collect"),
+        (Self::Step, "step"),
         (Self::Poll, "poll"),
     ];
 
@@ -67,7 +68,7 @@ impl LateReplyMode {
     /// and its loop runs until every scene has answered.
     fn limit(self, frame_target: Option<Duration>) -> Duration {
         match self {
-            Self::Wait | Self::Collect => frame_target.unwrap_or_default().mul_f64(WAIT_SHARE),
+            Self::Collect | Self::Step => frame_target.unwrap_or_default().mul_f64(WAIT_SHARE),
             Self::Off | Self::Poll => Duration::ZERO,
         }
     }
@@ -174,21 +175,9 @@ fn receive_from(
     answered
 }
 
-/// At the end of the scene loop: [`LateReplyMode::Wait`].
-pub(crate) fn wait_after_loop(world: &mut World, schedule: &mut Schedule) {
-    let updates = world.resource::<SceneUpdates>();
-    let (mode, target) = (updates.late.mode, updates.frame_target);
-    if mode == LateReplyMode::Wait {
-        if let Some(scene) = missing_reply(world) {
-            receive_from(world, schedule, scene, mode.limit(target));
-        }
-    }
-}
-
-/// Between `Update` and `PostUpdate`, where nothing else runs, so that a frame with nothing to
-/// receive waits for no other system: [`LateReplyMode::Collect`] and [`LateReplyMode::Poll`]. What
-/// picks the frame's movement in `PostLoop` picks again after it when
-/// [`LateReplies::received_after_pick`] says so.
+/// Receives this frame's missing reply. It runs between `Update` and `PostUpdate`
+/// ([`LateReplyMode::Collect`]) or right before the movement step. What picks the frame's movement in
+/// `PostLoop` picks again after it when [`LateReplies::received_after_pick`] says so.
 pub fn collect_late_reply(world: &mut World) {
     let Some(scene) = missing_reply(world) else {
         return;
@@ -212,11 +201,12 @@ pub fn collect_late_reply(world: &mut World) {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReceiveLateReply;
 
-fn collects(updates: Res<SceneUpdates>) -> bool {
-    matches!(
-        updates.late.mode,
-        LateReplyMode::Collect | LateReplyMode::Poll
-    )
+fn before_post_update(updates: Res<SceneUpdates>) -> bool {
+    updates.late.mode == LateReplyMode::Collect
+}
+
+fn before_the_step(updates: Res<SceneUpdates>) -> bool {
+    matches!(updates.late.mode, LateReplyMode::Step | LateReplyMode::Poll)
 }
 
 fn ms(duration: Duration) -> f64 {
@@ -347,7 +337,20 @@ impl Plugin for LateReplyPlugin {
             .edit_schedule(ReceiveLateReply, |schedule| {
                 schedule.set_executor_kind(ExecutorKind::SingleThreaded);
             })
-            .add_systems(ReceiveLateReply, collect_late_reply.run_if(collects));
+            .add_systems(
+                ReceiveLateReply,
+                collect_late_reply.run_if(before_post_update),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    stamp(Field::MovementStart),
+                    collect_late_reply.run_if(before_the_step),
+                )
+                    .chain()
+                    .after(PostUpdateSets::ColliderUpdate)
+                    .before(PostUpdateSets::PlayerUpdate),
+            );
         app.world_mut()
             .resource_mut::<MainScheduleOrder>()
             .insert_before(PostUpdate, ReceiveLateReply);
@@ -375,12 +378,6 @@ impl Plugin for LateReplyPlugin {
         .add_systems(
             ReceiveLateReply,
             stamp(Field::UpdateEnd).before(collect_late_reply),
-        )
-        .add_systems(
-            PostUpdate,
-            stamp(Field::MovementStart)
-                .after(PostUpdateSets::ColliderUpdate)
-                .before(PostUpdateSets::PlayerUpdate),
         )
         .add_console_command::<LateReplyCommand, _>(late_reply)
         .add_console_command::<LateReplyTraceCommand, _>(late_reply_trace);
