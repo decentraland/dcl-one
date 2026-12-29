@@ -228,6 +228,25 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(closed()).toBe(1);
   });
 
+  it("sent with no receipt, it says that checking again may send the same payment, which then completes it with nothing signed again", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo } = renderBuy({ session: "web2", balanceCents: 0, confirm: "none" }, { item: RESALE, tweak: holdMana(10n ** 21n) });
+    await pressBuy(await settledDialog());
+    fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }));
+    const pending = await screen.findByTestId("buy-modal-pending", undefined, { timeout: 8000 });
+    expect(pending).toHaveTextContent("The network hasn't confirmed this payment yet. Check again to look for it and, if it isn't there, send the same payment once more.");
+    const sales = () => demo.relay.posts.map((p) => (p as { transactionData: { params: [string, string] } }).transactionData.params[1]);
+    const signed = demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4").length;
+    const sent = sales();
+    demo.relay.state.confirm = "success";
+    const check = within(pending).getByRole("button", { name: "Check again" });
+    await waitFor(() => expect(check).toBeEnabled());
+    await act(async () => fireEvent.click(check));
+    expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
+    expect(sales()).toEqual([...sent, sent.at(-1)]);
+    expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4")).toHaveLength(signed);
+  });
+
   it.each([
     ["accepts it", 200, 0],
     ["refuses it", 400, 1],

@@ -213,15 +213,6 @@
   padding: 3px 6px;
   font-size: 13px;
 }
-.shop-outfit__notice {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 14px;
-  color: #ff8a8a;
-}
-
 .shop-outfit__skel {
   display: inline-block;
   border-radius: 8px;

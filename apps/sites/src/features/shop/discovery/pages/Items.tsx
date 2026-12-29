@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
+import { Alert, Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import AssetCard from "../components/AssetCard";
 import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
@@ -214,12 +214,9 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
         />
         {unavailable ? <IndexNotice freshness={unavailable} what={t("collection.breadcrumb")} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness ?? listingsFreshness} what={t("collection.breadcrumb")} />}
         {grid.error && !unavailable ? (
-          <div className="shop-page__error" role="alert" data-testid="browse-error">
-            <p>{t("assets.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={grid.refetch}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" className="shop-page__error" data-testid="browse-error" actions={<Button variant="secondary" size="sm" onClick={grid.refetch}>{t("loadMore.retry")}</Button>}>
+            {t("assets.loadError")}
+          </Alert>
         ) : null}
         {!showSkeletons && !grid.error && grid.items.length === 0 ? (
           <div className="shop-items__empty" data-testid="browse-empty">

@@ -266,6 +266,7 @@ describe("when an email account manages a LAND it rents out", () => {
   it("should list nothing for rent from here, and say what needs a web3 wallet", async () => {
     manage(parcelResult());
     expect(await screen.findByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
+    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
     expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();

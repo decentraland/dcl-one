@@ -4,9 +4,10 @@
 import { useEffect, useId, useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button, CurrencyTips, Radio, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
+import { Alert, Button, CurrencyTips, Radio, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { pdpText } from "@shop/detail/lib/copy";
+import { shortAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, formatMana, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -162,16 +163,15 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       </div>
     );
   }
+  const retryPrice = <Button variant="secondary" size="sm" onClick={props.onRetry}>{t("itemDetail.retryPrice")}</Button>;
+  const quotesOut = status === "routeMissing" ? t("itemDetail.quoteRouteMissing") : t("itemDetail.quoteFailed");
   // A read that failed says so, with its retry, even when nothing is known yet to price: it is no "Not for sale".
   if (rows.length === 0 && quoteFailed) {
     return (
       <div className="shop-pay">
-        <div className="shop-pay__outage" role="status" data-testid="payment-outage">
-          <p>{status === "routeMissing" ? t("itemDetail.quoteRouteMissing") : t("itemDetail.quoteFailed")}</p>
-          <Button variant="secondary" size="sm" onClick={props.onRetry}>
-            {t("itemDetail.retryPrice")}
-          </Button>
-        </div>
+        <Alert tone="warning" data-testid="payment-outage" actions={retryPrice}>
+          {quotesOut}
+        </Alert>
       </div>
     );
   }
@@ -342,41 +342,35 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       {inDialog ? null : (
         <>
           {outage ? (
-            <div className="shop-pay__outage" role="status" data-testid="payment-outage">
-              <p>{status === "routeMissing" ? t("itemDetail.quoteRouteMissing") : t("itemDetail.quoteFailed")}</p>
-              <Button variant="secondary" size="sm" onClick={props.onRetry}>
-                {t("itemDetail.retryPrice")}
-              </Button>
-            </div>
+            <Alert tone="warning" data-testid="payment-outage" actions={retryPrice}>
+              {quotesOut}
+            </Alert>
           ) : current.state.kind === "unavailable" && !deferToSignIn ? (
-            <div className="shop-pay__outage" role="status" data-testid="payment-outage">
-              <p>{outageText(current.method, current.state.missing, current.state.withheld)}</p>
-              <Button variant="secondary" size="sm" onClick={props.onRetry}>
-                {t("itemDetail.retryPrice")}
-              </Button>
-            </div>
+            <Alert tone="warning" data-testid="payment-outage" actions={retryPrice}>
+              {outageText(current.method, current.state.missing, current.state.withheld)}
+            </Alert>
           ) : current.state.kind !== "ready" && !short && current.state.kind !== "walletRequired" && !(current.state.kind === "signInRequired" && wallet.onSignIn) && !deferToSignIn ? (
-            <p className="shop-pay__state" role="status" data-testid={`state-${current.state.kind}`}>
+            <Alert tone="warning" data-testid={`state-${current.state.kind}`}>
               {optionStateText(current.method, current.state)}
               {current.state.kind === "topUpRequired" ? ` ${t("itemDetail.topUpShort", { credits: t("assetCard.credits", { count: creditsCeil(current.state.short) }) })}` : ""}
-            </p>
+            </Alert>
           ) : null}
 
           {current.state.kind === "topUpRequired" && cardClosed && !deferToSignIn ? (
-            <p className="shop-pay__state" role="status" data-testid="card-closed" data-card={cardClosed}>
+            <Alert tone="warning" data-testid="card-closed" data-card={cardClosed}>
               {CARD_CLOSED[cardClosed]}
-            </p>
+            </Alert>
           ) : null}
 
           {wallet.accountMismatch && current.method === "mana" ? (
-            <div className="shop-pay__mismatch" role="alert" data-testid="account-mismatch">
-              <p>{t("itemDetail.accountMismatch", { wallet: wallet.walletAccount ?? "", account: wallet.account ?? "" })}</p>
-              {wallet.onSwitchAccount ? (
-                <Button variant="secondary" size="sm" onClick={wallet.onSwitchAccount}>
-                  {t("itemDetail.switchAccount")}
-                </Button>
-              ) : null}
-            </div>
+            <Alert
+              tone="warning"
+              role="alert"
+              data-testid="account-mismatch"
+              actions={wallet.onSwitchAccount ? <Button variant="secondary" size="sm" onClick={wallet.onSwitchAccount}>{t("itemDetail.switchAccount")}</Button> : undefined}
+            >
+              {t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
+            </Alert>
           ) : null}
         </>
       )}

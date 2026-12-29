@@ -1,6 +1,6 @@
 // The item page's activity, drawn as the design system's pdp-activity (an item's listings, owners and offers in one
 // block of tabs, each sorted from a dropdown, five rows a page with a "Showing" summary and the pagination; on a phone
-// every row is a stacked card) and pdp-sales-table (the latest sales). The caller reads the data, sorts and pages it,
+// every row is a stacked card) and pdp-sales-table (the latest sales). The caller requests one ordered page
 // and hands over the rows, its routes and its router's link.
 import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
 import { Alert } from '../../components/Alert/Alert'
@@ -238,7 +238,7 @@ function Panel({
   header: string[] | null
   action?: boolean
   chevron?: boolean
-  /** Its reads haven't answered: placeholder rows, no summary (never "Showing 0-0 of 0"). */
+  /** Until the read answers, keep a known listing total and show placeholders. */
   loading?: boolean
   listingPage?: boolean
   empty: ReactNode
@@ -308,12 +308,17 @@ function ActivityFailed({
   testId?: string
 }) {
   return (
-    <p className={styles.failed} role="alert" data-testid={testId}>
-      {message}{' '}
-      <button type="button" className={styles.retry} onClick={onRetry}>
-        {t('loadMore.retry')}
-      </button>
-    </p>
+    <Alert
+      tone="error"
+      data-testid={testId}
+      actions={
+        <Button variant="secondary" size="sm" onClick={onRetry}>
+          {t('loadMore.retry')}
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
   )
 }
 
@@ -386,11 +391,10 @@ export function ShopActivityListings({
       }
       notice={
         failed ? (
-          <Alert tone="error" data-testid="activity-error"
-            action={<Button variant="secondary" size="sm" onClick={failed.onRetry}>{t('loadMore.retry')}</Button>}
-          >
-            {failed.message ?? (rows.length ? pdpText('activity.someListingsMissing') : t('history.loadError'))}
-          </Alert>
+          <ActivityFailed
+            onRetry={failed.onRetry}
+            message={failed.message ?? (rows.length ? pdpText('activity.someListingsMissing') : t('history.loadError'))}
+          />
         ) : null
       }
       footer={

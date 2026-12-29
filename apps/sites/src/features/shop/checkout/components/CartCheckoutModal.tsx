@@ -32,11 +32,12 @@ export type CheckoutLine = { id: string; display: CartLineDisplay; priceCredits:
 /** The payment under way, of all the checkout has: "2/3". */
 export type PaymentCount = { number: number; total: number };
 
-/** Which payment of the checkout is under way, those already confirmed counted first; null with a single one. */
+/** Which payment of the checkout is under way, or starts next, those already confirmed counted first; null with a single one. */
 export function paymentUnderWay(payments: readonly GroupProgress[]): PaymentCount | null {
   if (payments.length < 2) return null;
   const left = payments.filter((p) => p.status !== "confirmed");
-  const at = left.findIndex((p) => p.status === "authorizing" || groupInFlight(p));
+  const running = left.findIndex((p) => p.status === "authorizing" || groupInFlight(p));
+  const at = running >= 0 ? running : left.findIndex((p) => p.status === "idle");
   return { number: Math.min(payments.length, payments.length - left.length + Math.max(0, at) + 1), total: payments.length };
 }
 

@@ -11,7 +11,7 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useMemo, useState, type ReactNode } from "react";
 
-import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -94,16 +94,13 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
 export function WalletRequired({ what }: { what: string }) {
   const { host, account } = useShopWallet();
   return (
-    <div className="mk-note" role="status" data-testid="shop-wallet-required">
-      <p>
-        {what} needs a web3 wallet to sign{account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.
-      </p>
-      {host?.onConnectWallet ? (
-        <Button size="sm" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
-        </Button>
-      ) : null}
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-wallet-required"
+      actions={host?.onConnectWallet ? <Button size="sm" onClick={() => host.onConnectWallet?.()}>Connect a wallet</Button> : undefined}
+    >
+      {what} needs a web3 wallet to sign{account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.
+    </Alert>
   );
 }
 
@@ -119,17 +116,21 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   if (!provider) return <WalletRequired what={what} />;
   if (wallet.accountMismatch && wallet.walletAccount && wallet.account)
     return (
-      <div className="mk-note mk-note--warning" role="alert" data-testid="shop-account-mismatch">
-        <p>
-          Your wallet is on {shortAddr(wallet.walletAccount)}, but you are signed in as {shortAddr(wallet.account)}. {what} signs with your wallet, so switch it back to{" "}
-          {shortAddr(wallet.account)}, or sign in as {shortAddr(wallet.walletAccount)}.
-        </p>
-        {wallet.host?.onSwitchAccount ? (
-          <Button size="sm" variant="secondary" onClick={() => wallet.host?.onSwitchAccount?.()}>
-            Sign in as {shortAddr(wallet.walletAccount)}
-          </Button>
-        ) : null}
-      </div>
+      <Alert
+        tone="warning"
+        role="alert"
+        data-testid="shop-account-mismatch"
+        actions={
+          wallet.host?.onSwitchAccount ? (
+            <Button size="sm" variant="secondary" onClick={() => wallet.host?.onSwitchAccount?.()}>
+              Sign in as {shortAddr(wallet.walletAccount)}
+            </Button>
+          ) : undefined
+        }
+      >
+        Your wallet is on {shortAddr(wallet.walletAccount)}, but you are signed in as {shortAddr(wallet.account)}. {what} signs with your wallet, so switch it back to{" "}
+        {shortAddr(wallet.account)}, or sign in as {shortAddr(wallet.walletAccount)}.
+      </Alert>
     );
   return null;
 }
@@ -152,34 +153,17 @@ export function manaNetworkOf(chainId: number): "polygon" | "ethereum" {
   return isPolygon(chainId) ? "polygon" : "ethereum";
 }
 
-const SOURCE_TEXT: Record<string, string> = {
-  "nft-indexer": "the NFT index",
-  "trade-events": "the trade events index",
-  coupons: "the coupons index",
-  "catalyrst-fed": "federation",
-};
-
-/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
+/** A read failed: a 503 unavailable envelope is an index still catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
   // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
   const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
-    <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
-      {outage ? (
-        <p>
-          We can't load {named} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
-          Nothing is missing from your account; try again later.
-        </p>
-      ) : (
-        <p>We couldn't load {named}.</p>
-      )}
-      {onRetry ? (
-        <Button size="sm" variant="secondary" onClick={onRetry}>
-          Try again
-        </Button>
-      ) : null}
-    </div>
+    <Alert tone={outage ? "warning" : "error"} role="alert" data-testid={outage ? "shop-outage" : "shop-error"} actions={onRetry ? <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button> : undefined}>
+      {outage
+        ? `We can't load ${named} right now: our index is still catching up. Nothing is missing from your account; try again later.`
+        : `We couldn't load ${named}.`}
+    </Alert>
   );
 }
 
@@ -197,22 +181,29 @@ export function NetworkNotice({ chainId }: { chainId: number }) {
   const wallet = useShopWallet();
   if (wallet.chainId === null || wallet.chainId === chainId) return null;
   return (
-    <div className="mk-note" role="status" data-testid="shop-network-notice">
-      <p>
-        Your wallet is on {chainLabel(wallet.chainId)}. This runs on {chainLabel(chainId)}.
-      </p>
-      <Button size="sm" variant="secondary" disabled={wallet.pendingChainId != null} onClick={() => void wallet.switchTo(chainId)}>
-        {wallet.pendingChainId != null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
-      </Button>
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-network-notice"
+      actions={
+        <Button size="sm" variant="secondary" disabled={wallet.pendingChainId != null} onClick={() => void wallet.switchTo(chainId)}>
+          {wallet.pendingChainId != null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
+        </Button>
+      }
+    >
+      Your wallet is on {chainLabel(wallet.chainId)}. This runs on {chainLabel(chainId)}.
+    </Alert>
   );
 }
 
 export type WriteState = { kind: "idle" } | { kind: "working"; label: string } | { kind: "done"; hash: string | null; label: string } | { kind: "failed"; error: unknown };
 
+/** Whether a write without an answer went out, or may have: it isn't known to have failed. */
+const unanswered = (error: unknown): error is MetaTransactionError => error instanceof MetaTransactionError && !error.notSent;
+const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
+
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
-  if (error instanceof MetaTransactionError && !error.notSent) {
+  if (unanswered(error)) {
     return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
   }
   const limit = relayLimitText(error);
@@ -236,16 +227,11 @@ export function WriteStatus({ state }: { state: WriteState }) {
         <Spinner variant="light" size={16} aria-hidden /> {state.label}
       </p>
     );
-  if (state.kind === "done")
-    return (
-      <p className="mk-write mk-write--done" role="status">
-        {state.label}
-      </p>
-    );
+  if (state.kind === "done") return <Alert className="mk-write" tone="success">{state.label}</Alert>;
   return (
-    <p className="mk-write mk-write--failed" role="alert">
+    <Alert className="mk-write" tone={mayStillComplete(state.error) ? "warning" : "error"} role="alert">
       {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
-    </p>
+    </Alert>
   );
 }
 

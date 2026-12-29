@@ -64,16 +64,6 @@
   font-weight: 600;
 }
 
-.shop-credits__note {
-  padding: 10px 16px;
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-transparencies-black-40);
-  color: var(--dcl-text-secondary);
-  font-size: 14px;
-  line-height: 1.6;
-  text-align: center;
-}
-
 .shop-credits__grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 352px));

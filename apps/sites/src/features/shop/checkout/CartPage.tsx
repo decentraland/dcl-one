@@ -17,6 +17,7 @@ import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
+import { shortAddress } from "@shop/model/address";
 import { creditsCeil, creditsFloor, ZERO_CENTS, type ManaWei } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
@@ -276,7 +277,9 @@ function CartScreen() {
     ...(co.wallet.accountMismatch ? { accountMismatch: titleIds.account } : {}),
     ...(reviewing ? { priceChanged: titleIds.review, itemsChanged: titleIds.review } : {}),
     // What an earlier read found stays until the next one answers, and the outage holds it all.
-    ...(co.review.kind === "outage" ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices } : {}),
+    ...(co.review.kind === "outage"
+      ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices, refused: titleIds.prices, methodNotAllowed: titleIds.prices }
+      : {}),
     ...(quotesOut ? { quoteOutage: titleIds.prices } : {}),
     ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
   };
@@ -346,7 +349,7 @@ function CartScreen() {
                 title={<span id={titleIds.account}>Your wallet switched accounts</span>}
                 actions={host?.onSwitchAccount ? <Button size="sm" variant="secondary" onClick={host.onSwitchAccount}>Sign in with this wallet</Button> : undefined}
               >
-                You're signed in as {co.account}, but your wallet is on {co.wallet.walletAccount}. Items go to the signed-in account, so sign in again with the wallet's account or switch the wallet back.
+                You're signed in as {shortAddress(co.account ?? "")}, but your wallet is on {shortAddress(co.wallet.walletAccount ?? "")}. Items go to the signed-in account, so sign in again with the wallet's account or switch the wallet back.
               </Alert>
             ) : null}
             {reviewing ? (

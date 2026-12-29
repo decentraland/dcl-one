@@ -346,17 +346,15 @@ function CreditsScreen() {
                 </header>
 
                 {canceledNote ? (
-                  <p className="shop-credits__note" role="status">
-                    Payment canceled — no charge was made. Pick a pack whenever you’re ready.
-                  </p>
+                  <Alert>Payment canceled — no charge was made. Pick a pack whenever you’re ready.</Alert>
                 ) : null}
 
                 {card === undefined || card === "open" ? (
                   <PackGrid packs={packs} loading={isLoading || card === undefined} onSelect={(p) => void startCheckout(p)} />
                 ) : (
-                  <p className="shop-credits__note" role="status" data-testid="credits-card-closed" data-card={card}>
+                  <Alert tone="warning" data-testid="credits-card-closed" data-card={card}>
                     {CARD_CLOSED[card]}
-                  </p>
+                  </Alert>
                 )}
               </div>
 
