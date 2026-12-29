@@ -58,7 +58,7 @@
 
 .groupTitle {
   margin: 0 0 var(--dcl-space-8);
-  font-size: 18px;
+  font-size: var(--dcl-font-size-body-lg);
   font-weight: 700;
 }
 
@@ -138,6 +138,11 @@
   line-height: 1.45;
 }
 
+/* An address, never cut by the end of a line. */
+.whole {
+  white-space: nowrap;
+}
+
 .action {
   flex: 0 0 auto;
 }
@@ -155,6 +160,13 @@
 
 .failed {
   margin-top: var(--dcl-space-8);
+}
+
+/* Reads as the link to a transaction does in the same place. */
+.switchLabel {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .status {
