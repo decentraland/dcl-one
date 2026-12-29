@@ -44,7 +44,7 @@ import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
 import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
-import { acceptPayingMana, manaSpenderFor, mintPayingMana, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
+import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
 import { findCreditRecords } from "./splitHold";
@@ -97,8 +97,8 @@ export type CheckoutDeps = {
   /** A self-custody wallet approves MANA spending explicitly; resolves true once the approval is granted. */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
   /**
-   * Every MANA approval takes `requestApproval`'s step, a managed wallet's too: a host whose guard lets an approve go only
-   * from the buyer's own authorization (the in-world shell's). Off, a managed wallet signs it without a step of ours.
+   * Every MANA approval takes `requestApproval`'s step, a managed wallet's too, whose signer asks its account nothing: the
+   * in-world shell's, and an email account's in the web Shop. Off, a managed wallet signs it without a step of ours.
    */
   approvalStepAlways?: boolean;
   guard?: SpendGuard;
@@ -244,6 +244,8 @@ function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
   if (isNoSender(e)) return { kind: "refused", message: e.message };
+  // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.
+  if (e instanceof ApprovalNotGivenError) return { kind: "rejected", message: e.message };
   // Off the relay's chain, an allowance unread before the step, or short or unread right before the sale, or a sale its
   // approval's record or lock held back: nothing was sent for it.
   if (e instanceof AllowanceUnreadError || e instanceof AllowanceShortError || e instanceof SaleAllowanceUnreadError || e instanceof DirectSaleHeldError) {
@@ -779,7 +781,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
   // The relay would refuse this sale after the buyer signed it: the wallet sends it instead, or no approval is asked for.
   const ownFee = belowMinimum(lines);
   if (ownFee && (ctx.relayOnly || !canPayGasItself(ctx.walletKind))) return refuse(store, keyId, ERROR_COPY.tooLowToRelay);
-  const saleCtx: RailContext = ownFee ? { ...ctx, gasless: false } : ctx;
+  let saleCtx: RailContext = ownFee ? { ...ctx, gasless: false } : ctx;
   const spenders = spendersOf(lines);
   try {
     // A group the relay can't run, that no wallet here may send, asks for no approval either.
@@ -813,7 +815,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
       if (deps.approvalStepAlways === true || needsApprovalStep(ctx.walletKind, false)) {
         const granted = deps.requestApproval ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}) }) : false;
         if (!granted) {
-          const failure: GroupFailure = { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." };
+          const failure: GroupFailure = { kind: "rejected", message: NOT_APPROVED };
           dispatchSafe(store, keyId, { type: "failed", failure });
           return { status: "failed", failure, released: [] };
         }
@@ -824,6 +826,9 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
     if (!ctx.review.live()) throw new SaleCancelledError();
+    // No step ran, its allowance unread or read as enough: the sale reads it again, and sets none without that step. After
+    // one ran it may, as a node behind the approval can still read it short.
+    if (deps.approvalStepAlways === true && pending.length === 0) saleCtx = { ...saleCtx, approvedOnly: true };
   } catch (e) {
     const failure = failureFor(e);
     dispatchSafe(store, keyId, { type: "failed", failure });

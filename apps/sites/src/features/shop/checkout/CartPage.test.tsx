@@ -4,7 +4,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { lazy, type ReactElement } from "react";
 import { useLocation } from "react-router";
-import { decodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { newCheckout } from "@shop/cart/machine";
@@ -21,7 +21,7 @@ import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import SuccessPage from "../history/SuccessPage";
-import { batchAuthorization, createFakeLocks, creatorTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeLocks, creatorTrade, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -1483,21 +1483,50 @@ describe("the cart page", () => {
   // EIP-712 data and holds no gas). A MANA-only line still asks for a web3 wallet whatever it holds.
   const HELD = (d: ReturnType<typeof createDemo>) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
   const METHOD_NOT_ALLOWED = "Some items can't be paid the way they're set. See the note on each item.";
+  const relayedTo = (d: ReturnType<typeof createDemo>) => d.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
   const signedOrSent = (d: ReturnType<typeof createDemo>) =>
     d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
 
-  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, the allowance asked first, never from the wallet", async () => {
-    const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, HELD);
+  const ORDER_LINE: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" };
+  it.each([
+    ["creator order", ORDER_LINE, BOOK.marketplace.contract],
+    ["store mint", HAT_LINE, BOOK.store.contract],
+  ])("web2 holding MANA: the MANA rail buys a Polygon %s through the relay, the allowance asked first, never from the wallet", async (_sale, line, seller) => {
+    const { demo } = renderCart({ session: "web2", lines: [line] }, HELD);
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
     // The in-app signer signs nothing unasked: the allowance waits on the Authorize step, as a wallet's does.
     const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
     expect(demo.relay.posts).toHaveLength(0);
     await act(async () => fireEvent.click(approve));
-    // The purchase completes: not the allowance alone, but the sale relayed to the Marketplace.
+    // The purchase completes: the allowance in full to the contract that sells it, then the sale relayed to that contract.
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
-    const targets = demo.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
-    expect(targets.at(-1)).toBe(BOOK.marketplace.contract.toLowerCase());
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), seller.toLowerCase()]);
+    expect(relayedApproval(demo.relay.posts[0])).toEqual({ owner: BOOK.buyer.toLowerCase(), spender: seller.toLowerCase(), amount: maxUint256 });
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
+  });
+
+  it("web2: MANA whose allowance couldn't be read is never approved without the Authorize step, which the next try shows", async () => {
+    const { demo } = renderCart({ session: "web2", lines: [ORDER_LINE] }, (d) => {
+      HELD(d);
+      const call = d.chain.call.bind(d.chain);
+      let down = true;
+      d.chain.call = async (chainId, to, data, signal) => {
+        if (down && data.startsWith("0xdd62ed3e")) {
+          down = false;
+          throw new Error("the RPC is down");
+        }
+        return call(chainId, to, data, signal);
+      };
+    });
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    await waitFor(() => expect(document.body).toHaveTextContent("MANA spending was not approved, so nothing was bought."), { timeout: 5000 });
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(signedOrSent(demo)).toBe(0);
+    expect(demo.relay.posts).toHaveLength(0);
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
   });
 
   it("web2: a MANA group waits, with its reason, while the relay is off or the balance doesn't cover it or can't be read", async () => {
@@ -2595,6 +2624,7 @@ describe("an email account's cart, signed through its in-app wallet only against
   // or none, would sign nothing.
   const bind = (d: ReturnType<typeof createDemo>) => {
     const signBound = vi.fn(async () => `0x${"11".repeat(64)}1b`);
+    d.host.provider = () => d.wallet;
     registerBoundSigner(d.wallet, signBound);
     return signBound;
   };

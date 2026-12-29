@@ -23,6 +23,7 @@ import {
   AuthorizationKind,
   ensureAuthorization,
   ExactGrantUnavailableError,
+  getAuthorizationStatus,
   GrantCancelledError,
   GrantInProgressElsewhereError,
   underGrantLock,
@@ -169,9 +170,24 @@ async function sendDirect(
   }
 }
 
+/** Why a sale the buyer didn't approve MANA for bought nothing. */
+export const NOT_APPROVED = "MANA spending was not approved, so nothing was bought.";
+
+/** A relayed sale short of allowance whose buyer was never asked for it (`RailContext.approvedOnly`): nothing was signed or sent. */
+export class ApprovalNotGivenError extends Error {
+  constructor() {
+    super(NOT_APPROVED);
+    this.name = "ApprovalNotGivenError";
+  }
+}
+
 /** `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. */
 async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
   const auth = manaAuthorization(chainId, spender);
+  if (ctx.approvedOnly) {
+    if (await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader)) return;
+    throw new ApprovalNotGivenError();
+  }
   await ensureAuthorization({
     auth,
     provider: ctx.provider,

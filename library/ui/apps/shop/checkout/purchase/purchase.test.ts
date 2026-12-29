@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { decodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { CREDITS_MANAGER_ABI, MARKETPLACE_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1931,6 +1931,67 @@ describe("when the relay's minimum is above a MANA line's price", () => {
       expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
       expect(h.wallet.sent).toHaveLength(1);
     });
+  });
+});
+
+describe("a MANA group whose approval takes the buyer's own step", () => {
+  const PRICE = 10n ** 20n;
+  const ALLOWANCE = `137:${BOOK.buyer}:${BOOK.marketplace.contract}`;
+  /** A group (an email account's by default), its allowance as `answer` gives it on each read (from 1); "unread" fails that read. */
+  async function group(answer: (read: number) => bigint | "unread", session: Session = web2()) {
+    const h = await harness({ method: "mana", session });
+    let reads = 0;
+    h.deps.ctx.reader = {
+      ...h.chain,
+      call: async (chainId, to, data, signal) => {
+        if (data.startsWith("0xdd62ed3e")) {
+          const allowance = answer(++reads);
+          if (allowance === "unread") throw new Error("the RPC is down");
+          h.chain.allowances.set(ALLOWANCE, allowance);
+        }
+        return h.chain.call(chainId, to, data, signal);
+      },
+    };
+    const requestApproval = vi.fn(async () => true);
+    return { ...h, requestApproval, run: () => runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved) };
+  }
+  const signed = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
+
+  it.each([
+    ["the first read fails, and the next is short", (read: number) => (read === 1 ? "unread" : 0n)],
+    ["it reads enough, then short", (read: number) => (read === 1 ? PRICE : 0n)],
+  ] as const)("signs nothing without that step when %s: nothing is bought, and the next try asks", async (_when, answer) => {
+    const h = await group(answer);
+    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." } });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.wallet.requests).toEqual([]);
+    expect(h.relay.posts).toEqual([]);
+    h.store.startCheckout([h.group]);
+    await h.run();
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it("buys when the first read fails and the next one covers it, with nothing asked", async () => {
+    const h = await group((read) => (read === 1 ? "unread" : PRICE));
+    expect(await h.run()).toMatchObject({ status: "confirmed" });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(signed(h)).toHaveLength(1);
+    expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("a web3 wallet, asked by itself, still approves it right before the sale when the first read fails", async () => {
+    const h = await group((read) => (read === 1 ? "unread" : 0n), web3());
+    expect(await runGroup({ ...h.deps, requestApproval: h.requestApproval }, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+    expect(h.relay.posts.map(relayedApproval).map((a) => a?.amount ?? null)).toEqual([maxUint256, null]);
+  });
+
+  it("buys after the step when a node behind the approval still reads it short", async () => {
+    const h = await group(() => 0n);
+    expect(await h.run()).toMatchObject({ status: "confirmed" });
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    // The approval again, which the buyer has just given, then the sale.
+    expect(h.relay.posts.map(relayedApproval).map((a) => a?.amount ?? null)).toEqual([maxUint256, null]);
   });
 });
 

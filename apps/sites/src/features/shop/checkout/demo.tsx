@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { createCartStore, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import type { OfferFetcher } from "@shop/cart/revalidate";
@@ -140,6 +141,13 @@ export function createDemo(s: DemoScenario) {
     },
   });
 
+  // An email account signs with its in-app wallet, which checks what it signs as in the Shop; the fake wallet only answers
+  // the signature.
+  const signer =
+    session.kind === "web2"
+      ? managedShopProvider(BOOK.buyer, async (typed, from) => (await wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string)
+      : wallet;
+
   const offersMode = s.offers ?? "live";
   const fetchOffers: OfferFetcher | null =
     offersMode === "outage"
@@ -197,7 +205,7 @@ export function createDemo(s: DemoScenario) {
   const host: ShopWalletHost = {
     identity: session.kind === "signedOut" ? null : demoIdentity(BOOK.buyer),
     walletKind: session.kind === "web3" ? "web3" : session.kind === "web2" ? "managed" : null,
-    provider: s.noSigner ? null : () => wallet,
+    provider: s.noSigner ? null : () => signer,
     onSignIn: () => {},
     onConnectWallet: () => {},
     onSwitchAccount: () => {},
