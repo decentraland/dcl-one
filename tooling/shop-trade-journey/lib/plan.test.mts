@@ -7,10 +7,10 @@ import { forecastText, leavesOut, readNow, RELAY_CALLS_A_DAY, tell, type Asked }
 import { whyStop } from "./mode.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_MASKS, SEPOLIA_RENTALS } from "./contracts.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { costBy, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, WITH_WEARABLES, type Price, type Start, type Wallet } from "./plan.mts";
+import { costBy, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, WITH_NAMES, WITH_WEARABLES, type Price, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 
-const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, estates: 1, wearables: 1, ended: 1, allows: {}, ...more });
+const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, estates: 1, wearables: 1, names: 1, ended: 1, allows: {}, ...more });
 const both = (a: Partial<Wallet> = {}, b: Partial<Wallet> = {}): Start => ({ Amoy: { A: wallet(a), B: wallet(b) }, Sepolia: { A: wallet(a), B: wallet(b) } });
 const TARGET = { Amoy: { gas: parseEther("0.15"), mana: parseEther("3") }, Sepolia: { gas: parseEther("0.05"), mana: parseEther("3") } };
 const casesOf = (ids: string) => ids.split(" ").map((id) => CASES.find((s) => s.id === id)!);
@@ -109,7 +109,10 @@ describe("the plan", () => {
     assert.equal(sent("UC-44e UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 0);
     assert.equal(sent("UC-25b UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 1);
   });
-  it("follows a wearable on Sepolia apart from the LANDs, with its own permission", () => {
+  it("follows a NAME and a wearable on Sepolia apart from each other and from the LANDs", () => {
+    const names = (a: number, b: number) => both({ tokens: 0, wearables: 0, names: a }, { tokens: 0, wearables: 0, names: b });
+    for (const id of WITH_NAMES) assert.deepEqual([sent(id, names(0, 1))[0], sent(id, names(0, 0))], [`${id} setup: B, transfer`, []], id);
+    assert.deepEqual(sent("UC-33e", names(1, 0)), ["UC-33e setup: A, allow items", "UC-33e use case: A, cancel", "UC-33e use case: A, cancel", "end, Sepolia cleanup: A, disallow"]);
     const masks = (a: number, b: number, allows: Wallet["allows"] = {}) => both({ tokens: 0, wearables: a, allows }, { tokens: 0, wearables: b });
     for (const id of WITH_WEARABLES) {
       const own = sent(id, masks(1, 0));
@@ -124,8 +127,9 @@ describe("the plan", () => {
     assert.ok(sent("UC-43b UC-43e", masks(1, 0)).includes("UC-43e setup: B, transfer"));
   });
   it("reads who has an Estate or a wearable for all that starts from one, and for nothing else", () => {
-    const unread = both({ estates: undefined, wearables: undefined }, { estates: undefined, wearables: undefined });
+    const unread = both({ estates: undefined, wearables: undefined, names: undefined }, { estates: undefined, wearables: undefined, names: undefined });
     for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/a wearable/.test(plan(id, unread)[0]!.cant ?? ""), WITH_WEARABLES.includes(id), id);
+    for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/a NAME/.test(plan(id, unread)[0]!.cant ?? ""), WITH_NAMES.includes(id), id);
     for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/an Estate/.test(plan(id, unread)[0]!.cant ?? ""), WITH_ESTATES.includes(id), id);
   });
   it("turns the Rentals contract off for Estates first, and leaves it as it was, whatever it is for LANDs", () => {

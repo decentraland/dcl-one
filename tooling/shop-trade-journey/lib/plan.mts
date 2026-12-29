@@ -32,17 +32,17 @@ export type Price = { gwei: number; how: "usual" | "high" };
 
 /** What each contract can be allowed: the Collection Store and Marketplace V3 to take MANA, the marketplace to move the
  * collection's items or the LANDs, and Rentals to take MANA and to hold LANDs. */
-type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates" | "sellsWearables";
+type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates" | "sellsWearables" | "sellsNames";
 /** Those that are for tokens, and not for MANA. */
-const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates", "sellsWearables"];
+const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates", "sellsWearables", "sellsNames"];
 const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
-  holdsEstates: "the Rentals contract hold its Estates", sellsWearables: "the marketplace sell its wearables there",
+  holdsEstates: "the Rentals contract hold its Estates", sellsWearables: "the marketplace sell its wearables there", sellsNames: "the marketplace sell its NAMEs",
 };
 /** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
- * `estates`, `wearables`: how many Estates, and wearables on Sepolia, it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
-export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; wearables?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
+ * `estates`, `wearables`, `names`: how many Estates, wearables on Sepolia and NAMEs it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
+export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; wearables?: number; names?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
 export type Allows = boolean | "partly";
 /** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
 const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { does: string; gas: Gas }[] => {
@@ -68,9 +68,9 @@ class Cant extends Error {}
 class Waits extends Cant {}
 
 /** What a wallet has of each kind, as it is called, and what lets the marketplace sell it. */
-type Pool = "tokens" | "estates" | "wearables";
+type Pool = "tokens" | "estates" | "wearables" | "names";
 const POOLS: Record<Pool, { called: string; sells: Allowed }> = {
-  tokens: { called: "a token", sells: "items" }, estates: { called: "an Estate", sells: "items" }, wearables: { called: "a wearable", sells: "sellsWearables" },
+  tokens: { called: "a token", sells: "items" }, estates: { called: "an Estate", sells: "items" }, wearables: { called: "a wearable", sells: "sellsWearables" }, names: { called: "a NAME", sells: "sellsNames" },
 };
 
 class Pages {
@@ -142,7 +142,7 @@ class Pages {
     const { called } = POOLS[what];
     if ((this.#at[x][what] ?? 0) > 0) return;
     if ((this.#at[other(x)][what] ?? 0) < 1) throw new Cant(`${x} needs ${called}, and neither wallet has one left`);
-    this.send("setup", other(x), `Gives ${x} ${called}, since it has none left`, this.entry.on === "Amoy" || what === "wearables" ? "transfer" : "transfer a LAND");
+    this.send("setup", other(x), `Gives ${x} ${called}, since it has none left`, this.entry.on === "Amoy" || what === "wearables" || what === "names" ? "transfer" : "transfer a LAND");
     this.gives(other(x), what);
   }
   /** A has a LAND whose rental is over. */
@@ -295,10 +295,26 @@ const offeredBy = (x: Who, then: (p: Pages) => void = () => {}) => (p: Pages) =>
   p.offers(x);
   then(p);
 };
-/** One about a wearable on Sepolia. */
-const wearable = (then: (p: Pages) => void) => (p: Pages) => {
-  p.pool = "wearables";
+/** One about something else than a run's items or a LAND. */
+const about = (pool: Pool, then: (p: Pages) => void) => (p: Pages) => {
+  p.pool = pool;
   then(p);
+};
+const buysOne = listedBy("A", (p) => {
+  p.given("B", "market", false);
+  p.allows("B", "market", { relay: false, exactly: "1 MANA" });
+  p.send("use case", "B", "Buys it from A for 1 MANA", "take a listing or an offer");
+  p.sold("A");
+});
+const repricesOne = (p: Pages) => {
+  p.cancels("A");
+  p.lists("A", "1.5");
+  p.cancels("A");
+};
+const sendsOne = (p: Pages) => {
+  p.has("A");
+  p.send("use case", "A", "Transfers it to B", "transfer");
+  p.gives("A");
 };
 
 /** What each use case sends, in the order that it does. */
@@ -486,33 +502,24 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "A", "Transfers a LAND to B", "transfer a LAND");
     p.gives("A");
   },
-  "UC-43b": wearable((p) => {
-    listedBy("A")(p);
-    p.given("B", "market", false);
-    p.allows("B", "market", { relay: false, exactly: "1 MANA" });
-    p.send("use case", "B", "Buys A's wearable for 1 MANA", "take a listing or an offer");
-    p.sold("A");
-  }),
-  "UC-43c": wearable((p) => {
+  "UC-33a": about("names", buysOne),
+  "UC-33c": about("names", sendsOne),
+  "UC-33e": about("names", listedBy("A", repricesOne)),
+  "UC-43b": about("wearables", buysOne),
+  "UC-43c": about("wearables", (p) => {
     p.has("A");
     p.given("A", p.sells, false);
     p.allows("A", p.sells, { relay: false });
     p.lists("A");
-    p.cancels("A");
-    p.lists("A", "1.5");
-    p.cancels("A");
+    repricesOne(p);
   }),
-  "UC-43d": wearable(offeredBy("B", (p) => {
+  "UC-43d": about("wearables", offeredBy("B", (p) => {
     p.given("A", p.sells, false);
     p.allows("A", p.sells, { relay: false });
     p.send("use case", "A", "Accepts B's offer of 1 MANA for its wearable", "take a listing or an offer");
     p.sold("A");
   })),
-  "UC-43e": wearable((p) => {
-    p.has("A");
-    p.send("use case", "A", "Transfers a wearable to B", "transfer");
-    p.gives("A");
-  }),
+  "UC-43e": about("wearables", sendsOne),
   "UC-44d": (p) => {
     p.has("A", "estates");
     p.given("A", "holdsEstates", false);
@@ -531,6 +538,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
 export const WITH_ESTATES: readonly string[] = ["UC-25b", "UC-44d", "UC-44e"];
 /** The same for the wearables on Sepolia. */
 export const WITH_WEARABLES: readonly string[] = ["UC-43b", "UC-43c", "UC-43d", "UC-43e"];
+/** The same for the NAMEs. */
+export const WITH_NAMES: readonly string[] = ["UC-33a", "UC-33c", "UC-33e"];
 
 /** What a kind of call costs, in POL or ETH. */
 export const costOf = (gas: Gas, { gwei, how }: Price) => (GAS[gas][how === "usual" ? 0 : 1] * gwei) / 1e9;
