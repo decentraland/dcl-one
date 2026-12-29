@@ -107,6 +107,8 @@ const singleCredit: NonNullable<FakeHandlers["authorizeCredit"]> = ({ body }) =>
 async function settledDialog(): Promise<HTMLElement> {
   const dialog = await screen.findByTestId("buy-modal");
   await waitFor(() => expect(dialog.querySelector("[data-phase]")?.getAttribute("data-phase")).not.toBe("loading"));
+  // Short on Credits, the packs are read once the dialog says so.
+  await waitFor(() => expect(within(dialog).queryByTestId("credit-packs-loading")).toBeNull());
   return dialog;
 }
 

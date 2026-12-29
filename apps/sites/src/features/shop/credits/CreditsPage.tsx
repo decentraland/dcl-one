@@ -19,6 +19,7 @@ import {
   cardRefusal,
 } from "@shop/credits/credits";
 import { useBalance, useCreditPacks } from "./hooks";
+import { PacksFailed } from "./PacksFailed";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
@@ -156,7 +157,7 @@ function CreditsScreen() {
   const wallet = useShopWallet();
   const account = wallet.account;
   const qc = useQueryClient();
-  const { packs, isLoading } = useCreditPacks();
+  const { packs, isLoading, isError: packsFailed, retry: retryPacks } = useCreditPacks();
   // The node's card switch (`cardPurchases` on the wallet's balance read). Signed out, the packs show and a pick
   // asks for sign-in; a balance that can't be read leaves the node's own refusal to say so.
   const balance = useBalance(account);
@@ -207,7 +208,7 @@ function CreditsScreen() {
       const ac = new AbortController();
       abortRef.current = ac;
       try {
-        const result = await pollCreditGrant(orderId, { signal: ac.signal, packs }, services.client);
+        const result = await pollCreditGrant(orderId, { signal: ac.signal, packs: packs ?? undefined }, services.client);
         void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.balance] });
         void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
         if (result.status === "credited") {
@@ -356,12 +357,14 @@ function CreditsScreen() {
                   <Alert className="shop-credits__note">Payment canceled — no charge was made. Pick a pack whenever you’re ready.</Alert>
                 ) : null}
 
-                {card === undefined || card === "open" ? (
-                  <PackGrid packs={packs} loading={isLoading || card === undefined} onSelect={(p) => void startCheckout(p)} />
-                ) : (
+                {card !== undefined && card !== "open" ? (
                   <Alert tone="warning" className="shop-credits__note" data-testid="credits-card-closed" data-card={card}>
                     {CARD_CLOSED[card]}
                   </Alert>
+                ) : packsFailed ? (
+                  <PacksFailed className="shop-credits__note" onRetry={retryPacks} />
+                ) : (
+                  <PackGrid packs={packs ?? []} loading={isLoading || !packs || card === undefined} onSelect={(p) => void startCheckout(p)} />
                 )}
               </div>
 
@@ -407,7 +410,7 @@ function CreditsScreen() {
               You can find your {CURRENCY.name} in your balance.
             </Alert>
             {granted != null ? (
-              <ShopCreditsAdded credits={granted} image={grantedPackArt(granted, packs)} aria-hidden="true" />
+              <ShopCreditsAdded credits={granted} image={grantedPackArt(granted, packs ?? undefined)} aria-hidden="true" />
             ) : null}
             <div className="shop-credits__actions">
               <Button variant="secondary" size="xl" onClick={reset}>
