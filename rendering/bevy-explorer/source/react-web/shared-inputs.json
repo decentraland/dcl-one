@@ -15917,7 +15917,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "e1f765c4b64f2546336df44fe9d1c92905f2b77b4af1343fc09c86025a3f65a2"
+      "sha256": "b29fd1f83ceee118f396d2be014b62b407df1a62d448f2ee07244edb4b2b81fc"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -15925,7 +15925,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "f59b042226554b60834fe3cd28be9a507715c52d04d911c8db83ede76cb06139"
+      "sha256": "0153b938d9640c74e5adfc168167e4a0687183025a197c905a86f0ca194d7c17"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
