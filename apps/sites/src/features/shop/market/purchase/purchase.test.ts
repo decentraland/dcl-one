@@ -582,7 +582,7 @@ describe("bids are MANA only", () => {
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead, reported = false, checkToken = offSale, buyer = () => ({ holds: PRICE, allows: PRICE }), head }: { /** What the bidder holds and lets `market` take, as of the block each read names. */ buyer?: (block: number | null) => { holds: bigint; allows: bigint }; /** The newest block of the node that answers each time. */ head?: () => number; /** Whether the token is on sale, as each read before a write finds it. */ checkToken?: () => Promise<void>; reported?: boolean; chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead, reported = false, checkToken = offSale, buyer = () => ({ holds: PRICE, allows: PRICE }), readTimeoutMs, head }: { /** What the bidder holds and lets `market` take, as of the block each read names. */ buyer?: (block: number | null) => { holds: bigint | typeof STALL; allows: bigint }; /** How long each chain read may take. */ readTimeoutMs?: number; /** The newest block of the node that answers each time. */ head?: () => number; /** Whether the token is on sale, as each read before a write finds it. */ checkToken?: () => Promise<void>; reported?: boolean; chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -627,7 +627,7 @@ describe("bids are MANA only", () => {
       // `bound`: a wallet with a bound entry, as the in-app one has, which only a confirmed operation reaches.
       if (bound) registerBoundSigner(provider, async (from, typed, intent) => (bound(intent), (await owner.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string));
       signIn?.(owner.address);
-      const hash = await acceptBid({ review: reviewAttempt(), checkToken, approvalShown: true, provider, account: owner.address, bid: offer, token: { ...TOKEN, chainId }, wait: noWait, onStep: (step) => steps?.push(step) })
+      const hash = await acceptBid({ review: reviewAttempt(), checkToken, approvalShown: true, provider, account: owner.address, bid: offer, token: { ...TOKEN, chainId }, wait: { ...noWait, readTimeoutMs }, onStep: (step) => steps?.push(step) })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
       const approvals = relayed.map((tx) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: tx.params[1] }).args![1] as Hex).map((data) => lower(decodeFunctionData({ abi: ERC721_ABI, data }).args));
@@ -678,14 +678,19 @@ describe("bids are MANA only", () => {
       });
     });
 
-    it.each([
-      ["with the permission held", [NEWEST]],
-      ["without the permission, which is never asked for", [] as string[]],
-    ])("asks nothing of the wallet when what its bidder can pay can't be read, %s", async (_, approved) => {
-      const refused = await accept((t) => t, { approved, buyer: () => { throw new Error("down"); } });
-      expect(refused).toHaveProperty("error");
-      expect((refused as { error?: unknown }).error).not.toBeInstanceOf(BidderShortError);
-      expect([refused.sends, refused.signs]).toEqual([0, 0]);
+    describe.each<[string, () => { holds: typeof STALL; allows: bigint }]>([
+      ["fails to be read", () => { throw new Error("down"); }],
+      ["never comes", () => ({ holds: STALL, allows: PRICE })],
+    ])("when what its bidder can pay %s", (_, buyer) => {
+      it.each([
+        ["with the permission held", [NEWEST]],
+        ["without the permission, which is never asked for", [] as string[]],
+      ])("asks nothing of the wallet, %s", async (_when, approved) => {
+        const refused = await accept((t) => t, { approved, buyer, readTimeoutMs: 50 });
+        expect((refused as { error?: unknown }).error).toBeInstanceOf(Error);
+        expect((refused as { error?: unknown }).error).not.toBeInstanceOf(BidderShortError);
+        expect([refused.sends, refused.signs]).toEqual([0, 0]);
+      });
     });
 
     it("reads what its bidder can pay as of one block, no older than the last one the page saw something mined in", async () => {
