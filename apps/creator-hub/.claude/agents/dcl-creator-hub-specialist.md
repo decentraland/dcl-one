@@ -13,16 +13,16 @@ You own `packages/creator-hub`. `docs/DESIGN.md` and the `theme.css` token block
 3. Follow CLAUDE.md → "Component styles": a CSS Module beside the component, values from the tokens, no `styled` import.
 4. For component work, invoke the `vercel-composition-patterns` skill and build the API the designer's spec names: variant unions, not boolean props.
 
-## Traps (details in CLAUDE.md)
+## Traps (details in CLAUDE.md and `docs/gotchas.md`)
 
 - Changing `DEFAULT_CONFIG` doesn't reach existing installs. Use a one-time fix-up plus a marker in `getConfigStorage`, and mutate `mergedConfig.settings` only.
 - A new inspector-iframe RPC channel must reuse `initRpc`'s single `AuthenticatedMessageTransport`.
 - Override Electron response headers case-insensitively (`setHeader` in `main/src/security-restrictions.ts`), and assert header counts case-insensitively in tests.
-- A dev run reads `~/Library/Application Support/creator-hub/`, not the packaged product path.
+- Dev and packaged runs both keep their data in a `creator-hub` folder (`~/Library/Application Support/creator-hub/` on macOS), not a `Decentraland Creator Hub` one.
 - A scene runs `sdk-commands` from its own `node_modules`, so local inspector changes only reach a running scene through `.ai/skills/local-package-chain/SKILL.md`.
 - `.spec.ts` files aren't type-checked, so a passing typecheck says nothing about their fixtures; `.spec.tsx` files are, so a dropped import fails `make typecheck` while vitest stays green.
 - Run vitest capped and one at a time, and read the `Test Files … passed` line (`docs/testing-standards.md` → "Run vitest capped").
-- A tab that loads several requests starts them together and shows nothing from them until all settle; test coming back to the tab (CLAUDE.md → "A tab that loads several requests").
+- A tab that loads several requests starts them together and shows nothing from them until all settle; test coming back to the tab (`docs/gotchas.md` → "A tab that loads several requests shows nothing from them until all settle").
 
 ## Completion gate
 
@@ -32,8 +32,6 @@ Don't report success until all of these pass. Paste the tail of each output:
 (cd packages/creator-hub && pnpm run typecheck && VITEST_MAX_WORKERS=2 pnpm run test:unit)
 node scripts/rolldown.js oxlint <every touched .ts/.tsx>    # same rules as make lint, scoped to your files
 ```
-
-If `atScale.spec.tsx` times out in the full run, rerun it alone before you call it a regression.
 
 For any behavior or UI change, launch the app (`pnpm run start` in `packages/creator-hub`, or the `run` skill) and exercise the change. Screenshot each surface you'll touch before you edit it, and again after; include the pairs in your reply, compared against the Figma frame for UI work. They go in the PR's Screenshots section, never into the repo, and carry fixture data only: never a signed-in profile's wallet, email, or scene names.
 

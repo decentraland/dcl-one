@@ -721,7 +721,7 @@ describe('ShopEthereumSend', () => {
       <ShopEthereumSend state={complete} txUrl="https://etherscan.io/tx/0x4" onMyItems={onMyItems} onClose={onClose} />
     )
     const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
-    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! You can find it in the My Items tab.')
+    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! It shows in My Items in a few minutes.')
     // The item as the cart draws it (the NAME purchase ends the same way): its picture with its rarity, its name, what
     // it is and its price, above the line.
     const card = screen.getByTestId('ethereum-complete-item')
@@ -1019,6 +1019,14 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it('should show the Check again of one that may still go through busy while that read is under way', () => {
+    const { rerender } = render(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).not.toHaveAttribute('aria-busy', 'true')
+    rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={noop} busy onClose={noop} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent('It can still go through')
+  })
+
   it("should say in the failed screen's one warning box, above the link, what a new try reads first, leaving the fee's note a line", () => {
     const state = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
     const { rerender } = render(
@@ -1062,6 +1070,28 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     // Waiting for nobody: a new try is offered, and nothing is said about another transaction.
     rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} onClose={noop} />)
     expect(screen.queryByText(WAIT)).toBeNull()
+    // Read again with no other send known: Check again alone says nothing about another transaction.
+    rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onCheckAgain={noop} onClose={noop} />)
+    expect(screen.queryByText(WAIT)).toBeNull()
+    expect(screen.queryByText(/Another transaction from your account/)).toBeNull()
+  })
+
+  it('should say that an earlier transfer to someone else may still go through, not that it is on its way, when that is what a failed try or a new fee waits for', () => {
+    const EARLIER =
+      "An earlier transfer to someone else may still go through, so a new try can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."
+    const reverted = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(100) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0xe" waits="earlier-transfer" onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByText(EARLIER).closest('[data-tone="warning"]')).not.toBeNull()
+    expect(screen.queryByText(/on its way|once it ends/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    const moved = { kind: 'fee-moved', steps: [{ step: 'transfer', state: 'waiting' }], confirmedMax: micro(3800), fee: { likely: micro(1600), max: micro(5100) }, ethBalance: micro(21000) } as const
+    rerender(<ShopEthereumSend purpose="transfer" state={moved} txUrl="https://etherscan.io/tx/0xd" waits="earlier-transfer" onConfirmFee={noop} onCheckAgain={noop} onClose={noop} />)
+    expect(
+      screen.getByText(
+        "An earlier transfer to someone else may still go through, so your transfer can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/on its way|once it ends/)).toBeNull()
   })
 
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {

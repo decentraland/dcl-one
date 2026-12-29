@@ -474,7 +474,7 @@ impl Credits {
     }
 
     /// The session completed but its payment is still processing (a bank
-    /// debit takes days): the order records the session's payment intent,
+    /// debit takes days), or was not what the order asks: the order records the session's payment intent,
     /// which marks it as awaiting that payment's outcome, and stays (or, if
     /// a sweep or cancel retired it meanwhile, is again) `pending`, shown as
     /// `processing`. Nothing but the outcome moves it from there.

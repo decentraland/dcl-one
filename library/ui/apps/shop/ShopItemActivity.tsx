@@ -3,6 +3,7 @@
 // every row is a stacked card) and pdp-sales-table (the latest sales). The caller reads the data, sorts and pages it,
 // and hands over the rows, its routes and its router's link.
 import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
@@ -305,12 +306,17 @@ function ActivityFailed({
   testId?: string
 }) {
   return (
-    <p className={styles.failed} role="alert" data-testid={testId}>
-      {message}{' '}
-      <button type="button" className={styles.retry} onClick={onRetry}>
-        {t('loadMore.retry')}
-      </button>
-    </p>
+    <Alert
+      tone="error"
+      data-testid={testId}
+      actions={
+        <Button variant="secondary" size="sm" onClick={onRetry}>
+          {t('loadMore.retry')}
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
   )
 }
 

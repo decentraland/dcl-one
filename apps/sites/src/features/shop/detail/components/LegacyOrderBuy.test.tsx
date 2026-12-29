@@ -900,6 +900,15 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     expect(executeLegacyOrder).toHaveBeenCalledOnce();
   });
 
+  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Purchase complete. Vintage Jacket is on its way to your wallet and shows in My Items in a few minutes.");
+  });
+
   it("reads an Estate's fee only once its parcels are read, with the fingerprint they give", async () => {
     let read!: (now: EstateAsShown) => void;
     vi.mocked(readEstateAsShown).mockReset().mockReturnValue(new Promise((resolve) => (read = resolve)));
