@@ -30,6 +30,7 @@ pub(super) fn pledge<'a>(
         source: None,
         expires_at,
         lines: &[],
+        assets: &[],
     }
 }
 

@@ -1,0 +1,189 @@
+// One wallet in its own browser context: the page, the testnet wallet behind it, and what both sent. Shared by the
+// local journey and the scenarios against a deployed testnet site.
+import type { Browser, BrowserContext, Page, Request as PageRequest } from "playwright-core";
+import type { Hex } from "viem";
+import { polygonAmoy } from "viem/chains";
+import { guarded } from "./browser.mts";
+import { givesCode, signsByEmail, type EmailAccount, type Mail } from "./email.mts";
+import { untraced, type StepTools } from "./evidence.mts";
+import { maskAddresses } from "./report.mts";
+import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
+
+/** One answer of the Shop's relay: the hash of the call it sent, or none when it refused, and then what it said. */
+export type RelayAnswer = { status: number; hash: Hex | null; message?: string; code?: string };
+/** Why the relay takes no more calls for now, from what it answered, or null. A wallet asked to pay for them all is no failure of the Shop. */
+export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | null {
+  for (const { name, relay } of actors) {
+    if (relay.some((r) => r.code === "quota_reached")) return `the relay takes no more calls from ${name} until some of its last 24 hours' are a day old`;
+    if (relay.some((r) => r.code === "relay_budget_spent")) return "the relay takes no more free calls from anybody until some of the last 24 hours' are a day old";
+  }
+  return null;
+}
+/** `mail`: it signs in by email, with no wallet. `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
+ * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. */
+export type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail };
+/** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
+type Relayed = Hex | "none" | null;
+
+/** Every transaction of `a`'s window, by its wallet or by the relay for it, once each request has its answer or `ms` are
+ * over. Null: one that may have gone out, and nobody knows. */
+export async function allSent(a: Pick<Actor, "wallet" | "relayed">, ms: number): Promise<(Hex | null)[]> {
+  let timer: NodeJS.Timeout;
+  const over = new Promise<null>((done) => (timer = setTimeout(done, ms, null)));
+  const [asked, relayed] = await Promise.all([Promise.all(a.wallet.wanted.map((w) => Promise.race([w.answered.then(() => "answered"), over]))), Promise.all(a.relayed.map((r) => Promise.race([r, over])))]);
+  clearTimeout(timer!);
+  return [...a.wallet.sent, ...Array.from({ length: a.wallet.lost }, () => null), ...asked.filter((x) => x === null), ...relayed.filter((r) => r !== "none")] as (Hex | null)[];
+}
+
+/** The transactions `a` causes from now on, sent by its wallet or by the relay for it. */
+export function sentFromNow(a: Actor): () => Hex[] {
+  const [sent, relay] = [a.wallet.sent.length, a.relay.length];
+  return () => [...a.wallet.sent.slice(sent), ...a.relay.slice(relay).flatMap((r) => (r.hash ? [r.hash] : []))];
+}
+
+/** A call for the relay carries its signature whole, or in its two halves, one after the other. */
+const gotBy = ({ got }: { got: string[] }, signature: Hex) => got.some((data) => data.toLowerCase().includes(signature.slice(2, 130).toLowerCase()));
+/** What got out of windows that may send nothing, or null: something their wallets signed or sent, or that a page tried to,
+ * or a call signed for a stand-in of the relay that the stand-in never got. */
+export function leaked(actors: Pick<Actor, "name" | "wallet" | "cut">[]): string | null {
+  const found = actors.flatMap(({ name, wallet, cut }) => [
+    ...wallet.bound.map((a) => `${name}'s wallet agreed ${a.what}`),
+    ...cut.map((path) => `${name}'s page tried to send to ${path}`),
+    ...(wallet.standIn?.signed.some((s) => !gotBy(wallet.standIn!, s)) ? [`${name}'s wallet signed a call that the relay's stand-in never got`] : []),
+  ]);
+  return found.length ? found.join("; ") : null;
+}
+
+/** Where a signed call goes to the relay, what a wallet signs goes to the Shop, a purchase or a publication takes its Credits,
+ * and a pack of them is ordered. */
+const SENDS = /\/(transactions|trades|rentals-listings|coupons|pack-orders|credit-authorizations(\/(batch|publication))?|credits\/(authorize(\/batch)?|authorize-publication))$/;
+
+export const VIEWPORT = { width: 1440, height: 900 };
+
+/** `mail`: with one, it signs in by email, as `account` once that is known; `signedIn`: its window already is. */
+export async function openActor(
+  browser: Browser,
+  opts: { name: string; key?: Hex; mail?: Mail; account?: EmailAccount; signedIn?: boolean; chainId?: number; allowedTo: string[] | Record<number, string[]>; sites: string; initScript?: string; videoDir?: string; holds: boolean },
+): Promise<Actor> {
+  const { name, sites, mail, account } = opts;
+  const wallet = testnetWallet({ ...(mail ? (account ? { address: account.address } : {}) : { key: opts.key! }), chainId: opts.chainId ?? polygonAmoy.id, allowedTo: opts.allowedTo, holds: opts.holds });
+  // No __SHOP_CHAIN__ override: the Shop settles on whatever the site was built for, and the wallet refuses Polygon, so
+  // a site not wired for Amoy fails at its first signature.
+  const context = await browser.newContext({ viewport: VIEWPORT, ...(account && opts.signedIn ? { storageState: account.storage } : {}), ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: VIEWPORT } } : {}) });
+  context.setDefaultNavigationTimeout(90_000);
+  const cut: string[] = [];
+  if (mail) await signsByEmail(context, wallet, cut);
+  else {
+    // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
+    await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
+      const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
+      if (origin !== new URL(sites).origin) return answer(wallet, req, origin);
+      return answer(wallet, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
+    });
+    await context.addInitScript(PAGE_PROVIDER);
+  }
+  // With nothing signed there is nothing to send: this is the second lock, for a page that would try.
+  if (opts.holds) {
+    await context.route((url) => SENDS.test(url.pathname), guarded((route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      cut.push(new URL(route.request().url()).pathname);
+      return route.abort();
+    }));
+  }
+  if (opts.initScript) await context.addInitScript(opts.initScript);
+  const page = await context.newPage();
+  // Its trace would hold the code, and what keeps it signed in.
+  if (mail) untraced.add(page);
+  const filmedFrom = Date.now();
+  wallet.onChainChanged = (id) => void page.evaluate((hex) => (window as never as { __e2eWalletEmit: (e: string, v: string) => void }).__e2eWalletEmit("chainChanged", hex), `0x${id.toString(16)}`).catch(() => {});
+  page.on("pageerror", (e) => console.log(`  [${name}] page error: ${maskAddresses(e.message)}`));
+  const relay: RelayAnswer[] = [];
+  const relayed: Promise<Relayed>[] = [];
+  const answers = new Map<PageRequest, (r: Relayed) => void>();
+  page.on("request", (request) => {
+    // What a stand-in gets reaches no relay.
+    if (wallet.standIn || request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/transactions")) return;
+    relayed.push(new Promise((resolve) => answers.set(request, resolve)));
+  });
+  // The relay may have got one that failed on its way back.
+  page.on("requestfailed", (request) => answers.get(request)?.(null));
+  page.on("response", (response) => {
+    const tell = answers.get(response.request());
+    if (!tell) return;
+    const add = (body: unknown) => {
+      const { txHash: hash, message, code, not_sent } = (body ?? {}) as { txHash?: unknown; message?: unknown; code?: unknown; not_sent?: unknown };
+      const sent = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? (hash as Hex) : null;
+      relay.push(sent ? { status: response.status(), hash: sent } : { status: response.status(), hash: null, ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) });
+      // One turned away for asking too often was never read. The relay doesn't say `not_sent` then, for a page that asks again
+      // about the same call: here each of those has its own answer.
+      tell(sent ?? (not_sent === true || (response.status() === 429 && code === "rate_limited") ? "none" : null));
+    };
+    response.json().then(add, () => add(null));
+  });
+  return { name, wallet, context, page, relay, relayed, cut, filmedFrom, ...(mail ? { mail } : {}) };
+}
+
+/** The person moves their wallet to another network, and the wallet tells the page. */
+export const switchNetwork = (a: Actor, chainId: number): Promise<unknown> => a.wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${chainId.toString(16)}` }] });
+/** The person switches their wallet to another account, or back, and the wallet tells the page. */
+export async function switchAccount(a: Actor, to?: Hex): Promise<void> {
+  if (to) a.wallet.switchedTo = to;
+  else delete a.wallet.switchedTo;
+  // The site may ask the other account to sign in by itself, once.
+  if (to) a.wallet.signsIn = true;
+  else delete a.wallet.signsIn;
+  await a.page.evaluate((accounts) => (window as never as { __e2eWalletEmit: (e: string, v: string[]) => void }).__e2eWalletEmit("accountsChanged", accounts), [to ?? a.wallet.address]);
+}
+
+/** Signs in the way a MetaMask user does, on the real login page, and ends on the Shop with the account's avatar in the top
+ * bar. `see`: pictures each screen on the way. */
+export async function signIn(a: Actor, sites: string, idleMs = 30_000, see: Pick<StepTools, "shot" | "screen"> = { shot: async () => {}, screen: async () => {} }): Promise<void> {
+  // networkidle: the dev server's first visit compiles modules, and a click before hydration does nothing. A deployed
+  // site may never go idle, so the wait is bounded and going on without it is no failure.
+  await a.page.goto(`${sites}/shop`);
+  await a.page.waitForLoadState("networkidle", { timeout: idleMs }).catch(() => {});
+  await see.shot("the Shop, before signing in");
+  await a.page.getByRole("button", { name: "Sign in" }).or(a.page.getByRole("link", { name: "Sign in" })).first().click();
+  await passLogin(a, see, idleMs);
+}
+
+/** Goes through the login page that a press has just opened, and ends signed in on the page of the Shop it returns to. */
+export async function passLogin(a: Actor, see: Pick<StepTools, "shot" | "screen">, idleMs = 5_000): Promise<void> {
+  // The Shop's sign-in leaves for the login page, whose injected-wallet option is MetaMask's (PAGE_PROVIDER
+  // reports isMetaMask). It is a first option when the browser has a wallet, or under "More options".
+  await a.page.waitForURL(/\/auth\/login/, { timeout: 60_000 });
+  await a.page.getByTestId("login-page").waitFor({ timeout: 60_000 });
+  await a.page.waitForLoadState("networkidle", { timeout: idleMs }).catch(() => {});
+  const metamask = a.page.locator('[data-testid="primary-metamask-button"], [data-testid="more-metamask-button"]');
+  if (!a.mail) {
+    const offered = await metamask.first().isVisible();
+    await see.shot(offered ? "the sign-in page, with the wallet to choose" : "the sign-in page");
+    if (!offered) {
+      await a.page.getByTestId("show-more-button").click();
+      await metamask.first().waitFor({ timeout: 10_000 });
+      await see.shot("the wallets to choose from");
+    }
+  }
+  a.wallet.signsIn = true;
+  try {
+    await (a.mail ? givesCode(a.page, a.mail, see) : metamask.first().click());
+    // Back on the Shop, or on the first sign-in's profile page. The profile is optional and asks to accept terms, so it is
+    // left alone: the session is already signed in.
+    const back = (url: URL) => url.pathname.startsWith("/shop") || url.pathname.startsWith("/auth/quick-setup");
+    // An account with no profile is asked for one, once the page has looked for it.
+    const profile = a.page.getByRole("heading", { name: "Create your profile" });
+    const arrived = async () => new URL(a.page.url()).pathname.startsWith("/shop") || (await profile.isVisible());
+    for (const until = Date.now() + 60_000; Date.now() < until && !(await arrived()); await a.page.waitForTimeout(100)) await see.screen(profile);
+    await a.page.waitForURL(back, { timeout: 10_000 });
+    if (!new URL(a.page.url()).pathname.startsWith("/shop")) {
+      await see.shot("a new account's profile page, skipped");
+      const next = new URL(new URL(a.page.url()).searchParams.get("redirectTo") ?? "/shop", a.page.url());
+      if (next.origin !== new URL(a.page.url()).origin) throw new Error(`the profile page would go on to ${next.origin}`);
+      await a.page.goto(next.href);
+    }
+    // The account's own menu, which only a signed-in top bar has: a session that did not last fails here.
+    await a.page.getByRole("button", { name: /^Account: / }).first().waitFor({ timeout: 60_000 });
+  } finally {
+    delete a.wallet.signsIn;
+  }
+}

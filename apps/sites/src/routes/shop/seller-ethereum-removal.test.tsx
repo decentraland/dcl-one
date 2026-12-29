@@ -103,6 +103,14 @@ const mount = (wallet: FakeWallet, routes: FakeRoute[], path = PAGE) => mountSho
 const confirm = async () => within(await screen.findByTestId("shop-remove-confirm"));
 const blocked = () => screen.findByTestId("shop-remove-blocked");
 
+// Refresh the listings that changed while removal was pending. Other queries have their own retry timers.
+async function rereadListings({ client, shop, wallet }: ReturnType<typeof mountShop>) {
+  const orderReads = () => shop.requests.filter((request) => request.url.pathname.endsWith("/v1/orders")).length;
+  const before = orderReads();
+  await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
+  expect(orderReads()).toBeGreaterThan(before);
+}
+
 describe("when an email account takes its listing on Ethereum down from its own address", () => {
   it("should show the fee and the free way out, and send only the trade it signed, once confirmed", async () => {
     const wallet = account();
@@ -318,7 +326,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     await screen.findByRole("dialog", { name: "Removing your listing" });
     // The list is read again meanwhile, and shows only the other one.
     listed = rows.slice(1);
-    await act(async () => void (await view.client.invalidateQueries()));
+    await rereadListings(view);
     show({ done: { kind: "unlisted", steps: [] } });
     view.setHost({ provider: () => wallet });
     await screen.findByTestId("shop-remove-done");
@@ -381,7 +389,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     view.setHost({});
     expect(await screen.findByRole("dialog", { name: "Removing your listing" })).toBeInTheDocument();
     listed = false;
-    await act(async () => void (await view.client.invalidateQueries()));
+    await rereadListings(view);
     expect(screen.getByRole("dialog", { name: "Removing your listing" })).toBeInTheDocument();
     expect(handed()).toBe(sent);
     show({ done: { kind: "unlisted", steps: [] }, txUrl: "https://example.com/tx" });

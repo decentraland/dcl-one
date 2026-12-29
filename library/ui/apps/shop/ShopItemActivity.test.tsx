@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CurrencyTips } from '../../components/CurrencyTip/CurrencyTip'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import type { ManaWei } from '../../../shop/model/money'
+import { GeneralSale } from '../../foundations/icons/general'
 import {
   ShopActivityListings,
   ShopActivityOffers,
@@ -75,6 +76,12 @@ describe('ShopActivityListings', () => {
     expect(onNavigate).not.toHaveBeenCalled()
     expect(fireEvent.click(buy)).toBe(false)
     expect(onNavigate).toHaveBeenCalledWith('/shop/token/0xc0/101')
+  })
+
+  it('should lead BUY with the price tag', () => {
+    const { container: icon } = render(<GeneralSale size={16} aria-hidden="true" />)
+    listings()
+    expect(screen.getByTestId('activity-buy').querySelector('svg')?.outerHTML).toBe(icon.innerHTML)
   })
 
   it("should link the visitor's own listing to its copy instead of offering to buy it", () => {

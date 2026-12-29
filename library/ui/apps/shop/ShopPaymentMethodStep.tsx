@@ -24,6 +24,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
 import { t } from '../../../shop/discovery/intl'
 import { formatMana, formatManaPrice, type ManaWei } from '../../../shop/model/money'
+import { PAYS_ALONE } from '../../../shop/model/payment'
 import type { MixedPayment } from '../../../shop/payment/presentation'
 // The Credits coin in full colour, as the navbar and the item page draw it (Figma shop/credits-coin).
 import creditsMark from '../../assets/credits-coin.svg'
@@ -39,10 +40,6 @@ const TEXT = {
   method: 'Payment method',
   notEnoughMana: 'Not enough MANA',
   notEnoughCredits: 'Not enough Credits',
-  creditsAlone:
-    "Your Credits don't cover this on their own. Tick MANA too to pay the rest with it.",
-  manaAlone:
-    "Your MANA doesn't cover this on its own. Tick Credits too to pay part of it with them.",
   cancel: 'Cancel',
   buy: 'Buy',
   itemFallback: 'Item'
@@ -188,8 +185,8 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
   const alone =
     rail === null && picked.size === 1 && hasCombined
       ? picked.has('credits')
-        ? TEXT.creditsAlone
-        : TEXT.manaAlone
+        ? PAYS_ALONE.credits
+        : PAYS_ALONE.mana
       : null
 
   const hasC = picked.has('credits')

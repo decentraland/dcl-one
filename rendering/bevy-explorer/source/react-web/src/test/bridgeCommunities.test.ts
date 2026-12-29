@@ -764,7 +764,7 @@ describe('bridge community invites and requests', () => {
     })
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityInvites' })
-    expect(last(h.sent, 'communityInvites')).toMatchObject({ failed: [], requestsReceived: [{ community: { id: 'c8' }, total: 1 }] })
+    expect(last(h.sent, 'communityInvites')).toMatchObject({ failed: [], partial: true, requestsReceived: [{ community: { id: 'c8' }, total: 1 }] })
   })
 
   it('answers even when the whole read throws, so the section stops loading', async () => {
@@ -870,22 +870,142 @@ describe('bridge community invites and requests', () => {
     expect(last(h.sent, 'communityMemberSection')).toMatchObject({ section: 'banned', members: [{ address: '0xbad' }] })
   })
 
-  it('says which answer failed, and reads nothing after it', async () => {
+  it("after a failed answer to the user's own invite, reads the invites, the community and the lists again", async () => {
+    // the invite was accepted on another device: the service no longer has it
     serve({
-      [`PATCH ${s}/v1/communities/c3/requests/inv1`]: new Error('HTTP 500'),
+      [`GET ${v2}/c3`]: raw('c3'),
+      [invitesRead]: { results: [{ id: 'inv-elsewhere', communityId: 'c3' }] },
+      [requestsRead]: { results: [] },
+      [memberOf]: { results: [], total: 0 }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunity', id: 'c3' })
+    await h.req({ kind: 'getCommunityInvites' })
+    expect(last(h.sent, 'community')?.community.pendingInviteId).toBe('inv-elsewhere')
+    expect(last(h.sent, 'communityInvites')?.invites.map((c) => c.id)).toEqual(['c3'])
+    h.sent.length = 0
+    serve({
+      [`PATCH ${s}/v1/communities/c3/requests/inv-elsewhere`]: new Error('HTTP 404'),
+      [`GET ${v2}/c3`]: raw('c3', { role: 'member' }),
+      [invitesRead]: { results: [] },
+      [requestsRead]: { results: [] },
+      [memberOf]: { results: [raw('c3', { role: 'member' })], total: 1 }
+    })
+    await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv-elsewhere', intention: 'accepted' })
+    expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'community', 'communities', 'communityChannels', 'communityInvites', 'communityRequestSettled'])
+    expect(h.sent[0]).toMatchObject({ id: 'c3', action: 'acceptInvite' })
+    expect(last(h.sent, 'community')?.community).toMatchObject({ role: 'member' })
+    expect(last(h.sent, 'community')?.community.pendingInviteId).toBeUndefined()
+    expect(last(h.sent, 'communityInvites')?.invites).toEqual([])
+    expect(logged()).toEqual(['[communities] acceptInvite failed'])
+  })
+
+  it('keeps an invite whose answer failed and that is still pending', async () => {
+    serve({
+      [`PATCH ${s}/v1/communities/c3/requests/inv-kept`]: new Error('HTTP 500'),
+      [`GET ${v2}/c3`]: raw('c3'),
+      [invitesRead]: { results: [{ id: 'inv-kept', communityId: 'c3' }] },
+      [requestsRead]: { results: [] },
+      [memberOf]: { results: [], total: 0 }
+    })
+    const h = fakeCtx()
+    await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv-kept', intention: 'rejected' })
+    expect(h.sent[0]).toMatchObject({ kind: 'communityActionFailed', id: 'c3', action: 'rejectInvite' })
+    expect(last(h.sent, 'community')?.community.pendingInviteId).toBe('inv-kept')
+    expect(h.sent.at(-1)).toEqual({ kind: 'communityRequestSettled', id: 'c3', requestId: 'inv-kept' })
+    expect(logged()).toEqual(['[communities] rejectInvite failed'])
+  })
+
+  it("after a failed answer to a member's request, reads the card's rows again", async () => {
+    serve({
       [`PATCH ${s}/v1/communities/c8/requests/r`]: new Error('HTTP 500'),
       [`GET ${v2}/c8/requests?type=request_to_join&limit=20&offset=0`]: none,
       [`GET ${v2}/c8/requests?type=invite&limit=20&offset=0`]: none
     })
     const h = fakeCtx()
-    await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv1', intention: 'rejected' })
-    expect(h.sent).toEqual([expect.objectContaining({ kind: 'communityActionFailed', id: 'c3', action: 'rejectInvite' }), { kind: 'communityRequestSettled', id: 'c3', requestId: 'inv1' }])
-    expect(logged()).toEqual(['[communities] rejectInvite failed'])
     await h.req({ kind: 'manageCommunityRequest', id: 'c8', requestId: 'r', intention: 'cancelled', address: '0xa' })
-    // a member's row is read again, which releases it
-    expect(h.sent.slice(2).map((m) => m.kind)).toEqual(['communityActionFailed', 'communityMemberSection', 'communityMemberSection', 'communityInvitesCount', 'communityRequestSettled'])
-    expect(h.sent[2]).toMatchObject({ kind: 'communityActionFailed', action: 'manageRequest' })
+    expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'communityMemberSection', 'communityMemberSection', 'communityInvitesCount', 'communityRequestSettled'])
+    expect(h.sent[0]).toMatchObject({ kind: 'communityActionFailed', action: 'manageRequest' })
     expect(logged()).toEqual(['[communities] manageRequest failed'])
+  })
+
+  describe('when the lists cannot be read after an answer', () => {
+    const accept = `PATCH ${s}/v1/communities/c3/requests/inv-out`
+    const receivedRead = `GET ${v2}/c8/requests?type=request_to_join&limit=100&offset=0`
+    const answer: PageToScene = { kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv-out', intention: 'accepted' }
+    const down = { [`GET ${v2}/c3`]: new Error('offline'), [invitesRead]: new Error('offline'), [`${invitesRead}&limit=1`]: new Error('offline'), [requestsRead]: new Error('offline'), [memberOf]: new Error('offline') }
+    /** The bridge after the page read a section with an invite, a request received and a request sent. */
+    const opened = async (): Promise<ReturnType<typeof fakeCtx> & { section: SceneToPage }> => {
+      serve({
+        [invitesRead]: { results: [{ ...raw('c3'), id: 'inv-out', communityId: 'c3' }] },
+        [requestsRead]: { results: [{ ...raw('c4'), id: 'rq-out', communityId: 'c4' }] },
+        [memberOf]: { results: [raw('c8', { role: 'owner', privacy: 'private' })], total: 1 },
+        [receivedRead]: { results: [{ id: 'r-a', memberAddress: '0xa' }], total: 1 }
+      })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityInvites' })
+      const section = h.sent[0]
+      expect(section).toMatchObject({ kind: 'communityInvites', invites: [{ id: 'c3' }], requestsReceived: [{ community: { id: 'c8' }, total: 1 }], requestsSent: [{ id: 'c4' }], failed: [], partial: false })
+      h.sent.length = 0
+      return { ...h, section }
+    }
+
+    it('a failed one leaves the counter as it was', async () => {
+      serve({ [accept]: new Error('offline'), ...down })
+      const h = fakeCtx()
+      await h.req(answer)
+      expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'communityInvitesCount', 'communityRequestSettled'])
+      expect(last(h.sent, 'communityInvitesCount')).toEqual({ kind: 'communityInvitesCount', count: undefined, received: {} })
+      logged()
+    })
+
+    it('a failed one leaves the section as it was', async () => {
+      const h = await opened()
+      serve({ [accept]: new Error('offline'), ...down })
+      await h.req(answer)
+      expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'communityInvites', 'communityRequestSettled'])
+      expect(h.sent[1]).toEqual({ ...h.section, partial: true })
+      logged()
+    })
+
+    it("a failed one leaves the requests of the one community that cannot be read, and takes the others' as read", async () => {
+      const h = await opened()
+      const managed = [raw('c8', { role: 'owner', privacy: 'private' }), raw('c9', { role: 'owner', privacy: 'private' })]
+      const c9Read = `GET ${v2}/c9/requests?type=request_to_join&limit=100&offset=0`
+      const lists = { [accept]: new Error('offline'), [`GET ${v2}/c3`]: raw('c3'), [invitesRead]: { results: [] }, [requestsRead]: { results: [] }, [memberOf]: { results: managed, total: 2 } }
+      serve({ ...lists, [receivedRead]: new Error('offline'), [c9Read]: { results: [{ id: 'r-b', memberAddress: '0xb' }], total: 1 } })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ requestsReceived: [{ community: { id: 'c9' }, total: 1 }, { community: { id: 'c8' }, total: 1 }], failed: [], partial: true })
+      serve({ ...lists, [receivedRead]: { results: [], total: 0 }, [c9Read]: new Error('offline') })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ requestsReceived: [{ community: { id: 'c9' }, total: 1 }], failed: [], partial: true })
+      logged()
+    })
+
+    it('a failed one shows the lists that were read', async () => {
+      const h = await opened()
+      serve({ [accept]: new Error('HTTP 500'), ...down, [requestsRead]: { results: [] }, [memberOf]: { results: [], total: 0 } })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ invites: [{ id: 'c3' }], requestsReceived: [], requestsSent: [], failed: [] })
+      logged()
+    })
+
+    it('a failed one of another account does not bring back the lists of the one before', async () => {
+      const h = await opened()
+      player = { userId: '0xother', isGuest: false }
+      serve({ [accept]: new Error('offline') })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ invites: [], requestsReceived: [], requestsSent: [], failed: expect.arrayContaining(['invites', 'requestsReceived', 'requestsSent']) })
+      logged()
+    })
+
+    it('one that went through says which could not be read', async () => {
+      const h = await opened()
+      serve({ [accept]: {}, ...down })
+      await h.req(answer)
+      expect(last(h.sent, 'communityInvites')).toMatchObject({ invites: [], failed: expect.arrayContaining(['invites', 'requestsReceived', 'requestsSent']) })
+      logged()
+    })
   })
 
   it("reads the card's banned members, and unbans one", async () => {
@@ -986,19 +1106,20 @@ describe('bridge community invites and requests', () => {
     expect(signed.mock.calls.some((c) => String(c[0]).includes('/requests'))).toBe(false)
   })
 
-  it('counts what it could read when some count reads fail', async () => {
-    serve({
-      [`${invitesRead}&limit=1`]: new Error('HTTP 500'),
-      [memberOf]: { results: [raw('c8', { role: 'owner', privacy: 'private' })], total: 1 },
-      [`GET ${v2}/c8/requests?type=request_to_join&limit=1&offset=0`]: { results: [], total: 3 }
-    })
+  it('gives no count when the invites or the communities cannot be read', async () => {
+    const managed = { results: [raw('c8', { role: 'owner', privacy: 'private' })], total: 1 }
+    const c8Read = { [`GET ${v2}/c8/requests?type=request_to_join&limit=1&offset=0`]: { results: [], total: 3 } }
+    serve({ [`${invitesRead}&limit=1`]: new Error('HTTP 500'), [memberOf]: managed, ...c8Read })
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityInvitesCount' })
-    expect(h.sent).toEqual([{ kind: 'communityInvitesCount', count: 3, received: { c8: 3 } }])
+    expect(h.sent).toEqual([{ kind: 'communityInvitesCount', count: undefined, received: { c8: 3 } }])
     expect(logged()).toEqual(['[communities] count read failed'])
+    serve({ [`${invitesRead}&limit=1`]: { results: [], total: 2 }, [memberOf]: new Error('HTTP 500') })
+    await h.req({ kind: 'getCommunityInvitesCount' })
+    expect(h.sent[1]).toEqual({ kind: 'communityInvitesCount', count: undefined, received: {} })
   })
 
-  it("leaves a community whose requests read fails out of the rows' counts", async () => {
+  it("leaves a community whose requests read fails out of the rows' counts, and gives no count of them all", async () => {
     serve({
       [`${invitesRead}&limit=1`]: { results: [], total: 0 },
       [memberOf]: { results: [raw('c8', { role: 'owner', privacy: 'private' }), raw('c9', { role: 'moderator', privacy: 'private' })], total: 2 },
@@ -1007,7 +1128,7 @@ describe('bridge community invites and requests', () => {
     })
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityInvitesCount' })
-    expect(h.sent).toEqual([{ kind: 'communityInvitesCount', count: 1, received: { c9: 1 } }])
+    expect(h.sent).toEqual([{ kind: 'communityInvitesCount', count: undefined, received: { c9: 1 } }])
     expect(logged()).toEqual(['[communities] count read failed'])
   })
 
@@ -1067,10 +1188,17 @@ describe('bridge community announcements', () => {
   it('posts the content, then reads the first page again', async () => {
     serve({ [`POST ${v1}/c1/posts`]: {}, [page(1)]: { posts: [row], total: 1 } })
     const h = fakeCtx()
-    await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello' })
-    expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' })
+    await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello', idempotencyKey: 'key-1' })
+    expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' }, { 'Idempotency-Key': 'key-1' })
     expect(h.sent.map((m) => m.kind)).toEqual(['communityPostCreated', 'communityPosts'])
-    expect(h.sent[0]).toEqual({ kind: 'communityPostCreated', id: 'c1', ok: true })
+    expect(h.sent[0]).toEqual({ kind: 'communityPostCreated', id: 'c1', ok: true, idempotencyKey: 'key-1' })
+  })
+
+  it('sends no key header for a page that gives none', async () => {
+    serve({ [`POST ${v1}/c1/posts`]: {}, [page(1)]: { posts: [row], total: 1 } })
+    const h = fakeCtx()
+    await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello' })
+    expect(signed).toHaveBeenCalledWith(`${v1}/c1/posts`, 'POST', { content: 'Hello' }, undefined)
   })
 
   it('a refused post reads nothing', async () => {
