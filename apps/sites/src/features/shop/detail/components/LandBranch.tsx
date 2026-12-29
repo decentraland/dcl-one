@@ -196,25 +196,22 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   if (!result) {
     const outage = nft.error ? indexOutage(nft.error) : null;
     return (
-      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.isLoading ? "loading" : nft.error ? "error" : "missing"} aria-busy={nft.isLoading || undefined}>
+      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.error ? "error" : "missing"}>
         <BackLink to={backTo} />
-        <div className="shop-landtoken__header shop-landtoken__header--empty" />
-        {nft.isLoading ? null : (
-          <div className="shop-landtoken__container">
-            {nft.error ? (
-              <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={() => nft.refetch()}>Try again</Button>}>
-                {outage ? "This LAND cannot be shown right now. This is a delay in our index." : "This LAND could not be loaded."}
-              </Alert>
-            ) : (
-              <div className="shop-landtoken__notice" role="status">
-                <p>This LAND was not found.</p>
-                <Link className="shop-landtoken__link" to={backTo}>
-                  BROWSE LAND
-                </Link>
-              </div>
-            )}
-          </div>
-        )}
+        <div className="shop-landtoken__container">
+          {nft.error ? (
+            <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={() => nft.refetch()}>Try again</Button>}>
+              {outage ? "This LAND cannot be shown right now. This is a delay in our index." : "This LAND could not be loaded."}
+            </Alert>
+          ) : (
+            <div className="shop-landtoken__notice" role="status">
+              <p>This LAND was not found.</p>
+              <Link className="shop-landtoken__link" to={backTo}>
+                BROWSE LAND
+              </Link>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
