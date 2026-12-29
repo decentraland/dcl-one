@@ -82,7 +82,7 @@ export function manaSpenderFor(rail: "mana" | "combined", target: PurchaseTarget
 const DIRECT_LOCK_TRIES = 5;
 const DIRECT_LOCK_GAP_MS = 50;
 
-/** How many times, about a second apart, a sale off the relay's chain reads its allowance before it takes it for short. */
+/** How many times, about a second apart, a sale that approves nothing itself reads its allowance before it takes it for short. */
 const DIRECT_ALLOWANCE_READS = 5;
 const DIRECT_ALLOWANCE_GAP_MS = 1_000;
 
@@ -112,6 +112,24 @@ async function directAllowanceReady(ctx: RailContext, auth: ShopAuthorization, r
     if (allowance !== null) answered = true;
   }
   throw answered ? new AllowanceShortError() : new SaleAllowanceUnreadError();
+}
+
+/**
+ * Whether a relayed sale's allowance covers it, for a buyer whose approvals take a step of their own. It is only read, up to
+ * `DIRECT_ALLOWANCE_READS` times: until a read answers or, with `until` "covered", until one covers it, as a node may be
+ * behind the step's approval. Null when no read answered. The review is read before each (`SaleCancelledError`).
+ */
+export async function relayedAllowanceCovers(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined, until: "answered" | "covered"): Promise<boolean | null> {
+  const sleep = ctx.wait?.sleep ?? ((ms: number) => defaultSleep(ms));
+  let answer: boolean | null = null;
+  for (let read = 0; read < DIRECT_ALLOWANCE_READS; read++) {
+    if (read > 0) await sleep(DIRECT_ALLOWANCE_GAP_MS);
+    if (!ctx.review.live()) throw new SaleCancelledError();
+    const covered = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader).catch(() => null);
+    if (covered || (covered === false && until === "answered")) return covered;
+    answer = covered ?? answer;
+  }
+  return answer;
 }
 
 function manaAuthorization(chainId: ChainId, spender: string): ShopAuthorization {
@@ -173,7 +191,7 @@ async function sendDirect(
 /** Why a sale the buyer didn't approve MANA for bought nothing. */
 export const NOT_APPROVED = "MANA spending was not approved, so nothing was bought.";
 
-/** A relayed sale short of allowance whose buyer was never asked for it (`RailContext.approvedOnly`): nothing was signed or sent. */
+/** A relayed sale short of allowance whose buyer wasn't asked for it (`RailContext.approvedOnly`): nothing was signed or sent. */
 export class ApprovalNotGivenError extends Error {
   constructor() {
     super(NOT_APPROVED);
@@ -185,8 +203,10 @@ export class ApprovalNotGivenError extends Error {
 async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
   const auth = manaAuthorization(chainId, spender);
   if (ctx.approvedOnly) {
-    if (await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader)) return;
-    throw new ApprovalNotGivenError();
+    const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "covered");
+    if (covered) return;
+    if (covered === null) throw new SaleAllowanceUnreadError();
+    throw ctx.approvedOnly === "asked" ? new AllowanceShortError() : new ApprovalNotGivenError();
   }
   await ensureAuthorization({
     auth,

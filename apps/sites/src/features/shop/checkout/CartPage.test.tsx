@@ -1505,7 +1505,7 @@ describe("the cart page", () => {
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
   });
 
-  it("web2: MANA whose allowance couldn't be read is never approved without the Authorize step, which the next try shows", async () => {
+  it("web2: MANA whose allowance couldn't be read at first is asked for in the Authorize step, never without it", async () => {
     const { demo } = renderCart({ session: "web2", lines: [ORDER_LINE] }, (d) => {
       HELD(d);
       const call = d.chain.call.bind(d.chain);
@@ -1519,12 +1519,10 @@ describe("the cart page", () => {
       };
     });
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
-    await waitFor(() => expect(document.body).toHaveTextContent("MANA spending was not approved, so nothing was bought."), { timeout: 5000 });
-    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
     expect(signedOrSent(demo)).toBe(0);
     expect(demo.relay.posts).toHaveLength(0);
-    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
-    await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
+    await act(async () => fireEvent.click(authorize));
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
     expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
   });

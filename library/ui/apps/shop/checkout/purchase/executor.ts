@@ -44,7 +44,7 @@ import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
 import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
-import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
+import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
 import { findCreditRecords } from "./splitHold";
@@ -246,7 +246,7 @@ function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
   if (isNoSender(e)) return { kind: "refused", message: e.message };
   // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.
   if (e instanceof ApprovalNotGivenError) return { kind: "rejected", message: e.message };
-  // Off the relay's chain, an allowance unread before the step, or short or unread right before the sale, or a sale its
+  // An allowance unread before the step, or short or unread right before the sale, or, off the relay's chain, a sale its
   // approval's record or lock held back: nothing was sent for it.
   if (e instanceof AllowanceUnreadError || e instanceof AllowanceShortError || e instanceof SaleAllowanceUnreadError || e instanceof DirectSaleHeldError) {
     return { kind: "refused", message: e.message };
@@ -806,6 +806,13 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         else if (allowance < requiredWei) pending.push({ auth, requiredWei, direct: { usdPegged, ...(allowance > 0n ? { replaces: allowance } : {}) } });
         continue;
       }
+      if (deps.approvalStepAlways === true) {
+        // Its step is the only place that asks for it, so an allowance that can't be read isn't taken for enough.
+        const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "answered");
+        if (covered === null) throw new SaleAllowanceUnreadError();
+        if (!covered) pending.push({ auth, requiredWei });
+        continue;
+      }
       const authorized = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader).catch(() => true);
       if (!authorized) pending.push({ auth, requiredWei });
     }
@@ -826,9 +833,8 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
     if (!ctx.review.live()) throw new SaleCancelledError();
-    // No step ran, its allowance unread or read as enough: the sale reads it again, and sets none without that step. After
-    // one ran it may, as a node behind the approval can still read it short.
-    if (deps.approvalStepAlways === true && pending.length === 0) saleCtx = { ...saleCtx, approvedOnly: true };
+    // The sale reads its allowance again and sets none: the buyer may have turned it off since.
+    if (deps.approvalStepAlways === true) saleCtx = { ...saleCtx, approvedOnly: pending.length > 0 ? "asked" : "unasked" };
   } catch (e) {
     const failure = failureFor(e);
     dispatchSafe(store, keyId, { type: "failed", failure });

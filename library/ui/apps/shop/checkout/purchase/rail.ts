@@ -27,10 +27,10 @@ export type RailContext = {
    */
   relayOnly?: boolean;
   /**
-   * A relayed MANA sale whose allowance reads short right before it sets none of its own (`ApprovalNotGivenError`): every
-   * approval is the buyer's own step's (`CheckoutDeps.approvalStepAlways`), and none ran for this sale.
+   * A relayed MANA sale whose allowance reads short right before it sets none of its own: every approval is the buyer's own
+   * step's (`CheckoutDeps.approvalStepAlways`), which ran for this sale (`asked`) or didn't (`unasked`).
    */
-  approvedOnly?: boolean;
+  approvedOnly?: "asked" | "unasked";
   /** The browser's Web Locks an exact MANA grant runs under (the page's by default; null: none). */
   locks?: LockManager | null;
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a credits + MANA sale takes it before its item's. */

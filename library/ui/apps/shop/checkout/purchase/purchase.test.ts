@@ -1958,17 +1958,27 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
   const signed = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
 
   it.each([
-    ["the first read fails, and the next is short", (read: number) => (read === 1 ? "unread" : 0n)],
-    ["it reads enough, then short", (read: number) => (read === 1 ? PRICE : 0n)],
-  ] as const)("signs nothing without that step when %s: nothing is bought, and the next try asks", async (_when, answer) => {
+    ["no read answers", (read: number) => (read <= 5 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+    ["it reads enough, then short", (read: number) => (read === 1 ? PRICE : 0n), "rejected", "MANA spending was not approved, so nothing was bought."],
+    ["it reads enough, then no read answers", (read: number) => (read === 1 ? PRICE : read <= 6 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+  ] as const)("signs nothing without that step when %s: nothing is bought, and the next try asks", async (_when, answer, kind, message) => {
     const h = await group(answer);
-    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." } });
+    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind, message } });
     expect(h.requestApproval).not.toHaveBeenCalled();
     expect(h.wallet.requests).toEqual([]);
     expect(h.relay.posts).toEqual([]);
     h.store.startCheckout([h.group]);
     await h.run();
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks when the first read fails and the next one is short", async () => {
+    let approved = false;
+    const h = await group((read) => (read === 1 ? "unread" : approved ? PRICE : 0n));
+    h.requestApproval.mockImplementation(async () => (approved = true));
+    expect(await h.run()).toMatchObject({ status: "confirmed" });
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
   });
 
   it("buys when the first read fails and the next one covers it, with nothing asked", async () => {
@@ -1986,12 +1996,31 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     expect(h.relay.posts.map(relayedApproval).map((a) => a?.amount ?? null)).toEqual([maxUint256, null]);
   });
 
-  it("buys after the step when a node behind the approval still reads it short", async () => {
-    const h = await group(() => 0n);
+  it("waits after the step for a node behind the approval, and approves nothing again", async () => {
+    const h = await group((read) => (read < 5 ? 0n : PRICE));
     expect(await h.run()).toMatchObject({ status: "confirmed" });
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
-    // The approval again, which the buyer has just given, then the sale.
-    expect(h.relay.posts.map(relayedApproval).map((a) => a?.amount ?? null)).toEqual([maxUint256, null]);
+    expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+  });
+
+  it("buys nothing and approves nothing when it still reads short after the step, as when it was turned off meanwhile", async () => {
+    const h = await group(() => 0n);
+    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: "The approval hasn't taken effect yet, so nothing was bought." } });
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect([h.wallet.requests, h.relay.posts]).toEqual([[], []]);
+  });
+
+  it("reads it no more once the purchase isn't its caller's", async () => {
+    const review = reviewAttempt();
+    let reads = 0;
+    // Closed while the sale waits for the node, after the plan's read and its own first one.
+    const h = await group((read) => {
+      if ((reads = read) === 2) review.revoke();
+      return 0n;
+    });
+    h.deps.ctx.review = review;
+    expect(await h.run()).toMatchObject({ status: "failed" });
+    expect([reads, h.relay.posts]).toEqual([2, []]);
   });
 });
 

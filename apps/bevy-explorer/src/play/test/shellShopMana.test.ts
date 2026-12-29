@@ -2489,9 +2489,10 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it.each([
-      ['the first allowance read fails', (calls: number) => (calls === 1 ? 'fail' : 0n)],
-      ['the allowance reads enough, then none', (calls: number) => (calls === 1 ? maxUint256 : 0n)]
-    ] as const)('never approves without the buyer’s AUTHORIZE when %s', async (_what, allowance) => {
+      ['the first allowance read fails', (calls: number) => (calls === 1 ? 'fail' : 0n), { step: 'authorize' }],
+      ['no allowance read answers', () => 'fail' as const, { step: 'failed', retry: true }],
+      ['the allowance reads enough, then none', (calls: number) => (calls === 1 ? maxUint256 : 0n), { step: 'failed', retry: true }]
+    ] as const)('never approves without the buyer’s AUTHORIZE when %s', async (_what, allowance, view) => {
       const w = world()
       const call = w.chain.call.bind(w.chain)
       let reads = 0
@@ -2505,9 +2506,8 @@ describe('the in-world purchase with MANA', () => {
       }
       const p = page(w)
       await p.payMana()
-      const failed = await p.until('failed')
-      expect(failed.view).toMatchObject({ step: 'failed', retry: true })
-      expect(p.shown.some((x) => x.view.step === 'authorize')).toBe(false)
+      expect((await p.until(view.step)).view).toMatchObject(view)
+      expect(p.shown.some((x) => x.view.step === 'authorize')).toBe(view.step === 'authorize')
       // No approve reached the wallet: no signature of MANA's domain, no send to MANA; and nothing went to the relay.
       const approveSigned = signatures(w).some((q) => String(q.params?.[1]).toLowerCase().includes(MANA))
       expect(approveSigned).toBe(false)
