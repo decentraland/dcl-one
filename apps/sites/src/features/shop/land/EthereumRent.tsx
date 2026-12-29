@@ -162,6 +162,7 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
       onItsWay={funding.onItsWay}
       onContinue={() => setReviewing(true)}
       onRetry={() => void view.refresh()}
+      ethUsd={view.usd.eth}
       onClose={onClose}
     />
   );

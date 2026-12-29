@@ -8,6 +8,7 @@ import { isEthereumChain, type EthereumChainId } from "@shop/market/lib/sendInte
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { DialogWarning } from "../../checkout/components/CheckoutDialog";
 import { readEthereumFee, readEthereumHeld } from "../../market/ethereum/purchase";
+import { useEthUsd } from "../../market/ethereum/usd";
 import type { EthereumPurchase } from "../../market/ethereum/venue";
 
 type Bought = Extract<EthereumPurchase, { kind: "legacy" | "trade" }>;
@@ -119,6 +120,8 @@ export const CHECKING_FEE = "Checking the network fee…";
  * `manaShort`: the MANA notice above already says why Buy is off, so only the ETH row shows, saying ETH is needed too.
  */
 export function WalletFeeNote({ fee, chainId, manaShort = false }: { fee: WalletFee; chainId: ChainId; manaShort?: boolean }) {
+  // Read only while the row shows: the fee is also shown in USD once ETH/USD is known.
+  const ethUsd = useEthUsd(fee.short && fee.eth !== null);
   if (!fee.short || fee.eth === null) return null;
   return (
     <>
@@ -127,7 +130,7 @@ export function WalletFeeNote({ fee, chainId, manaShort = false }: { fee: Wallet
           Add ETH to your wallet on <b>{chainLabel(chainId)}</b>. You can buy once it arrives.
         </DialogWarning>
       )}
-      <ShopEthereumFundsCheck funds={{ mana: { needed: 0n, balance: 0n }, eth: fee.eth }} feeOnly walletFee onRetry={fee.reread} />
+      <ShopEthereumFundsCheck funds={{ mana: { needed: 0n, balance: 0n }, eth: fee.eth }} feeOnly walletFee onRetry={fee.reread} ethUsd={ethUsd} />
     </>
   );
 }
