@@ -5,7 +5,7 @@
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import '@fontsource-variable/inter/index.css'
-import '@dcl/one-ui/foundations/typography/inter.css'
+import interLatin from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
 import '@dcl/one-ui/foundations/colors/colors.css'
 import '@dcl/one-ui/foundations/spacing/spacing.css'
 import '@dcl/one-ui/foundations/layout/layout.css'
@@ -102,6 +102,11 @@ function shell(): void {
 
 function app(): void {
   document.documentElement.style.setProperty('--ui-scale', '1')
+  // The cards' text styles name 'Inter', which @dcl/one-ui serves from a folder this page's server may not read: the
+  // same variable font, from the package above, under that name, so the prices are measured as the HUD draws them.
+  const inter = new FontFace('Inter', `url(${interLatin})`, { weight: '100 900' })
+  document.fonts.add(inter)
+  void inter.load()
   const real = window.fetch.bind(window)
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href)

@@ -135,7 +135,7 @@ beforeAll(async () => {
   await page.open();
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
   await page.load();
-  await until(`${APP}?.querySelector('[role=tab]') && ${APP}.fonts.status === 'loaded'`, 90_000);
+  await until(`${APP}?.querySelector('[role=tab]') && [...${APP}.fonts].some((f) => f.family.replace(/"/g, '') === 'Inter' && f.status === 'loaded') && ${APP}.fonts.status === 'loaded'`, 90_000);
   await inPage(`[...${APP}.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Wearables').click()`);
   await pickNetwork("Ethereum");
   // the resale prices read in: the figures are on the cards
