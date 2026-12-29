@@ -22,8 +22,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function access(session: SessionKind, manaHeld: boolean | null = false) {
-  onTestFinished(marketplaceOn());
+function access(session: SessionKind, manaHeld: boolean | null = false, offered = true) {
+  onTestFinished(marketplaceOn(offered));
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ShopHarness path="*" entry="/shop/items" session={session} remoteFlags={null}>
       <ShopManaHeldContext.Provider value={manaHeld}>{children}</ShopManaHeldContext.Provider>
@@ -45,5 +45,7 @@ describe("who sees what is resold on Ethereum", () => {
 
   it("should not wait for them with a web3 wallet, signed out, or with MANA", () => {
     expect([access("web3").current, access("signedOut").current, access("web2", true).current]).toEqual(["on", "on", "on"]);
+    // Nor to know that nobody does, where the host has no Marketplace.
+    expect([access("web3", false, false).current, access("signedOut", false, false).current]).toEqual(["off", "off"]);
   });
 });

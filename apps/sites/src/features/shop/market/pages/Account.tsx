@@ -276,7 +276,7 @@ export function AccountView({ address }: { address: string }) {
           sidebar={<AccountFilters browse={b} onSection={pick} onRarity={toggleRarity} onStatus={(next) => update(status(next))} />}
         >
           <FilterBar
-            sort={sorts.some((s) => s.value === b.sortBy) ? b.sortBy : "newest"}
+            sort={b.sortBy}
             onSort={(sortBy) => update({ sortBy })}
             sortOptions={sorts.map(({ value, label }) => ({ key: value, label }))}
             // A failed read has no count: "0 Items" would read as an empty account.

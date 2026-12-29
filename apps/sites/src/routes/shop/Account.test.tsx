@@ -89,6 +89,32 @@ describe("Account (upstream Marketplace AccountPage)", () => {
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
   });
 
+  it.each([
+    ["isn't known to see resales yet, once it is", undefined, []],
+    ["doesn't see resales, and again once it does", false, ["/v3/catalog/items"]],
+  ])("reads what it made on sale for an account that %s", async (_, manaHeld, before) => {
+    const seen: string[] = [];
+    const of = (path: RegExp): FakeRoute => ({ method: "GET", path, reply: ({ url }) => (seen.push(url.pathname.replace("/shop-api", "")), { body: { data: [], total: 0 } }) });
+    const { setHost } = mountShop({ path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyOnSale=true`, who: "web2", manaHeld, routes: [nfts([]), of(/^\/v3\/catalog\/items$/), of(/^\/v2\/catalog$/)] });
+    await screen.findByTestId("creator-hero");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+    expect([...new Set(seen)]).toEqual(before);
+    setHost({ walletKind: "web3" });
+    await waitFor(() => expect(new Set(seen)).toEqual(new Set(["/v3/catalog/items", "/v2/catalog"])));
+  });
+
+  it("puts what isn't for sale in its one order, whatever a link says, and leaves what one holds in any", async () => {
+    const order = () => screen.getByRole("combobox", { name: /^Sort by/ });
+    mountShop({ path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyNotOnSale=true&sortBy=name`, who: "web3", routes: [nfts([]), catalog, { ...catalog, path: /^\/v2\/catalog$/ }] });
+    await screen.findByTestId("shop-empty");
+    expect(order()).toHaveTextContent("Newest");
+    fireEvent.click(screen.getByRole("tab", { name: "Collectibles" }));
+    await screen.findAllByTestId("shop-asset-tile");
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    fireEvent.click(order());
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Newest", "Name"]);
+  });
+
   it("no longer says Not for Sale of what it made once reading that again fails", async () => {
     let down = false;
     const onEthereum: FakeRoute = { method: "GET", path: /^\/v2\/catalog$/, reply: () => (down ? { status: 503, body: { ok: false } } : { body: { data: [madeOnEthereum("Nobody", null)], total: 1 } }) };
