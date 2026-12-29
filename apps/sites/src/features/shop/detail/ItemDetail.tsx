@@ -164,6 +164,7 @@ function ItemTag({ icon, testId, children }: { icon: IconName | null; testId?: s
 
 function categoryLabel(item: Pick<CatalogItem, "category" | "wearableCategory">): string {
   if (item.wearableCategory) return item.wearableCategory.replace(/_/g, " ");
+  if (item.category === "ens") return t("itemDetail.categoryName");
   return item.category === "emote" ? t("itemDetail.categoryEmote") : item.category === "wearable" ? t("itemDetail.categoryWearable") : item.category;
 }
 
@@ -968,6 +969,8 @@ export default function ItemDetail() {
   const awaitsResales = canBuyResale && !offersResale && !isTokenRoute && network === "ethereum" && !listingsRead.loaded && !listingsRead.failed;
   // LAND and a NAME are one of a kind, not a copy of an item.
   const isCopy = isTokenRoute && !isLand && current.category !== "ens";
+  // Only an item, and so its copies, has one.
+  const hasRarity = !isTokenRoute || isCopy;
   const notForSaleHint = (
     isCopy
       ? ["itemDetail.copyNotForSale"]
@@ -1063,17 +1066,19 @@ export default function ItemDetail() {
                     </div>
                   </div>
                   <div className="shop-detail__chips" data-testid="detail-tags">
-                    <Tooltip anchor={rarityAnchor} label={rarityTip(rarity)} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
-                      {rarityHref(rarity) ? (
-                        <Link ref={setRarityAnchor} className="shop-pdp__tag" to={rarityHref(rarity)!} data-testid="detail-rarity-link">
-                          <RarityTag rarity={tagRarity(rarity)} label={rarityLabel(rarity)} viewport="responsive" />
-                        </Link>
-                      ) : (
-                        <span ref={setRarityAnchor} className="shop-pdp__tag" tabIndex={0}>
-                          <RarityTag rarity={tagRarity(rarity)} label={rarityLabel(rarity)} viewport="responsive" />
-                        </span>
-                      )}
-                    </Tooltip>
+                    {hasRarity ? (
+                      <Tooltip anchor={rarityAnchor} label={rarityTip(rarity)} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
+                        {rarityHref(rarity) ? (
+                          <Link ref={setRarityAnchor} className="shop-pdp__tag" to={rarityHref(rarity)!} data-testid="detail-rarity-link">
+                            <RarityTag rarity={tagRarity(rarity)} label={rarityLabel(rarity)} viewport="responsive" />
+                          </Link>
+                        ) : (
+                          <span ref={setRarityAnchor} className="shop-pdp__tag" tabIndex={0}>
+                            <RarityTag rarity={tagRarity(rarity)} label={rarityLabel(rarity)} viewport="responsive" />
+                          </span>
+                        )}
+                      </Tooltip>
+                    ) : null}
                     {categoryHref(current) ? (
                       <Link className="shop-pdp__tag" to={categoryHref(current)!} title={t("filter.browseByCategory", { category: categoryLabel(current) })} data-testid="detail-category-link">
                         <ItemTag icon={catIco}>{categoryLabel(current)}</ItemTag>

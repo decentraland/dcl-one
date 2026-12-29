@@ -23,7 +23,7 @@ import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { removeSentToken } from "@shop/cart/sentToken";
-import { chainLabel, isPolygon, type ChainId } from "@shop/model/chain";
+import { chainLabel, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import {
@@ -48,6 +48,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
+import { manaNetworkOf } from "../../market/components/kit";
 import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
 import { ManaPurchaseSteps, movedTo, purchaseFrame, purchaseOf, purchaseStatus, type PurchaseUnderWay } from "./ManaPurchaseSteps";
 import type { LegacyOrderRef } from "@shop/detail/api";
@@ -116,7 +117,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaPayment(provider ? wallet.account : null, chainId, price);
-  const manaNetwork = isPolygon(chainId) ? "polygon" : "ethereum";
+  const manaNetwork = manaNetworkOf(chainId);
   const close = () => {
     if (!busy) onClose();
   };
