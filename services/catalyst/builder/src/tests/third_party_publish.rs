@@ -1037,6 +1037,35 @@ async fn the_curators_hear_of_each_publish_on_slack_and_in_one_forum_topic() {
             .await
             .unwrap();
     assert_eq!(curated, 1);
+
+    w.state.notices.settled().await;
+    w.state.topics.settled().await;
+    slack.take();
+    forum.take();
+    let (unanswered, unanswered_items) = collection(&w, &provider, 1).await;
+    // Only the answer's item bodies read this table.
+    sqlx::query("ALTER TABLE content.content_files RENAME TO content_files_unreadable")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let (status, body) = call(
+        &w.app,
+        Some(MANAGER_KEY),
+        publish(unanswered),
+        Some(
+            json!({ "itemIds": unanswered_items, "cheque": cheque(MANAGER_KEY, &provider, 1, &salt()) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, 500, "{body}");
+    w.state.notices.settled().await;
+    w.state.topics.settled().await;
+    let told = (slack.take().len(), forum.take().len());
+    assert_eq!(
+        told,
+        (1, 1),
+        "the publish is kept, so the curators hear of it"
+    );
 }
 
 async fn get(app: &Router, key: Option<&str>, path: String) -> (u16, Value) {

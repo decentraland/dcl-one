@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { Evidence, Held, newFolder, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
+import { COVER_ADDRESSES, Evidence, Held, newFolder, pictured, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
@@ -14,6 +14,18 @@ after(() => rmSync(root, { recursive: true }));
 const HASH = `0x${"12".repeat(32)}` as const;
 const record = (planned: string[]): RunRecord => ({ scenario: "s", uc: "UC-00", title: "S", site: "https://testnet.example.com", commit: "0123456789", startedAt: "2026-01-01T00:00:00.000Z", endedAt: null, planned: planned.map((name) => ({ name, part: "when" })), windows: [], steps: [] });
 
+describe("COVER_ADDRESSES", () => {
+  const whole = new RegExp(/const whole = \/(.*)\/;/.exec(COVER_ADDRESSES)![1]!);
+  it("covers a whole address of a wallet or of the tests' inbox", () => {
+    for (const text of [`to 0x${"a1".repeat(20)}`, "tests+buyer@example.com", "for <tests+a+b-1@example.com>.", `${"x".repeat(300)}+tag@example.com`]) assert.ok(whole.test(text), text);
+    for (const text of [`0x${"0".repeat(40)}`, "0xa1a1…a1a1", "1 + 2 @ 3", "tests@example.com"]) assert.ok(!whole.test(text), text);
+  });
+  it("reads a long text with no spaces at once", () => {
+    const from = performance.now();
+    assert.ok(!whole.test("ab+/".repeat(12_500)));
+    assert.ok(performance.now() - from < 1000);
+  });
+});
 describe("runFolder", () => {
   it("is the local date and time, then the scenario", () => assert.equal(runFolder("cart", new Date(2026, 11, 28, 5, 7)), "2026-12-28-0507-cart"));
 });
@@ -103,7 +115,7 @@ describe("Evidence", () => {
         page: {
           waitForLoadState: async () => {},
           waitForTimeout: async () => {},
-          screenshot: async () => {},
+          screenshot: async () => Buffer.of(),
           evaluate: async (): Promise<Screen> => (shows[name] ? { words: shows[name].split("|"), state: shows[name] } : null),
         },
       }) as unknown as Actor;
@@ -203,6 +215,14 @@ describe("Evidence", () => {
     const { evidence, actors, decline } = await holding("cut");
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), void actors[0]!.cut.push("/transactions")), "ends", wantsBuy), /cut off/);
     assert.equal(outcome(evidence.run), "failed");
+  });
+  it("begins no trace of a window that is to have none", async () => {
+    const { evidence, actors } = await filmed("no-trace", {});
+    const begun: string[] = [];
+    for (const a of actors) Object.assign(a.context, { tracing: { start: async () => void begun.push(a.name) } });
+    untraced.add(actors[0]!.page);
+    await evidence.film(actors);
+    assert.deepEqual(begun, ["B"]);
   });
   describe("with something the wallet is asked and no step expects", () => {
     const typed = (chainId: number) => ({ domain: { name: "Any", version: "1", chainId, verifyingContract: "0x0000000000000000000000000000000000000001" }, types: { Note: [{ name: "text", type: "string" }] }, primaryType: "Note", message: { text: "any" } });
@@ -442,6 +462,26 @@ describe("Evidence", () => {
     untraced.add(actors[0]!.page);
     await evidence.close(() => {});
     assert.deepEqual([kept, evidence.run.windows.map((w) => w.trace)], [["A: dropped", "B: kept"], [undefined, "trace-B.zip"]]);
+  });
+  it("keeps no picture of a window at a page that shows a private address, also when it gets there meanwhile", async () => {
+    const { evidence, actors } = await filmed("private", {});
+    let at = "https://shop.example/credits";
+    const page = actors[0]!.page as unknown as { url: () => string; screenshot: () => Promise<Buffer> };
+    page.url = () => at;
+    pictured.set(actors[0]!.page, () => at.startsWith("https://shop.example/"));
+    const { planned } = evidence.run;
+    for (const name of ["private one", "private two", "private three"]) planned.push({ name, part: "when" });
+    evidence.run.planned.splice(0, planned.length - 3);
+    const files = async (name: string) => (await evidence.step(name, "A", async () => {}), evidence.run.steps.at(-1)!);
+    assert.equal((await files("private one")).shots.some((s) => s.window === "A"), true);
+    page.screenshot = async () => ((at = "https://pay.example/order"), Buffer.of());
+    const moved = await files("private two");
+    page.screenshot = async () => assert.fail("it was pictured");
+    const there = await files("private three");
+    for (const step of [moved, there]) {
+      assert.equal(step.shots.some((s) => s.window === "A"), false);
+      assert.match(step.notes.join(), /No picture of A's window: it is at a page that shows a private address/);
+    }
   });
   it("refuses a step out of the planned order", async () => {
     const evidence = new Evidence(newFolder(join(root, "order")), record(["one", "two"]), priced(0), 0.2);
