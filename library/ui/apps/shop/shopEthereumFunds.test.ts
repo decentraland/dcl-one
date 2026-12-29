@@ -41,7 +41,7 @@ describe('formatEthFee', () => {
     it('should take the decimals that tell the two apart, for both', () => {
       // 0.00101 then 0.00104: both read "0.0011" at four decimals.
       const shown = formatEthFee({ likely: milli(0.001), max: milli(0.00104) }, milli(0.021), milli(0.00101))
-      expect(shown).toEqual({ likely: '0.001', max: '0.00104', held: '0.021', decimals: 5 })
+      expect(shown).toEqual({ likely: '0.001', max: '0.00104', held: '0.021', decimals: 5, likelyWei: milli(0.001), maxWei: milli(0.00104) })
       expect(formatEth(milli(0.00101), 'up', shown.decimals)).toBe('0.00101')
     })
 
@@ -62,7 +62,9 @@ describe('formatEthFee', () => {
       likely: '0.0012',
       max: '0.0038',
       held: '0.021',
-      decimals: 4
+      decimals: 4,
+      likelyWei: milli(0.0012),
+      maxWei: milli(0.0038)
     })
   })
 
@@ -71,10 +73,17 @@ describe('formatEthFee', () => {
       likely: '0.0009',
       max: '0.00101',
       held: '0.00105',
-      decimals: 5
+      decimals: 5,
+      likelyWei: milli(0.0009),
+      maxWei: milli(0.00101)
     })
     // Covering by one wei: every decimal it takes.
     expect(formatEthFee({ likely: 1n, max: ETH / 3n }, ETH / 3n)).toMatchObject({ max: '0.333333333333333333', held: '0.333333333333333333' })
+  })
+
+  it('should give the amounts its figures read, rounded up as they are', () => {
+    // 0.00201 reads 0.0021 at four decimals; 0.0038001 reads 0.0039.
+    expect(formatEthFee({ likely: milli(0.00201), max: 3_800_100_000_000_000n }, milli(0.021))).toMatchObject({ likely: '0.0021', likelyWei: milli(0.0021), max: '0.0039', maxWei: milli(0.0039) })
   })
 
   it('should not read the about figure above the most', () => {
@@ -194,10 +203,37 @@ describe('shopEthereumChecks', () => {
   describe('when ETH/USD is known', () => {
     const ethUsd = { rate: 340_012_345_678n, decimals: 8 }
 
-    it('should show the likely fee in USD too, rounded up to the cent, before the most', () => {
-      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈ $4.09, up to 0.0038) · you have 0.021' })
+    it('should show the likely fee in USD too, rounded up to the cent, right after it and before the most', () => {
+      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈ $4.09) · up to 0.0038 ETH · you have 0.021' })
       const short = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }), { ethUsd })
-      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈ $4.09, up to 0.0038) · you have 0.002' })
+      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈ $4.09) · up to 0.0038 ETH · you have 0.002' })
+    })
+
+    // The figure beside the dollars reads rounded up: the dollars are worked out from it as it reads, never from the fee
+    // before rounding, which can read cents apart ("0.0021" beside the dollars of 0.00201).
+    const ETH_FIGURE = /^About ([\d,.]+) ETH(?: \((≈ \$[\d,.]+)\))?/
+    const figureWei = (figure: string) => {
+      const [whole, fraction = ''] = figure.replace(/,/g, '').split('.')
+      return BigInt(whole!) * ETH + BigInt(fraction.padEnd(18, '0'))
+    }
+    it.each([
+      ['an email account', false],
+      ["a wallet's", true]
+    ])('should convert exactly the ETH figure the dollars sit beside, for %s fee', (_who, walletFee) => {
+      const rates = [ethUsd, { rate: 199_999_999_999n, decimals: 8 }, { rate: 1_234_56n, decimals: 2 }]
+      const fees = [milli(0.00201), milli(0.0012), 1_234_567_890_123n, milli(0.000099), milli(1.23456)]
+      const balances = [milli(0.0004), milli(0.0021), milli(0.002011), milli(5)]
+      let compared = 0
+      for (const rate of rates)
+        for (const likelyFee of fees)
+          for (const balance of balances) {
+            const detail = shopEthereumChecks(funds({ eth: { likelyFee, maxFee: likelyFee * 3n, balance } }), { walletFee, ethUsd: rate }).eth.detail
+            const [, figure, usd] = ETH_FIGURE.exec(detail) ?? []
+            expect(figure, detail).toBeDefined()
+            expect(usd, detail).toBe(formatUsdAbout(figureWei(figure!), rate))
+            compared++
+          }
+      expect(compared).toBe(rates.length * fees.length * balances.length)
     })
 
     it("should show it beside a wallet's likely fee", () => {
@@ -207,6 +243,7 @@ describe('shopEthereumChecks', () => {
 
     it('should show the ETH alone without a rate, and say nothing in USD of what it could not read', () => {
       expect(shopEthereumChecks(funds(), { ethUsd: null }).eth.detail).toBe('About 0.0012 ETH (up to 0.0038) · you have 0.021')
+      expect(shopEthereumChecks(funds(), { ethUsd: { rate: 0n, decimals: 8 } }).eth.detail).toBe('About 0.0012 ETH (up to 0.0038) · you have 0.021')
       expect(shopEthereumChecks(funds(), { walletFee: true, ethUsd: null }).eth.detail).toBe('About 0.0012 ETH · you have 0.021')
       expect(shopEthereumChecks(funds({ eth: null }), { ethUsd }).eth.detail).toBe("We couldn't work out the network fee")
       expect(shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: null } }), { ethUsd }).eth.detail).toBe("We couldn't check your ETH balance")

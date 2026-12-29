@@ -131,7 +131,7 @@ describe("EthereumPay", () => {
   it("should show the network fee in USD too on its checks once ETH/USD is known", () => {
     show({ usd: { mana: null, eth: { rate: 340_012_345_678n, decimals: 8 } } });
     mount();
-    expect(screen.getByText("ETH for the network fee").closest("li")).toHaveTextContent(/About [\d.]+ ETH \(≈ \$[\d,.]+, up to [\d.]+\) · you have/);
+    expect(screen.getByText("ETH for the network fee").closest("li")).toHaveTextContent(/About [\d.]+ ETH \(≈ \$[\d,.]+\) · up to [\d.]+ ETH · you have/);
   });
 
   it("should read the balances again after buying MANA", () => {

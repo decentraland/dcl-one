@@ -589,8 +589,9 @@ function Body({
     const half = state.steps.some(isHalfDone)
     const sentSome = half || state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
-    const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
+    // From the about figure as it reads (rounded up), so the two never read cents apart.
+    const feeUsd = formatUsdAbout(shown.likelyWei, usd?.eth)
     const short = state.ethBalance < state.fee.max
     // Behind another send of the account's: nothing else goes until it ends, and confirming would only meet it.
     const waitFirst = waits && !reported && !changed && onCheckAgain ? onCheckAgain : null

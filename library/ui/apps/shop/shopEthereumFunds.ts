@@ -63,6 +63,12 @@ export function formatEth(wei: bigint, round: 'down' | 'up', decimals = ETH_DECI
   return fraction ? `${whole}.${fraction}` : whole
 }
 
+/** The amount `formatEth` reads, rounded as it is: what a figure beside it (its USD) is worked out from. */
+export function ethFigureWei(wei: bigint, round: 'down' | 'up', decimals = ETH_DECIMALS): bigint {
+  if (wei <= 0n) return 0n
+  return round === 'up' ? ceilAt(wei, decimals) : floorAt(wei, decimals)
+}
+
 /**
  * A network fee, about and at most, beside the ETH held, as a row shows them: at four decimals, or at the few more it
  * takes for a balance that covers the most to read as covering it ("up to 0.00101 · you have 0.00105", not "up to
@@ -70,13 +76,14 @@ export function formatEth(wei: bigint, round: 'down' | 'up', decimals = ETH_DECI
  * takes for the two to read apart ("up to 0.00101" struck, then "up to 0.00104", not 0.0011 twice). More decimals keep
  * both readings: a cut balance only grows and a rounded-up most only shrinks. The about figure keeps four decimals
  * unless it would then read above the most. A balance below the most already reads below it at four: a cut figure
- * under a rounded-up one. `decimals` is the most's, the balance's and `before`'s.
+ * under a rounded-up one. `decimals` is the most's, the balance's and `before`'s. `likelyWei` and `maxWei`: the amounts
+ * the two figures read, rounded as they are, so that whatever is worked out beside a figure is worked out from it.
  */
 export function formatEthFee(
   fee: { likely: bigint; max: bigint },
   held: bigint,
   before?: bigint
-): { likely: string; max: string; held: string; decimals: number } {
+): { likely: string; max: string; held: string; decimals: number; likelyWei: bigint; maxWei: bigint } {
   let decimals = held >= fee.max ? coveringDecimals(fee.max, held, ETH_DECIMALS) : ETH_DECIMALS
   if (before !== undefined && before !== fee.max)
     while (decimals < 18 && ceilAt(before, decimals) === ceilAt(fee.max, decimals)) decimals++
@@ -85,7 +92,9 @@ export function formatEthFee(
     likely: formatEth(fee.likely, 'up', likelyDecimals),
     max: formatEth(fee.max, 'up', decimals),
     held: formatEth(held, 'down', decimals),
-    decimals
+    decimals,
+    likelyWei: ceilAt(fee.likely, likelyDecimals),
+    maxWei: ceilAt(fee.max, decimals)
   }
 }
 
@@ -126,18 +135,22 @@ function manaCheck({ needed, balance }: ShopEthereumFunds['mana']): ShopEthereum
 function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: ShopUsdRate | null): ShopEthereumCheck {
   if (eth === null) return { state: 'unknown', detail: "We couldn't work out the network fee" }
   if (eth.balance === null) return { state: 'unknown', detail: "We couldn't check your ETH balance" }
-  // The likely fee in USD, only from a rate read for it; without one the row shows the ETH alone.
-  const usd = formatUsdAbout(eth.likelyFee, ethUsd)
+  // The likely fee in USD, only from a rate read for it, right after the ETH figure it converts and worked out from that
+  // figure as it reads; without a rate the row shows the ETH alone.
   if (walletFee) {
     // A connected wallet picks the most it pays itself: only the fee it is likely to cost is known to be needed.
     const shown = formatEthFee({ likely: eth.likelyFee, max: eth.likelyFee }, eth.balance)
+    const usd = formatUsdAbout(shown.maxWei, ethUsd)
     return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH${usd ? ` (${usd})` : ''} · you have ${shown.held}` }
   }
   const shown = formatEthFee({ likely: eth.likelyFee, max: eth.maxFee }, eth.balance)
+  const usd = formatUsdAbout(shown.likelyWei, ethUsd)
   return {
     // A node takes a transaction only when the balance covers its most, so that is the figure checked.
     state: eth.balance >= eth.maxFee ? 'ready' : 'short',
-    detail: `About ${shown.likely} ETH (${usd ? `${usd}, ` : ''}up to ${shown.max}) · you have ${shown.held}`
+    detail: usd
+      ? `About ${shown.likely} ETH (${usd}) · up to ${shown.max} ETH · you have ${shown.held}`
+      : `About ${shown.likely} ETH (up to ${shown.max}) · you have ${shown.held}`
   }
 }
 

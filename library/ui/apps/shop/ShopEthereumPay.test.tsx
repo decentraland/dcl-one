@@ -34,7 +34,7 @@ describe('ShopEthereumChecks', () => {
     const { rerender } = render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
     expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (up to 0.0038) · you have 0.021 Ready')
     rerender(<ShopEthereumChecks subject="This item" funds={funds()} ethUsd={USD.eth} onContinue={noop} onRetry={noop} onClose={noop} />)
-    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09, up to 0.0038) · you have 0.021 Ready')
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09) · up to 0.0038 ETH · you have 0.021 Ready')
     // Only the fee: the MANA row shows no USD.
     expect(row('MANA on Ethereum')).not.toHaveTextContent('$')
   })
@@ -328,6 +328,12 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('Network feeabout 0.0012 ETH≈ $4.09up to 0.0038')
   })
 
+  it('should work the fee in USD out from the ETH figure as it reads, rounded up, not from the fee before rounding', () => {
+    // 0.00201 ETH reads 0.0021: its USD is 0.0021's ($7.15), not 0.00201's ($6.84).
+    render(review({ usd: USD, fee: { likely: micro(2010), max: micro(3800) } }))
+    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Network feeabout 0.0021 ETH≈ $7.15up to 0.0038')
+  })
+
   it('should send one step when the MANA is already allowed', () => {
     const onConfirm = vi.fn()
     render(review({ steps: ['buy'], item: { name: 'Cap', kind: 'Wearable' }, onConfirm }))
@@ -495,6 +501,19 @@ describe('ShopEthereumSend', () => {
     expect(send).toHaveTextContent('Buying: not sent yet')
     expect(send).toHaveTextContent('about 0.0016 ETH≈ $5.45')
     expect(send).toHaveTextContent('If you cancel, the approval stays: a new try skips it.')
+  })
+
+  it('should work a new fee in USD out from its about figure as it reads, rounded up', () => {
+    // 0.001601 ETH reads 0.0017: its USD is 0.0017's ($5.79), not 0.001601's ($5.45).
+    render(
+      <ShopEthereumSend
+        state={{ kind: 'fee-moved', steps: [{ step: 'buy', state: 'waiting' }], confirmedMax: micro(3000), fee: { likely: micro(1601), max: micro(5100) }, ethBalance: micro(21000) }}
+        usd={USD}
+        onConfirmFee={noop}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByText('Network fee now').nextElementSibling).toHaveTextContent('about 0.0017 ETH≈ $5.79')
   })
 
   it('should show what each step cost when the buy was turned down after the approval', () => {
