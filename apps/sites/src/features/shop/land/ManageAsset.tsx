@@ -9,7 +9,7 @@ import { Alert, Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { sameAddress } from "@shop/model/address";
+import { sameAddress, shortAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf } from "@shop/land/contracts";
@@ -565,7 +565,7 @@ function RentBox({
       {earlier ? <p className="shop-land-page__sub">An earlier owner listed it for rent. Nobody can rent it from that listing while it&apos;s yours, and it will stop showing here by itself.</p> : null}
       {rental && executed && !ended && end ? (
         <p>
-          Rented until {dateText(end.getTime())} by {rental.tenant}
+          Rented until {dateText(end.getTime())} by {shortAddress(rental.tenant ?? "")}
         </p>
       ) : null}
       {rental && claimable ? (
@@ -585,7 +585,7 @@ function RentBox({
           }
         >
           {ended && rental.tenant
-            ? `Rented period over! You can claim your ${assetWord.toLowerCase()} back from ${rental.tenant}.`
+            ? `Rented period over! You can claim your ${assetWord.toLowerCase()} back from ${shortAddress(rental.tenant)}.`
             : `You have an active listing, but the ${assetWord.toLowerCase()} is still unclaimed. Claim it back to sell or transfer it.`}
         </Alert>
       ) : null}

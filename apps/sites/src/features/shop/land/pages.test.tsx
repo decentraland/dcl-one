@@ -27,6 +27,7 @@ vi.mock("../mana/BuyManaModal", () => ({
 }));
 
 import { erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
+import { shortAddress } from "@shop/model/address";
 import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
 import { EstateUpgradeWarning } from "./LandSections";
 import LandsPage from "./LandsPage";
@@ -1611,6 +1612,12 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     await waitFor(() => expect(wallet.sent[0]).toMatchObject({ fn: "setApprovalForAll", to: NET.land, args: [NET.rentals, true] }));
   });
 
+  it("says until when a LAND is rented and by whom, with a short address", async () => {
+    const rental = rentalListing({ status: "executed", tenant: TENANT, startedAt: Date.now() - 86_400_000, rentedDays: 7 });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await screen.findByText(new RegExp(`^Rented until .+ by ${shortAddress(TENANT)}$`))).toBeInTheDocument();
+  });
+
   it("claims a LAND whose rental ended while the Rentals contract holds it", async () => {
     const rental = endedRental();
     const result = parcelResult({ owner: NET.rentals, rental });
@@ -1626,7 +1633,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       },
       wallet,
     );
-    expect(await screen.findByText(/Rented period over!/)).toBeInTheDocument();
+    expect(await screen.findByText(`Rented period over! You can claim your parcel back from ${shortAddress(TENANT)}.`)).toBeInTheDocument();
     expect(tone(/Rented period over!/)).toBe("info");
     expect(screen.getByRole("button", { name: "Transfer" })).toBeDisabled();
     fireEvent.click(await enabledButton("Claim Parcel"));
