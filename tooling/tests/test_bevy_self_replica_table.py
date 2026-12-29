@@ -473,6 +473,44 @@ class SelfReplicaTableTest(unittest.TestCase):
         (jump,) = srt.measure(str(path), with_events=True)[2]['jumps']
         self.assertAlmostEqual(jump['g_ratio'], 0.85 ** 2, delta=0.01)
 
+    def test_g_ratio_of_an_exact_double_jump_at_any_frame_phase(self):
+        # the movement's jump is no parabola: it rises against 40 m/s², falls under 10 m/s² and holds its height for
+        # 0.2 s before an air jump. Fitted on the player's own frames and on the ghost's playheads, a part of a frame
+        # between the two sets of samples moved the ratio; both sides are now read at the ghost's playheads
+        def y_of(t):
+            s = t - 1.0
+            if s <= 0:
+                return 0.0
+            if s < 0.2:
+                return 8 * s - 20 * s * s
+            if s < 0.35:
+                return 0.8 - 5 * (s - 0.2) ** 2
+            if s < 0.55:
+                return 0.6875
+            if s < 0.75:
+                return 0.6875 + 8 * (s - 0.55) - 20 * (s - 0.55) ** 2
+            return max(0.0, 1.4875 - 5 * (s - 0.75) ** 2)
+
+        def at(t):
+            y = y_of(t)
+            return 0.0, y, 0.0, 0.0, y < srt.LANDED
+
+        def recorded(fps):  # the player's frames, drawn straight between them at the playhead
+            def ghost(tau, v):
+                k = math.floor(tau * fps + 1e-9)
+                a, b = at(k / fps), at((k + 1) / fps)
+                return (*v[:1], a[1] + (b[1] - a[1]) * (tau * fps - k), *v[2:])
+            return ghost
+        for fps in (30, 60, 144):
+            for part in (0.1, 0.3, 0.5, 0.7, 0.9):
+                with self.subTest(fps=fps, part=part):
+                    path = self.dir / 'custom__double.jsonl'
+                    write_perfect(path, at, 3.0, fps=fps, delay=0.2 + part / fps, ghost=recorded(fps))
+                    jumps = srt.measure(str(path), with_events=True)[2]['jumps']
+                    self.assertEqual(len(jumps), 2, jumps)
+                    for jump in jumps:
+                        self.assertAlmostEqual(jump['g_ratio'], 1.0, delta=0.03)
+
     def test_an_air_jumps_first_apex_counts(self):
         def y_of(t):
             s = t - 1.0

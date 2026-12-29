@@ -122,9 +122,9 @@ window. Times are the player's clock, s.
                              recording has no floor height, so it holds on a level floor only)
              g ratio         the ghost's g over the player's: each side's height over the arc (take-off to
                              landing or the next take-off, 50 ms in from each end) fitted by a parabola,
-                             g = -2 c; the player's on its clock, the ghost's on the observer's clock over
-                             the frames whose playhead lies in the arc, so a ghost that plays the arc at a
-                             rate r draws r² g
+                             g = -2 c, over the ghost's frames whose playhead lies in the arc: the
+                             player's at those playheads, over them, the ghost's on the observer's clock,
+                             so a ghost that plays the arc at a rate r draws r² g
 
 `--perception` adds the perception metrics M1-M13 and their bars, a column per edges mode: the
 header's `playback.edges`, then each `playback` line's (`-`, `edges not recorded`, without one).
@@ -814,8 +814,9 @@ def find_jumps(rec, ctx):
         around = use & (np.abs(tau - t_to) <= JUMP_NEAR)
         if rec.p_grounded[a] and around.any():
             dip = max(0.0, float(ctx["src"].at(tau[around])[:, 1].min() - go[around, 1].min())) * 100
-        # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end; the
-        # ghost's on the observer's clock, so a ghost that plays the arc slower than the player draws a lower g
+        # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end, both read at
+        # the ghost's playheads there (the arc is no parabola, so the same samples on each side); the player's over
+        # those playheads, the ghost's on the observer's clock, so a ghost that plays the arc slower draws a lower g
         g_ratio = NAN
         arc_end = float(pt[land]) if land is not None else (float(pt[nxt]) if nxt < pt.size else NAN)
         lo, hi = t_to + ARC_TRIM, arc_end - ARC_TRIM
@@ -823,7 +824,7 @@ def find_jumps(rec, ctx):
             ps = (pt >= lo) & (pt <= hi)
             gs = use & (tau >= lo) & (tau <= hi)
             if ps.sum() >= 6 and gs.sum() >= 6:
-                g_src = -2 * np.polyfit(pt[ps], py[ps], 2)[0]
+                g_src = -2 * np.polyfit(tau[gs], ctx["src"].at(tau[gs])[:, 1], 2)[0]
                 g_obs = -2 * np.polyfit(gt[gs], go[gs, 1], 2)[0]
                 g_ratio = float(g_obs / g_src) if g_src > 0 else NAN
         out.append({"t": t_to, "air_s": float(rec.p_t[land]) - t_to if land is not None else NAN,
