@@ -422,7 +422,7 @@ Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist y
 
 Rust normally runs in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
-targets. The six-shard Linux Actions plan divides mandatory inventory
+targets. The eight-shard Linux Actions plan divides mandatory inventory
 checks across its shards by sorted target kind and name. This selection comes from
 the required names, so a missing executable still fails its assigned shard.
 Every shard checks the two provisioned targets. Local shards keep the full
@@ -431,8 +431,8 @@ Each shard skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
 The provisioned Archipelago tests take a fixed
 time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,
-beside its test executables, since they mostly wait on timers; the step fails
-when either fails. The other shards check that the tests are present. A run
+after the other test executables finish. A failure in either suite fails the step.
+The other shards check that the tests are present. A run
 that sets neither variable runs them. The doc-tests run only in the shard that
 `CATALYST_TEST_DOC_SHARD` names, or in every shard without it. When the
 dependency cache restores anything, from its exact key or a partial match, the
@@ -473,12 +473,13 @@ full runs keep two web jobs, including when selection is unavailable. A
 contracts-only run still uses one job.
 
 When a Linux-only pull request explicitly needs Rust and meets the same
-30-second queue threshold, the Rust matrix uses six shards with two
-concurrent binaries per runner. Shop then runs in three slices. The scheduler
-accounts for link work and the separate socket phase. Each platform otherwise
-uses three shards. A slow start or unavailable measurement keeps the usual matrix.
+30-second queue threshold, the Rust matrix uses eight shards with two
+concurrent binaries per runner. Shop then runs in four slices. The scheduler
+reserves 100 extra seconds of estimated build work for each runner that
+builds Shop. It also accounts for link work and the separate socket phase.
+Each platform otherwise uses three shards. A slow start or unavailable measurement keeps the usual matrix.
 A fast start can still precede congestion. With both splits a PR requests
-10 Web and Rust jobs in place of five.
+12 Web and Rust jobs in place of five.
 
 Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
