@@ -14,7 +14,7 @@ import { createStageContainer, releaseStaged, setTop } from '../stage';
 import { ROOT } from '../tree';
 import type { Blueprint } from './blueprint';
 import type { Contents, Place } from './document';
-import { buildContents, openContents, writeContents } from './document';
+import { buildContents, mergeContents, openContents, writeContents } from './document';
 import type { BlueprintSession } from './session';
 import { createBlueprintSession } from './session';
 import { deleteEntity } from './write-copies';
@@ -45,6 +45,11 @@ export type OpenDocument = {
   setSaved: (blueprint: Blueprint | null) => void;
   /** Takes over what is on disk, in place of what it has. That can't be undone. */
   reload: (blueprint: Blueprint) => Promise<void>;
+  /**
+   * Takes over what an edit made elsewhere in the editor changed in its file, as one undo step. Its
+   * own edits stay, but `isForced` ones win over an edit of the same property.
+   */
+  merge: (from: Blueprint, to: Blueprint, options: { isForced: boolean }) => Promise<void>;
   /** Goes back to what is on disk, as one undo step. */
   discard: (blueprint: Blueprint) => Promise<void>;
   /** Its file has another name now, which it takes over unless it was given one of its own. */
@@ -148,6 +153,12 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
     compare();
   };
 
+  const setSaved = (blueprint: Blueprint | null) => {
+    saved = blueprint?.revision ?? '';
+    savedName = blueprint?.name ?? '';
+    compare();
+  };
+
   return {
     id,
     path,
@@ -162,10 +173,12 @@ export async function openDocument(options: Options): Promise<OpenDocument> {
       await flush();
       return buildNow();
     },
-    setSaved(blueprint) {
-      saved = blueprint?.revision ?? '';
-      savedName = blueprint?.name ?? '';
-      compare();
+    setSaved,
+    async merge(from, to, options) {
+      await flush();
+      mergeContents(engine, contents, from, to, options);
+      await flush();
+      setSaved(to);
     },
     async reload(blueprint) {
       await replace(blueprint);

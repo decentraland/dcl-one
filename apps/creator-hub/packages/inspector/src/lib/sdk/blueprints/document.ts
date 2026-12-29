@@ -1,13 +1,17 @@
 import type { Entity, IEngine, TransformType } from '@dcl/ecs';
+import { getNextId } from '@dcl/asset-packs';
 
 import { pushChild } from '../nodes';
 import type { EditorComponents } from '../components';
 import { EditorComponentNames } from '../components';
+import { createTokens } from '../smart-item-updates/composite';
+import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint } from './blueprint';
 import { buildBlueprint } from './create';
 import { getChildren, getLinks, getTransforms, getTree } from './links';
-import { getNames, TOP_PART } from './parts';
-import { writeCopies } from './write-copies';
+import { findOverrides, getNames, readPart, TOP_PART } from './parts';
+import { getAt, setAt } from './paths';
+import { createNetworkIds, writeCopies, writeValues } from './write-copies';
 
 /** The transforms from the root of a scene down to a copy, which is where its blueprint opens. */
 export type Place = Omit<TransformType, 'parent'>[];
@@ -78,6 +82,54 @@ export function writeContents(engine: IEngine, contents: Contents, blueprint: Bl
   }
   Links.deleteFrom(top);
   contents.nextPart = Math.max(contents.nextPart, blueprint.nextPart);
+}
+
+/**
+ * Gives the open entities the values that changed from one version of their blueprint to the next.
+ * What else was edited stays, and so does another value of the same property unless `isForced`.
+ */
+export function mergeContents(
+  engine: IEngine,
+  contents: Contents,
+  from: Blueprint,
+  to: Blueprint,
+  { isForced }: { isForced: boolean },
+): void {
+  // Values can refer to parts, so they don't fit without the parts of their version.
+  if (!isEqual([...from.parts.keys()], [...to.parts.keys()])) return;
+  const Names = getNames(engine);
+  const Transform = getTransforms(engine);
+  const entities = new Map(
+    [...contents.parts]
+      .filter(([entity]) => Transform.has(entity))
+      .map(([entity, part]) => [part, entity]),
+  );
+  const tokens = createTokens(engine, entities, () => getNextId(engine));
+  const getNetworkId = createNetworkIds(engine);
+  for (const [part, before] of from.parts) {
+    const entity = entities.get(part);
+    if (entity === undefined) continue;
+    const after = to.parts.get(part)!;
+    const mine = readPart(engine, part, entity, tokens);
+    const values = new Map(mine);
+    for (const { component, path } of findOverrides(part, before.values, after.values)) {
+      const isEdited = !isEqual(
+        getAt(mine.get(component), path),
+        getAt(before.values.get(component), path),
+      );
+      if (isEdited && !isForced) continue;
+      const next = setAt(values.get(component), path, getAt(after.values.get(component), path));
+      if (!next) continue;
+      if (next.value === undefined) values.delete(component);
+      else values.set(component, next.value);
+    }
+    writeValues(engine, entity, values, mine, tokens, getNetworkId);
+
+    if (part === TOP_PART || before.name === after.name) continue;
+    if (isForced || Names.get(entity).value === before.name) {
+      Names.createOrReplace(entity, { value: after.name });
+    }
+  }
 }
 
 /** The blueprint as its entities are now. New ones get the next numbers, which they then keep. */

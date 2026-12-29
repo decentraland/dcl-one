@@ -76,14 +76,17 @@ entity inside it, and an **override** is a value changed on one copy.
     with a grid that the editor's own scene draws. The scene stays as it is, so nothing is loaded
     again to come back. Blueprints that are open and not on screen hang from a parent without
     size, which also takes their lights and colliders away. The last picture stays until the
-    engine answers that it draws the blueprint with its models, or for 5 seconds.
-    An engine without the command can't open a tab: the editor asks it once and says so. Placing,
-    changing and updating copies work with any engine.
+    engine answers that it draws the blueprint with its models, or for 5 seconds. When the engine
+    refuses or doesn't answer at all, the editor goes back to what was on screen and says so.
 12. **An open blueprint is saved only when the creator says so,** since saving changes every copy.
     Play and Publish use what is saved, so both ask first when the one on screen isn't.
     Edits that are not saved are kept as a draft in `.editor/blueprints/<id>.json`, and the picture
     of its card in `<id>.jpg` beside it. The editor page may write files with exactly these names;
     the rest of `.editor` stays Creator Hub's.
+    A change made in the scene that also changes the file of an open blueprint, such as applying a
+    copy's value to it, goes into its tab as well, as one step of that tab's undo, and the other
+    edits there stay. The applied value wins over an edit of the same property. A file changed by
+    another program doesn't: the tab keeps its edits and says so.
 13. **The picture is taken by the viewport itself,** when a blueprint is created or saved, when a
     change is applied to it, and when one without a picture is first opened, such as after a git
     pull. The blueprint is shown alone for some frames, as in its tab but without grid, gizmo and
@@ -105,6 +108,14 @@ entity inside it, and an **override** is a value changed on one copy.
     turns it on; Creator Hub passes it from a switch that is off by default. With it off, copies
     behave as ordinary entities and the Bevy scene server saves the scene.
 
+17. **What is copied is a snapshot, so it can be pasted in any tab.** It is held like the contents
+    of a blueprint: entities that name each other keep doing so, and other references are cleared.
+    It goes to the same place in the world, or in the blueprint when both tabs are blueprints. What
+    is more than 16 metres from the open blueprint goes to its top instead. A pasted copy stays a
+    copy, up to date with its blueprint as it is by then. A blueprint can't be pasted into itself,
+    at any depth. Pasting in the tab that it was copied from duplicates the entities as they are now,
+    beside the originals.
+
 Custom Items keep their own format and behaviour. The blueprint format takes nothing from it.
 
 ### Alternatives
@@ -117,7 +128,6 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
 | `composite::root` | Placements collide in the build and are lost on save |
 | Load an open blueprint as a scene of its own | The engine takes over a second to load one, with a black viewport, each way |
 | Hide everything else piece by piece, or draw the blueprint far below the scene | Each kind of thing in view (landscape, sea, sky, fog, avatars, lamps) needs its own switch, and the engine marks what is outside the scene's parcels |
-| Another way to open a tab when the engine lacks the command | Two ways to draw the same thing to keep working, for engines that Creator Hub does not ship |
 | Keep drafts among the scene's assets | They would be uploaded with the scene, and each would make the engine load it again |
 
 ## Consequences

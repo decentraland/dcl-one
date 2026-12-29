@@ -69,19 +69,31 @@ export function findCreateProblem(engine: IEngine, chosen: readonly Entity[]): s
   return null;
 }
 
-/** The parts that the chosen entities would make, numbered from the top down. */
-export function selectParts(engine: IEngine, chosen: readonly Entity[]): Selection {
+/** The chosen entities that are not inside another one, and all with what is in them. */
+function gatherTrees(engine: IEngine, chosen: readonly Entity[]) {
   const children = getChildren(engine);
   const below = new Set(chosen.flatMap(top => getTree(children, top).slice(1)));
   const tops = chosen.filter(entity => !below.has(entity));
+  return { tops, all: tops.flatMap(top => getTree(children, top)) };
+}
+
+const numberParts = (entities: readonly Entity[], first: number) =>
+  new Map(entities.map((entity, index) => [first + index, entity]));
+
+/** The parts that the chosen entities would make under a new top. */
+export function selectGroup(engine: IEngine, chosen: readonly Entity[]) {
+  const { tops, all } = gatherTrees(engine, chosen);
+  return { entities: numberParts(all, TOP_PART + 1), group: planGroup(engine, tops) };
+}
+
+/** The parts that the chosen entities would make, numbered from the top down. */
+export function selectParts(engine: IEngine, chosen: readonly Entity[]): Selection {
+  const { tops, all } = gatherTrees(engine, chosen);
   // The top holds the link of the copy, so it can't be a copy of something else as well.
   const isSingle = tops.length === 1 && !getLinks(engine).has(tops[0]);
-  const all = tops.flatMap(top => getTree(children, top));
-  const start = isSingle ? TOP_PART : TOP_PART + 1;
-  return {
-    entities: new Map(all.map((entity, index) => [start + index, entity])),
-    group: isSingle ? null : planGroup(engine, tops),
-  };
+  return isSingle
+    ? { entities: numberParts(all, TOP_PART), group: null }
+    : selectGroup(engine, tops);
 }
 
 const OUTSIDE = '{outside}';

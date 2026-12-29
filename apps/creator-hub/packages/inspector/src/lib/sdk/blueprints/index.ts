@@ -1,4 +1,6 @@
 export type { Blueprint } from './blueprint';
+export type { Clip } from './clipboard';
+export { copyEntities } from './clipboard';
 export type { Copy } from './copies';
 export { findCopy, getPart } from './copies';
 export type { DocumentEvent, Documents, DocumentsState, Motion, Move, Tab } from './documents';

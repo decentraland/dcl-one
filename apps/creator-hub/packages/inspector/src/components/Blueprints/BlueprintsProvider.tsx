@@ -89,8 +89,7 @@ const SceneSession = withSdk<SessionProps>(props => {
     const cleanups = [
       opened.subscribe(() => onState(opened.getState())),
       onHistoryApplied(() => {
-        // The open blueprints follow their own history, and then bring this one up to date.
-        if (!documents?.getActive()) void opened.loadAfterHistory().catch(onLoadError);
+        void (documents ?? opened).loadAfterHistory().catch(onLoadError);
       }),
       registerPendingWork(async () => {
         await documents?.settle();

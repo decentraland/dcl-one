@@ -307,6 +307,29 @@ describe('the dialog that names a blueprint', () => {
     expect(setPicture).toHaveBeenCalledWith('door', picture);
   });
 
+  it('should close, and create nothing, while it waits for the picture', async () => {
+    const { top } = setUp();
+    let answer!: (picture: null) => void;
+    const takePicture = vi.fn(() => new Promise<null>(resolve => (answer = resolve)));
+    const tabs = { takePicture, pictures: new Map() } as unknown as BlueprintTabs;
+    const onClose = vi.fn(() => cleanup());
+    const session = show(
+      <CreateBlueprintModal
+        entities={[top]}
+        onCreate={() => {}}
+        onClose={onClose}
+      />,
+      { tabs },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalled();
+
+    answer(null);
+    await new Promise(resolve => setTimeout(resolve));
+    expect(session.create).not.toHaveBeenCalled();
+  });
+
   it('should stay open and say why when it can’t be created', async () => {
     const { part } = setUp();
     const onClose = vi.fn();

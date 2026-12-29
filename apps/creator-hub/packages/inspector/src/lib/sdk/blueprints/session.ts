@@ -8,11 +8,14 @@ import type { SdkContextValue } from '../context';
 import { pushChild } from '../nodes';
 import { onBeforeDispatch } from '../operations/before-dispatch';
 import setParent from '../operations/set-parent';
+import { getTop } from '../stage';
 import { createTokens } from '../smart-item-updates/composite';
 import type { Json } from '../smart-item-updates/merge';
 import { isEqual } from '../smart-item-updates/merge';
 import type { Blueprint } from './blueprint';
 import { copyBlueprint, readBlueprint, saveBlueprint } from './blueprint';
+import type { Clip } from './clipboard';
+import { pasteEntities } from './clipboard';
 import type { Copy } from './copies';
 import { findCopies, findCopy, findMovedParts, isIntact } from './copies';
 import {
@@ -393,6 +396,29 @@ export function createBlueprintSession(
       return top;
     },
 
+    /** Adds what was copied, also from another tab, as one undo step. */
+    paste: (clip: Clip) =>
+      enqueue(async () => {
+        if (!state.isLoaded) await load();
+        const refused = [...clip.contents.uses].find(id => !canPlace(id));
+        if (refused !== undefined) {
+          const { value: name } = getNames(engine).get(getTop(engine)!);
+          throw new Error(
+            refused === within
+              ? `This is a copy of ${name}, which can’t have itself inside`
+              : `${getBlueprint(refused).name} has ${name} inside, which can’t have itself inside`,
+          );
+        }
+        // Copies can come from before their blueprint was last saved, and get up to date with it.
+        await update(state.blueprints, new Map(), {
+          edit: () => {
+            const tops = pasteEntities(engine, clip, getTop(engine) ?? engine.RootEntity);
+            unlinkOrphans(engine, tops, state.blueprints);
+            operations.updateSelectedEntities(tops, 'replace');
+          },
+        });
+      }),
+
     /** Gives the copy the blueprint's values back, for these overrides or for all of them. */
     reset: (top: Entity, reverted?: readonly Override[]) =>
       enqueue(async () => {
@@ -535,6 +561,18 @@ function putPartsBack(engine: IEngine, copy: Copy, version: Blueprint) {
       );
       if (isSame) Object.assign(mine, vector);
     }
+  }
+}
+
+/** Makes ordinary entities of the copies whose blueprint was deleted since they were copied. */
+function unlinkOrphans(engine: IEngine, tops: readonly Entity[], blueprints: Blueprints) {
+  const Links = getLinks(engine);
+  const children = getChildren(engine);
+  for (const top of tops.flatMap(entity => getTree(children, entity))) {
+    const link = Links.getOrNull(top);
+    if (!link || blueprints.has(link.blueprint)) continue;
+    // Inside another copy it is as its blueprint has it.
+    if (findCopy(engine, top)?.top === top) unlinkCopy(engine, { top, link });
   }
 }
 

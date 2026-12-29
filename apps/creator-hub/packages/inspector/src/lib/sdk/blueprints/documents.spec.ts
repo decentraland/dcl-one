@@ -1,4 +1,6 @@
 import type { Entity } from '@dcl/ecs';
+import { EntityState } from '@dcl/ecs';
+import { Matrix } from '@dcl/ecs-math/dist/Matrix';
 
 import type { LocalDataLayer } from '../../data-layer/host';
 import { createLocalDataLayer } from '../../data-layer/host';
@@ -8,8 +10,8 @@ import {
 } from '../../data-layer/client/feeded-local-fs';
 import { createEngineContext } from '../../data-layer/host/utils/engine';
 import { createFileSystemInterface } from '../../logic/file-system-interface';
+import { getWorldMatrix } from '../../logic/math';
 import { createInMemoryStorage } from '../../logic/storage/in-memory';
-import { notifyHistoryApplied } from '../../tools/history';
 import { connectCrdtToEngine } from '../connect-stream';
 import type { SdkContextValue } from '../context';
 import { createEnumEntityId } from '../enum-entity';
@@ -17,10 +19,12 @@ import { createInspectorEngine } from '../inspector-engine';
 import { createOperations } from '../operations';
 import { isSceneEntity, isStaged } from '../stage';
 import { ROOT } from '../tree';
+import type { Clip } from './clipboard';
+import { copyEntities } from './clipboard';
 import { findCopy } from './copies';
 import type { DocumentEvent, Motion, Move } from './documents';
 import { createDocuments } from './documents';
-import { getTransforms } from './links';
+import { getChildren, getTransforms } from './links';
 import { getNames } from './parts';
 import { createBlueprintSession } from './session';
 
@@ -53,12 +57,11 @@ async function openEditor(storage = createStorage(), motion?: Motion) {
   await settle();
   const operations = createOperations(engine);
   const showStage = vi.fn();
-  const canShowStage = vi.fn(async () => true);
   const scene = {
     ...inspector,
     operations,
     enumEntity: createEnumEntityId(engine),
-    renderer: { showStage, canShowStage },
+    renderer: { showStage },
     currentRendererId: 'babylon',
   } as unknown as SdkContextValue;
   const session = createBlueprintSession(scene, dataLayer);
@@ -79,14 +82,15 @@ async function openEditor(storage = createStorage(), motion?: Motion) {
   return {
     storage,
     dataLayer,
+    scene,
     engine,
+    components: scene.components,
     rendererEngine,
     operations,
     session,
     documents,
     events,
     showStage,
-    canShowStage,
     onActivate,
     find,
   };
@@ -116,6 +120,14 @@ const countStaged = (editor: Editor) =>
   [...editor.rendererEngine.getEntitiesWith(getTransforms(editor.rendererEngine))].filter(
     ([entity]) => isStaged(entity),
   ).length;
+
+/** Undoes what is on screen, as the editor does. */
+async function undo({ dataLayer, documents }: Editor) {
+  await settle(150);
+  await (documents.getActive()?.dataLayer ?? dataLayer).undo({});
+  await documents.loadAfterHistory();
+  await settle(250);
+}
 
 async function moveWheel(editor: Editor, y: number) {
   const { sdk, top } = editor.documents.getActive()!;
@@ -177,7 +189,7 @@ describe('the open blueprints', () => {
     expect(await dataLayer.getUndoRedoState({})).toMatchObject({ canUndo: false });
     await moveWheel(editor, 3);
     await dataLayer.undo({});
-    notifyHistoryApplied();
+    await editor.documents.loadAfterHistory();
     await settle(250);
     expect(getTransforms(sdk.engine).get(wheelOf(sdk.engine, top)).position.y).toBe(0);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(false);
@@ -374,33 +386,84 @@ describe('the open blueprints', () => {
     expect(getTransforms(editor.engine).get(wheelOf(editor.engine, first)).position.y).toBe(6);
   });
 
-  it('should not give a value to a blueprint whose tab would take it away again', async () => {
+  /** A gate that is open with an edit that is not saved, and another value on its first copy. */
+  async function editBoth(ownHeight = 0) {
     const editor = await openEditor();
-    const { engine, operations, documents, events } = editor;
-    const { id, first, second } = await addGates(editor);
+    const { engine, operations, documents } = editor;
+    const gates = await addGates(editor);
+    const { id, first } = gates;
     await documents.open(id);
-    await moveWheel(editor, 3);
+    const { sdk, top } = documents.getActive()!;
+    const wheel = wheelOf(sdk.engine, top);
+    const bell = sdk.operations.addChild(top, 'Bell');
+    getTransforms(sdk.engine).getMutable(wheel).scale.x = 3;
+    getTransforms(sdk.engine).getMutable(wheel).position.y = ownHeight;
+    await sdk.operations.dispatch();
     await documents.activate(null);
-    const heightOf = (top: Entity) => getTransforms(engine).get(wheelOf(engine, top)).position.y;
-    getTransforms(engine).getMutable(wheelOf(engine, first)).position.y = 7;
-    await operations.dispatch();
-
-    await expect(documents.applyToBlueprint(first)).rejects.toThrow(
-      'Gate is open with changes that are not saved. Save or discard them first',
-    );
-    expect([first, second].map(heightOf)).toEqual([7, 0]);
-
-    await documents.activate(id);
-    await documents.discard(id);
     await settle(250);
-    await documents.activate(null);
+    getTransforms(engine).getMutable(wheelOf(engine, first)).position = { x: 1, y: 7, z: 0 };
+    await operations.dispatch();
+    const heightOf = (copy: Entity) => getTransforms(engine).get(wheelOf(engine, copy)).position.y;
+    const readTab = () => {
+      const { position, scale } = getTransforms(sdk.engine).get(wheel);
+      const { isDirty } = documents.getState().tabs[0];
+      return {
+        height: position.y,
+        size: scale.x,
+        hasBell: getNames(sdk.engine).has(bell),
+        isDirty,
+      };
+    };
+    return { ...editor, ...gates, editor, sdk, heightOf, readTab };
+  }
+
+  it('should give an applied value to the open tab too, and keep the edits in it', async () => {
+    const { documents, id, first, second, heightOf, readTab, events } = await editBoth();
     await documents.applyToBlueprint(first);
     await settle(250);
     expect([first, second].map(heightOf)).toEqual([7, 7]);
-    const { sdk, top } = documents.getAll()[0];
-    expect(getTransforms(sdk.engine).get(wheelOf(sdk.engine, top)).position.y).toBe(7);
-    expect(documents.getState().tabs[0].isDirty).toBe(false);
+    expect(readTab()).toEqual({ height: 7, size: 3, hasBell: true, isDirty: true });
     expect(events).toEqual([]);
+
+    await documents.save(id);
+    await settle(250);
+    expect([first, second].map(heightOf)).toEqual([7, 7]);
+    expect(readTab()).toEqual({ height: 7, size: 3, hasBell: true, isDirty: false });
+  });
+
+  it('should take an applied value back from the open tab with the undo of it', async () => {
+    const { editor, documents, first, second, heightOf, readTab, events } = await editBoth();
+    await documents.applyToBlueprint(first);
+    await undo(editor);
+    expect([first, second].map(heightOf)).toEqual([7, 0]);
+    expect(readTab()).toEqual({ height: 0, size: 3, hasBell: true, isDirty: true });
+    expect(events).toEqual([]);
+  });
+
+  it('should have the value that was applied last, and give the other back in the tab', async () => {
+    const { documents, id, first, sdk, readTab } = await editBoth(5);
+    await documents.applyToBlueprint(first);
+    await settle(250);
+    expect(readTab()).toMatchObject({ height: 7, size: 3 });
+
+    await documents.open(id);
+    await documents.getActive()!.dataLayer.undo({});
+    await documents.loadAfterHistory();
+    await settle(250);
+    expect(readTab()).toEqual({ height: 5, size: 3, hasBell: true, isDirty: true });
+    expect(sdk).toBe(documents.getActive()!.sdk);
+  });
+
+  it('should apply the values of the copy that was on screen, whatever comes on screen', async () => {
+    const editor = await openEditor();
+    const { engine, operations, documents } = editor;
+    const { id, first, second } = await addGates(editor);
+    getTransforms(engine).getMutable(wheelOf(engine, first)).position.y = 7;
+    await operations.dispatch();
+    const opened = documents.open(id);
+    await Promise.all([opened, documents.applyToBlueprint(first)]);
+    await settle(250);
+    expect(getTransforms(engine).get(wheelOf(engine, second)).position.y).toBe(7);
   });
 
   it('should not blame another program for what an edit here changes in an unsaved tab', async () => {
@@ -433,24 +496,18 @@ describe('the open blueprints', () => {
     expect(getTransforms(engine).get(wheelOf(engine, second)).position.y).toBe(7);
   });
 
-  it('should not wait for ever for an engine that doesn’t answer', async () => {
+  it('should go on with the scene when the viewport can’t show the blueprint', async () => {
     const editor = await openEditor();
-    const { id } = await addGates(editor);
-    let answer!: (can: boolean) => void;
-    editor.canShowStage.mockReturnValue(new Promise(resolve => (answer = resolve)));
-    vi.useFakeTimers();
-    try {
-      const opened = editor.documents.open(id);
-      const refused = expect(opened).rejects.toThrow(
-        'The scene is still loading. Try again once it is on screen',
-      );
-      await vi.advanceTimersByTimeAsync(10_000);
-      await refused;
-    } finally {
-      vi.useRealTimers();
-    }
-    // It isn't an engine that can't.
-    answer(true);
+    const { id, first } = await addGates(editor);
+    editor.operations.updateSelectedEntity(first);
+    await editor.operations.dispatch();
+    editor.showStage.mockRejectedValueOnce(new Error('The 3D engine did not answer in time'));
+    await expect(editor.documents.open(id)).rejects.toThrow('The 3D engine did not answer in time');
+    expect(editor.documents.getState().active).toBe(null);
+    expect(editor.onActivate).toHaveBeenLastCalledWith(null);
+    expect(editor.showStage).toHaveBeenLastCalledWith(null);
+    expect(editor.operations.getSelectedEntities()).toEqual([first]);
+
     await editor.documents.open(id);
     expect(editor.documents.getState().active).toBe(id);
   });
@@ -497,14 +554,214 @@ describe('the open blueprints', () => {
   });
 });
 
+describe('what is copied in one tab and pasted in another', () => {
+  const FAR = { x: 40, y: 0, z: 40 };
+
+  const placeOf = ({ engine }: Pick<SdkContextValue, 'engine'>, entity: Entity) => {
+    const { x, y, z } = Matrix.getTranslation(getWorldMatrix(entity, getTransforms(engine)));
+    return [x, y, z].map(value => Math.round(value * 100) / 100);
+  };
+  const namesIn = (engine: Editor['engine']) =>
+    [...engine.getEntitiesWith(getNames(engine))]
+      .map(([, { value }]) => value)
+      .filter(name => name !== 'Holder')
+      .sort();
+
+  /** The gates, and a tree with a leaf that names both the tree and a gate. */
+  async function addTree() {
+    const editor = await openEditor();
+    const gates = await addGates(editor);
+    const { engine, operations, components } = editor;
+    const tree = operations.addChild(ROOT, 'Tree');
+    const leaf = operations.addChild(tree, 'Leaf');
+    getTransforms(engine).getMutable(tree).position = { x: 6, y: 0, z: 4 };
+    getTransforms(engine).getMutable(leaf).position = { x: 0, y: 2, z: 0 };
+    components.Triggers.create(leaf, {
+      value: [
+        {
+          type: 'on_click',
+          actions: [
+            { id: 501, name: 'Grow' },
+            { id: 900, name: 'Of a gate' },
+          ],
+        },
+      ],
+    });
+    components.Actions.create(tree, {
+      id: 501,
+      value: [{ name: 'Grow', type: 'open', jsonPayload: '{}' }],
+    });
+    await operations.dispatch();
+    return { ...editor, ...gates, editor, tree, leaf };
+  }
+
+  const paste = async (editor: Editor, clip: Clip) => {
+    const document = editor.documents.getActive();
+    await (document?.session ?? editor.session).paste(clip);
+    await settle(250);
+    return (document?.sdk ?? editor.scene).operations.getSelectedEntities();
+  };
+
+  it('should go from the scene to a blueprint, where it was in the world', async () => {
+    const { editor, documents, engine, id, first, tree, leaf } = await addTree();
+    const clip = copyEntities(engine, [tree, leaf])!;
+    // It is as it was when it was copied.
+    engine.removeEntity(leaf);
+    engine.removeEntity(tree);
+    await editor.operations.dispatch();
+    await documents.open(id, first);
+    const { sdk, top } = documents.getActive()!;
+    const before = namesIn(sdk.engine);
+
+    const [pasted, ...others] = await paste(editor, clip);
+    expect(others).toEqual([]);
+    expect(getTransforms(sdk.engine).get(pasted).parent).toBe(top);
+    expect(placeOf(sdk, pasted)).toEqual([6, 0, 4]);
+    const inner = getChildren(sdk.engine).get(pasted)!;
+    expect(inner.map(entity => placeOf(sdk, entity))).toEqual([[6, 2, 4]]);
+    expect(documents.getState().tabs[0].isDirty).toBe(true);
+
+    // What it names is what was pasted with it, and nothing else.
+    const { id: actions } = sdk.components.Actions.get(pasted);
+    const [trigger] = sdk.components.Triggers.get(inner[0]).value;
+    expect(trigger.actions).toEqual([{ id: actions, name: 'Grow' }]);
+
+    await undo(editor);
+    expect(namesIn(sdk.engine)).toEqual(before);
+    expect(documents.getState().tabs[0].isDirty).toBe(false);
+  });
+
+  it('should go to the top of a blueprint from far away in the scene', async () => {
+    const { editor, documents, engine, id, first, tree, leaf } = await addTree();
+    getTransforms(engine).getMutable(tree).position = FAR;
+    const bush = editor.operations.addChild(ROOT, 'Bush');
+    getTransforms(engine).getMutable(bush).position = { ...FAR, x: 44 };
+    await editor.operations.dispatch();
+    const clip = copyEntities(engine, [tree, bush])!;
+    await documents.open(id, first);
+    const { sdk } = documents.getActive()!;
+    const pasted = await paste(editor, clip);
+    // The gate stands at 4, 0, 4.
+    expect(pasted.map(entity => placeOf(sdk, entity)).sort()).toEqual([
+      [2, 0, 4],
+      [6, 0, 4],
+    ]);
+    expect(engine.getEntityState(leaf)).toBe(EntityState.UsedEntity);
+  });
+
+  it('should go from a blueprint to the scene, after its tab was closed', async () => {
+    const { editor, documents, engine, id, first } = await addTree();
+    await documents.open(id, first);
+    const { sdk, top } = documents.getActive()!;
+    const clip = copyEntities(sdk.engine, [wheelOf(sdk.engine, top)])!;
+    await documents.close(id);
+    const before = namesIn(engine);
+
+    const [pasted] = await paste(editor, clip);
+    expect(getTransforms(engine).get(pasted).parent).toBe(ROOT);
+    expect(placeOf(editor.scene, pasted)).toEqual([5, 0, 4]);
+    expect(isStaged(pasted)).toBe(false);
+    expect(namesIn(engine)).toHaveLength(before.length + 1);
+
+    await undo(editor);
+    expect(namesIn(engine)).toEqual(before);
+  });
+
+  it('should go from one blueprint to another, to the same place in it', async () => {
+    const { editor, documents, engine, session, id, first, tree } = await addTree();
+    getTransforms(engine).getMutable(tree).position = FAR;
+    await editor.operations.dispatch();
+    await session.create([tree], 'Tree');
+    const treeId = [...session.getState().blueprints.keys()].find(other => other !== id)!;
+    await documents.open(id, first);
+    const { sdk: from, top } = documents.getActive()!;
+    const clip = copyEntities(from.engine, [wheelOf(from.engine, top)])!;
+    await documents.open(treeId);
+    const { sdk } = documents.getActive()!;
+    const [pasted] = await paste(editor, clip);
+    expect(getTransforms(sdk.engine).get(pasted).position).toMatchObject({ x: 1, y: 0, z: 0 });
+    // The tree opened in the middle of the scene.
+    expect(placeOf(sdk, pasted)).toEqual([9, 0, 8]);
+    await undo(editor);
+    expect(documents.getState().tabs.map(({ isDirty }) => isDirty)).toEqual([false, false]);
+  });
+
+  it('should stay a copy with its own values, of the blueprint as it is by then', async () => {
+    const { editor, documents, engine, session, id, first, tree } = await addTree();
+    const height = 5;
+    getTransforms(engine).getMutable(wheelOf(engine, first)).position.y = height;
+    await editor.operations.dispatch();
+    await session.create([tree], 'Tree');
+    const treeId = [...session.getState().blueprints.keys()].find(other => other !== id)!;
+    const clip = copyEntities(engine, [first])!;
+
+    await documents.open(id);
+    const { sdk: gate, top } = documents.getActive()!;
+    gate.operations.addChild(top, 'Bell');
+    await gate.operations.dispatch();
+    await documents.save(id);
+
+    await documents.open(treeId);
+    const { sdk, session: own } = documents.getActive()!;
+    const [pasted] = await paste(editor, clip);
+    const copy = findCopy(sdk.engine, pasted)!;
+    expect(copy.top).toBe(pasted);
+    expect(own.getStatus(copy)).toBe('ok');
+    expect(namesIn(sdk.engine)).toContain('Bell');
+    expect(getTransforms(sdk.engine).get(wheelOf(sdk.engine, pasted)).position.y).toBe(height);
+
+    await documents.save(treeId);
+    expect(session.getState().blueprints.get(treeId)!.uses).toEqual(new Set([id]));
+  });
+
+  it('should refuse a blueprint inside itself, and leave the selection', async () => {
+    const { editor, documents, engine, operations, session, id, first, second } = await addTree();
+    const tower = operations.addChild(ROOT, 'Tower');
+    operations.setParent(second, tower);
+    await operations.dispatch();
+    const topOfTower = await session.create([tower], 'Tower');
+    await documents.open(id);
+    const { sdk, top } = documents.getActive()!;
+    const wheel = wheelOf(sdk.engine, top);
+    sdk.operations.updateSelectedEntity(wheel);
+    await sdk.operations.dispatch();
+    const before = namesIn(sdk.engine);
+    await expect(paste(editor, copyEntities(engine, [first])!)).rejects.toThrow(
+      'This is a copy of Gate, which can’t have itself inside',
+    );
+    await expect(paste(editor, copyEntities(engine, [topOfTower])!)).rejects.toThrow(
+      'Tower has Gate inside, which can’t have itself inside',
+    );
+    expect(sdk.operations.getSelectedEntities()).toEqual([wheel]);
+    expect(namesIn(sdk.engine)).toEqual(before);
+    expect(documents.getState().tabs[0].isDirty).toBe(false);
+  });
+
+  it('should be ordinary entities once the blueprint was deleted', async () => {
+    const { editor, documents, engine, id, first, session, tree } = await addTree();
+    const clip = copyEntities(engine, [first])!;
+    await session.create([tree], 'Tree');
+    const treeId = [...session.getState().blueprints.keys()].find(other => other !== id)!;
+    await documents.remove(id);
+    await documents.open(treeId);
+    const { sdk } = documents.getActive()!;
+    const [pasted] = await paste(editor, clip);
+    expect(findCopy(sdk.engine, pasted)).toBe(null);
+    expect(namesIn(sdk.engine)).toContain('Wheel');
+  });
+
+  it('should have nothing to paste of a part of a copy, or of an open blueprint itself', async () => {
+    const { documents, engine, id, first } = await addTree();
+    expect(copyEntities(engine, [wheelOf(engine, first)])).toBe(null);
+    await documents.open(id);
+    const { sdk, top } = documents.getActive()!;
+    expect(copyEntities(sdk.engine, [top])).toBe(null);
+  });
+});
+
 describe('what is done with a blueprint', () => {
   const nameOf = ({ sdk, top }: { sdk: SdkContextValue; top: Entity }) =>
     getNames(sdk.engine).get(top).value;
-  const undo = async (dataLayer: Pick<LocalDataLayer, 'undo'>) => {
-    await dataLayer.undo({});
-    notifyHistoryApplied();
-    await settle(50);
-  };
   const namesOf = ({ session }: Editor) =>
     [...session.getState().blueprints.values()].map(({ name }) => name).sort();
 
@@ -521,8 +778,7 @@ describe('what is done with a blueprint', () => {
     expect(getHeight()).toBe(0);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(false);
 
-    await undo(document.dataLayer);
-    await settle(250);
+    await undo(editor);
     expect(getHeight()).toBe(4);
     expect(editor.documents.getState().tabs[0].isDirty).toBe(true);
   });
@@ -542,10 +798,7 @@ describe('what is done with a blueprint', () => {
       expect(editor.session.getStatus(findCopy(editor.engine, top)!)).toBe('ok');
     }
 
-    await settle(150);
-    await undo(editor.dataLayer);
-    await editor.session.loadAfterHistory();
-    await editor.documents.settle();
+    await undo(editor);
     expect(namesOf(editor)).toEqual(['Gate']);
     expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Gate', isDirty: false }]);
   });
@@ -561,7 +814,7 @@ describe('what is done with a blueprint', () => {
     expect(namesOf(editor)).toEqual(['Portal']);
     expect(editor.documents.getState().tabs).toMatchObject([{ name: 'Portal', isDirty: true }]);
 
-    await undo(document.dataLayer);
+    await undo(editor);
     await editor.documents.settle();
     await settle(250);
     expect(namesOf(editor)).toEqual(['Gate']);
@@ -612,8 +865,7 @@ describe('what is done with a blueprint', () => {
     expect(editor.find('Wheel')).toBeDefined();
 
     await settle(150);
-    await undo(editor.dataLayer);
-    await editor.session.loadAfterHistory();
+    await undo(editor);
     expect(await editor.storage.exists(path)).toBe(true);
     expect(namesOf(editor)).toEqual(['Gate']);
     for (const top of [first, second]) {

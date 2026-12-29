@@ -185,6 +185,16 @@ describe('going into a blueprint and back', () => {
         expect(toBlob).not.toHaveBeenCalled();
         expect(pictures()).toHaveLength(0);
       });
+
+      it('should uncover the viewport when it fails, without waiting for it again', async () => {
+        const { motion } = setUp(viewport.canvas);
+        const fail = async () => {
+          throw new Error('no answer');
+        };
+        const never = () => new Promise<void>(() => {});
+        await expect(motion.takePicture(GATE, fail, never)).rejects.toThrow('no answer');
+        expect(pictures()).toHaveLength(0);
+      });
     });
   });
 

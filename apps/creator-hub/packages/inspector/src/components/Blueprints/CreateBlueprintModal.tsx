@@ -19,16 +19,20 @@ type Props = {
 };
 
 /** Shows what a new blueprint is made of, asks for its name and makes it. */
-export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, onClose }) => {
+export const CreateBlueprintModal = withSdk<Props>(props => {
+  const { entities, onCreate, onClose } = props;
   const blueprints = useBlueprints();
-  const session = blueprints?.session;
+  // The entities are of the tab that it opened in.
+  const [{ sdk, session }] = useState({ sdk: props.sdk, session: blueprints?.session });
   const tabs = blueprints?.tabs;
   const [name, setName] = useState(() => {
     const own = entities.length === 1 && sdk.components.Name.getOrNull(entities[0])?.value;
     return own || 'Blueprint';
   });
   const [error, setError] = useState<string | null>(null);
+  /** Waiting for the picture, which can take a while, and then writing the file. */
   const [isCreating, setIsCreating] = useState(false);
+  const [isWriting, setIsWriting] = useState(false);
   const canCreate = !!session && name.trim() !== '' && !isCreating;
 
   const [draft] = useState(() =>
@@ -36,10 +40,12 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, o
   );
   const [src, setSrc] = useState<string | null>();
   const picture = useRef<Promise<Uint8Array | null>>(Promise.resolve(null));
+  const isClosed = useRef(false);
   useEffect(() => {
     if (!draft || !tabs) return setSrc(null);
     let url: string | null = null;
     let isOpen = true;
+    isClosed.current = false;
     picture.current = tabs.takePicture(draft).catch(error => {
       console.error('Failed to take a picture of the new blueprint:', error);
       return null;
@@ -51,6 +57,7 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, o
     });
     return () => {
       isOpen = false;
+      isClosed.current = true;
       if (url) URL.revokeObjectURL(url);
     };
     // Once, of what it was when the dialog opened.
@@ -65,6 +72,8 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, o
       try {
         // The entities are out of sight until the picture is taken.
         const bytes = await picture.current;
+        if (isClosed.current) return;
+        setIsWriting(true);
         const top = await session.create(entities, name.trim());
         const id = findCopy(sdk.engine, top)?.link.blueprint;
         if (id === undefined) return onClose();
@@ -74,6 +83,7 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, o
         console.error('Failed to create the blueprint:', error);
         setError(error instanceof Error ? error.message : 'The blueprint was not created');
         setIsCreating(false);
+        setIsWriting(false);
       }
     },
     [sdk, session, tabs, canCreate, entities, name, onCreate, onClose],
@@ -83,14 +93,14 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, o
   return (
     <Modal
       isOpen
-      onRequestClose={isCreating ? undefined : onClose}
+      onRequestClose={isWriting ? undefined : onClose}
       className={`Modal--glow ${styles.dialog}`}
       contentLabel="Create blueprint"
     >
       <ModalTitleBar
         title="Create blueprint"
         onClose={onClose}
-        closeDisabled={isCreating}
+        closeDisabled={isWriting}
       />
       <form
         className={`ModalBody ${styles.body}`}
@@ -127,7 +137,7 @@ export const CreateBlueprintModal = withSdk<Props>(({ sdk, entities, onCreate, o
             variant="secondary"
             size="lg"
             onClick={onClose}
-            disabled={isCreating}
+            disabled={isWriting}
           >
             Cancel
           </Button>

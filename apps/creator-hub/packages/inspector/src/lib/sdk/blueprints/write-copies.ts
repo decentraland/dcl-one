@@ -47,6 +47,13 @@ export function createNamer(engine: IEngine) {
   };
 }
 
+/** Gives out ids for entities that are kept in sync, which no other has yet. */
+export function createNetworkIds(engine: IEngine): () => Entity {
+  const { getNextEnumEntityId } = createEnumEntityId(engine);
+  let id: Entity | undefined;
+  return () => (id = id === undefined ? getNextEnumEntityId() : ((id + 1) as Entity));
+}
+
 export function deleteEntity(engine: IEngine, entity: Entity) {
   for (const { componentName } of engine.componentsIter()) {
     const component = getLwwComponent(engine, componentName);
@@ -126,10 +133,7 @@ export function writeCopies(
   const Names = getNames(engine);
   const Links = getLinks(engine);
   const getName = createNamer(engine);
-  const { getNextEnumEntityId } = createEnumEntityId(engine);
-  let networkId: Entity | undefined;
-  const getNetworkId = () =>
-    (networkId = networkId === undefined ? getNextEnumEntityId() : ((networkId + 1) as Entity));
+  const getNetworkId = createNetworkIds(engine);
 
   const nodes = new Map<Entity, Node>(getNodes(engine).map(node => [node.entity, toNode(node)]));
   const removed = new Set<Entity>();

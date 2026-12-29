@@ -91,9 +91,10 @@ import { SdkScope } from '../SdkProvider';
 import { DocumentBar, SelectionBar, ViewportFrame, useBlueprints } from '../Blueprints';
 import type { Copied } from './entity-shortcuts';
 import {
+  copySelectedEntities,
   deleteSelectedEntities,
   duplicateSelectedEntities,
-  pasteEntities,
+  pasteBeside,
 } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -172,20 +173,22 @@ const Renderer: React.FC = () => {
     duplicateSelectedEntities(sdk);
   }, [sdk, isUIDesignerOpen]);
 
-  const copySelectedEntities = useCallback(() => {
+  const handleCopyShortcut = useCallback(() => {
     if (!sdk || isUIDesignerOpen) return;
-    setCopied({ engine: sdk.engine, entities: [...sdk.operations.getSelectedEntities()] });
+    setCopied(copySelectedEntities(sdk));
   }, [sdk, isUIDesignerOpen]);
 
-  const pasteSelectedEntities = useCallback(() => {
+  const handlePasteShortcut = useCallback(() => {
     if (!sdk || isUIDesignerOpen || !copied?.entities.length) return;
-    if (pasteEntities(sdk, copied)) return;
+    const { engine, entities, clip } = copied;
+    if (engine === sdk.engine) return pasteBeside(sdk, entities);
+    if (clip) return void blueprints?.run(async () => blueprints.session?.paste(clip));
     void pushNotification(
       'info',
-      'What you copied is in another tab',
-      'Make a blueprint of it to place it here too',
+      'A part of a blueprint can’t be pasted in another tab',
+      'Place the whole blueprint from its card instead',
     );
-  }, [sdk, copied, isUIDesignerOpen, pushNotification]);
+  }, [sdk, blueprints, copied, isUIDesignerOpen, pushNotification]);
 
   const zoomIn = useCallback(() => {
     if (!sdk) return;
@@ -213,8 +216,8 @@ const Renderer: React.FC = () => {
 
   const entityKeys = { enabled: !assetExplorerActive };
   useHotkey([DELETE, BACKSPACE], handleDeleteShortcut, document.body, entityKeys);
-  useHotkey([COPY, COPY_ALT], copySelectedEntities, document.body, entityKeys);
-  useHotkey([PASTE, PASTE_ALT], pasteSelectedEntities, document.body, entityKeys);
+  useHotkey([COPY, COPY_ALT], handleCopyShortcut, document.body, entityKeys);
+  useHotkey([PASTE, PASTE_ALT], handlePasteShortcut, document.body, entityKeys);
   useHotkey([DUPLICATE, DUPLICATE_ALT], handleDuplicateShortcut, document.body, entityKeys);
   const cameraKeys = { enabled: !isUIDesignerOpen };
   useHotkey([ZOOM_IN, ZOOM_IN_ALT], zoomIn, document.body, cameraKeys);

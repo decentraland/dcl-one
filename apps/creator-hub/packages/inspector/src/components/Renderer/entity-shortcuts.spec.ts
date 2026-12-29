@@ -4,13 +4,16 @@ import type { Entity } from '@dcl/ecs';
 import type * as AnalyticsModule from '../../lib/logic/analytics';
 import { Event } from '../../lib/logic/analytics';
 import { createEngineContext } from '../../lib/data-layer/host/utils/engine';
+import type * as BlueprintsModule from '../../lib/sdk/blueprints';
+import { areBlueprintsEnabled } from '../../lib/sdk/blueprints';
 import type { SdkContextValue } from '../../lib/sdk/context';
 import { createOperations } from '../../lib/sdk/operations';
 import { ROOT } from '../../lib/sdk/tree';
 import {
+  copySelectedEntities,
   deleteSelectedEntities,
   duplicateSelectedEntities,
-  pasteEntities,
+  pasteBeside,
 } from './entity-shortcuts';
 
 const mocks = vi.hoisted(() => ({ track: vi.fn() }));
@@ -18,6 +21,11 @@ const mocks = vi.hoisted(() => ({ track: vi.fn() }));
 vi.mock('../../lib/logic/analytics', async importActual => ({
   ...(await importActual<typeof AnalyticsModule>()),
   analytics: { track: mocks.track },
+}));
+
+vi.mock('../../lib/sdk/blueprints', async importActual => ({
+  ...(await importActual<typeof BlueprintsModule>()),
+  areBlueprintsEnabled: vi.fn(() => false),
 }));
 
 function createSdk(selected: Entity[]) {
@@ -84,22 +92,16 @@ describe('entity shortcuts', () => {
     it('should put it beside the original', () => {
       const { sdk, door, namesOf } = openTab();
 
-      expect(pasteEntities(sdk, { engine: sdk.engine, entities: [door] })).toBe(true);
+      pasteBeside(sdk, copySelectedEntities(sdk).entities);
 
       expect(namesOf()).toEqual(['Door', 'Door_2']);
       expect(sdk.operations.getSelectedEntities()).not.toContain(door);
     });
 
-    it('should change nothing in another tab, where the same number is another entity', () => {
-      const scene = openTab();
-      const blueprint = openTab();
-      expect(blueprint.door).toBe(scene.door);
+    it.each([true, false])('should be ready for another tab with blueprints on: %s', isOn => {
+      vi.mocked(areBlueprintsEnabled).mockReturnValue(isOn);
 
-      const copied = { engine: scene.sdk.engine, entities: [scene.door] };
-      expect(pasteEntities(blueprint.sdk, copied)).toBe(false);
-
-      expect(blueprint.namesOf()).toEqual(['Door']);
-      expect(blueprint.sdk.operations.getSelectedEntities()).toEqual([blueprint.door]);
+      expect(copySelectedEntities(openTab().sdk).clip !== null).toBe(isOn);
     });
   });
 

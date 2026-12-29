@@ -228,9 +228,11 @@ export function createMotion(scene: SdkContextValue): Motion {
       const { rotation } = getWorldTransform(document.top, entity => Transform.getOrNull(entity));
       const side = Vector3.rotate(PICTURE_SIDE, Quaternion.normalize(rotation));
       cover();
+      let isShown = false;
       try {
         renderer.setSelectionVisible?.(false);
         await show();
+        isShown = true;
         const bounds = await getBounds(document);
         if (!bounds) return null;
         const pose = frame(bounds, Vector3.negate(side), fov, PICTURE_MARGIN);
@@ -245,7 +247,11 @@ export function createMotion(scene: SdkContextValue): Motion {
       } finally {
         renderer.setSelectionVisible?.(true);
         fly(before, 0);
-        await restore();
+        const isRestored = restore().catch(error =>
+          console.error('Failed to show again what was on screen:', error),
+        );
+        // A viewport that didn't answer once would only make the creator wait again.
+        if (isShown) await isRestored;
         await waitFrames(FRAMES_FOR_PICTURE);
         veil?.remove();
       }
