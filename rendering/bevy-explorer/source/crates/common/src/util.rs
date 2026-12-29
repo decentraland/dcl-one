@@ -292,7 +292,7 @@ pub use dcl_assert;
 
 use crate::{
     sets::SceneSets,
-    structs::{AudioEmitter, PrimaryCameraRes, PrimaryUser, Rolloff},
+    structs::{AudioEmitter, IsolatedView, PrimaryCameraRes, PrimaryUser, Rolloff},
 };
 
 // quaternion normalization
@@ -445,11 +445,12 @@ pub struct VolumePanning<'w, 's> {
     receivers: Query<'w, 's, (Entity, &'static GlobalTransform, &'static AudioReceiver)>,
     player: Query<'w, 's, &'static GlobalTransform, With<PrimaryUser>>,
     primary_camera: Res<'w, PrimaryCameraRes>,
+    isolated: Option<Res<'w, IsolatedView>>,
 }
 
 impl VolumePanning<'_, '_> {
     /// An emitter's distance gain and panning: centred at gain 1 when it is `global` or has no
-    /// position, otherwise its own rolloff to each listener.
+    /// position, otherwise its own rolloff to each listener. Silent when an isolated view hides it.
     pub fn emitter_volume_and_panning(
         &self,
         emitter: &AudioEmitter,
@@ -457,6 +458,7 @@ impl VolumePanning<'_, '_> {
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
         match (emitter.global, transform) {
+            _ if self.hidden(layers) => (0.0, 0.5),
             (false, Some(gt)) => {
                 self.volume_and_panning_with(gt.translation(), layers, emitter.rolloff)
             }
@@ -487,14 +489,23 @@ impl VolumePanning<'_, '_> {
         Self::mix(translation, Rolloff::NearbyVoice, listeners)
     }
 
-    /// The listeners that hear a sound on `layers`.
+    fn hidden(&self, layers: Option<&RenderLayers>) -> bool {
+        self.isolated
+            .as_ref()
+            .is_some_and(|view| view.hides(layers))
+    }
+
+    /// The listeners that hear a sound on `layers`: none when an isolated view hides it.
     fn listeners<'a>(
         &'a self,
         layers: Option<&'a RenderLayers>,
     ) -> impl Iterator<Item = (Entity, &'a GlobalTransform)> + 'a {
+        let hidden = self.hidden(layers);
         self.receivers
             .iter()
-            .filter(move |(_, _, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
+            .filter(move |(_, _, receiver)| {
+                !hidden && layers.unwrap_or_default().intersects(&receiver.layers)
+            })
             .map(|(entity, transform, _)| (entity, transform))
     }
 

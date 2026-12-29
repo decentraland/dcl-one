@@ -2830,6 +2830,12 @@ impl IsolatedView {
             time.elapsed_secs() / 3600.0
         }
     }
+
+    /// Whether an isolated view leaves out what is on `layers`: it is not drawn by the main camera,
+    /// lit, heard or met by the pointer.
+    pub fn hides(&self, layers: Option<&RenderLayers>) -> bool {
+        self.shown && !layers.is_some_and(|layers| layers.intersects(&ISOLATED_RENDERLAYER))
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]

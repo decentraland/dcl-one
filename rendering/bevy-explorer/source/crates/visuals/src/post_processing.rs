@@ -527,6 +527,9 @@ fn show_primary(
         state.virtual_camera = virtual_camera;
     }
 
+    if isolated.shown {
+        state.duration = 0.0;
+    }
     let progress = if state.duration <= 0.0 {
         1.0
     } else {
@@ -1101,6 +1104,43 @@ mod app_tests {
             test.step(1);
             assert_eq!(test.exposure(), shown);
         }
+    }
+
+    #[test]
+    fn a_blend_ends_where_an_isolated_view_starts() {
+        let mut test = Test::new();
+        let camera = test.scene_on(IVec2::ZERO, Some(exposure(2.0)));
+        test.stand_on(IVec2::ZERO);
+        test.step(SETTLE);
+        let isolate = |test: &mut Test, shown: bool| {
+            test.app.world_mut().resource_mut::<IsolatedView>().shown = shown;
+            test.step(1);
+            test.exposure()
+        };
+
+        // half way out of the scene's look
+        test.app
+            .world_mut()
+            .entity_mut(camera)
+            .remove::<PostProcessing>();
+        test.step(5);
+        let mid = test.exposure();
+        assert!(0.0 < mid && mid < 2.0, "half way: {mid}");
+        assert_eq!(isolate(&mut test, true), 0.0);
+        assert_eq!(isolate(&mut test, false), 0.0);
+
+        // half way into it, and back to it whole
+        test.app
+            .world_mut()
+            .entity_mut(camera)
+            .insert(exposure(2.0));
+        test.step(5);
+        let mid = test.exposure();
+        assert!(0.0 < mid && mid < 2.0, "half way: {mid}");
+        assert_eq!(isolate(&mut test, true), 0.0);
+        assert_eq!(isolate(&mut test, false), 2.0);
+        test.step(1);
+        assert_eq!(test.exposure(), 2.0);
     }
 
     /// Walking into another scene blends over a second, and walking on mid-way blends on from

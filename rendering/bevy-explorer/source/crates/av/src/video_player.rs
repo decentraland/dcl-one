@@ -5,13 +5,14 @@ use bevy::{
     render::{
         render_asset::RenderAssetUsages,
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        view::RenderLayers,
     },
 };
 use common::{
     debug_panic,
     runtime_analytics::{MediaSourceType, RuntimeAnalytics},
     sets::SceneSets,
-    structs::{AudioSettings, MonotonicTimestamp, PrimaryUser},
+    structs::{AudioSettings, IsolatedView, MonotonicTimestamp, PrimaryUser},
     util::ReportErr,
 };
 use dcl_component::proto_components::sdk::components::{PbAudioEvent, PbVideoEvent, VideoState};
@@ -49,8 +50,9 @@ impl Plugin for VideoPlayerPlugin {
             )
                 .in_set(SceneSets::Input),
         );
-        app.add_systems(
-            Update,
+        // an isolated view marks what it shows in `Update`
+        app.init_resource::<IsolatedView>().add_systems(
+            PostUpdate,
             (
                 update_av_volume::<AudioStream>,
                 update_av_volume::<VideoPlayer>,
@@ -276,9 +278,15 @@ fn player_config_added<T: AVPlayer>(
 }
 
 /// Where a player's volume is decided: its config, the user's streaming setting, and silence
-/// while the user is outside its scene. The backend applies it at its output.
+/// while the user is outside its scene or an isolated view hides it. The backend applies it at its output.
 fn update_av_volume<T: AVPlayer>(
-    mut av_players: Query<(&SceneEntity, &T::Config, &mut AVSinks<T>)>,
+    mut av_players: Query<(
+        &SceneEntity,
+        &T::Config,
+        &mut AVSinks<T>,
+        Option<&RenderLayers>,
+    )>,
+    isolated: Res<IsolatedView>,
     containing_scene: ContainingScene,
     player: Query<Entity, With<PrimaryUser>>,
     audio_settings: Res<AudioSettings>,
@@ -289,8 +297,8 @@ fn update_av_volume<T: AVPlayer>(
         .map(|player| containing_scene.get(player))
         .unwrap_or_default();
 
-    for (scene, config, mut sinks) in av_players.iter_mut() {
-        let volume = if containing_scenes.contains(&scene.root) {
+    for (scene, config, mut sinks, layers) in av_players.iter_mut() {
+        let volume = if containing_scenes.contains(&scene.root) && !isolated.hides(layers) {
             config.volume() * audio_settings.streaming()
         } else {
             0.0
@@ -580,7 +588,11 @@ fn publish_stream_state(
 mod snapshot_tests {
     use super::*;
     use bevy::diagnostic::FrameCount;
+    use common::structs::ISOLATED_RENDERLAYER;
     use dcl_component::SceneEntityId;
+    use scene_runner::initialize_scene::{
+        LiveScenes, PointerResult, PortableScenes, ScenePointers,
+    };
 
     #[test]
     fn only_a_transition_into_an_open_state_reports_the_source_category() {
@@ -756,6 +768,65 @@ mod snapshot_tests {
                 .rate,
             Some(24.0)
         );
+    }
+
+    #[test]
+    fn a_player_out_of_an_isolated_view_is_silent() {
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::ZERO, IVec2::ONE);
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        let mut app = App::new();
+        app.insert_resource(pointers)
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<IsolatedView>()
+            .insert_resource(AudioSettings::default())
+            .add_systems(Update, update_av_volume::<VideoPlayer>);
+        let world = app.world_mut();
+        let root = world.spawn_empty().id();
+        world
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("scene".to_owned(), root);
+        world.spawn((PrimaryUser::default(), GlobalTransform::default()));
+        let [shown, hidden] = [Some(ISOLATED_RENDERLAYER), None].map(|layers| {
+            let mut player = world.spawn((
+                SceneEntity {
+                    root,
+                    scene_id: dcl_types::SceneId(root),
+                    id: SceneEntityId::new(600, 0),
+                },
+                noop_sinks::<VideoPlayer>(String::new(), None),
+                crate::VideoPlayerConfig {
+                    playing: true,
+                    volume: 0.5,
+                    playback_rate: 1.0,
+                    r#loop: true,
+                },
+            ));
+            if let Some(layers) = layers {
+                player.insert(layers.with(0));
+            }
+            player.id()
+        });
+        let volumes = |app: &mut App, isolated: bool| {
+            app.world_mut().resource_mut::<IsolatedView>().shown = isolated;
+            app.update();
+            [shown, hidden].map(|player| {
+                let sinks = app.world().get::<AVSinks<VideoPlayer>>(player).unwrap();
+                sinks.sent_volume.unwrap()
+            })
+        };
+        let world = volumes(&mut app, false);
+        assert!(world[0] > 0.0 && world[0] == world[1]);
+        assert_eq!(volumes(&mut app, true), [world[0], 0.0]);
+        assert_eq!(volumes(&mut app, false), world);
     }
 
     #[test]

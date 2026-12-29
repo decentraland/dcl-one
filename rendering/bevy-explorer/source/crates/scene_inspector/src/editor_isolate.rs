@@ -6,12 +6,12 @@
 //! later included. A marked entity in a layer of the main camera gains `ISOLATED_RENDERLAYER`
 //! beside the layers it has, and its meshes are drawn whole outside the scene's bounds. A marked
 //! lamp has that layer only, or what is out of view would still cast shadows in its light. The main
-//! camera then draws and hears that layer only, so everything else goes with one rule: the scene,
-//! the landscape, the sky, avatars, lamps and positioned sounds. What the main camera did not draw
-//! before stays out, such as a part in a camera layer of its scene. The system scene and the
-//! editor's own meshes are marked too. The light is a fixed one (`IsolatedView`). The pointer passes
-//! through what is not shown, and so do raycasts of the system scene while a scene is pinned
-//! (`/set_scene`).
+//! camera then draws that layer only, and what is not in it is not heard either, by any camera
+//! (`IsolatedView::hides`). So everything else goes with one rule: the scene, the landscape, the
+//! sky, avatars, lamps and sounds. What the main camera did not draw before stays out, such as a
+//! part in a camera layer of its scene. The system scene and the editor's own meshes are marked too.
+//! The light is a fixed one (`IsolatedView`). The pointer passes through what is not shown, and so
+//! do raycasts of the system scene while a scene is pinned (`/set_scene`).
 //! Nothing in the scene's data changes, and `off` takes away what the mark added.
 //!
 //! A light is applied the frame after it is made (`SceneGlobalLight`), so the command only asks:
@@ -39,7 +39,6 @@ use bevy_console::ConsoleCommand;
 use common::{
     sets::SceneSets,
     structs::{IsolatedView, PrimaryCamera, SceneGlobalLight, ISOLATED_RENDERLAYER},
-    util::AudioReceiver,
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
 use scene_material::{SceneBoundMesh, SCENE_MATERIAL_NO_BOUNDS_MESH_TAG};
@@ -49,7 +48,7 @@ use scene_runner::{
     update_scene::raycast_result::SuperUserRaycastScene,
     update_world::{
         gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
-        lights::LightEntity,
+        lights::{manage_shadow_casters, LightEntity},
     },
     util::settle::PRESENT_FRAMES,
     SceneEntity,
@@ -99,8 +98,10 @@ impl Plugin for EditorIsolatePlugin {
             (
                 mark_editor_roots.before(PropagateSet::<Isolated>::default()),
                 (show_marked, hide_unmarked, filter_raycasts)
+                    .chain()
                     .after(PropagateSet::<Isolated>::default())
-                    .after(PropagateSet::<RenderLayers>::default()),
+                    .after(PropagateSet::<RenderLayers>::default())
+                    .before(manage_shadow_casters),
             )
                 .in_set(SceneSets::RestrictedActions)
                 .run_if(in_use),
@@ -150,48 +151,32 @@ struct Shown {
 struct CameraBefore {
     layers: RenderLayers,
     clear_color: ClearColorConfig,
-    hears: Option<RenderLayers>,
 }
 
 #[derive(SystemParam)]
 struct MainCamera<'w, 's> {
-    camera: Query<
-        'w,
-        's,
-        (
-            &'static mut Camera,
-            &'static mut RenderLayers,
-            Option<&'static mut AudioReceiver>,
-        ),
-        With<PrimaryCamera>,
-    >,
+    camera: Query<'w, 's, (&'static mut Camera, &'static mut RenderLayers), With<PrimaryCamera>>,
 }
 
 impl MainCamera<'_, '_> {
     fn isolate(&mut self) -> Option<CameraBefore> {
-        let (mut camera, mut layers, receiver) = self.camera.single_mut().ok()?;
+        let (mut camera, mut layers) = self.camera.single_mut().ok()?;
         let clear_color = std::mem::replace(
             &mut camera.clear_color,
             ClearColorConfig::Custom(BACKGROUND),
         );
-        let hears = receiver
-            .map(|mut heard| std::mem::replace(&mut heard.layers, ISOLATED_RENDERLAYER.clone()));
         Some(CameraBefore {
             layers: std::mem::replace(&mut *layers, ISOLATED_RENDERLAYER.clone()),
             clear_color,
-            hears,
         })
     }
 
     fn restore(&mut self, before: CameraBefore) {
-        let Ok((mut camera, mut layers, receiver)) = self.camera.single_mut() else {
+        let Ok((mut camera, mut layers)) = self.camera.single_mut() else {
             return;
         };
         *layers = before.layers;
         camera.clear_color = before.clear_color;
-        if let (Some(mut receiver), Some(hears)) = (receiver, before.hears) {
-            receiver.layers = hears;
-        }
     }
 }
 
@@ -399,24 +384,25 @@ fn hide_unmarked(
     }
 }
 
-/// Tells the pointer and the system scene's raycasts which entities are in view.
+/// Tells the pointer and the system scene's raycasts which entities are in view: those that
+/// `show_marked` gave the layer.
 fn filter_raycasts(
     view: Res<IsolatedView>,
     isolation: Res<Isolation>,
-    added: Query<(), Added<Isolated>>,
+    changed: Query<(), (With<Isolated>, Changed<RenderLayers>)>,
     mut removed: RemovedComponents<Isolated>,
-    shown: Query<&SceneEntity, With<Isolated>>,
+    marked: Query<(&SceneEntity, &RenderLayers), With<Isolated>>,
     mut target: ResMut<SuperUserRaycastScene>,
 ) {
-    let changed = !added.is_empty() || removed.read().count() > 0 || isolation.is_changed();
+    let changed = !changed.is_empty() || removed.read().count() > 0 || isolation.is_changed();
     if !view.shown {
         target.only = None;
     } else if changed {
         target.only = isolation.shown.as_ref().map(|Shown { scene, .. }| {
-            let entities: HashSet<_> = shown
+            let entities: HashSet<_> = marked
                 .iter()
-                .filter(|entity| entity.root == *scene)
-                .map(|entity| entity.id)
+                .filter(|(entity, layers)| entity.root == *scene && !view.hides(Some(layers)))
+                .map(|(entity, _)| entity.id)
                 .collect();
             (*scene, Arc::new(entities))
         });
@@ -524,8 +510,18 @@ fn answer_isolate_waits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::SystemState;
     use bevy_console::{ConsoleCommandEntered, PrintConsoleLine};
-    use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+    use common::{
+        structs::{AppConfig, AudioEmitter, PrimaryCameraRes, PrimaryUser},
+        util::{AudioReceiver, VolumePanning},
+    };
+    use dcl_component::SceneEntityId;
+    use dcl_types::SceneId;
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        update_world::lights::LightSwitches,
+    };
 
     use crate::active_scene::ActiveInspectionScene;
 
@@ -533,13 +529,15 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<IsolatedView>()
             .init_resource::<Isolation>()
+            .init_resource::<SuperUserRaycastScene>()
             .add_plugins((
                 HierarchyPropagatePlugin::<RenderLayers>::default(),
                 HierarchyPropagatePlugin::<Isolated>::default(),
             ))
             .add_systems(
                 Update,
-                (show_marked, hide_unmarked)
+                (show_marked, hide_unmarked, filter_raycasts)
+                    .chain()
                     .after(PropagateSet::<Isolated>::default())
                     .after(PropagateSet::<RenderLayers>::default()),
             );
@@ -698,6 +696,58 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_meets_only_what_the_main_camera_shows() {
+        let mut app = app();
+        let scene = app.world_mut().spawn_empty().id();
+        let mut part = |id: u16, parent: Entity| {
+            let id = SceneEntityId::new(id, 0);
+            let entity = SceneEntity {
+                root: scene,
+                scene_id: SceneId::DUMMY,
+                id,
+            };
+            // no mesh: a collider can be all there is of an entity
+            app.world_mut().spawn((entity, ChildOf(parent))).id()
+        };
+        let root = part(600, scene);
+        let filmed = part(601, root);
+        part(602, scene);
+        let film = |app: &mut App, layers: RenderLayers| {
+            app.world_mut().entity_mut(filmed).insert(Propagate(layers));
+            app.update();
+        };
+        let met = |app: &App| {
+            let only = &app.world().resource::<SuperUserRaycastScene>().only;
+            only.as_ref().map(|(only_in, ids)| {
+                assert_eq!(*only_in, scene);
+                let mut ids: Vec<_> = ids.iter().map(|id| id.id).collect();
+                ids.sort();
+                ids
+            })
+        };
+        let private = RenderLayers::layer(20);
+        film(&mut app, private.clone());
+
+        app.world_mut().resource_mut::<IsolatedView>().shown = true;
+        app.world_mut().resource_mut::<Isolation>().shown = Some(Shown { scene, root });
+        mark(&mut app, root);
+        assert_eq!(met(&app), Some(vec![600]));
+        film(&mut app, RenderLayers::from_layers(&[0, 20]));
+        assert_eq!(met(&app), Some(vec![600, 601]));
+        film(&mut app, private);
+        assert_eq!(met(&app), Some(vec![600]));
+        app.world_mut()
+            .entity_mut(filmed)
+            .remove::<Propagate<RenderLayers>>();
+        app.update();
+        assert_eq!(met(&app), Some(vec![600, 601]));
+
+        app.world_mut().resource_mut::<IsolatedView>().shown = false;
+        unmark(&mut app, root);
+        assert_eq!(met(&app), None);
+    }
+
+    #[test]
     fn a_part_that_leaves_is_hidden() {
         let mut app = app();
         let root = app.world_mut().spawn_empty().id();
@@ -747,10 +797,13 @@ mod tests {
         assert_eq!(layers(&app, first), world_layers);
         assert_eq!(layers(&app, second), in_view);
 
-        // from an entity to what it hangs from, whose other parts are marked a frame later
+        // from an entity to what it hangs from: what hangs from the first is marked again a frame
+        // later
         let leaf = app.world_mut().spawn(ChildOf(second)).id();
         let outer = app.world_mut().spawn_empty().id();
         app.world_mut().entity_mut(second).insert(ChildOf(outer));
+        app.update();
+        assert_eq!(layers(&app, leaf), in_view);
         ask(&mut app, Some(outer));
         app.update();
         for part in [outer, second, leaf] {
@@ -771,6 +824,128 @@ mod tests {
         lit(&mut app, false);
         assert_eq!(layers(&app, camera), world_layers);
         assert_eq!(layers(&app, second), world_layers);
+    }
+
+    /// The plugin as it runs, with a main camera at the origin.
+    fn plugin_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            HierarchyPropagatePlugin::<RenderLayers>::default(),
+            EditorIsolatePlugin,
+        ))
+        .configure_sets(
+            Update,
+            (
+                SceneSets::Init,
+                SceneSets::PostLoop,
+                SceneSets::RestrictedActions,
+            )
+                .chain(),
+        )
+        .init_resource::<IsolatedView>()
+        .init_resource::<SceneGlobalLight>()
+        .init_resource::<SuperUserRaycastScene>()
+        .init_resource::<PendingConsoleResponses>();
+        let camera = app
+            .world_mut()
+            .spawn((
+                PrimaryCamera::default(),
+                Camera::default(),
+                RenderLayers::default(),
+                AudioReceiver::default(),
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
+        app.insert_resource(PrimaryCameraRes(camera));
+        app.update();
+        app
+    }
+
+    /// The frame on which the view changes.
+    fn show(app: &mut App, shown: Option<Shown>) {
+        let world = app.world_mut();
+        world.resource_mut::<IsolatedView>().asked = shown.is_some();
+        world.resource_mut::<SceneGlobalLight>().isolated = shown.is_some();
+        world.resource_mut::<Isolation>().asked = Some(shown);
+        app.update();
+    }
+
+    #[test]
+    fn a_sound_out_of_view_is_heard_by_no_camera() {
+        let mut app = plugin_app();
+        let world = app.world_mut();
+        let at = GlobalTransform::IDENTITY;
+        // a texture camera with volume, in the same place
+        world.spawn((Camera::default(), AudioReceiver::default(), at));
+        let scene = world.spawn_empty().id();
+        let [root, outside] = std::array::from_fn(|_| world.spawn(at).id());
+        let gains = |app: &mut App| {
+            let mut state = SystemState::<VolumePanning>::new(app.world_mut());
+            [root, outside].map(|sound| {
+                let layers = layers(app, sound);
+                let pan = state.get(app.world());
+                [false, true].map(|global| {
+                    let emitter = AudioEmitter {
+                        global,
+                        ..default()
+                    };
+                    pan.emitter_volume_and_panning(&emitter, Some(&at), Some(&layers))
+                        .0
+                })
+            })
+        };
+        let world = gains(&mut app);
+        assert!(world[0][0] > 0.0 && world[0] == world[1]);
+        show(&mut app, Some(Shown { scene, root }));
+        assert_eq!(gains(&mut app), [world[0], [0.0, 0.0]]);
+        show(&mut app, None);
+        assert_eq!(gains(&mut app), world);
+    }
+
+    #[test]
+    fn a_lamp_in_view_is_lit_from_the_first_frame_among_more_than_can_be() {
+        let mut app = plugin_app();
+        let mut config = AppConfig::default();
+        config.graphics.light_count = 6;
+        app.insert_resource(config)
+            .init_resource::<LightSwitches>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .add_systems(
+                Update,
+                manage_shadow_casters.in_set(SceneSets::RestrictedActions),
+            );
+        let world = app.world_mut();
+        world.spawn((PrimaryUser::default(), GlobalTransform::default()));
+        let scene = world
+            .spawn((GlobalTransform::default(), InheritedVisibility::VISIBLE))
+            .id();
+        let mut lamp = |distance: f32| {
+            let light = LightEntity {
+                scene,
+                enabled: true,
+                shadows_enabled: false,
+                range: 10.0,
+            };
+            let at = GlobalTransform::from_xyz(distance, 0.0, 0.0);
+            world
+                .spawn((light, PointLight::default(), at, ChildOf(scene)))
+                .id()
+        };
+        let nearer: [Entity; 6] = std::array::from_fn(|_| lamp(1.0));
+        let root = lamp(2.0);
+        let lit = |app: &App| {
+            let lit = |lamp| app.world().get::<Visibility>(lamp) == Some(&Visibility::Visible);
+            (nearer.map(lit), lit(root))
+        };
+        app.update();
+        assert_eq!(lit(&app), ([true; 6], false));
+        show(&mut app, Some(Shown { scene, root }));
+        assert_eq!(lit(&app), ([false; 6], true));
+        show(&mut app, None);
+        assert_eq!(lit(&app), ([true; 6], false));
     }
 
     #[test]
