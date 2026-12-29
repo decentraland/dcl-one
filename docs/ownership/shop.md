@@ -53,7 +53,9 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   tooltip, disabled button or error it is shown names one. What it can't do isn't offered to it, or says that it isn't
   available from this account (`apps/sites/test/unit/email-account-copy.ts` reads what every Sites test that mounts the
   Shop's wallet provider shows one). An account whose way of signing in nobody recorded (`ShopWalletState.signInUnknown`)
-  may be an email account: it is told to sign in again, never about the wallet that is there. A resale is bought from its own page: the web cart takes none, and
+  may be an email account: the pages, the cart and the purchase dialogs tell it to sign in again, and nothing of the wallet
+  that is there. Selling, offers, Settings and the purchase of a resale listed on an older marketplace still take it for
+  that wallet's account, and may name it. A resale is bought from its own page: the web cart takes none, and
   one saved before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its
   page says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
   in-world Shop sells neither.

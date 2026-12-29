@@ -231,7 +231,7 @@ describe("EthereumPay", () => {
       update({ open: false, listing });
       update({ open: true, listing });
       expect(did.refresh).toHaveBeenCalledTimes(2);
-      expect(lastPurchase()).toMatchObject({ kind: "legacy", order: { price: (200n * MANA).toString() } });
+      expect(lastPurchase()).toMatchObject({ kind: "legacy", order: { id: LISTING.orderId, price: (200n * MANA).toString() } });
     });
   });
 

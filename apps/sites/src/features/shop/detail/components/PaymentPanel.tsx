@@ -203,12 +203,13 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
   const signsInFirst = !!wallet.signsInFirst && current.method === "mana";
-  const priceOnly = (needsWallet && !onEthereum) || (signsInFirst && !wallet.onSignIn);
+  const priceOnly = signsInFirst ? !wallet.onSignIn : needsWallet && !onEthereum;
   // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
   const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
   const cartDisabled = props.atStockCap || props.canAdd === false || needsWallet;
   const addTo = props.onAddToCart;
   const addToCart = addTo ? () => addTo(current.method === primary ? null : current.method) : null;
+  const waits = ready && !!props.buyWaits && !inDialog;
   // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
   const primaryCta = (bar: boolean) => {
     const className = bar ? "shop-pay__barbuy" : "shop-pay__buy";
@@ -251,7 +252,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         </Button>
       );
     return (
-      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer)} disabled={!ready} loading={ready && props.buyWaits} data-testid={id("buy")}>
+      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer)} disabled={!ready} loading={waits} data-testid={id("buy")}>
         {buyLabel}
       </Button>
     );
@@ -377,7 +378,13 @@ export default function PaymentPanel(props: PaymentPanelProps) {
                 ) : undefined
               }
             >
-              {wallet.signInUnknown ? t("itemDetail.signInAgain") : t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
+              {signsInFirst || wallet.signInUnknown ? t("itemDetail.signInAgain") : t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
+            </Alert>
+          ) : null}
+
+          {waits ? (
+            <Alert tone="info" role="status" data-testid="buy-waits">
+              {pdpText("itemDetail.buyWaits")}
             </Alert>
           ) : null}
         </>

@@ -17,6 +17,7 @@ import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
+import { pdpText } from "@shop/detail/lib/copy";
 import { landTokenId } from "@shop/land/contracts";
 import { EstateUpgradeWarning } from "../../land/LandSections";
 import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } from "@shop/land/api";
@@ -77,7 +78,7 @@ import { EnsureQueryClient } from "../../market/components/kit";
 import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
-import { useSignerAway } from "../../market/signerAway";
+import { useEthereumAfterSignIn, useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -738,7 +739,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   const reviewer = useReviewer();
   const [openedBy, setOpenedBy] = useState<string | undefined>(undefined);
   // One at a time: a purchase another sign-in sent from here is followed to its end first, and Buy waits for it.
-  const buyWaits = buying && openedBy !== reviewer;
+  const buyWaits = web3 && !!account && buying && openedBy !== reviewer;
   const openBuy = () => {
     if (buying) return;
     setOpenedBy(reviewer);
@@ -780,6 +781,10 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
     onRead: onChanged,
     onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
   });
+
+  // An email account whose signer is gone would buy it here once it signs in again.
+  const sendsLater = useEthereumAfterSignIn();
+  const signsInFirst = buyable && !web3 && !onEthereum.offered && sendsLater && nft.chainId === landChainId() && !!onSignIn;
 
   // Sale comes first while there is something in it: an order, or a purchase this account sent and hasn't seen end.
   const view = picked ?? (order || !rentalOpen || onEthereum.underWay ? "sale" : "rent");
@@ -859,13 +864,28 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                   </Button>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
+                  {signsInFirst ? (
+                    <Alert tone="warning" role="alert" data-testid="land-sign-in-again">
+                      {pdpText("itemDetail.signInAgain")}
+                    </Alert>
+                  ) : null}
+                  {buyable && buyWaits ? (
+                    <Alert tone="info" role="status" data-testid="land-buy-waits">
+                      {pdpText("itemDetail.buyWaits")}
+                    </Alert>
+                  ) : null}
+                  {signsInFirst ? (
+                    <Button className="shop-landtoken__wide" contentLayout="center" onClick={onSignIn} data-testid="land-sign-in">
+                      Sign in
+                    </Button>
+                  ) : null}
                   {(buyable && web3) || onEthereum.offered ? (
                     <Button
                       className="shop-landtoken__wide"
                       contentLayout="center"
                       startIcon={<ShopManaMark size={24} network="ethereum" />}
                       onClick={!web3 ? onEthereum.open : () => (account ? openBuy() : onSignIn?.())}
-                      loading={web3 && buyWaits}
+                      loading={buyWaits}
                       data-testid="land-buy"
                     >
                       {onEthereum.underWay ? "View purchase" : "Buy with MANA"}

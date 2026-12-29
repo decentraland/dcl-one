@@ -7,6 +7,8 @@ import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
+import { tradeSellerPermission } from "../../market/purchase/sellerPermission";
+import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -141,7 +143,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
             : wallet.accountMismatch
               ? WALLET_ON_ANOTHER_ACCOUNT
               : estate.blocked;
-  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+  const seller = useSellerPermission(current && price !== null ? [chainId, current.contract.toLowerCase(), current.id] : null, () => tradeSellerPermission(current!));
+  const stopped = changed || blocked ? null : seller.stop;
+  const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const shown = price ?? quoted;
   // The MANA that pays, on the trade's network: the head's balance. Not read before the trade says which network that is.
@@ -158,6 +162,11 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     if (!busy) onClose();
   };
   const assign = useAssignName(phase.kind === "success" && land && isNameRegistrar(land.contractAddress) ? { name, account: buyer.current } : null, close);
+  // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
+  const retry = () => {
+    seller.again();
+    setPhase({ kind: "review" });
+  };
   useLeaveHold(busy);
 
   function bought(hash: string) {
@@ -168,7 +177,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   }
 
   async function buy() {
-    if (!ready || !mana.covers || fee.short || fee.reading || !provider || busy || !current || !wallet.account || price === null) return;
+    if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !current || !wallet.account || price === null) return;
     setPhase(purchaseOf({ name, price, chainId, spender: current.contract }));
     let sent: string | null = null;
     buyer.current = wallet.account;
@@ -239,7 +248,9 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
                 ? CHECKING_MANA
                 : phase.kind === "review" && ready && fee.reading
                   ? CHECKING_FEE
-                  : "";
+                  : phase.kind === "review" && ready && seller.reading
+                    ? CHECKING_SELLER
+                    : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   const myItems = () => navigate(myItemsRouteFor([item.category]));
@@ -279,29 +290,34 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
-          <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />
-          <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />
+          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
+          {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
             </DialogWarning>
           ) : null}
           {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
-          {!blocked && wrongNetwork ? (
+          {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+          {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas stack={!blocked && wrongNetwork}>
+          <DialogCtas stack={!blocked && !stopped && wrongNetwork}>
             <DialogButton variant="secondary" onClick={close}>
-              Cancel
+              {stopped === "off" || stopped === "moved" ? "Close" : "Cancel"}
             </DialogButton>
-            {!blocked && wrongNetwork ? (
+            {stopped === "off" || stopped === "moved" ? null : stopped === "unread" ? (
+              <DialogButton variant="primary" onClick={seller.again} data-testid="order-check-again">
+                Try again
+              </DialogButton>
+            ) : !blocked && wrongNetwork ? (
               <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading)} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading || seller.reading)} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -327,7 +343,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} closeLabel={changed || phase.final ? "Close" : undefined} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

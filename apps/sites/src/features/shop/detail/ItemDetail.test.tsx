@@ -34,7 +34,7 @@ import { Route, Routes, useNavigate } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { TRADE_ASSET } from "../market/lib/trades";
-import { fakeChain, fakeWallet } from "../market/testing";
+import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
 import type { EvmAddress } from "@shop/model/address";
 import { itemAsset, type AssetId } from "@shop/model/asset";
@@ -74,8 +74,8 @@ function manaOnEthereum(account: string) {
   onTestFinished(() => setShopChainReader(null));
 }
 
-function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; overrides?: CatalogAnswers; offers?: OfferScenario; itemId?: string; host?: ReturnType<typeof fixtureHost>; remoteFlags?: Record<string, boolean> | null; search?: string; state?: unknown } = {}) {
-  return render(
+function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; overrides?: CatalogAnswers; offers?: OfferScenario; itemId?: string; host?: ReturnType<typeof fixtureHost>; remoteFlags?: Record<string, boolean> | null; search?: string; state?: unknown; manaHeld?: boolean } = {}) {
+  const page = (
     <ShopHarness
       path="/shop/item/:contractAddress/:itemId"
       entry={{ pathname: `/shop/item/${COLLECTION}/${opts.itemId ?? ITEM_ID}`, search: opts.search ?? "", state: opts.state }}
@@ -87,8 +87,9 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
       remoteFlags={opts.remoteFlags}
     >
       <ItemDetailRoute />
-    </ShopHarness>,
+    </ShopHarness>
   );
+  return render(opts.manaHeld === undefined ? page : <ShopManaHeldContext.Provider value={opts.manaHeld}>{page}</ShopManaHeldContext.Provider>);
 }
 
 function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean> | null; contract?: string } = {}) {
@@ -859,12 +860,13 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** The copies on resale can't be read while it's on. */
     let down = false;
     afterEach(() => void (down = false));
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = []) => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
       itemPage({
         session,
+        manaHeld,
         host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
         overrides: {
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
@@ -953,6 +955,51 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       // Nor the offer, so nothing is said of how it is made.
       expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
       expect(within(section).queryByTestId("buttons-note")).toBeNull();
+    });
+
+    it("should show them on Ethereum to an email account that holds MANA on Polygon, as the item's card does", async () => {
+      show(ETHEREUM, true, "web2", undefined, undefined, undefined, true);
+      fireEvent.click(await within(await screen.findByTestId("detail-not-for-sale")).findByTestId("buy-resale"));
+      expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
+      // It makes no offer there.
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+    });
+
+    // The item's listing read can answer a copy when nobody sells it new: the page still opens no purchase of it.
+    it.each<[string, () => ReturnType<typeof fixtureHost> | undefined, SessionKind]>([
+      ["an email account", () => undefined, "web2"],
+      ["nobody recorded, with no wallet here", () => fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => null, provider: () => null, onSignIn: vi.fn() }), "web3"],
+      ["nobody recorded, with a wallet here on its account", () => fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => null, provider: () => ({ request: async ({ method }: { method: string }) => (method === "eth_accounts" ? [BOOK.buyer] : "0x1"), on: () => {}, removeListener: () => {} }) as never, onSignIn: vi.fn() }), "web3"],
+    ])("should only show the copies on Ethereum when the item's own listing is one of them, to %s that holds MANA on Polygon", async (_, host, session) => {
+      onTestFinished(marketplaceOn());
+      const copy = { ...RESALE_WEARABLE, ...ETHEREUM, tokenId: "42", tradeId: "resale-0" };
+      const offer: OfferSource = async (queries, asked) => {
+        const quoted = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, "42"), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, asked);
+        return Object.fromEntries(queries.map((q) => [q.key, quoted]));
+      };
+      render(
+        <ShopManaHeldContext.Provider value={true}>
+          <ShopHarness
+            path="/shop/item/:contractAddress/:itemId"
+            entry={`/shop/item/${COLLECTION}/${ITEM_ID}`}
+            session={session}
+            host={host()}
+            offers={offer}
+            overrides={{
+              "/v3/catalog/shop": () => ({ data: [{ ...catalogFixtures.PRIMARY_WEARABLE, ...ETHEREUM, available: 0 }], total: 1 }),
+              "/v3/catalog/unified": () => ({ data: [copy], total: 1 }),
+              "/v3/catalog/item-listings": () => ({ data: [{ source: "trade", seller: catalogFixtures.RESELLER, tokenId: "42", listingId: "0", issuedId: "42", manaWei: "1000000000000000000", expiresAt: null }], total: 1, soleSeller: null, singleCopy: true }),
+            }}
+          >
+            <ItemDetailRoute />
+          </ShopHarness>
+        </ShopManaHeldContext.Provider>,
+      );
+      fireEvent.click(await within(await screen.findByTestId("detail-not-for-sale")).findByTestId("buy-resale"));
+      expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      for (const id of ["cta-buy", "bar-buy", "cta-buy-now", "cta-add-to-cart"]) expect(screen.queryByTestId(id)).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
 
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
@@ -1482,6 +1529,45 @@ describe("the token route (one existing copy)", () => {
       ["an older order", sold(CHAIN.ETHEREUM, { price: { manaWei: (12n * 10n ** 18n) as ManaWei }, venues: { mana: BOOK.legacy }, call: { kind: "one", asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID) } as never })],
     ];
 
+    describe("whose sign-in here ended", () => {
+      const ended = (signIn?: () => void) => fixtureHost("web2", undefined, { signerAway: () => "managed", provider: () => null, onConnectWallet: vi.fn(), onSignIn: signIn });
+
+      it.each(ON_ETHEREUM)("shows the price of %s and Sign in, while email accounts buy on Ethereum", async (_, offers) => {
+        const signIn = vi.fn();
+        const view = visit(ETHEREUM, offers, { host: ended(signIn), remoteFlags: { "dapps-shop-ethereum-by-email": true } });
+        const panel = await screen.findByTestId("payment-panel");
+        expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
+        fireEvent.click(await within(panel).findByTestId("cta-sign-in"));
+        expect(signIn).toHaveBeenCalledOnce();
+        expect(within(panel).getByRole("alert")).toHaveTextContent(/^Sign in again to continue\.$/);
+        expect(view.container).not.toHaveTextContent(/wallet/i);
+      });
+
+      it.each(["failed", "routeMissing"] as const)("asks it to try the price again, not to sign in, while the price can't be read (%s), then to sign in once it is", async (outcome) => {
+        let out = true;
+        const unread = fixtureOfferSource(outcome);
+        const offers: OfferSource = (...ask) => (out ? unread(...ask) : ON_ETHEREUM[0]![1](...ask));
+        visit(ETHEREUM, offers, { host: ended(vi.fn()), remoteFlags: { "dapps-shop-ethereum-by-email": true } });
+        const outage = await screen.findByTestId("payment-outage");
+        await act(async () => {});
+        expect(screen.queryByTestId("cta-sign-in")).toBeNull();
+        expect(screen.queryByText("Sign in again to continue.")).toBeNull();
+        out = false;
+        fireEvent.click(within(outage).getByRole("button"));
+        expect(await screen.findByTestId("cta-sign-in")).toBeInTheDocument();
+        expect(screen.queryByTestId("payment-outage")).toBeNull();
+      });
+
+      it.each(ON_ETHEREUM)("shows the price of %s alone while they don't: signing in wouldn't let it buy", async (_, offers) => {
+        visit(ETHEREUM, offers, { host: ended(vi.fn()) });
+        const panel = await screen.findByTestId("payment-panel");
+        expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
+        await act(async () => {});
+        expect(screen.queryByTestId("cta-sign-in")).toBeNull();
+        expect(within(panel).queryByRole("alert")).toBeNull();
+      });
+    });
+
     it.each(ON_ETHEREUM)("still sells %s to an account whose wallet isn't in this browser", async (_, offers) => {
       visit(ETHEREUM, offers, { host: fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => "web3", provider: () => null, onConnectWallet: vi.fn(), onSignIn: vi.fn() }) });
       const panel = await screen.findByTestId("payment-panel");
@@ -1600,7 +1686,9 @@ describe("the token route (one existing copy)", () => {
     const SALE = `0x${"d".repeat(64)}`;
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+    const seller = catalogFixtures.tokenNft().nft.owner;
+    const listed = { [COLLECTION]: heldBy(tradeId ? RESELLER : seller, BOOK.ethMarketplace.contract), ...(tradeId ? {} : { [BOOK.ethMarketplace.contract]: orderedBy(seller, PRICE) }) };
+    onTestFinished(fakeChain({ contracts: { ...listed, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
     let settle!: () => void;
     const receipt = new Promise<void>((resolve) => (settle = resolve));
     const executor = vi.mocked(tradeId ? buyTradeWithMana : executeLegacyOrder);
@@ -1666,6 +1754,7 @@ describe("the token route (one existing copy)", () => {
     expect(executor).toHaveBeenCalledOnce();
     act(() => signIn(fixtureHost("web3", other.address as EvmAddress, { provider: () => other })));
     await waitFor(() => expect(screen.getByTestId("cta-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("buy-waits")).toHaveTextContent("Another purchase from this page is still finishing. You can buy once it ends.");
     expect(screen.getByTestId("cta-buy")).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -1676,6 +1765,7 @@ describe("the token route (one existing copy)", () => {
     await waitFor(() => expect(screen.getByTestId("cta-buy")).not.toHaveAttribute("aria-disabled", "true"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(executor).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("buy-waits")).toBeNull();
     expect(other.sent).toEqual([]);
   });
 
@@ -1849,10 +1939,15 @@ describe("the token route (one existing copy)", () => {
 
   it.each(["web3", "web2"] as const)("Buy with MANA buys the resale over the page, and the cart holds none of it (%s)", async (session) => {
     onTestFinished(marketplaceOn());
+    const demo = createDemo({ session, resolvers: { trade: async () => resaleTrade({ id: RESALE_WEARABLE.tradeId! }) } });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    const { reader, resolvers } = demo.services;
     render(
       <ShopManaHeldContext.Provider value={true}>
-        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session={session} offers={fixtureOfferSource({ kind: "resale" })}>
-          <ItemDetailRoute />
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} host={demo.host} offers={fixtureOfferSource({ kind: "resale" })}>
+          <ShopServicesProvider value={{ reader, resolvers }}>
+            <ItemDetailRoute />
+          </ShopServicesProvider>
         </ShopHarness>
       </ShopManaHeldContext.Provider>,
     );
@@ -2600,6 +2695,8 @@ describe("a LAND token", () => {
 describe("a LAND legacy order, bought from its token page", () => {
   beforeEach(() => marketplaceOn());
   const ORDER = { id: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, contractAddress: BOOK.land, tokenId: TOKEN_ID, owner: RESELLER, buyer: null, price: "4000000000000000000000", status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: null };
+  /** The order as its marketplace keeps it, and the parcel as its seller holds it, letting that marketplace take it. */
+  const LISTED = { [ORDER.marketplaceAddress]: orderedBy(RESELLER, BigInt(ORDER.price)), [BOOK.land]: heldBy(RESELLER, ORDER.marketplaceAddress) };
   const PARCEL_ROW = {
     nft: { id: `${BOOK.land}-${TOKEN_ID}`, activeOrderId: "order-1", category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description: null, estate: null } }, image: "", issuedId: null, itemId: null, name: "Parcel 12,-4", network: "ETHEREUM", openRentalId: null, owner: RESELLER, tokenId: TOKEN_ID, soldAt: 0, updatedAt: 0, url: "" },
     order: ORDER,
@@ -2609,7 +2706,7 @@ describe("a LAND legacy order, bought from its token page", () => {
   it("web3: approves the legacy marketplace for the order's exact MANA, then executes the order; never the cart", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const restore = fakeChain({ contracts: { ...LISTED, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     try {
       const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL_ROW], total: 1 });
       const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
@@ -2646,7 +2743,7 @@ describe("a LAND legacy order, bought from its token page", () => {
   it("web3: an order dialog left open while the token's resales read lands with a trade asks for review again, and its Buy stays off", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const restore = fakeChain({ contracts: { ...LISTED, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     let releaseResales = (): void => undefined;
     const resalesHeld = new Promise<void>((r) => (releaseResales = r));
     try {
@@ -2700,7 +2797,7 @@ describe("a LAND legacy order, bought from its token page", () => {
     const openPurchase = async ({ sells = TOKEN_ID, later = {} }: { sells?: string; later?: CatalogAnswers } = {}) => {
       const wallet = fakeWallet({ chainId: 1 });
       manaOnEthereum(wallet.address);
-      onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+      onTestFinished(fakeChain({ contracts: { [COLLECTION]: heldBy(RESELLER, BOOK.ethMarketplace.contract), [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
       let release = (): void => undefined;
       const held = new Promise<void>((r) => (release = r));
       const row = catalogFixtures.tokenNft();
@@ -2758,7 +2855,7 @@ describe("a LAND legacy order, bought from its token page", () => {
   it("web3: a bought order keeps its success up, and the page reads the token again only once it closes", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const restore = fakeChain({ contracts: { ...LISTED, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     let tokenReads = 0;
     try {
       const nfts = (url: URL) => {
