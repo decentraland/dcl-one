@@ -15965,7 +15965,7 @@
     },
     {
       "path": "library/shop/discovery/queryCache.ts",
-      "sha256": "55fce2dce1c1e2f1690e48278dd3bf40a6dbe5e04581bb6b85c8bd37f4f79a6a"
+      "sha256": "e15a22532c023e47378c39bc435a8a75f0b6033c4b5ae168a58ff4b76321c31c"
     },
     {
       "path": "library/shop/land/atlas.ts",
@@ -21101,7 +21101,7 @@
     },
     {
       "path": "library/ui/apps/shop/useShopQuery.ts",
-      "sha256": "a0e47b3a84fa32c62fc3a6b780d635e6af2d30a4ffce04ea988f3964cddb8c9d"
+      "sha256": "3b43ab651ca1303d9966bcc56d602bb1623c6a5ebb39d43549f8f4b26a911560"
     },
     {
       "path": "library/ui/apps/sites/CopyAddress.module.css",
