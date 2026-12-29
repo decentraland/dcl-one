@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { useState } from 'react'
+import { cloneElement, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBrowseLayout } from './ShopBrowseLayout'
@@ -229,6 +229,24 @@ describe('ShopCatalogueFilters price slider', () => {
       onSmart={noop}
     />
   )
+
+  it('should offer the Smart switch only where a page takes it', () => {
+    const view = render(filters('', '', noop, noop))
+    expect(screen.getByRole('switch', { name: /smart/i })).toBeInTheDocument()
+    view.rerender(cloneElement(filters('', '', noop, noop), { onSmart: undefined }))
+    expect(screen.queryByRole('switch', { name: /smart/i })).toBeNull()
+  })
+
+  it('should name its money, Credits unless told it is MANA', () => {
+    const view = render(filters('', '', noop, noop))
+    if (!screen.queryByRole('spinbutton', { name: 'Minimum price in Credits' })) fireEvent.click(screen.getByRole('button', { name: 'Price' }))
+    expect(screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })).toBeInTheDocument()
+    expect(view.container.querySelector('svg[data-network="ethereum"]')).toBeNull()
+    view.rerender(cloneElement(filters('', '', noop, noop), { priceUnit: 'mana' }))
+    expect(screen.getByRole('spinbutton', { name: 'Minimum price in MANA' })).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: 'Maximum price in MANA' })).toBeInTheDocument()
+    expect(screen.queryByRole('spinbutton', { name: /Credits/ })).toBeNull()
+  })
 
   describe('when a handle is pulled past a typed bound that falls between two steps', () => {
     it.each([

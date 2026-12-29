@@ -1337,7 +1337,7 @@ pub async fn trending_items(
     Ok(rank_trending(items, &signals, first))
 }
 
-/// The trending rounds' rows: [`items_by_keys`] on one catalogue read.
+/// The trending and suggested rounds' rows: [`items_by_keys`] on one catalogue read.
 struct KeysOnRead<'r> {
     state: &'r MarketplaceState,
     read: &'r mut CatalogueRead,
@@ -2980,6 +2980,116 @@ mod tests {
             }
             Ok(rows)
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suggested_batches_stop_on_supply_or_graph_exhaustion() {
+        use super::super::neighbours::Scored;
+        use super::recommendations::{hydrate_suggested, suggested_tail_limit};
+        use tokio::time::Instant;
+
+        assert_eq!(suggested_tail_limit(12, 36, 12, 200), 0);
+        assert_eq!(suggested_tail_limit(12, 35, 0, 200), 0);
+        assert_eq!(suggested_tail_limit(12, 36, 0, 1), 14);
+        assert_eq!(suggested_tail_limit(40, 120, 0, 270), 556);
+        let budget = suggested_tail_limit(12, 36, 0, 200);
+        assert_eq!(budget, 640);
+        // The networks share each contract and item ID. The probe refuses
+        // a second lookup of any full key.
+        let scored: Vec<_> = (0..budget)
+            .map(|i| Scored {
+                network: if i % 2 == 0 { "matic" } else { "ethereum" }.into(),
+                id: format!("0xa-{}", i / 2),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        for (start, calls, count) in [(0, 1, 128), (127, 2, 513), (636, 2, 4), (640, 2, 0)] {
+            let available: HashSet<_> = scored[start..]
+                .iter()
+                .map(|s| {
+                    let (contract, item) = s.id.rsplit_once('-').unwrap();
+                    (s.network.clone(), contract.to_owned(), item.to_owned())
+                })
+                .collect();
+            let mut probe = Masked {
+                available: &available,
+                seen: HashSet::new(),
+                calls: 0,
+            };
+            let now = Instant::now();
+            let rows = hydrate_suggested(&scored, 36, &mut probe, Some(now))
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
+            assert_eq!(probe.calls, 0);
+            let end = now + std::time::Duration::from_millis(250);
+            let rows = hydrate_suggested(&scored, 36, &mut probe, Some(end))
+                .await
+                .unwrap();
+            assert_eq!(probe.calls, calls);
+            assert_eq!(rows.len(), count);
+            for s in &scored[start..start + count] {
+                assert!(rows.contains_key(&format!("{}:{}", s.network, s.id)));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn suggested_tail_keeps_matches_at_the_deadline_but_propagates_a_late_error() {
+        use super::super::neighbours::Scored;
+        use super::recommendations::{HydrateKeys, hydrate_suggested};
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        struct Delayed {
+            first: bool,
+            delay: Duration,
+        }
+        impl HydrateKeys for Delayed {
+            type Error = ();
+            async fn hydrate(
+                &mut self,
+                keys: Vec<trending_sales::ItemKey>,
+            ) -> Result<Vec<UnifiedItem>, ()> {
+                if !self.first {
+                    return Err(());
+                }
+                self.first = false;
+                tokio::time::advance(self.delay).await;
+                Ok(vec![unified_item(&keys[0].1, &keys[0].2)])
+            }
+        }
+        let scored: Vec<_> = (0..129)
+            .map(|i| Scored {
+                network: "matic".into(),
+                id: format!("0xa-{i}"),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        let budget = Duration::from_millis(250);
+        let mut probe = Delayed {
+            first: true,
+            delay: budget,
+        };
+        let end = Some(Instant::now() + budget);
+        let rows = hydrate_suggested(&scored, 36, &mut probe, end)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let mut probe = Delayed {
+            first: true,
+            delay: Duration::ZERO,
+        };
+        let end = Some(Instant::now() + budget);
+        assert!(
+            hydrate_suggested(&scored, 36, &mut probe, end)
+                .await
+                .is_err()
+        );
     }
 
     /// Hydrating the trending keys in rounds (`TrendingRounds`) ranks what

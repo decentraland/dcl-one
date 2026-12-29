@@ -14,6 +14,7 @@ guessing. The first standard defined here is styling.
   - [Global CSS boundary](#global-css-boundary)
   - [Rendering in every host](#rendering-in-every-host)
   - [Variants and state](#variants-and-state)
+  - [Buttons in a group](#buttons-in-a-group)
   - [Runtime values](#runtime-values)
   - [Composition](#composition)
   - [Responsive, themes and portals](#responsive-themes-and-portals)
@@ -130,6 +131,15 @@ global overrides. Disabled controls must actually be disabled, and existing
 states such as focus and hover must be preserved.
 
 Sites and Shop consumers can forward a CSS Module class for placement and dimensions. Use a shared control's props for its appearance, hover, pressed and keyboard-focus states. The changed-files check compares direct `className={styles.name}` bindings on Button, ButtonDownload, ButtonSplit and JumpInCTA with their relative CSS Module imports. It checks new paint declarations, including overrides of the colour tokens and of the custom properties the controls paint from, on the class, its state classes and pseudo-classes and its before/after decorations; border width and radius, background size and position and outline offset count as dimensions. Rewriting paint the class already had in the same state (longhands, tokens, a `:not()` guard such as `:hover:not([data-disabled])`) or moving the binding, or a stylesheet git pairs as a rename, is not new paint; a class moved into another stylesheet is reported again. Paint is credited by property family, so a shorthand split into longhands passes; as a trade-off, existing paint in one longhand also admits new paint in a sibling of the same family (`background-image` admits `background-color`), which review catches. The in-world Shop follows the Explorer HUD kit and is outside this check. Review composed or dynamic classes, indirect selectors and other controls manually.
+
+### Buttons in a group
+
+An action group is the set of buttons that sit side by side or stacked and act on the same thing, such as the end of a dialog or the actions of a page, a card or a form. These rules apply to every web UI, the Explorer HUD included:
+
+- Two buttons in a group never share a variant. At most one is the main action, and the others use lower-emphasis variants, as Figma draws them. When Figma does not draw the combination a screen needs, ask design for it instead of repeating a variant.
+- An action keeps the label and icon it has elsewhere in the product. Look for the existing button before writing a new one, and do not introduce a second name for the same action.
+
+Controls that offer equal choices are not an action group and may look alike: tabs, filters, page numbers, sign-in methods, app stores, or a toolbar of icon-only buttons. Nor are the two parts of a split button, which are one control.
 
 ### Runtime values
 
@@ -265,6 +275,7 @@ A review of a change to web UI, by a person or an agent, checks each point and r
 - No new component that duplicates one `@dcl/one-ui` exports. Compare the added components with [`docs/ui-components.md`](ui-components.md).
 - Under `apps/sites/src/features/shop` (the `--control-ceiling` path), added code builds its buttons, fields, dialogs, tabs and the other controls from `@dcl/one-ui`, not from raw elements or hand-built widget roles, including in place of a raw control it removes elsewhere.
 - A new shared component lives in `library/ui/components`, is exported from `library/ui/index.ts`, and has tests, a gallery page and a row in `docs/ui-components.md`.
+- In each [group of buttons](#buttons-in-a-group), no two share a variant, at most one is the main action, and each action keeps the label and icon it has elsewhere in the product.
 - Shared components are imported from `@dcl/one-ui`. Consumers may also import public stylesheets, host-specific in-world Shop and HUD modules, and the file/specifier pairs in `SHARED_IMPORT_KEPT` in `tooling/ui_standards.py`. The Shop web preview entry is available to the web route host for its session, ItemPreview, AvatarStage, LivePromo, the NAMEs hero's live avatar (NamesLiveAvatar), the AvatarStage test and the loading overlay browser fixture (previewPending.browser.tsx). No consumer, including the HUD, may import its internal modules or stylesheets. The guard excludes imports within `library/ui`.
 - A module the `@dcl/one-ui` entry reaches imports other library modules by relative path, never from `@dcl/one-ui`, except a type-only import ([Files and imports](#files-and-imports)); no guard checks this yet.
 - A component more than one surface needs, missing from both the shared library and the Figma library, has a linked issue that asks design for it. App-specific UI in `library/ui/apps/<app>/` needs none.

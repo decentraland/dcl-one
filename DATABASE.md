@@ -9512,6 +9512,30 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
     (`neighbours::weighted_neighbours_of`).
   - Equal scores keep the order of the `contract-itemId` ids, then the
     network.
+  - The personal shortlist holds up to three times the requested count of
+    eligible listings for the diversity pass. The weighted query scores at
+    most 270 seeds (200 held, 20 saved, 30 equipped, 20 requested) with 50
+    neighbours each. It keeps the strongest seed with each result.
+  - The first query limits its output to three times the page size (36 for
+    a page of 12). When the eligible items fill the page, the diversity pass
+    uses just those matches. If the page is short and the limit could have
+    hidden more neighbours, a second score query excludes the checked keys
+    by network and returns a bounded tail in order. Only eligible
+    items count toward the expanded shortlist.
+  - One personal pass checks at most 676 keys in three lookups. The second
+    checks up to 128 and the third up to 512 within that total. The reader
+    starts no further listing lookup 250 ms after it begins widening.
+    A statement already running keeps its normal timeout. All lookups use
+    the same catalogue snapshot, clock and conversion rate. Each key gets
+    one listing check per pass. The reader takes qualifying keys in score
+    order before applying the diversity rules. A failed batch fails the
+    read. A budget stop keeps the matches found so far and can leave
+    lower-scored available items out.
+  - A full personal page skips the sales floor. With fewer than four personal
+    rows only the floor can answer. When that floor needs a remote sales
+    signal, the reader releases the snapshot before that call and rebuilds
+    the personal page on the new snapshot. This puts a ceiling of two
+    personal passes on one request.
 
 Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
