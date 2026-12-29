@@ -495,8 +495,11 @@ describe("the activity page", () => {
     it.each([
       ["processing", "Your payment is still being processed: there is no need to pay again.", "initiated", "Unfinished"],
       ["abandoned", "This checkout expired.", "abandoned", "Unfinished"],
-      ["failed", "This payment didn't go through.", "failed", "Failed"],
-      ["credited", "Already paid: the Credits are on the way.", "credited", "Completed"],
+      ["failed", "This payment didn't go through.", "initiated", "Unfinished"],
+      ["failed", null, "failed", "Failed"],
+      ["credited", "Already paid: the Credits are on the way.", "processing", "Processing"],
+      ["credited", null, "credited", "Completed"],
+      ["processing", null, "credited", "Completed"],
       ["credited", null, "reversed", "Reversed"],
       ["credited", null, "partially_reversed", "Partly reversed"],
     ])("answered %s, opens no page and says %s of an order now %s", async (status, text, now, pill) => {
@@ -522,7 +525,8 @@ describe("the activity page", () => {
       const card = () => screen.getByTestId("credit-order");
       await waitFor(() => expect(within(card()).queryByRole("status")?.textContent ?? null).toBe(text));
       expect(card()).toHaveTextContent(pill);
-      expect(within(card()).queryAllByRole("button")).toHaveLength(status === "processing" ? 1 : 0);
+      expect(within(card()).queryAllByRole("button")).toHaveLength(now === "initiated" && status !== "abandoned" ? 1 : 0);
+      expect(reads).toHaveBeenCalledTimes(status === "abandoned" ? 1 : 2);
       expect(openExternal).not.toHaveBeenCalled();
     });
 

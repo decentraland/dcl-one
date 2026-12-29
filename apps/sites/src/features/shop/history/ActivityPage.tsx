@@ -264,9 +264,10 @@ function useContinueOrder(list: string | null): ContinueOrder {
 function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder } & ContinueOrder) {
   const pill = creditOrderPill(order.status);
   const income = pill === "SETTLED" || pill === "PENDING";
-  const state = continuing?.orderId === order.id ? continuing.state : null;
+  // What Continue said holds until the order settles: from there its own status says it.
+  const unsettled = order.status === "initiated" || order.status === "processing";
+  const state = unsettled && continuing?.orderId === order.id ? continuing.state : null;
   const said = state === "busy" ? null : state;
-  const undone = pill === "REVERSED" || pill === "PARTLY_REVERSED";
   return (
     <Card
       date={order.createdAt}
@@ -292,7 +293,7 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
       }
       testId="credit-order"
     >
-      {said && !undone ? (
+      {said ? (
         <p className="shop-activity__note" role="status">
           {said.note}
         </p>
