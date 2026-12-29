@@ -4,7 +4,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, ShopManaLine, ShopOfferCancelled, type ShopEthereumItem } from "@dcl/one-ui";
+import { ShopCancelOffer, ShopEthereumNotice, ShopEthereumSend, ShopManaAmount, ShopManaLine, ShopOfferCancelled, shopEthereumWaits, type ShopEthereumItem } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
@@ -52,19 +52,23 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
   if (view.historyBlocked && (view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"))))
     return <ShopEthereumNotice forOffers reason="history" onRetry={() => void view.refresh()} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
+  // The sender may still find a step it can't go before (a lost one at a lower nonce): the failure or new fee says so, as the
+  // others do.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   if (view.send)
     return (
       <ShopEthereumSend
         purpose="cancel"
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => void view.confirmFee()}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );

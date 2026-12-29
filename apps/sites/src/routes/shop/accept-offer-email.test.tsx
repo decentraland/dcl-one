@@ -205,20 +205,31 @@ describe("when an email account accepts an offer on its wearable", () => {
     expect([relayedCalls(), wallet.sent.length]).toEqual([["setApprovalForAll", "accept"], 0]);
   });
 
-  describe.each<[string, () => void]>([
-    ["holds less MANA than it offered", () => void (funds.balance = EIGHT_MANA - 1n)],
-    ["lets the Marketplace take less MANA than it offered", () => void (funds.allowance = EIGHT_MANA - 1n)],
-  ])("and the buyer %s", (_, short) => {
+  describe.each<[string, () => void, string]>([
+    ["holds less MANA than it offered", () => void (funds.balance = EIGHT_MANA - 1n), "The buyer doesn't have enough MANA for this offer right now."],
+    ["lets the Marketplace take less MANA than it offered", () => void (funds.allowance = EIGHT_MANA - 1n), "The buyer hasn't allowed the Marketplace to use enough MANA for this offer."],
+    ["does both", () => void (funds = { balance: EIGHT_MANA - 1n, allowance: 0n }), "The buyer doesn't have enough MANA for this offer and hasn't allowed the Marketplace to use enough of it."],
+  ])("and the buyer %s", (_, short, why) => {
+    it("should say why as it opens, with nothing to accept", async () => {
+      short();
+      const { wallet } = await open();
+      fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+      expect(await screen.findByText(`${why} You can accept it later if they fix it before the offer ends.`)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
+      nothing(wallet);
+    });
+
     it.each([
       ["before the permission it needs", false],
       ["with the permission held", true],
     ])("should send nothing %s", async (_when, held) => {
       approved = held;
-      short();
       const { wallet } = await open();
-      press(await review());
+      const confirm = await review();
+      short();
+      press(confirm);
       const gone = await screen.findByTestId("shop-accept-gone");
-      expect(gone).toHaveTextContent("The buyer can't pay this offer right now. Nothing was sent.");
+      expect(gone).toHaveTextContent(`${why} Nothing was sent.`);
       expect(permissionNote()).toBeNull();
       expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
       nothing(wallet);
@@ -233,7 +244,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       const { wallet } = await open();
       press(await review());
       const gone = await screen.findByTestId("shop-accept-gone");
-      expect(gone).toHaveTextContent("The buyer can't pay this offer right now, so it wasn't accepted.");
+      expect(gone).toHaveTextContent(`${why} It wasn't accepted.`);
       expect(permissionNote()).toBe(STAYS);
       expect(gone).not.toHaveTextContent("Nothing was sent");
       expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);

@@ -149,6 +149,19 @@ describe('ShopPaymentMethodStep', () => {
     expect(props.onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('should offer to sign in, in place of Buy, when the account has to', () => {
+    const onSignIn = vi.fn()
+    const props = step(
+      { credits: { credits: 10 }, mana: { manaWei: mana(10) }, combined: null },
+      { ready: false, onSignIn }
+    )
+    expect(screen.queryByTestId('confirm-payment')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(onSignIn).toHaveBeenCalledTimes(1)
+    expect(onSignIn).toHaveBeenCalledWith()
+    expect(props.onBuy).not.toHaveBeenCalled()
+  })
+
   it('should leave Buy disabled when no rail pays', () => {
     const props = step(
       { credits: null, mana: null, combined: null },

@@ -126,6 +126,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     chainId,
   );
   const manaNetwork = manaNetworkOf(chainId);
+  // On Ethereum the index shows a purchase in My Items only minutes after it lands: say so, so an empty list doesn't read as a loss.
+  const arriving = manaNetwork === "ethereum" ? `${name} is on its way to your wallet and shows in My Items in a few minutes.` : `${name} is on its way to your wallet.`;
   const close = () => {
     if (!busy) onClose();
   };
@@ -204,7 +206,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       : confirming
         ? stillPending(confirming)
           : phase.kind === "success"
-            ? `Purchase complete. ${name} is on its way to your wallet.`
+            ? `Purchase complete. ${arriving}`
             : phase.kind === "review" && phase.note
               ? phase.note
               : phase.kind === "review" && ready && mana.reading
@@ -314,7 +316,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
             </DialogCtas>
           }
         >
-          Your purchase was successful! {name} is on its way to your wallet.
+          Your purchase was successful! {arriving}
         </CompleteBody>
       ) : null}
     </DialogShell>,

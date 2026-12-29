@@ -153,7 +153,7 @@ describe("an email account's rent on Ethereum", () => {
 
     it("should say it waits for another transaction, with its link and Check again, once it is read again behind one", async () => {
       show({ review: null, send: FEE_MOVED, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
-      open();
+      const page = open();
       await rent();
       const notice = await screen.findByRole("dialog", { name: "Another transaction is on its way" });
       expect(notice).toHaveTextContent("You can rent this once it ends. Nothing was sent for this one.");
@@ -161,6 +161,12 @@ describe("an email account's rent on Ethereum", () => {
       expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
       fireEvent.click(within(notice).getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
+      // While that read is under way the store keeps the wait: the notice stays, its Check again busy.
+      show({ review: null, funds: "checking", send: FEE_MOVED, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, busy: true });
+      page.rerender();
+      const reading = screen.getByRole("dialog", { name: "Another transaction is on its way" });
+      expect(within(reading).getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
     });
 
     it("should keep a card purchase of ETH open for the new fee over that notice", async () => {
@@ -195,6 +201,34 @@ describe("an email account's rent on Ethereum", () => {
     expect(await screen.findByRole("dialog", { name: "The rental didn't go through" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
     expect(screen.queryByText(/Nothing was sent/)).toBeNull();
+  });
+
+  it("should say that another transaction goes first over a failure whose turned-down step was kept, link it and look again", async () => {
+    show({
+      review: null,
+      waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false },
+      txUrl: "https://etherscan.io/tx/0xf",
+      send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "confirmed", fee: 10n ** 14n }, { step: "rent", state: "failed", fee: 10n ** 14n }] },
+    });
+    open();
+    await rent();
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("should say that another transaction goes first over a new fee after the authorization went, with no fee to confirm", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "fee-moved", steps: [{ step: "approve", state: "confirmed", fee: 10n ** 14n }, { step: "rent", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    open();
+    await rent();
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
   });
 
   it("should say how a rent that went out stands", async () => {

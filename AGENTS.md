@@ -2,6 +2,12 @@
 
 `README.md` covers what this is and how to build, run and test it.
 
+## Local tests
+
+- Start with the regression for the behavior you changed. Use `make test-affected PLAN=1` to see the proposed tests and `make test-affected` to run them. Use `FILES='path/to/test'` for a focused run and `BASE=<PR base ref>` for committed changes. See [focused tests](docs/development.md#focused-tests).
+- Check which consumers the selection misses, especially shared code, indirect imports, file readers, browser behavior and database contracts. Add focused tests for those paths and follow the area's required checks. Report what ran and what remains unverified.
+- Limit local test workers and Cargo build jobs to two per invocation. Leave full suites to CI unless the user or a required check calls for one, or a specific investigation needs one. State the reason before running a full suite. Editing, committing or opening a PR alone requires no full local run.
+
 ## Agent work and commits
 
 - Keep accepted architecture in `docs/adr/` and reusable instructions in this tree.
