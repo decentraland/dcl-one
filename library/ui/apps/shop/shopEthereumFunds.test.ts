@@ -101,9 +101,9 @@ describe('formatUsdAbout', () => {
   const eth = { rate: 340_012_345_678n, decimals: 8 }
 
   it('should show an amount in USD, rounded up to the cent', () => {
-    expect(formatUsdAbout(120n * MANA, mana)).toBe('≈ $36.00')
-    expect(formatUsdAbout((16n * ETH) / 10_000n, eth)).toBe('≈ $5.45')
-    expect(formatUsdAbout(4000n * MANA, mana)).toBe('≈ $1,200.00')
+    expect(formatUsdAbout(120n * MANA, mana)).toBe('≈\u00a0$36.00')
+    expect(formatUsdAbout((16n * ETH) / 10_000n, eth)).toBe('≈\u00a0$5.45')
+    expect(formatUsdAbout(4000n * MANA, mana)).toBe('≈\u00a0$1,200.00')
   })
 
   it('should show no USD without a rate or an amount', () => {
@@ -118,7 +118,7 @@ describe('formatUsdAbout', () => {
   })
 
   it('should round a single wei up to a cent', () => {
-    expect(formatUsdAbout(1n, eth)).toBe('≈ $0.01')
+    expect(formatUsdAbout(1n, eth)).toBe('≈\u00a0$0.01')
   })
 })
 
@@ -204,14 +204,14 @@ describe('shopEthereumChecks', () => {
     const ethUsd = { rate: 340_012_345_678n, decimals: 8 }
 
     it('should show the likely fee in USD too, rounded up to the cent, right after it, and the most on a line of its own', () => {
-      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈ $4.09)\nUp to 0.0038 ETH · you have 0.021' })
+      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\nUp to 0.0038 ETH · you have 0.021' })
       const short = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }), { ethUsd })
-      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈ $4.09)\nUp to 0.0038 ETH · you have 0.002' })
+      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\nUp to 0.0038 ETH · you have 0.002' })
     })
 
     // The figure beside the dollars reads rounded up: the dollars are worked out from it as it reads, never from the fee
     // before rounding, which can read cents apart ("0.0021" beside the dollars of 0.00201).
-    const ETH_FIGURE = /^About ([\d,.]+) ETH(?: \((≈ \$[\d,.]+)\))?/
+    const ETH_FIGURE = /^About ([\d,.]+) ETH(?: \((≈\s\$[\d,.]+)\))?/
     const figureWei = (figure: string) => {
       const [whole, fraction = ''] = figure.replace(/,/g, '').split('.')
       return BigInt(whole!) * ETH + BigInt(fraction.padEnd(18, '0'))
@@ -238,7 +238,7 @@ describe('shopEthereumChecks', () => {
 
     it("should show it beside a wallet's likely fee", () => {
       const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.0004) } }), { walletFee: true, ethUsd })
-      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈ $4.09) · you have 0.0004' })
+      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈\u00a0$4.09) · you have 0.0004' })
     })
 
     it('should show the ETH alone without a rate, and say nothing in USD of what it could not read', () => {

@@ -115,7 +115,8 @@ export type ShopEthereumUsd = { mana?: ShopUsdRate | null; eth?: ShopUsdRate | n
 export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined): string | null {
   if (!rate || rate.rate <= 0n || wei <= 0n) return null
   const cents = manaUsdCentsCeil(wei as ManaWei, rate)
-  return cents === null ? null : `≈ ${formatUsd(cents)}`
+  // A no-break space: a line never parts the sign from its amount ("(≈" on one line, "$7.15)" on the next).
+  return cents === null ? null : `≈\u00a0${formatUsd(cents)}`
 }
 
 /** A MANA balance cut to two decimals; under a hundredth it reads "< 0.01". */
