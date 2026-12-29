@@ -4202,6 +4202,18 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
 /// which the fold leaves unpriced, do not.
 #[tokio::test]
 async fn folded_marketplace_trades_reach_the_trending_signal() {
+    folded_marketplace_trades(&[]).await;
+}
+
+/// A purchase on the chain of a flagged item, or of a flagged copy, is a sale
+/// like any other.
+#[tokio::test]
+async fn folded_marketplace_trades_of_flagged_assets_are_the_same_sales() {
+    let resold = v2_token(5, 1).to_string();
+    folded_marketplace_trades(&[("item", "3"), ("token", &resold), ("item", "5")]).await;
+}
+
+async fn folded_marketplace_trades(flags: &[(&str, &str)]) {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
@@ -4253,6 +4265,9 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
         .unwrap();
     }
     let asset = |typ: &str, contract: &str, value: &str, to: &str| json!({"assetType":typ,"contractAddress":contract,"value":value,"beneficiary":to,"extra":"0x"});
+    for (kind, id) in flags {
+        crate::market::moderation::tests::flag(&db.pool, "matic", DAVE, kind, id).await;
+    }
     // ALICE signs each trade and BOB executes it.
     let trades = [
         (
@@ -4329,7 +4344,32 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
     assert_eq!(trending[&sale("5", "200").item()].sales, 2);
     assert_eq!(trending[&sale("3", "500").item()].sales, 1);
     assert_eq!(crate::market::shop::creator_tally(&signal)[CARL], (1000, 3));
+    sqlx::query(
+        "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
+        SELECT 'items',net,'test',timezone('UTC',now()) FROM unnest(ARRAY['ethereum','matic']) net
+        ON CONFLICT (mirror,network) DO UPDATE SET last_complete_pass_at=EXCLUDED.last_complete_pass_at",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let view = crate::market::moderation::view_on(&mut conn).await.unwrap();
     drop(conn);
+    let (code, sales) = crate::market::moderation::with_view(
+        view,
+        get_json(
+            &market_router(st),
+            "/v1/sales?network=MATIC&sortBy=most_expensive",
+        ),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{sales}");
+    let prices: Vec<&str> = sales["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|sale| sale["price"].as_str())
+        .collect();
+    assert_eq!(prices, ["500", "300", "200"], "{sales}");
     db.drop().await;
 }
 

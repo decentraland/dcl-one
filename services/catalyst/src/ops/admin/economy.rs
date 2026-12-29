@@ -1,4 +1,4 @@
-//! `/admin/api/credits/*` and `/admin/api/price/*`.
+//! `/admin/api/credits/*`, `/admin/api/price/*` and `/admin/api/market/*`.
 //!
 //! Credits: the ledger operations take their actor as an argument, so the
 //! console calls them with the session wallet and the grant, revoke or block
@@ -15,6 +15,10 @@
 //! Price: the override console's `PUT`/`DELETE` handlers with the price
 //! bearer and the wallet as `x-catalyrst-admin` (the override's recorded
 //! operator), behind `DATA_WRITES_ENABLED` (`marketplace::DataWrites`).
+//!
+//! Market: the flags on assets, over the operator handlers of
+//! `market::admin` with `MARKET_ADMIN_TOKEN`, behind the same switch. The
+//! handler records the call and the console's row names the wallet.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -289,6 +293,126 @@ pub async fn price_override_delete(
         Call::new(&session, "economy", "price.override.delete")
             .target(format!("{token}/{vs}"))
             .detail(json!({ "token": token, "vs": vs })),
+        answer,
+    )
+    .await
+}
+
+/// The market state behind the data gate and its bearer, or the answer.
+async fn market_for(
+    state: &SharedState,
+    session: &AdminSession,
+    method: Method,
+) -> Result<(crate::shop::market::SharedState, axum::http::HeaderMap), Response> {
+    let Some(ms) = state.domains.market.clone() else {
+        return Err(not_configured("market"));
+    };
+    let path = "/v1/admin/moderation/assets";
+    if !ms.settings.data_writes_enabled && DataWrites::is_gated(&method, path) {
+        return Err(refused(DataWrites::disabled_response()).await);
+    }
+    let Some(token) = configured(ms.settings.market.admin_token.as_deref()) else {
+        return Err(token_missing("market"));
+    };
+    let headers = service_headers(Some(token), session.address());
+    Ok((ms, headers))
+}
+
+fn asset_of(body: &Value) -> Result<[String; 4], Response> {
+    Ok([
+        segment_field(body, "network", "network")?,
+        segment_field(body, "contract", "contract")?,
+        segment_field(body, "kind", "kind")?,
+        segment_field(body, "asset", "asset")?,
+    ])
+}
+
+/// `POST /admin/api/market/asset-flag-list` `{contract?}`.
+pub async fn asset_flag_list(
+    session: AdminSession,
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (ms, headers) = match market_for(&state, &session, Method::GET).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let query = crate::shop::market::admin::ListAssetFlagsQuery {
+        contract: opt_string(&body, "contract"),
+    };
+    let answer = crate::shop::market::admin::list_asset_flags(
+        State(ms),
+        headers,
+        axum::extract::Query(query),
+    )
+    .await;
+    finish(
+        &state,
+        Call::new(&session, "market", "asset.flag.list").detail(body),
+        answer,
+    )
+    .await
+}
+
+/// `POST /admin/api/market/asset-flag-set` `{network, contract, kind, asset, reason?}`.
+pub async fn asset_flag_set(
+    session: AdminSession,
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let [network, contract, kind, asset] = match asset_of(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let (ms, headers) = match market_for(&state, &session, Method::PUT).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let target = format!("{network}/{contract}/{kind}/{asset}");
+    let reason = opt_string(&body, "reason");
+    let answer = crate::shop::market::admin::set_asset_flag(
+        State(ms),
+        headers,
+        Path((network, contract, kind, asset)),
+        Some(Json(crate::shop::market::admin::AssetFlagBody { reason })),
+    )
+    .await;
+    finish(
+        &state,
+        Call::new(&session, "market", "asset.flag.set")
+            .target(target)
+            .detail(body),
+        answer,
+    )
+    .await
+}
+
+/// `POST /admin/api/market/asset-flag-clear` `{network, contract, kind, asset}`.
+pub async fn asset_flag_clear(
+    session: AdminSession,
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let [network, contract, kind, asset] = match asset_of(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let (ms, headers) = match market_for(&state, &session, Method::DELETE).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let target = format!("{network}/{contract}/{kind}/{asset}");
+    let answer = crate::shop::market::admin::clear_asset_flag(
+        State(ms),
+        headers,
+        Path((network, contract, kind, asset)),
+    )
+    .await;
+    finish(
+        &state,
+        Call::new(&session, "market", "asset.flag.clear")
+            .target(target)
+            .detail(body),
         answer,
     )
     .await

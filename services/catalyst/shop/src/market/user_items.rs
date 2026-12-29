@@ -419,8 +419,10 @@ pub async fn user_names(
     };
     let total = names.len();
     let (start, end) = js_slice_range(total, p.offset, p.limit);
+    let mut elements = names[start..end].to_vec();
+    super::moderation::hide_name_prices(&state.pool, &mut elements).await;
     Json(json!({
-        "elements": names[start..end],
+        "elements": elements,
         "totalAmount": total,
         "pageNum": p.page_num,
         "pageSize": p.page_size,

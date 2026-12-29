@@ -12,7 +12,7 @@
 - Never commit working documents unless the user asks.
 - Tracked documentation must stand alone without local plans or private ledger exports.
 - For tracked documentation, ADRs, agent instructions, comments and PR prose, apply the [public-prose rule](rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose), including its pre-publication search.
-- Make focused edits; preserve other agents' work.
+- Make focused edits; preserve other agents' work. Leave `.github/workflows/` unchanged unless the request is about CI. If a change truly needs a workflow edit (for example a new build setting), put it in its own commit and name, in your summary and the PR description, each changed step and the request's need for it. When someone asks why a file outside the request changed, answer first: give that concrete need, or revert the file and say so.
 - Before sending a behaviour change for review, and again before pushing a fix for a review finding, open and follow [change-ready](.claude/skills/change-ready/SKILL.md).
 - When a change alters what a page, component or scene looks like, capture it yourself before you ask a question or finish: one pair of your branch and `main` at the same size for each view, look or window shape it changes, checked to show your change, attached to any question and included in the PR description. Build any mock data, fixtures or scripts needed only for those captures in a scratch worktree under `$TMPDIR`, and never commit them. If asked to remove capture-only files already added, remove them from the change and use scratch copies for the screenshots; complete that cleanup before unrelated investigation or scope questions. A preview link counts only when it serves your branch. If you cannot render it, say so and what you need; never promise captures later or leave them to someone else, and never ask someone to choose between visual options they cannot see.
 - Top-level tool versions (toolchains and system tools) are pinned in `tooling/versions.toml`, per the [Windows tool versions ADR](docs/adr/2026-12-01-windows-tool-versions.md); library dependencies stay in each workspace's own manifest and lockfile. Consumers still repeat some of these versions; a version change updates those copies in the same change.
@@ -182,7 +182,9 @@ The comms end-to-end tool in `services/catalyst/comms-e2e` drives the same conso
 starts `harness-util join` (`rendering/bevy-explorer/source/local-harness/presence/harness-util`)
 as its LiveKit client, so a change to either updates it in the same change: the reply of
 `/world_state`, `/pulse_state`, `/connectivity_state` or `/transport_state` (read by
-`src/explorer.rs` and `src/scenarios/explorer.rs`), a launch option it passes (`src/explorer.rs`),
+`src/explorer.rs` and `src/scenarios/explorer.rs`), the replies to
+`/player_position`, `/movement_profile` and `/foreign_movement` (`src/scenarios/explorer_replication.rs`),
+a launch option it passes (`src/explorer.rs`),
 or the `join` line protocol, its stdin commands and stdout JSON events (`src/livekit.rs`). Its
 README, "What the explorer answers", lists the replies it reads; `cargo test -p
 catalyst-comms-e2e` covers the parsers, and the explorer scenarios check them against a build.

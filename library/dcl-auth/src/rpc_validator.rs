@@ -597,7 +597,7 @@ enum EthCallError {
 /// node's: code 3 or -32015, or an execution-failure message as geth, Erigon, Besu,
 /// Nethermind, Reth and Hardhat-style nodes word it. Out of gas is not one: hosted RPCs
 /// cap `eth_call` gas, so it can be the provider's limit rather than the contract's answer.
-fn is_revert(code: i64, message: &str) -> bool {
+pub fn is_revert(code: i64, message: &str) -> bool {
     code == 3 || code == -32015 || is_execution_failure_message(message)
 }
 

@@ -63,7 +63,8 @@ describe("the last day an offer or a listing may end on", () => {
   it("should name the last day the node takes when it refuses the date, and nothing of any other refusal", () => {
     const now = new Date(2026, 11, 27, 12).getTime();
     const refused = (days: number) => dateRefused(new Error(`the trade must expire within ${days} days`), now);
-    expect(refused(730)).toBe("Choose a date up to Dec 25, 2028.");
+    // The form took that date by this clock, so the clock is ahead: the day it works out would be refused again.
+    expect(refused(730)).toBe("That date is too far ahead. Choose an earlier one, or check the date and time on this device.");
     // A node with another limit: the last day that one takes.
     expect(refused(365)).toBe("Choose a date up to Dec 26, 2027.");
     for (const other of [new Error("the trade has expired"), new Error(""), null, undefined, new Error("the trade must expire within days"), "the trade must expire within 730 days"]) expect(dateRefused(other)).toBeNull();
