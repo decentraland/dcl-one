@@ -990,6 +990,8 @@
       "unpublish_world_scene_failed": "Error al despublicar la escena del mundo. Por favor, inténtalo de nuevo.",
       "unpublish_world_failed": "Error al despublicar el mundo. Por favor, inténtalo de nuevo.",
       "update_permissions_failed": "Error al actualizar los permisos del mundo. Por favor, inténtalo de nuevo.",
+      "update_invites_failed": "No se pudieron guardar todos los cambios de las invitaciones. Es posible que algunos se hayan guardado; inténtalo de nuevo.",
+      "invites_refused": "El mundo no aceptó {count, plural, one {esta invitación} other {# invitaciones}}: {invites}{reason}",
       "add_permission_failed": "Error al agregar el permiso de dirección. Por favor, inténtalo de nuevo.",
       "remove_permission_failed": "Error al eliminar el permiso de dirección. Por favor, inténtalo de nuevo.",
       "fetch_parcels_permission_failed": "Error al cargar los permisos de parcela. Por favor, inténtalo de nuevo.",

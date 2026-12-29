@@ -301,7 +301,7 @@ area's schema is an edge in `[edges]` like any other.
 | `land_authz.token_right`, `land_authz.authz_event`, `land_authz.estate_land`, `shop.rental_event` | `signatures.check_rental_asset` | ownership insert or update, transfer time repair, estate membership removal or reassignment, rental event insert or delete |
 | `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
 | `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
-| `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
+| `content.denylist`, `content.denylist_remote_source`, `content.denylist_remote`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local`, `shop.moderated_assets` | `meta.advance_projection_revision` | each statement |
 
 See [Remote content deny lists](#remote-content-deny-lists) for the remote
 projection write measurements. Measure each affected write with and without
@@ -754,7 +754,7 @@ Normal intervals apply after draining.
 | `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Each enabled domain registers its own named handler with the expiry dispatcher. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
-| `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
+| `explore-event-recurrence` | Hourly, extend local series whose stored dates end within seven days and before their rule. A series is looked at once a day at most, also after a failed try. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
 | `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago. `explore.opensea_nft` holds one document per token of this node's own LAND, Estates and issued items, and of any other token what `explore.opensea_network_kib` and `explore.opensea_kib` admit, each at most 256 KiB. | 50 batches of 1,000 |
 | `storage-handoff-pin-sweep` | Every ten minutes, expired blob handoff pins | 20 batches of 5,000 |
 | `translation-cache-prune` | Rows older than the configured translation TTL. Run every six hours, or resume after five minutes on reaching either budget. | 200 batches of 1,000 or 45 seconds |
@@ -1612,9 +1612,10 @@ whatever a mount's attribute cache says.
    ORDER BY key FOR SHARE
   ```
 
-  A row missing stores nothing. A bundle the mount holds with no row (a
-  placement whose commit failed) is then published again, which records
-  it, and the write is tried once more; one a retirement removed since is
+  A row missing stores nothing. The write is tried once more when every
+  bundle it relied on has a row by then: its own publication committed since,
+  or the mount holds it with no row (a placement whose commit failed) and it
+  is published again, which records it. One a retirement removed since is
   published again by the next refresh, which stores the manifest. Then:
 
   ```sql
@@ -6857,7 +6858,12 @@ recreated that physical room after a successful delete. The existing
 physical name. Expect growth with conversation count and monitor relation
 size. Deleting revision keys while delayed effects refer to them risks
 mistaking old work for the current revision.
-A kick deletes one member's row. Each wallet's join webhook in a community room
+A kick deletes one member's row. It fails when the room's lock is not free
+within a second, as during the deletion of a reusable room: a moderator's kick
+answers the error, and a removal after a community change or a refused join is
+repeated. A start that is refused is followed in the same way, but a wallet that
+may still be in the call keeps its seat, with its stored role, until it expires.
+Each wallet's join webhook in a community room
 reads its own row for that exact generation (one primary-key probe) and removes
 a participant without one. When the row's `is_moderator` differs from the role of
 the participant's token, which was issued before a role change, the webhook reads
@@ -9506,6 +9512,30 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
     (`neighbours::weighted_neighbours_of`).
   - Equal scores keep the order of the `contract-itemId` ids, then the
     network.
+  - The personal shortlist holds up to three times the requested count of
+    eligible listings for the diversity pass. The weighted query scores at
+    most 270 seeds (200 held, 20 saved, 30 equipped, 20 requested) with 50
+    neighbours each. It keeps the strongest seed with each result.
+  - The first query limits its output to three times the page size (36 for
+    a page of 12). When the eligible items fill the page, the diversity pass
+    uses just those matches. If the page is short and the limit could have
+    hidden more neighbours, a second score query excludes the checked keys
+    by network and returns a bounded tail in order. Only eligible
+    items count toward the expanded shortlist.
+  - One personal pass checks at most 676 keys in three lookups. The second
+    checks up to 128 and the third up to 512 within that total. The reader
+    starts no further listing lookup 250 ms after it begins widening.
+    A statement already running keeps its normal timeout. All lookups use
+    the same catalogue snapshot, clock and conversion rate. Each key gets
+    one listing check per pass. The reader takes qualifying keys in score
+    order before applying the diversity rules. A failed batch fails the
+    read. A budget stop keeps the matches found so far and can leave
+    lower-scored available items out.
+  - A full personal page skips the sales floor. With fewer than four personal
+    rows only the floor can answer. When that floor needs a remote sales
+    signal, the reader releases the snapshot before that call and rebuilds
+    the personal page on the new snapshot. This puts a ceiling of two
+    personal passes on one request.
 
 Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
@@ -13329,10 +13359,18 @@ second scan of the token index per item. Each open Polygon order adds one
 index entry until its status changes or the row is deleted. On existing
 databases the object pass builds it concurrently after the migration
 transaction commits (`schema_migrate::CONCURRENT_INDEXES`).
-The rank uses the later of the first off-chain mint listing
-and the item's first listing for `newest`, and the item's sale time for
-`recently_sold`. The reader counts all qualifying items before pagination
-and fetches complete legacy listing values for the page keys.
+The reader counts all qualifying items before pagination and fetches
+complete legacy listing values for the page keys. The `recently_sold`
+rank uses the item's sale time.
+
+For v2 `newest` searches with an item ID list, the order in that list
+takes priority. The next sort key, or the first key for other `newest`
+requests, is the later of the first off-chain mint listing and the item's
+first listing. Ties, including items without either date, use
+`shop.items.created_at` descending, then contract, item ID and network ascending.
+The candidate and final sorts use the same keys so a page boundary
+preserves that order. The on-sale ranking carries
+the creation time from the item row it already reads.
 
 **Legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
@@ -14936,7 +14974,11 @@ builds it from its own indexes.
     and whether the LAND fold is fresh; live, `T.` and the SHA-256 of the
     open MANA trades exactly as the build reads them at the clock (the
     published open verdicts, the signer's published LAND/Estate ownership,
-    no same-token transfer past that publication). Orders and names leave, or take an older position, only in
+    no same-token transfer past that publication). Once an asset was flagged,
+    the marks also name the revision of the flags in the same snapshot
+    (`flags=`, `meta.projection_revisions`), since a flag hides or shows an
+    order whose row does not change; a pass whose held generation names
+    another revision reads the orders and names whole. Orders and names leave, or take an older position, only in
     a rewind, the rebuild's clear or the estate repair's refold, each of
     which raises a counter above in its transaction; otherwise the fold
     stamps every row it writes with a newer event, so the newest positions
@@ -18640,6 +18682,28 @@ counts 5,000 open ones; in the synthetic data 98% of the open orders' tokens
 had moved or had no owner row, so it read all 130,050. Production row counts are
 unmeasured.
 
+### Item detail listings
+
+The item page requests up to five resales at a time for one network,
+collection and item. It needs the exact total even for an empty page.
+Each request reads the published order and NFT folds, catalogue and
+trades on one read-only snapshot with a single clock and conversion rate.
+An external order book cannot supply that snapshot.
+
+The classic leg uses the open order reader's predicates, including the
+Polygon token range or the Ethereum NFT's wearable and collection URN.
+Classic identity is order ID plus token ID. The unified leg takes eligible
+secondary trades by trade ID, in the feed's cheapest-first order. A token
+page can exclude that token from the trade leg alone. Distinct orders
+on the same token count separately. The two legs share no listings.
+
+The count and ordered window read the same eligible keys. Price and
+issue sorts compare numeric values, with unknown values last. Ties
+keep trades first and then each source's original price and identifier
+order. A later request can see later publications. A token's own trade
+is read separately by full item key and token ID, with the unified
+listing fields. The five display rows never determine purchase identity.
+
 ## Internal signed request replay workload
 
 The gatekeeper consumes nonces after verifying the dedicated HMAC signature for
@@ -18970,14 +19034,16 @@ mirrors, runs the display followers. Explorer flags, satellite regions and the
 world manifest are checked every 5 seconds. Read and installation share a
 domain mutex with startup and manual reload. The flags, satellite regions,
 local Content denylist, remote Content denylist (`content-denylist-remote`) and
-Explorer wallet denylist each have a row in `meta.projection_revisions`. The
+Explorer wallet denylist each have a row in `meta.projection_revisions`, and
+so do Shop's flags on assets (`moderated-assets`,
+["Shop flags on assets"](#shop-flags-on-assets-workload)). The
 deployment cache reads its own epoch from `content.deployment_cache_control`.
 Statement triggers advance the generation when the selected columns change,
 including directly issued SQL and TRUNCATE. Empty mutations and updates to
 mirror timestamps leave it unchanged.
 The local `shared_cache` module uses the existing `job-wakes` listener.
-Eleven readers can share the background probe, including the remote denylist,
-deployment epoch, operator switches, relay methods and banned World names. The
+Twelve readers can share the background probe, including the remote denylist,
+Shop's flags on assets, deployment epoch, operator switches, relay methods and banned World names. The
 banned names have no revision: the probe hashes the effective list (short
 rows in `explore_api.lists` and `lists_local`) and a replica reads
 it again only when the hash is not that of the list it holds. World index pages and active credit packs refresh on
@@ -19168,6 +19234,72 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Shop flags on assets workload
+
+`shop.moderated_assets` (`schemas/30_shop.sql`, `shop::market::moderation`)
+holds the assets an operator took off the market: a token, or a collection's
+item with every copy of it. It is keyed by network, contract, kind and id. An
+Ethereum item also keeps the wearable name, because its copies carry the name
+and not the item's id. The operator routes write it (`PUT` and `DELETE
+/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}`), each with its
+`shop.admin_audit` row, and the operator console calls the same handlers with
+its own `ops.admin_audit` row; nothing else does. An Ethereum item is refused
+(503) while the NFT index of Ethereum isn't published, because `shop.nft` is
+what tells its copies; so is a token that the node can't find while its
+network's index isn't. An Estate is an asset of its own, with its own flag: a
+flag on a parcel doesn't cover the Estate that holds it, nor the other way
+round.
+
+- **What it changes:** no read shows an open position on a flagged asset
+  (listing, signed trade, bid, mint offer, rental listing, bid or order of the
+  federation log), in rows, counts, prices or the map, and no route signs,
+  relays or prices a payment for one or accepts a logged bid on it. The
+  maker's own signed activity still lists the maker's positions, with the open
+  rental listings that only a flag hides, and a signed trade still answers by
+  its id. The federation's feeds for peers (`/federation/market/snapshot` and
+  `/changes`) carry `shop.fed_actions` whole: their cursor and digest count
+  every action. A collection is on sale while an item in stock that the store
+  may mint isn't flagged. Ownership, finished sales, history and
+  the chain indexes never read the table, so a sale made on the chain is
+  indexed and shown as any other.
+- **Stored summaries hold every position:** `shop.trade_listing_legs`,
+  `shop.item_offer`, `shop.land_listing` and `shop.account_listing_*` are
+  built without the check, and their readers apply it. Clearing a flag
+  rebuilds nothing.
+- **Volume:** a few rows; up to thousands. Written by hand, read by every
+  marketplace read.
+- **Reads:** a read names a position's table through `moderation::shown`, or
+  adds `Asset::and_shown` to its clauses. While no asset is flagged both add
+  nothing, so the statement and its plan are those of the plain table. With
+  flags the clause first compares the row's contract with the flagged
+  contracts, named in the statement (up to 256, then read from the table), and
+  only then probes the flagged keys, one hashed set a statement. While an
+  Ethereum item is flagged there is one more set, its copies in `shop.nft`,
+  read by contract once in a statement that meets a row of a flagged contract.
+  The clause holds no correlated subquery, so a scan still runs in parallel.
+  The trades list reads the hidden trades' ids once, for its page and its
+  count. A test reads the queries written in the crate's Rust files and fails
+  when one names a position's table itself. The rows of a subgraph (orders,
+  bids, NFTs, NAMEs, LAND) are looked up after they are read, by key, in one
+  statement for the rows of the flagged contracts, or for every open one while
+  a process doesn't know the flags. A page of orders or bids that lost rows to
+  a flag reads the subgraph on, in pages of 1000 and up to 25,000 rows, until
+  it is full. `/v1/collections` reads the items of the flagged contracts once a
+  statement, for the collections with nothing left to sell.
+- **What a process knows:** each `serve` keeps the flagged contracts, whether
+  an Ethereum item is flagged and the revision they were read at, and follows
+  `meta.projection_revisions('moderated-assets')` with the shared cache probe
+  ("Replica display projections and blob authority"). The writing process
+  drops its copy at the commit and the others on the write's hint, or within
+  the probe's 5 seconds when the hint is lost. A copy that no probe confirmed
+  for 15 seconds is not used: the statement then reads the table.
+- **Payments:** `moderation::refuse` always reads the table, by key. A credit
+  reservation and a relay reservation ask it inside their own transaction, so
+  a refused one leaves no row. A request repeated after its reservation
+  committed gets that reservation's answer.
+- **Kept answers:** the v1 catalogue cache keys its pages by the revision, and
+  the map's marks and held generation name it ("Map grid build workload").
 
 ## Thirty-day Shop creator standings
 

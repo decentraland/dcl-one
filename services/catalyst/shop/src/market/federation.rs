@@ -23,6 +23,9 @@
 //! (it only appends a fill to an order the log already holds). That gate is on a client's
 //! write only: bids and orders pulled from peers still enter the log, and the
 //! reads serve them (the Shop's pages hide them without the Marketplace).
+//! The lists leave out the actions on an item an operator flagged
+//! (`moderation`), and a bid on one can't be accepted (403). The feeds carry
+//! the log whole: their cursor and `log_hash` count every action.
 //!
 //! What changed: the five old tables (`market_bids_local`, ...) are the
 //! `kind` of one log, and their five BIGSERIALs are one `seq`, so the one
@@ -45,6 +48,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 
+use super::moderation::{self, Position, Refusal, shown};
 use super::{MarketplaceState, SharedState};
 use crate::fed::{FedError, Signed, TypedMessage};
 use crate::jobs::Jobs;
@@ -643,6 +647,13 @@ pub async fn accept_bid(
         Ok(_) => return err_json(StatusCode::NOT_FOUND, "bid not found"),
         Err(e) => return db_err(e),
     };
+    match moderation::refuse_fed_item(&state.pool, &item_id).await {
+        Ok(()) => {}
+        Err(flagged @ Refusal::Flagged) => {
+            return err_json(StatusCode::FORBIDDEN, flagged.to_string());
+        }
+        Err(Refusal::Unchecked(e)) => return db_err(e),
+    }
     match owns_any_nft_for_item(&state, &signer, &item_id).await {
         Ok(true) => {}
         Ok(false) => {
@@ -827,13 +838,15 @@ fn trade(r: &sqlx::postgres::PgRow) -> FedTradeEntry {
     }
 }
 
+/// The newest actions of `kind`, without those on a flagged item.
 async fn newest(
     pool: &PgPool,
     kind: &str,
     columns: &str,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {columns} FROM shop.fed_actions WHERE kind = $1 ORDER BY seq DESC LIMIT $2"
+        "SELECT {columns} FROM {} a WHERE kind = $1 ORDER BY seq DESC LIMIT $2",
+        shown(Position::FedAction)
     )))
     .bind(kind)
     .bind(LIST_LIMIT)

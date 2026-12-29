@@ -9,7 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
-import { ERROR_COPY } from "@shop/checkout/lib/errors";
+import { ERROR_COPY, wrongNetworkText } from "@shop/checkout/lib/errors";
 import { CHAIN } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
@@ -1830,6 +1830,107 @@ describe("running a MANA group", () => {
     const sold = await harness({ method: "mana", confirm: "reverted" });
     sold.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
     expect(await runGroup(sold.deps, sold.group, sold.resolved)).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+  });
+});
+
+describe("when the relay's minimum is above a MANA line's price", () => {
+  const SENT = `0x${"1".padStart(64, "0")}`;
+  /** The offer as the server prices it below the relay's minimum: the buyer's own wallet pays the network fee. */
+  const tooLow = (session: Session): PurchaseOffer => ({ ...wearableResale(session), mana: { nativeGasRequired: true } });
+  const signatures = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
+  let h: Harness;
+  let requestApproval: ReturnType<typeof vi.fn<(request: ApprovalRequest) => Promise<boolean>>>;
+
+  beforeEach(() => {
+    requestApproval = vi.fn(async () => true);
+  });
+
+  describe("and a web3 wallet pays", () => {
+    beforeEach(async () => {
+      h = await harness({ method: "mana", offer: tooLow(web3()) });
+      h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+      h.chain.receipts.set(SENT, "success");
+    });
+
+    it("should send the sale from the wallet, with nothing signed for the relay", async () => {
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(h.wallet.sent).toHaveLength(1);
+      expect(signatures(h)).toEqual([]);
+      expect(h.relay.posts).toEqual([]);
+    });
+
+    it("should ask for no approval while the wallet is on another network", async () => {
+      h.chain.allowances.clear();
+      const original = h.wallet.request.bind(h.wallet);
+      h.wallet.request = (async (args: { method: string; params?: unknown[] }) => (args.method === "eth_chainId" ? "0x1" : original(args as never))) as typeof h.wallet.request;
+      const result = await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { message: wrongNetworkText(1, 137) } });
+      expect(statusOf(h).status).toBe("failed");
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.sent).toEqual([]);
+      expect(signatures(h)).toEqual([]);
+    });
+
+    it("should say that the wallet can't pay the network fee, and nothing of Credits", async () => {
+      const original = h.wallet.request.bind(h.wallet);
+      h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_sendTransaction") throw new Error("insufficient funds for gas * price + value: have 0 want 1");
+        return original(args as never);
+      }) as typeof h.wallet.request;
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.noFundsForFee } });
+      expect(h.wallet.sent).toEqual([]);
+    });
+
+    it("should not wait on the chain's checkpoint, which only a relayed payment needs", async () => {
+      const manaEvidence = createFakeEvidence(h.chain);
+      const finalized = vi.spyOn(manaEvidence, "finalized");
+      expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, locks: createFakeLocks() }, manaEvidence }, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(finalized).not.toHaveBeenCalled();
+      expect(h.wallet.sent).toHaveLength(1);
+    });
+
+    it("should refuse it where only the relay may send, before any approval", async () => {
+      h.chain.allowances.clear();
+      const result = await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, relayOnly: true }, requestApproval }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: ERROR_COPY.tooLowToRelay } });
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.requests).toEqual([]);
+      expect(h.relay.posts).toEqual([]);
+    });
+  });
+
+  describe("and an email account pays", () => {
+    beforeEach(async () => {
+      h = await harness({ method: "mana", session: web2(), offer: tooLow(web2()) });
+    });
+
+    it("should refuse it with the reason, before any approval or signature", async () => {
+      const result = await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: ERROR_COPY.tooLowToRelay } });
+      expect(statusOf(h).status).toBe("failed");
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.requests).toEqual([]);
+      expect(h.relay.posts).toEqual([]);
+    });
+  });
+
+  describe("and only the relay knows it, the price having moved since the quote", () => {
+    const refusal = { method: "mana" as const, relay: "refuse" as const, refuseBody: { code: "sale_price_too_low" } };
+
+    it("should tell an email account why", async () => {
+      h = await harness({ ...refusal, session: web2() });
+      h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.tooLowToRelay } });
+      expect(h.relay.posts).toHaveLength(1);
+    });
+
+    it("should let a web3 wallet send it", async () => {
+      h = await harness(refusal);
+      h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+      h.chain.receipts.set(SENT, "success");
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(h.wallet.sent).toHaveLength(1);
+    });
   });
 });
 

@@ -36,9 +36,10 @@ import { AuthorizationKind, getAuthorizationStatus, needsApprovalStep, ensureAut
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
-import { friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
-import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { ERROR_COPY, friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { isWrongNetworkError, requireChain } from "@shop/checkout/chain/wallet-network";
 import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
+import { belowRelayMinimum } from "@shop/payment/rule";
 import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
 import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
@@ -740,6 +741,9 @@ function notStartable(store: CartStore, group: CartGroup): GroupResult | null {
   return status && RESTARTABLE.includes(status) ? null : { status: "skipped", reason: status ?? "not in this checkout" };
 }
 
+/** Whether a line of a MANA sale is priced below the relay's minimum: the relay takes none of it, so only the buyer's own wallet sends it. */
+const belowMinimum = (lines: ResolvedLine[]): boolean => lines.some((l) => belowRelayMinimum(l.offer));
+
 /** A MANA group whose payment is kept: one page of the browser pays at a time, and none over a purchase in flight. */
 async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[]): Promise<GroupResult> {
   const { manaEvidence: evidence, ctx, store } = deps;
@@ -756,7 +760,7 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     if (lock.kind === "busy") return refuse(store, group.keyId, PAYING_ELSEWHERE);
     if (deps.unansweredElsewhere?.(group.lineIds)) return refuse(store, group.keyId, UNANSWERED_ELSEWHERE);
     // A payment kept without a block to read the chain from could never be settled by it.
-    const relays = relayRuns(group.key.chainId, ctx.gasless ?? gaslessEnabled());
+    const relays = relayRuns(group.key.chainId, ctx.gasless ?? gaslessEnabled()) && !belowMinimum(lines);
     const checkpoint = relays ? await evidence.finalized(group.key.chainId).catch(() => null) : null;
     if (relays && checkpoint === null) return refuse(store, group.keyId, CHAIN_UNREAD);
     return await payManaGroup(deps, group, lines, ({ to, data, nonce }) => {
@@ -772,10 +776,16 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
 async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[], keep?: (call: SignedCall) => void): Promise<GroupResult> {
   const { ctx, store } = deps;
   const keyId = group.keyId;
+  // The relay would refuse this sale after the buyer signed it: the wallet sends it instead, or no approval is asked for.
+  const ownFee = belowMinimum(lines);
+  if (ownFee && (ctx.relayOnly || !canPayGasItself(ctx.walletKind))) return refuse(store, keyId, ERROR_COPY.tooLowToRelay);
+  const saleCtx: RailContext = ownFee ? { ...ctx, gasless: false } : ctx;
   const spenders = spendersOf(lines);
   try {
     // A group the relay can't run, that no wallet here may send, asks for no approval either.
     for (const { chainId } of spenders) assertSender({ chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
+    // The wallet will send this sale itself: on another network it is told so before it is asked for an approval.
+    if (ownFee) await requireChain(ctx.provider, group.key.chainId);
     const pending: { auth: ShopAuthorization; requiredWei: bigint; direct?: DirectApproval }[] = [];
     for (const { spender, chainId, requiredWei, usdPegged } of spenders) {
       const auth: ShopAuthorization = { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId };
@@ -845,12 +855,12 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         if (t.kind !== "store") throw new Error("A store group holds only mints");
         return t.mint;
       });
-      hash = await mintPayingMana(ctx, { mints, chainId: group.key.chainId, requiredManaWei: required, onSigned, onBroadcast, ...sent });
+      hash = await mintPayingMana(saleCtx, { mints, chainId: group.key.chainId, requiredManaWei: required, onSigned, onBroadcast, ...sent });
     } else {
       const targets = units.map(purchaseTargetFor);
       const trades = targets.flatMap((t) => (t.kind === "trade" ? [t.trade] : []));
       const coupons = targets.flatMap((t) => (t.kind === "trade" && t.coupon ? [t.coupon] : []));
-      hash = await acceptPayingMana(ctx, { trades, coupons: coupons.length ? coupons : undefined, requiredManaWei: required, onSigned, onBroadcast, ...sent });
+      hash = await acceptPayingMana(saleCtx, { trades, coupons: coupons.length ? coupons : undefined, requiredManaWei: required, onSigned, onBroadcast, ...sent });
     }
     if (!txHash) onBroadcast(hash);
     dispatchSafe(store, keyId, { type: "confirmed", txHash: hash });

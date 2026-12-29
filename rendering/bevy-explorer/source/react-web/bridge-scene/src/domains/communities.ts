@@ -489,10 +489,11 @@ const answersRequests = (c: CommunityRaw): boolean => (c.role === 'owner' || c.r
 
 // The browser's Invites & Requests section: the user's invites, the join requests each private
 // community they own or moderate received (the first 100 each), and their own join requests. A list
-// that cannot be read is named in `failed`; a community whose requests cannot be read is left out,
-// and the list is failed only when none could be read.
-async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
+// that cannot be read is named in `failed`; a community whose requests cannot be read is left out and
+// named in `unread`, and the list is failed only when none could be read.
+async function invitesAndRequests(): Promise<{ read: CommunityInvitesMessage; unread: string[] }> {
   const failed: CommunityInvitesMessage['failed'] = []
+  let unread: string[] = []
   const asCommunities = async (type: PendingType, list: 'invites' | 'requestsSent'): Promise<Community[]> => {
     const rows = await memberRequests(type).catch((e: unknown) => {
       console.error(`[communities] ${type} read failed`, e)
@@ -510,6 +511,7 @@ async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
     if (managed.length > 0 && groups.length === 0) throw new Error('no community’s requests could be read')
     const withRequests = groups.filter((g) => g.total > 0)
     const listed = await communities(withRequests.map((g) => g.raw))
+    unread = managed.filter((_, i) => reads[i].status === 'rejected').map((c) => c.id)
     return withRequests.map((g, i) => ({ community: listed[i], requests: g.requests, total: g.total }))
   }
   const [invites, requestsReceived, requestsSent] = await Promise.all([
@@ -521,13 +523,13 @@ async function invitesAndRequests(): Promise<CommunityInvitesMessage> {
     }),
     asCommunities('request_to_join', 'requestsSent')
   ])
-  return { kind: 'communityInvites', invites, requestsReceived, requestsSent, failed }
+  return { read: { kind: 'communityInvites', invites, requestsReceived, requestsSent, failed }, unread }
 }
 
 // The sidebar's counter alone, read when the Communities page opens: how many invites the user has
 // and how many join requests their owned or moderated communities received, from each read's total
-// (one row asked for). A read that fails counts nothing. Each community's own total is sent too, for
-// its My Communities row; a failed one is left out.
+// (one row asked for). There is no count when one of them fails: the page keeps the one it has. Each
+// community's own total is sent too, for its My Communities row; a failed one is left out.
 async function invitesCount(): Promise<Omit<CommunityInvitesCountMessage, 'kind'>> {
   const owner = signedInAddress()
   if (owner === '') return { count: 0, received: {} }
@@ -539,14 +541,15 @@ async function invitesCount(): Promise<Omit<CommunityInvitesCountMessage, 'kind'
     return typeof res?.total === 'number' ? res.total : undefined
   }
   const invites = total(`${await serviceBase('socialApi')}/v2/members/${encodeURIComponent(owner)}/requests?type=invite&limit=1`)
-  const managed = (await memberOfRaw().catch(() => [])).filter(answersRequests)
-  const totals = await Promise.all(managed.map(async (c) => await total(await sectionUrl(c.id, 'requests', 1))))
+  const managed = (await memberOfRaw().catch(() => undefined))?.filter(answersRequests)
+  const totals = await Promise.all((managed ?? []).map(async (c) => await total(await sectionUrl(c.id, 'requests', 1))))
   const received: Record<string, number> = {}
-  managed.forEach((c, i) => {
+  managed?.forEach((c, i) => {
     const t = totals[i]
     if (t != null) received[c.id] = t
   })
-  const count = [await invites, ...totals].reduce<number>((n, t) => n + (t ?? 0), 0)
+  const all = [await invites, ...totals]
+  const count = managed != null && all.every((t) => t != null) ? all.reduce((n, t) => n + t, 0) : undefined
   return { count, received }
 }
 
@@ -890,18 +893,32 @@ export function registerCommunities(ctx: Ctx): void {
     await sendInvitesOrCount()
   })
   // The browser's Invites & Requests section and its counter.
-  // Answers even when the read throws, so the section never waits on a reply that will not come.
-  const sendInvites = async (): Promise<void> => {
-    const message = await invitesAndRequests().catch((e: unknown): CommunityInvitesMessage => {
+  // Answers even when the read throws, so the section never waits on a reply that will not come. After a failed
+  // answer (`keep`), a list that cannot be read is sent again as it was, which also releases its rows.
+  let lastInvites: { owner: string; section: CommunityInvitesMessage } | null = null
+  const sendInvites = async (keep = false): Promise<void> => {
+    const owner = signedInAddress()
+    const { read, unread } = await invitesAndRequests().catch((e: unknown): Awaited<ReturnType<typeof invitesAndRequests>> => {
       console.error('[communities] invites and requests failed', e)
-      return { kind: 'communityInvites', invites: [], requestsReceived: [], requestsSent: [], failed: ['invites', 'requestsReceived', 'requestsSent'] }
+      return { read: { kind: 'communityInvites', invites: [], requestsReceived: [], requestsSent: [], failed: ['invites', 'requestsReceived', 'requestsSent'] }, unread: [] }
     })
-    ctx.send(message)
+    const kept = keep && lastInvites?.owner === owner ? lastInvites.section : read
+    const from = (list: CommunityInvitesMessage['failed'][number]): CommunityInvitesMessage => (read.failed.includes(list) ? kept : read)
+    const section: CommunityInvitesMessage = {
+      kind: 'communityInvites',
+      invites: from('invites').invites,
+      requestsReceived: [...from('requestsReceived').requestsReceived, ...kept.requestsReceived.filter((g) => unread.includes(g.community.id))],
+      requestsSent: from('requestsSent').requestsSent,
+      failed: read.failed.filter((list) => kept.failed.includes(list)),
+      partial: unread.length > 0 || read.failed.some((list) => list !== 'requestsSent')
+    }
+    lastInvites = { owner, section }
+    ctx.send(section)
   }
   // Whether the page has read the section: until then, a change sends only the counter.
   let sectionRead = false
-  const sendInvitesOrCount = async (): Promise<void> => {
-    if (sectionRead) await sendInvites()
+  const sendInvitesOrCount = async (keep = false): Promise<void> => {
+    if (sectionRead) await sendInvites(keep)
     else ctx.send({ kind: 'communityInvitesCount', ...(await invitesCount()) })
   }
   ctx.on('getCommunityInvites', async () => {
@@ -982,27 +999,21 @@ export function registerCommunities(ctx: Ctx): void {
           return false
         }
       )
-    // a failed answer on a member's row: the rows are read again, which releases them
-    if (!done) {
-      if (msg.address != null) {
-        await Promise.all([sendSection(msg.id, 'requests'), sendSection(msg.id, 'invites')])
-        await sendInvitesOrCount()
-      }
-      return
-    }
-    markAnswered(msg.requestId)
+    // Lists are read again after a failed answer too: the invite or the request may be settled already.
+    if (done) markAnswered(msg.requestId)
     if (msg.address == null) {
-      setPending('invite', msg.id, undefined)
+      if (done) setPending('invite', msg.id, undefined)
+      else await tryLoadPending('invite')
       await sendOne(msg.id)
       await refreshLists()
     } else {
       await Promise.all([sendSection(msg.id, 'requests'), sendSection(msg.id, 'invites')])
-      if (msg.intention === 'accepted') {
+      if (done && msg.intention === 'accepted') {
         await sendMembers(msg.id)
         await sendOne(msg.id)
       }
     }
-    await sendInvitesOrCount()
+    await sendInvitesOrCount(!done)
   }
   // The Invite to Community submenu: the communities the user owns or moderates that the person is
   // not in, and the invite itself.
@@ -1128,8 +1139,9 @@ export function registerCommunities(ctx: Ctx): void {
     await sendPosts(msg.id, msg.page)
   })
   ctx.on('createCommunityPost', async (msg) => {
+    const headers = msg.idempotencyKey != null ? { 'Idempotency-Key': msg.idempotencyKey } : undefined
     const ok = await base('v1')
-      .then((b) => signed(`${b}/${encodeURIComponent(msg.id)}/posts`, 'POST', { content: msg.content }))
+      .then((b) => signed(`${b}/${encodeURIComponent(msg.id)}/posts`, 'POST', { content: msg.content }, headers))
       .then(
         () => true,
         (e: unknown) => {
@@ -1137,7 +1149,7 @@ export function registerCommunities(ctx: Ctx): void {
           return false
         }
       )
-    ctx.send({ kind: 'communityPostCreated', id: msg.id, ok })
+    ctx.send({ kind: 'communityPostCreated', id: msg.id, ok, idempotencyKey: msg.idempotencyKey })
     if (ok) await sendPosts(msg.id, 1)
   })
   ctx.on('deleteCommunityPost', async (msg) => {

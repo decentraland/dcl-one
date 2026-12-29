@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { useLocation } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { catalogClient, catalogRow, COLLECTION, CREATOR, L1_MINT, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type CatalogAnswers, type CatalogScenario } from "../fixtures";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
+import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, L1_MINT, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { marketplaceOn } from "../../market/testing-flags";
 import Collection from "./Collection";
 import Creator from "./Creator";
 import Event from "./Event";
@@ -23,17 +25,18 @@ function Where() {
   return <output data-testid="where">{pathname + search}</output>;
 }
 
-function mount(path: string, entry: string, element: ReactElement, scenario: CatalogScenario = "ok", overrides?: CatalogAnswers) {
+function mount(path: string, entry: string, element: ReactElement, scenario: CatalogScenario = "ok", overrides?: CatalogAnswers, { session, manaHeld = false }: { session?: SessionKind; manaHeld?: boolean | null } = {}) {
   const client = catalogClient(scenario, overrides);
-  render(
-    <ShopHarness path={path} entry={entry} client={client}>
-      <>
+  const shown = (held: boolean | null) => (
+    <ShopHarness path={path} entry={entry} client={client} session={session}>
+      <ShopManaHeldContext.Provider value={held}>
         {element}
         <Where />
-      </>
-    </ShopHarness>,
+      </ShopManaHeldContext.Provider>
+    </ShopHarness>
   );
-  return client;
+  const { rerender } = render(shown(manaHeld));
+  return Object.assign(client, { hold: (held: boolean) => rerender(shown(held)) });
 }
 
 describe("the collection storefront", () => {
@@ -123,6 +126,103 @@ describe("the creator storefront", () => {
   it("error: says so with a retry", async () => {
     mount("/shop/items/creator/:address", `/shop/items/creator/${CREATOR}`, <Creator />, "error");
     expect(await screen.findByTestId("creator-error")).toHaveTextContent("Couldn't load this creator");
+  });
+});
+
+describe.each([
+  ["collection", "/shop/collection/:contractAddress", `/shop/collection/${COLLECTION}`, <Collection key="collection" />, "contractAddress", COLLECTION],
+  ["creator", "/shop/items/creator/:address", `/shop/items/creator/${CREATOR}`, <Creator key="creator" />, "creator", CREATOR],
+] as const)("the %s storefront's filters", (_, path, entry, page, scope, id) => {
+  /** The reads of the page's grid: the creator's page also counts all it has. */
+  const grid = (client: ReturnType<typeof catalogClient>) => client.calls.map((c) => new URL(c.url)).filter((u) => /\/(v3\/catalog\/items|v2\/catalog)$/.test(u.pathname) && u.searchParams.has("sortBy"));
+
+  it("ignore Smart among emotes, and offer it elsewhere", async () => {
+    const client = mount(path, `${entry}?category=emote&smart=true`, page);
+    await screen.findAllByTestId("card");
+    expect(Object.fromEntries(grid(client).at(-1)!.searchParams)).toMatchObject({ category: "emote" });
+    expect(grid(client).at(-1)!.searchParams.has("isWearableSmart")).toBe(false);
+    expect(screen.queryByRole("switch", { name: /smart/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove .*smart/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await waitFor(() => expect(grid(client).at(-1)!.searchParams.get("isWearableSmart")).toBe("true"));
+    expect(screen.getByRole("switch", { name: /smart/i })).toBeChecked();
+  });
+
+  it("leave an item whose copy is on sale out of Not for Sale, for who sees resales", async () => {
+    onTestFinished(marketplaceOn());
+    const client = mount(path, `${entry}?status=not_for_sale&sort=name`, page, "ok", {
+      "/v3/catalog/items": { data: [], total: 0 },
+      "/v2/catalog": { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 },
+    });
+    expect(await screen.findByTestId("card-link")).toHaveTextContent("Nobody's Hat");
+    expect(grid(client).map((u) => [u.searchParams.get("network"), u.searchParams.get("isOnSale"), u.searchParams.get(scope)])).toEqual([
+      ["MATIC", "false", id],
+      ["ETHEREUM", "false", id],
+      ["ETHEREUM", "false", id],
+    ]);
+    // The one order both reads have together.
+    expect(grid(client).map((u) => u.searchParams.get("sortBy"))).toEqual(["newest", "newest", "newest"]);
+    fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
+    expect(within(screen.getByTestId("sort-select")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
+  });
+
+  it("no longer say Not for Sale of an item on Ethereum when reading them again fails", async () => {
+    onTestFinished(marketplaceOn());
+    const row = { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 };
+    let read: () => unknown = () => row;
+    mount(path, `${entry}?category=wearable&status=not_for_sale`, page, "ok", {
+      "/v3/catalog/items": { data: [], total: 0 },
+      "/v2/catalog": () => read(),
+    });
+    expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+    fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+    await waitFor(() => expect(screen.queryByTestId("card")).toBeNull());
+    vi.setSystemTime(Date.now() + 31_000);
+    read = () => Promise.reject(new Error("down"));
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    expect(await screen.findByTestId(/^(collection|creator)-error$/)).toBeInTheDocument();
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    // Nor back on it, until it is read.
+    fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+    await waitFor(() => expect(screen.queryByTestId("card")).toBeNull());
+    let answer = () => {};
+    const held = new Promise((resolve) => (answer = () => resolve(row)));
+    read = () => held;
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.getByTestId("card")).toHaveTextContent("Nobody's Hat");
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    answer();
+    expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+  });
+
+  it.each([
+    ["holds MANA", true, ["/shop-api/v2/catalog", "/shop-api/v2/catalog", "/shop-api/v3/catalog/items"]],
+    ["holds none", false, ["/shop-api/v3/catalog/items"]],
+  ])("wait to know whether an email account sees resales before reading what isn't for sale: it %s", async (_, held, reads) => {
+    onTestFinished(marketplaceOn());
+    const client = mount(path, `${entry}?status=not_for_sale`, page, "ok", { "/v2/catalog": { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 } }, { session: "web2", manaHeld: null });
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId(/-empty|-error/)).toBeNull();
+    expect(grid(client)).toEqual([]);
+    client.hold(held);
+    expect(await screen.findAllByTestId("card")).not.toHaveLength(0);
+    expect(grid(client).map((u) => u.pathname).sort()).toEqual(reads);
+  });
+
+  it("read the emotes not for sale once, by name too, and offer no network", async () => {
+    onTestFinished(marketplaceOn());
+    const client = mount(path, `${entry}?category=emote&status=not_for_sale&sort=name`, page);
+    await screen.findAllByTestId("card");
+    expect(grid(client).map((u) => [u.pathname, u.searchParams.get("isOnSale"), u.searchParams.get("sortBy")])).toEqual([["/shop-api/v3/catalog/items", "false", "name"]]);
+    expect(screen.queryByRole("button", { name: "Advanced filters" })).toBeNull();
+  });
+
+  it("keep one read of it for who doesn't", async () => {
+    const client = mount(path, `${entry}?status=not_for_sale`, page);
+    await screen.findAllByTestId("card");
+    expect(grid(client).map((u) => [u.pathname, u.searchParams.get("network")])).toEqual([["/shop-api/v3/catalog/items", null]]);
   });
 });
 
