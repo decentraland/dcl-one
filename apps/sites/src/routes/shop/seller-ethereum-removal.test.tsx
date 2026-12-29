@@ -421,7 +421,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
       const wallet = account();
       const row = older(wallet);
       sent(wallet, over);
-      show({ review: null });
+      show({ review: null, funds: "checking", busy: true });
       const view = mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
       await waitFor(() => expect(handed()?.action).toMatchObject(REMOVAL));
       expect(screen.getByText("Checking active listings…")).toBeInTheDocument();
@@ -430,6 +430,22 @@ describe("when an email account takes its listing on Ethereum down from its own 
       view.setHost({});
       expect(await screen.findByTestId("shop-remove-done")).toHaveTextContent("Nobody can buy Parcel 12,-4 from that listing anymore.");
       expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it("should offer to read again how the removal it sent before ended, when that read gets no answer", async () => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, { outcome: "success", settledAt: 1, block: "90" });
+      show({ review: null });
+      const view = mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      expect(await blocked()).toHaveTextContent("We couldn't verify your active listings.");
+      const reads = did.refresh.mock.calls.length;
+      fireEvent.click(within(await blocked()).getByRole("button", { name: "Try again" }));
+      expect(did.refresh).toHaveBeenCalledTimes(reads + 1);
+      show({ review: null, funds: "checking", busy: true });
+      view.setHost({});
+      expect(await screen.findByText("Checking active listings…")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-remove-blocked")).toBeNull();
     });
 
     it.each<[string, object]>([

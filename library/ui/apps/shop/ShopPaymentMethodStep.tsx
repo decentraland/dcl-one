@@ -43,6 +43,7 @@ const TEXT = {
   notEnoughCredits: 'Not enough Credits',
   cancel: 'Cancel',
   buy: 'Buy',
+  signIn: 'Sign in',
   itemFallback: 'Item'
 } as const
 
@@ -108,6 +109,8 @@ export type ShopPaymentMethodStepProps = {
   /** Whether Buy can settle the picked rail now (priced, a wallet to sign): Buy waits otherwise. */
   ready: boolean
   onBuy(rail: StepRail): void
+  /** The account can't sign until it signs in again: Sign in takes the place of Buy. */
+  onSignIn?: () => void
   onClose(): void
   /** Something to read before confirming, above Buy: a price that changed, what Buy waits for. */
   notice?: ReactNode
@@ -317,16 +320,28 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         >
           {TEXT.cancel}
         </Button>
-        <Button
-          type="button"
-          size="lg"
-          viewport="responsive"
-          data-testid="confirm-payment"
-          disabled={rail === null || !props.ready}
-          onClick={() => rail && props.onBuy(rail)}
-        >
-          {TEXT.buy}
-        </Button>
+        {props.onSignIn ? (
+          <Button
+            type="button"
+            size="lg"
+            viewport="responsive"
+            data-testid="payment-method-sign-in"
+            onClick={() => props.onSignIn?.()}
+          >
+            {TEXT.signIn}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="lg"
+            viewport="responsive"
+            data-testid="confirm-payment"
+            disabled={rail === null || !props.ready}
+            onClick={() => rail && props.onBuy(rail)}
+          >
+            {TEXT.buy}
+          </Button>
+        )}
       </div>
     </div>
   )

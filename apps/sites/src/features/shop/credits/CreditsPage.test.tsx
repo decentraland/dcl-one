@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
+import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "../checkout/demo";
 import type { FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { BOOK } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
@@ -45,12 +45,14 @@ function renderCredits(s: Partial<DemoScenario> & { path?: string; handlers?: Fa
   const onSignIn = vi.fn();
   demo.services.openExternal = openExternal;
   demo.host.onSignIn = onSignIn;
-  const view = render(
-    <DemoShell demo={demo} path={s.path ?? "/shop/credits"} routes={{ "/shop/cart": <CartState />, "/shop/names": <NamesState />, "/shop/items": <p>ITEMS PAGE</p>, "/shop/item/:contract/:item": <ItemState /> }}>
+  const shell = (host: ShopWalletHost) => (
+    <DemoShell demo={{ ...demo, host }} path={s.path ?? "/shop/credits"} routes={{ "/shop/cart": <CartState />, "/shop/names": <NamesState />, "/shop/items": <p>ITEMS PAGE</p>, "/shop/item/:contract/:item": <ItemState /> }}>
       <CreditsPage />
-    </DemoShell>,
+    </DemoShell>
   );
-  return { demo, openExternal, onSignIn, ...view };
+  const view = render(shell(demo.host));
+  const signInAs = (account: string) => view.rerender(shell({ ...demo.host, identity: demoIdentity(account) }));
+  return { demo, openExternal, onSignIn, signInAs, ...view };
 }
 
 function renderBeforeSession(s: Partial<DemoScenario> & { path: string; handlers?: FakeHandlers }) {
@@ -296,16 +298,54 @@ describe("the credits page", () => {
       await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
     });
 
-    it("an order answered only then opens no checkout, and is no error", async () => {
-      let answer!: (created: unknown) => void;
-      const { openExternal, demo } = renderCredits({ handlers: { createPackOrder: () => new Promise((resolve) => (answer = resolve)) } });
-      await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[0]!));
-      await waitFor(() => expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(true));
+    it("keeps the wait of a pack pressed after it: the first one's failure is not its own", async () => {
+      const page = await packsAnsweredLater();
+      await page.press(0);
       await comeBack(true);
-      await act(async () => answer({ orderId: "order-9", url: "https://checkout.stripe.com/c/pay/late" }));
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-      expect(openExternal).not.toHaveBeenCalled();
-      expect(screen.getByTestId("credits-hero")).toBeInTheDocument();
+      await page.press(1);
+      await page.answer(0, { status: 500, body: { error: "down" } });
+      expect(screen.getByText("Redirecting to secure checkout…")).toBeInTheDocument();
+      expect(screen.queryByTestId("credits-error")).toBeNull();
+      await page.answer(1);
+      expect(page.openExternal.mock.calls).toEqual([["https://checkout.stripe.com/c/pay/1"]]);
+    });
+  });
+
+  /** Packs whose orders are answered when the test says so, in the order they were pressed. */
+  async function packsAnsweredLater() {
+    const answers: ((created: unknown) => void)[] = [];
+    const { openExternal, signInAs } = renderCredits({ handlers: { createPackOrder: () => new Promise((resolve) => void answers.push(resolve)) } });
+    return {
+      openExternal,
+      signInAs,
+      async press(nth: number) {
+        await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[nth]!));
+        await waitFor(() => expect(answers).toHaveLength(nth + 1));
+      },
+      async answer(nth: number, created: unknown = { orderId: `order-${nth}`, url: `https://checkout.stripe.com/c/pay/${nth}` }) {
+        await act(async () => answers[nth]!(created));
+        // The answer's own steps, all of them: what must not happen would have by now.
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      },
+    };
+  }
+
+  describe.each<[string, (page: Awaited<ReturnType<typeof packsAnsweredLater>>) => void]>([
+    ["the browser's Back from Stripe", () => void window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
+    ["signing in with another account", (page) => page.signInAs("0x00000000000000000000000000000000000000c4")],
+  ])("a pack pressed before %s", (_, leave) => {
+    it.each([
+      ["answered", undefined],
+      ["refused", { status: 500, body: { error: "down" } }],
+    ])("and %s after it opens no checkout and is no error: the packs stay", async (_answered, created) => {
+      const page = await packsAnsweredLater();
+      await page.press(0);
+      await act(async () => leave(page));
+      expect(screen.queryByText("Redirecting to secure checkout…")).toBeNull();
+      await page.answer(0, created);
+      expect(page.openExternal).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("credits-error")).toBeNull();
+      expect(screen.getAllByTestId("pack").length).toBeGreaterThan(0);
     });
   });
 

@@ -14,3 +14,8 @@ export function liveTradeId(qc: QueryClient, tradeId?: string | null): string | 
   if (!tradeId) return undefined;
   return qc.getQueryData<string[]>(KEY)?.includes(tradeId) ? undefined : tradeId;
 }
+
+/** Whether the page saw this listing cancelled, however its id is written. */
+export function listingCancelled(qc: QueryClient, id: string): boolean {
+  return !!qc.getQueryData<string[]>(KEY)?.some((cancelled) => cancelled.toLowerCase() === id.toLowerCase());
+}

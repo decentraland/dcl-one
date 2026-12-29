@@ -33,6 +33,17 @@ describe('ShopEthereumNotice', () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 
+  it('should show its Check again busy while that read is under way', () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(<ShopEthereumNotice reason="waits" onRetry={onRetry} txUrl="https://etherscan.io/tx/0xa" onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).not.toHaveAttribute('aria-busy', 'true')
+    rerender(<ShopEthereumNotice reason="waits" onRetry={onRetry} busy txUrl="https://etherscan.io/tx/0xa" onClose={() => undefined} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).toHaveAttribute('aria-busy', 'true')
+    // The notice and its link stay while it reads.
+    expect(screen.getByRole('status')).toHaveTextContent('You can buy this one once it ends.')
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xa')
+  })
+
   describe('for a transfer', () => {
     it('should say that an earlier transfer of the token may still go through, and look for it again', () => {
       const onRetry = vi.fn()

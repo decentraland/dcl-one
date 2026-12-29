@@ -2,9 +2,9 @@
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { lazy, type ReactElement } from "react";
-import { useLocation } from "react-router";
-import { decodeFunctionData, type Hex } from "viem";
+import { lazy, type ReactElement, type ReactNode } from "react";
+import { useLocation, useNavigate, type NavigateFunction } from "react-router";
+import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { newCheckout } from "@shop/cart/machine";
@@ -22,7 +22,7 @@ import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
 import SuccessPage from "../history/SuccessPage";
-import { batchAuthorization, createFakeLocks, creatorTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, createFakeLocks, creatorTrade, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -1608,16 +1608,30 @@ describe("the cart page", () => {
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
   });
 
+  it("can be paid in MANA again after its page was left on Authorize", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo, unmount } = renderCart({ session: "web3", lines: [BUNDLE_LINE] });
+    await clickWhenEnabled(confirmButton);
+    await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    unmount();
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    await clickWhenEnabled(confirmButton);
+    expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText(/Another tab is paying/)).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
   it("MANA the wallet holds but too little of: a disabled MANA button with its reason attached", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 1n));
     const disabled = await screen.findByTestId("pay-with-mana-disabled");
+    // The reason is with whatever else holds the purchase, and holds only that button: Credits can still pay, once their
+    // balance is read.
+    await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
     expect(disabled).toBeDisabled();
-    // The reason is with whatever else holds the purchase, and holds only that button: Credits can still pay.
     expect(disabled).toHaveAccessibleDescription("Your MANA balance doesn't cover this cart.");
     expect(drawn("Your MANA balance doesn't cover this cart.")).toEqual(["info", "status"]);
     expect(screen.getByRole("list", { name: "Why you can't pay with MANA" })).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Why you can't confirm yet" })).toBeNull();
-    expect(screen.getByTestId("pay-with-credits")).toBeEnabled();
   });
 
   it("lists a short MANA balance with what else holds the purchase, as reasons it can't be confirmed", async () => {
@@ -1718,21 +1732,129 @@ describe("the cart page", () => {
   // EIP-712 data and holds no gas). A MANA-only line still asks for a web3 wallet whatever it holds.
   const HELD = (d: ReturnType<typeof createDemo>) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
   const METHOD_NOT_ALLOWED = "Some items can't be paid the way they're set. See the note on each item.";
+  const relayedTo = (d: ReturnType<typeof createDemo>) => d.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
   const signedOrSent = (d: ReturnType<typeof createDemo>) =>
     d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
 
-  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, the allowance asked first, never from the wallet", async () => {
-    const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, HELD);
+  const ORDER_LINE: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" };
+  it.each([
+    ["creator order", ORDER_LINE, BOOK.marketplace.contract],
+    ["store mint", HAT_LINE, BOOK.store.contract],
+  ])("web2 holding MANA: the MANA rail buys a Polygon %s through the relay, the allowance asked first, never from the wallet", async (_sale, line, seller) => {
+    const { demo } = renderCart({ session: "web2", lines: [line] }, HELD);
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
     // The in-app signer signs nothing unasked: the allowance waits on the Authorize step, as a wallet's does.
     const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
     expect(demo.relay.posts).toHaveLength(0);
     await act(async () => fireEvent.click(approve));
-    // The purchase completes: not the allowance alone, but the sale relayed to the Marketplace.
+    // The purchase completes: the allowance in full to the contract that sells it, then the sale relayed to that contract.
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
-    const targets = demo.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
-    expect(targets.at(-1)).toBe(BOOK.marketplace.contract.toLowerCase());
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), seller.toLowerCase()]);
+    expect(relayedApproval(demo.relay.posts[0])).toEqual({ owner: BOOK.buyer.toLowerCase(), spender: seller.toLowerCase(), amount: maxUint256 });
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
+  });
+
+  // Each way out of the page, at each wait that comes before the sale. The account's payment lock is held through all of them.
+  const WAYS_OUT: [string, (go: NavigateFunction) => void][] = [
+    ["Back", (go) => go(-1)],
+    ["another page of the site", (go) => go("/shop/credits")],
+  ];
+  const WAITS = ["while its allowance is read", "on Authorize", "while its approval confirms"] as const;
+  it.each(WAYS_OUT.flatMap(([way, leave]) => WAITS.map((wait) => [wait, way, leave] as const)))("web2: a purchase in MANA left %s, by %s, lets the next one start", async (wait, _way, leave) => {
+    let go!: NavigateFunction;
+    const Page = ({ children }: { children: ReactNode }) => {
+      go = useNavigate();
+      return children;
+    };
+    const demo = createDemo({ session: "web2", lines: [ORDER_LINE] });
+    HELD(demo);
+    let held = wait === "while its allowance is read";
+    let next: (() => void) | null = null;
+    const call = demo.chain.call.bind(demo.chain);
+    demo.chain.call = async (chainId, to, data, signal) => {
+      if (!held || !data.startsWith("0xdd62ed3e")) return call(chainId, to, data, signal);
+      if (wait === "while its allowance is read") throw new Error("the RPC is down");
+      return `0x${"0".repeat(64)}`;
+    };
+    const sleep = demo.services.wait!.sleep!;
+    demo.services.wait = { ...demo.services.wait, sleep: (ms) => (held ? new Promise<void>((resolve) => (next = resolve)) : sleep(ms)) };
+    render(
+      <DemoShell demo={demo} path="/shop" routes={{ "/shop/cart": <Page><CartPage /></Page>, "/shop/credits": <Page>CREDITS PAGE</Page>, "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <Page>SHOP PAGE</Page>
+      </DemoShell>,
+    );
+    act(() => go("/shop/cart"));
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    if (wait === "while its allowance is read") await waitFor(() => expect(next).not.toBeNull());
+    else {
+      const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      if (wait === "while its approval confirms") {
+        held = true;
+        await act(async () => fireEvent.click(authorize));
+        await waitFor(() => expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]));
+      }
+    }
+    act(() => leave(go));
+    expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+    held = false;
+    if (wait === "while its allowance is read") await act(async () => next!());
+
+    act(() => go("/shop/cart"));
+    // What was left says so: an approval may have been given.
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent("The purchase was closed before it was sent, so nothing was bought.");
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    // An approval already given is on the chain by now, so nothing asks for it again.
+    if (wait !== "while its approval confirms") await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
+  });
+
+  it("web2: MANA whose allowance couldn't be read at first is asked for in the Authorize step, never without it", async () => {
+    const { demo } = renderCart({ session: "web2", lines: [ORDER_LINE] }, (d) => {
+      HELD(d);
+      const call = d.chain.call.bind(d.chain);
+      let down = true;
+      d.chain.call = async (chainId, to, data, signal) => {
+        if (down && data.startsWith("0xdd62ed3e")) {
+          down = false;
+          throw new Error("the RPC is down");
+        }
+        return call(chainId, to, data, signal);
+      };
+    });
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    expect(signedOrSent(demo)).toBe(0);
+    expect(demo.relay.posts).toHaveLength(0);
+    await act(async () => fireEvent.click(authorize));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
+  });
+
+  it.each(["web2", "web3"] as const)("%s: the Authorize step stays busy until the approval shows on the chain, and asks for one", async (session) => {
+    let next = () => {};
+    let behind = false;
+    const { demo } = renderCart({ session, lines: [ORDER_LINE] }, (d) => {
+      HELD(d);
+      const call = d.chain.call.bind(d.chain);
+      // A node behind the approval, once it was relayed.
+      d.chain.call = async (chainId, to, data, signal) => (data.startsWith("0xdd62ed3e") && behind ? `0x${"0".repeat(64)}` : call(chainId, to, data, signal));
+      const sleep = d.services.wait!.sleep!;
+      d.services.wait = { ...d.services.wait, sleep: (ms) => (behind ? new Promise<void>((resolve) => (next = resolve)) : sleep(ms)) };
+    });
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    behind = true;
+    await act(async () => fireEvent.click(authorize));
+    await waitFor(() => expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]));
+    await act(async () => next());
+    // Still there, and a second press asks for nothing more.
+    await act(async () => fireEvent.click(screen.getByTestId("authorize-step-action")));
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]);
+    behind = false;
+    await act(async () => next());
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
   });
 
   it("web2: a MANA group waits, with its reason, while the relay is off or the balance doesn't cover it or can't be read", async () => {
@@ -2257,12 +2379,29 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("pay-with-mana-disabled")).toBeNull();
   });
 
-  it("web2 with nothing to sign: the blocker asks to sign in again, never for a web3 wallet", async () => {
-    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], noSigner: true });
+  it("web2 with nothing to sign: the blocker asks to sign in again, with its button, never for a web3 wallet", async () => {
+    const onSignIn = vi.fn();
+    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], noSigner: true }, (d) => {
+      d.host.onSignIn = onSignIn;
+    });
     const blockers = await screen.findByRole("list", { name: "Why you can't confirm yet" });
     await waitFor(() => expect(blockers.textContent).toContain("Your sign-in can't confirm purchases right now. Sign in again to continue."));
     expect(blockers.textContent).not.toMatch(/wallet/i);
     expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(blockers.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    // It comes back to the cart as it is: no purchase starts by itself.
+    expect(onSignIn).toHaveBeenCalledWith();
+    expect(screen.getByRole("article", { name: "Rainbow Hat" })).toBeTruthy();
+  });
+
+  it.each([
+    ["a wallet to connect again", { session: "web3", noSigner: true }],
+    ["an email account that can sign", { session: "web2" }],
+  ] as const)("%s is offered no Sign in", async (_who, who) => {
+    renderCart({ session: who.session, noSigner: "noSigner" in who, lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+    await waitFor(() => ("noSigner" in who ? expect(screen.getByText("Connect your wallet again to sign the purchase.")).toBeTruthy() : expect(confirmButton()).toBeEnabled()));
+    expect(screen.queryByTestId("cart-sign-in-again")).toBeNull();
   });
 
   it("insufficient credits: upstream's checkout dialog with the shortfall, the cart's lines and the packs that close the gap", async () => {
@@ -2857,6 +2996,7 @@ describe("an email account's cart, signed through its in-app wallet only against
   // or none, would sign nothing.
   const bind = (d: ReturnType<typeof createDemo>) => {
     const signBound = vi.fn(async () => `0x${"11".repeat(64)}1b`);
+    d.host.provider = () => d.wallet;
     registerBoundSigner(d.wallet, signBound);
     return signBound;
   };

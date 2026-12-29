@@ -607,10 +607,19 @@ export function useCheckout(
     };
   }, [account, provider, services, walletKind]);
 
+  // A run waits on its approval step, holding the account's payment lock: the page gone, nobody is left to answer it.
+  const unanswered = useRef<((granted: boolean) => void) | null>(null);
+  useEffect(() => () => unanswered.current?.(false), []);
   // The approval step for the run of `ctx`: its grant reads that run's token, before the wallet is asked and once it signed.
   const requestApproval = useCallback(
     (request: ApprovalRequest, ctx: RailContext) =>
-      new Promise<boolean>((resolve) => {
+      new Promise<boolean>((answer) => {
+        const resolve = (granted: boolean) => {
+          unanswered.current = null;
+          setApproval(null);
+          answer(granted);
+        };
+        unanswered.current = resolve;
         setApproval({
           request,
           grant: async () => {
@@ -620,11 +629,9 @@ export function useCheckout(
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait });
             await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });
+            await request.inEffect?.();
           },
-          resolve: (granted) => {
-            setApproval(null);
-            resolve(granted);
-          },
+          resolve,
         });
       }),
     [],

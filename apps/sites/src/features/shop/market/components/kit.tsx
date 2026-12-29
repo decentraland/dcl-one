@@ -90,30 +90,48 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
   );
 }
 
-/** Seller writes need a wallet that can sign: a web2 session is told how to connect one (never offered credits). */
-export function WalletRequired({ what }: { what: string }) {
-  const { host, account } = useShopWallet();
+/**
+ * What an account with nothing here to sign for it is told, and what would let it. An email account is never asked to connect a
+ * wallet: it signs in again for what its own signer does (`managed`), and what needs a web3 wallet isn't for it.
+ */
+export function useNoSigner(managed: boolean): { signsIn: boolean; action?: { label: string; run: () => void } } {
+  const { host, session } = useShopWallet();
+  const byEmail = session.kind === "web2";
+  if (byEmail && managed) return { signsIn: true, action: host?.onSignIn && { label: "Sign in", run: () => host.onSignIn?.() } };
+  return { signsIn: false, action: byEmail || !host?.onConnectWallet ? undefined : { label: "Connect a wallet", run: () => host.onConnectWallet?.() } };
+}
+
+/** A write needs something that signs it: what this account lacks, never offering it Credits instead. */
+export function WalletRequired({ what, managed = false }: { what: string; managed?: boolean }) {
+  const { account } = useShopWallet();
+  const { signsIn, action } = useNoSigner(managed);
   return (
     <Alert
       tone="warning"
       data-testid="shop-wallet-required"
-      actions={host?.onConnectWallet ? <Button size="sm" onClick={() => host.onConnectWallet?.()}>Connect a wallet</Button> : undefined}
+      actions={
+        action ? (
+          <Button size="sm" onClick={action.run}>
+            {action.label}
+          </Button>
+        ) : undefined
+      }
     >
-      {what} needs a web3 wallet to sign{account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.
+      {signsIn ? "Sign in again to continue." : `${what} needs a web3 wallet to sign${account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.`}
     </Alert>
   );
 }
 
 /**
  * What stands in for a write's form when it cannot sign for the signed-in account; null when it can. A write signs with the
- * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a web2 session is told to connect a
- * wallet, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
+ * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a session with no wallet here is told that
+ * it needs one, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
  * silent signature for someone else.
  */
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
-  if (!provider) return <WalletRequired what={what} />;
+  if (!provider) return <WalletRequired what={what} managed={managed} />;
   if (wallet.accountMismatch && wallet.walletAccount && wallet.account)
     return (
       <Alert
