@@ -85,6 +85,16 @@ describe('when a scene has Blocks files', () => {
   };
   const left = () => fs.readdirSync(path.join(dir, 'assets/blocks')).length;
 
+  it('should keep what only an unsaved blueprint names, but leave it out of a deploy', () => {
+    const blueprint = JSON.stringify({ src: block(4) });
+    write('.editor/blueprints/lamp.json', JSON.stringify({ base: '1', blueprint }));
+    age();
+    const before = left();
+    deleteUnusedBlocksFiles(dir);
+    expect(left()).toBe(before);
+    expect(ignoreUnusedBlocksFiles(dir).sort()).toEqual([block(4), texture(2)]);
+  });
+
   it.each([
     ['the main composite is empty', () => write('assets/scene/main.composite', '')],
     ['the main composite is cut short', () => write('assets/scene/main.composite', '{"src":"')],
