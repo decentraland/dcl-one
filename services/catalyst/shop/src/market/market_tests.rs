@@ -4096,12 +4096,15 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
         Some(1),
         "{body}"
     );
-    let (status, read) = get(
+    let (status, mut read) = get(
         market_router(state.clone()),
         &format!("/v1/trades/{created}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{read}");
+    // Only the read says what the index makes of it.
+    let stands = read["data"].as_object_mut().unwrap().remove("status");
+    assert!(stands.is_some_and(|s| s.is_string()), "{read}");
     assert_eq!(body["data"], read["data"]);
     let (status, body) = call(
         market_router(state.clone()),
