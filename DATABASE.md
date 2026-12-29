@@ -2897,7 +2897,9 @@ intents, and the object pass recreates the changed due/creator indexes.
 Event notification delivery is owned by Social in
 `social.event_notification_intents`. Explore inserts an event transition snapshot
 through qualified SQL in the same transaction as the event change; Social owns
-recipient progress and completion. This shared-database edge has no reverse Rust
+recipient progress and completion. Moderation and community rows queued before the
+snapshot kept the event's `world` flag lack it, and so do their notices; reminders
+and starts read the current event. This shared-database edge has no reverse Rust
 dependency or internal HTTP transport. No event foreign key is used: committed
 host notices must survive removal of a mirrored catalogue row.
 

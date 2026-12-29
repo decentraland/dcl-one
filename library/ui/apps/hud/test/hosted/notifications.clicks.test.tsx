@@ -57,6 +57,47 @@ describe('notifications panel clicks', () => {
     expect(map.teleportToPlace).toHaveBeenCalledTimes(2)
   })
 
+  it("an event's start that says it is not in a World travels to its parcel, whatever World its link names", async () => {
+    const map = { ...fakeSession().map }
+    const link = 'https://x.example/jump/events?id=e1&position=3%2C4&realm=party.dcl.eth'
+    render(<NotificationsPanel notifications={panel({ list: [notice('g', 'events_started', { title: 'Plaza party started', link, world: false })] })} map={map} />)
+    await userEvent.click(screen.getByRole('button', { name: /Plaza party started/ }))
+    expect(map.teleportToPlace).toHaveBeenCalledWith(3, 4)
+    expect(map.changeRealm).not.toHaveBeenCalled()
+  })
+
+  it("an event's start in a World travels to that World, and says so when its link names no valid one", async () => {
+    const jumps = (): number => pending().filter((e) => e.event === 'event_jumped_in').length
+    const before = jumps()
+    const map = { ...fakeSession().map }
+    const closeAllPanels = vi.fn()
+    const link = 'https://x.example/jump/events?id=e1&position=3%2C4'
+    render(
+      <>
+        <NotificationsPanel
+          notifications={panel({
+            list: [
+              notice('bad', 'events_started', { title: 'Odd party started', link: `${link}&realm=https%3A%2F%2Fevil.example`, world: true }),
+              notice('w', 'events_started', { title: 'World party started', link: `${link}&realm=party.dcl.eth`, world: true })
+            ]
+          })}
+          map={map}
+          closeAllPanels={closeAllPanels}
+        />
+        <ToastHost />
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: /Odd party started/ }))
+    expect(screen.getByText('This event’s world cannot be reached.')).toBeInTheDocument()
+    expect(map.changeRealm).not.toHaveBeenCalled()
+    expect(map.teleportToPlace).not.toHaveBeenCalled()
+    expect(closeAllPanels).not.toHaveBeenCalled()
+    expect(jumps()).toBe(before)
+    await userEvent.click(screen.getByRole('button', { name: /World party started/ }))
+    expect(map.changeRealm).toHaveBeenCalledWith('party.dcl.eth')
+    expect(map.teleportToPlace).not.toHaveBeenCalled()
+  })
+
   it('travelling to an event closes what is open over the world and is counted; a refused pick does neither', async () => {
     const jumps = (): unknown[] => pending().filter((e) => e.event === 'event_jumped_in').map((e) => e.properties)
     const before = jumps().length
