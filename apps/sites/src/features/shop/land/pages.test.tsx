@@ -1791,9 +1791,9 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
 describe("/shop/token/:contract/:tokenId/rent", () => {
   const route = "/shop/token/:contractAddress/:tokenId/rent";
   const renting = () => parcelResult({ rental: rentalListing() });
-  const renderRent = (session: SessionKind, result: ReturnType<typeof parcelResult>, opts: { wallet?: ReturnType<typeof fakeWallet>; extra?: Record<string, Answer>; account?: string; host?: Record<string, unknown> } = {}) => {
+  const renderRent = (session: SessionKind, result: ReturnType<typeof parcelResult>, opts: { wallet?: ReturnType<typeof fakeWallet>; extra?: Record<string, Answer>; account?: string; host?: Record<string, unknown>; reader?: ReturnType<typeof readerOf> } = {}) => {
     const client = stubClient({ "GET /shop-api/v1/nfts": nfts([result]), ...opts.extra });
-    const reader = opts.wallet ? readerOf(opts.wallet) : undefined;
+    const reader = opts.reader ?? (opts.wallet ? readerOf(opts.wallet) : undefined);
     render(
       <ShopHarness session={session} account={opts.account ?? TENANT} provider={opts.wallet ?? null} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/rent`} route={route} host={opts.host}>
         <RentPage client={client} loadTiles={tiles} reader={reader} timing={timing} />
@@ -2106,10 +2106,9 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       }
       await screen.findByText(/Once it does, you can finish your rental here\./);
       expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
-      // Going back and on again asks for no second approval: the first one is still on its way.
-      fireEvent.click(screen.getByRole("button", { name: "Back" }));
-      fireEvent.click(await enabledButton("Continue"));
-      expect(await screen.findByText(/Once it does, you can finish your rental here\./)).toBeInTheDocument();
+      // Nor going back, which would lose sight of it.
+      expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
@@ -2321,6 +2320,10 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       looks("confirmed");
       vi.mocked(lookAtApproval).mockClear();
       const wallet = await confirm(3n, 0);
+      // Still on its way: it is named as what it is, with nothing said of an approval for this rental.
+      expect(await screen.findByText(/^Your earlier MANA approval is still being cleared\./)).toBeInTheDocument();
+      expect(screen.queryByText(/Your MANA approval is still confirming/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
       expect(await screen.findByText(/^Your earlier MANA approval was cleared\. Continue to finish your rental/)).toBeInTheDocument();
       expect(await enabledButton("Continue")).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
@@ -2331,13 +2334,14 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     it.each([
       ["a rental", 100n * MANA, "Your rental was cancelled or replaced in your wallet. Nothing was rented."],
       ["an approval", 0n, "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one."],
+      ["a clearing", 3n, "The transaction that clears your earlier MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one."],
     ])("%s cancelled in the wallet ends, says that nothing was rented and can be tried again", async (_what, allowance, says) => {
       looks("dropped");
       await confirm(allowance, 0);
       expect(await screen.findByText(says)).toBeInTheDocument();
       // The step that sent it retries it: Rent for the rental, Confirm's Continue for the approval.
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(await enabledButton(allowance > 0n ? "Rent" : "Continue")).toBeInTheDocument();
+      expect(await enabledButton(allowance >= 14n * MANA ? "Rent" : "Continue")).toBeInTheDocument();
     });
 
     it("says to reload if it was cancelled, when nobody told its nonce", async () => {
@@ -2467,6 +2471,65 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       await waitFor(() => expect(sentFns(wallet)).toEqual(["approve", "acceptListing"]));
       expect(wallet.calls.indexOf("eth_call")).toBeGreaterThanOrEqual(0);
       expect(wallet.calls.indexOf("eth_call")).toBeLessThan(wallet.calls.indexOf("eth_sendTransaction"));
+    });
+
+    it("still says the approval stays when the rental is declined after an approval the page stopped waiting for", async () => {
+      const wallet = tenantWallet();
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction" && wallet.sent.length === 1) wallet.receipts.delete(answer as string);
+        return answer;
+      };
+      let mined = false;
+      vi.mocked(lookAtApproval).mockImplementation(async () => (mined ? "confirmed" : "waiting"));
+      renderRent("web3", renting(), { wallet });
+      await throughConfirm("7 days", "14");
+      await screen.findByText(/^Your MANA approval is still confirming\./);
+      expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+      mined = true;
+      await screen.findByText("Continue to pay the rent.");
+      fireEvent.click(await enabledButton("Back"));
+      fireEvent.click(await enabledButton("Continue"));
+      wallet.reject.add("eth_sendTransaction");
+      fireEvent.click(await enabledButton("Rent"));
+      expect(await screen.findByText("You declined the request in your wallet. The rental wasn't sent, and your MANA approval stays.")).toBeInTheDocument();
+      expect(sentFns(wallet)).toEqual(["approve"]);
+    });
+
+    it("says the approval went through when a read after it fails", async () => {
+      const wallet = tenantWallet();
+      const reader = readerOf(wallet);
+      const call = reader.call.bind(reader);
+      // Every read answers until the approval confirmed, then the node goes away, then it comes back.
+      let away = true;
+      const flaky = { ...reader, call: (async (...args: Parameters<typeof call>) => {
+        if (away && wallet.sent.length > 0) throw new Error("The node didn't answer");
+        return call(...args);
+      }) as typeof call };
+      renderRent("web3", renting(), { wallet, reader: flaky });
+      await throughConfirm("7 days", "14");
+      expect(await screen.findByText("The node didn't answer. The rental wasn't sent, and your MANA approval stays.")).toBeInTheDocument();
+      expect(sentFns(wallet)).toEqual(["approve"]);
+      away = false;
+      fireEvent.click(await enabledButton("Continue"));
+      await enabledButton("Rent");
+      expect(sentFns(wallet)).toEqual(["approve"]);
+    });
+
+    it("never says the approval stays when only the clearing of an earlier one went through", async () => {
+      const wallet: ReturnType<typeof fakeWallet> = tenantWallet(() => (wallet.sent.length ? 0n : 3n));
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction") wallet.reject.add("eth_sendTransaction");
+        return answer;
+      };
+      renderRent("web3", renting(), { wallet });
+      await throughConfirm("7 days", "14");
+      expect(await screen.findByText(/^Your earlier MANA authorization was cleared, and the new one didn't go through\./)).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent(/approval stays/);
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
     });
 
     it("sends nothing from a declined Rent once the listing was replaced: it goes back to the periods", async () => {

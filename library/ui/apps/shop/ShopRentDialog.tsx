@@ -93,13 +93,16 @@ export type ShopRentStep =
       busy?: string
     } & Back)
   | ({
-      /** The MANA approval the rent needs first, on its way (`confirmed` false) or confirmed. */
+      /** The MANA approval the rent needs first, on its way (`confirmed` false) or confirmed. On its way, Back is off: another
+       * one could be sent behind it. The dialog can still be closed. */
       kind: 'approval'
       /** The whole price in MANA to show. */
       total: string
       /** The account's MANA on Ethereum to show; left out while it can't be told. */
       balance?: string
       confirmed: boolean
+      /** What is on its way only clears an earlier approval: the one for this rental is still to come. */
+      clearing?: boolean
       /** The approval's transaction, which View transaction opens. */
       txHref?: string
       /** Said after it while it confirms, such as what to do if the wallet cancelled it. */
@@ -280,7 +283,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
       </Modal>
     )
   const busy = ((step.kind === 'confirm' || step.kind === 'rent') && step.busy !== undefined) || (step.kind === 'approval' && step.locked === true)
-  const held = busy || (step.kind === 'rent' && step.sent === true)
+  const held = busy || (step.kind === 'rent' && step.sent === true) || (step.kind === 'approval' && !step.confirmed)
   const at = AT[step.kind]
   const back = (label: 'Back' | 'Cancel', onClick: () => void) => (
     <Button key="back" size="lg" viewport="responsive" variant="secondaryLight" disabled={held} onClick={onClick}>
@@ -375,7 +378,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
     case 'approval':
       body = (
         <>
-          <Lead title="Confirm">{step.confirmed ? 'Your MANA is approved.' : 'Approving the MANA for this rental.'}</Lead>
+          <Lead title="Confirm">{step.confirmed ? 'Your MANA is approved.' : step.clearing ? 'Clearing your earlier MANA approval.' : 'Approving the MANA for this rental.'}</Lead>
           <section className={styles.pay} aria-labelledby={`${formId}-pay`}>
             <h3 id={`${formId}-pay`} className={styles.payTitle}>
               Pay with MANA
@@ -404,7 +407,9 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
               <Alert tone="info" role="status" icon={<Spinner variant="light" size={20} aria-hidden />}>
                 {step.locked
                   ? 'Your MANA approval is still confirming. Your rental is sent as soon as it does.'
-                  : 'Your MANA approval is still confirming. Once it does, you can finish your rental here.'}
+                  : step.clearing
+                    ? 'Your earlier MANA approval is still being cleared. Once it is, you can approve the MANA for this rental here.'
+                    : 'Your MANA approval is still confirming. Once it does, you can finish your rental here.'}
                 {step.hint ? ` ${step.hint}` : null}
               </Alert>
             )}

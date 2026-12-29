@@ -168,6 +168,7 @@ const draftKey = (account: string | null | undefined) => account?.toLowerCase() 
 /** What was sent and is still confirming, while the page keeps looking at it. */
 const RENTAL_STILL_PENDING = "Your rental was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also leave: it goes on either way.";
 const RENTAL_DROPPED = "Your rental was cancelled or replaced in your wallet. Nothing was rented.";
+const RENT_CLEARING_DROPPED = "The transaction that clears your earlier MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one.";
 const RENT_APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one.";
 const DECLINED_RENTAL = `You declined the request in your wallet. ${APPROVAL_STAYS}`;
 const RENT_ALLOWANCE_SHORT = "Your MANA approval no longer covers this rental, so it wasn't sent. Type the total to approve it again.";
@@ -235,7 +236,7 @@ function RentOf(props: RentOfProps) {
 /** What an account's draft holds once what it sent ended. */
 function endOfSent({ rented, txHash, clears, days, since }: Extract<Phase, { kind: "pending" }>, end: TxEnd): Partial<RentDraft> {
   const at = rented ? "rent" : "confirm";
-  if (end === "dropped") return { phase: { kind: "outcome", at, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null } };
+  if (end === "dropped") return { phase: { kind: "outcome", at, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : clears ? RENT_CLEARING_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null } };
   if (end === "reverted") return { phase: { kind: "outcome", at, outcome: REVERTED, txHash: rented ? txHash : null } };
   if (rented) return { phase: { kind: "done", rental: rented, days, since }, approved: false };
   // The rental itself is the tenant's to press: the LAND may have changed while the approval confirmed. After a clearing,
@@ -505,6 +506,9 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
     const period = listing.periods[terms.periodIndex]!;
     let hash: string | null = null;
     let since: number | null = null;
+    // Whether this call's own approval confirmed, and whether it got as far as asking the wallet for anything.
+    let granted = false;
+    let asked = false;
     const mine = (next: Partial<RentDraft>) => change(tenant, () => next);
     mine({ phase: { kind: "renting", at, stage: "checking", txHash: null } });
     const input = {
@@ -517,7 +521,10 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       operator: terms.operator,
       agreedWei: totalWei,
       approvedBefore: approved,
-      onApproved: () => mine({ approved: true }),
+      onApproved: () => {
+        granted = true;
+        mine({ approved: true });
+      },
       parcels: terms.parcels,
       client: props.client,
       reader: props.reader,
@@ -527,7 +534,10 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         hash = h;
         since = (props.now ?? Date.now)();
       },
-      onStage: (stage: RentalTxStage, h?: string) => mine({ phase: { kind: "renting", at, stage, txHash: h ?? hash } }),
+      onStage: (stage: RentalTxStage, h?: string) => {
+        if (stage !== "checking") asked = true;
+        mine({ phase: { kind: "renting", at, stage, txHash: h ?? hash } });
+      },
     };
     try {
       if (at === "confirm") {
@@ -546,7 +556,11 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         taken.reload();
         asset.reload();
       }
-      const outcome = txOutcome(e);
+      const ended = txOutcome(e);
+      // A read that failed with the approval in place, before the wallet was asked for the rental, says that it stays. Not
+      // after a clearing, whose approval didn't go through.
+      const stays = (granted || (approved && !asked)) && !hash && !(e instanceof AllowanceClearedError);
+      const outcome = ended.kind === "failed" && stays && !ended.text.includes(APPROVAL_STAYS) ? { ...ended, text: `${ended.text.replace(/[^.!?…]$/, "$&.")} ${APPROVAL_STAYS}` } : ended;
       // A rental that confirmed while the index lags is not a failure, and one still confirming is reported once the watch
       // sees it end without confirming.
       if (outcome.kind !== "indexing" && outcome.kind !== "pending") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: sentAs });
@@ -774,6 +788,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         total: manaText(stepTotal),
         balance: balance.data != null ? manaText(balance.data) : undefined,
         confirmed: shown.kind === "approved",
+        clearing: !!shownPending?.clears,
         txHref: txHref(chainId, txHash),
         hint: shownPending && !nonceKnown(shownPending.txHash) ? RELOAD_IF_CANCELLED.trim() : undefined,
         onContinue: () => setPhase({ kind: "ready" }),

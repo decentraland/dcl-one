@@ -193,6 +193,26 @@ describe('when the rent dialog shows the MANA approval', () => {
   })
 })
 
+describe('when the rent dialog shows an approval on its way that the tenant goes on from', () => {
+  const step = (clearing: boolean): Extract<ShopRentStep, { kind: 'approval' }> => ({ kind: 'approval', total: '14', confirmed: false, clearing, onContinue: vi.fn(), onBack: vi.fn() })
+
+  it('should hold Back and Continue, and still close', () => {
+    const onClose = vi.fn()
+    render(<ShopRentDialog item={ITEM} step={step(false)} onClose={onClose} />)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('should say so when it only clears an earlier approval', () => {
+    render(<ShopRentDialog item={ITEM} step={step(true)} onClose={() => {}} />)
+    expect(screen.getByText('Clearing your earlier MANA approval.')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Your earlier MANA approval is still being cleared. Once it is, you can approve the MANA for this rental here.')
+    expect(screen.queryByText(/still confirming|Approving the MANA/)).toBeNull()
+  })
+})
+
 describe('when the rent dialog shows an approval the rent goes on from by itself', () => {
   it('should hold Back, Continue and the close button', () => {
     const step: Extract<ShopRentStep, { kind: 'approval' }> = { kind: 'approval', total: '14', confirmed: false, locked: true, onContinue: vi.fn(), onBack: vi.fn() }
