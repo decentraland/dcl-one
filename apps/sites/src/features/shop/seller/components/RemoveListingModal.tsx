@@ -3,7 +3,8 @@
 //       app/src/lib/buy.ts (cancelListing modes)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Taking a token off sale, in the purchase modal over the token's page (token/:contractAddress/:tokenId/cancel). A trade on
-// Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
+// Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee,
+// unless the relay says that the network would reject it.
 // An on-chain order there is an email account's to cancel through the relay too, and a web3 wallet's to send.
 // An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
@@ -78,7 +79,7 @@ type Phase =
   /** `answered`: the wallet signed it, and the network has to take it. */
   | { kind: "working"; answered: boolean }
   | { kind: "inactive" }
-  /** The relay sent nothing: the owner may send it and pay the fee. */
+  /** The relay sent nothing, and not because the network would reject it: the owner may send it and pay the fee. */
   | { kind: "pays"; replacement?: CancellationAttempt }
   | { kind: "pending"; txHash: string; repeated?: boolean; attempt?: string }
   | { kind: "unknown"; wait?: string; relayed: boolean }
@@ -96,28 +97,26 @@ function rejectedRemoval(token: TokenRecord): Phase {
 function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, replacement?: CancellationAttempt): Phase {
   const held = cancellationFailure(error);
   if (held) return { kind: "error", retry: false, message: held };
-  const stillOnSale = replacement ? "Check My items to see if it's still for sale." : (
-    <>
-      <TokenNameText token={token} /> is still for sale.
-    </>
-  );
+  // The headline says that the listing wasn't removed. An earlier attempt may have removed it since.
+  const check = replacement ? "Check My items to see if it's still for sale." : null;
+  const after = check ? ` ${check}` : "";
   if (error instanceof OtherOrderRemovedError) return { kind: "error", retry: false, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one. Check My items to see if it&apos;s still for sale.</> };
-  if (error instanceof RemovalCheckFailed) return { kind: "error", retry: true, message: stillOnSale };
+  if (error instanceof RemovalCheckFailed) return { kind: "error", retry: true, message: check ?? "Try again in a moment." };
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, relayed: error.relayed };
-  if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
+  if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: `Removing listings from this account isn't available right now.${after}` };
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
-  if (throttle) return { kind: "error", retry: true, message: relaysOnly || replacement ? <>{throttle} {stillOnSale}</> : throttle };
+  if (throttle) return { kind: "error", retry: true, message: `${throttle}${after}` };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee. The
   // relay's word that it would fail on chain reads as the network's own.
   if (callRejected(error)) return rejectedRemoval(token);
-  if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
+  if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: `Removing it with no network fee isn't available right now.${after}` };
   if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
-  if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
+  if (declined(error)) return { kind: "error", retry: true, message: `You cancelled the request in your wallet.${after}` };
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
-  if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };
-  return { kind: "error", retry: true, message: <>{(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")} {stillOnSale}</> };
+  if (noFundsForFee(error)) return { kind: "error", retry: true, message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.${after}` };
+  return { kind: "error", retry: true, message: `${(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")}${after}` };
 }
 
 /**
@@ -299,7 +298,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       setPhase({ kind: "done", txHash, remaining: null });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       if (!recovery && verified?.length === 1) {
-        patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+        patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
       }
       void qc.invalidateQueries({ queryKey: ["my-assets", account] });
       void qc.invalidateQueries({ predicate: isMyLand });

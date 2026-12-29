@@ -92,7 +92,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
   useEffect(() => {
     if (!removedId) return;
     if (!another) markListingCancelled(qc, removedId);
-    if (only && !another) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+    if (only && !another) patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
     for (const queryKey of [["token", token.contractAddress, token.tokenId], ["my-assets", account], ["owned-token", token.contractAddress, token.tokenId], ["secondary-sale-state"]]) void qc.invalidateQueries({ queryKey });
     void qc.invalidateQueries({ predicate: isMyLand });
     // Once, as it ends: `only` is what the list said then.

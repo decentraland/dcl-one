@@ -8,10 +8,10 @@ import { named } from "./chain.mts";
 import { moveToken } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { inbox, newNotice } from "./notifications.mts";
-import { AMOY, type Place } from "./places.mts";
-import { aboutNow, checkSale, holdsOffer, INDEXED_MS, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
-import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
-import { seesApproval } from "./stage.mts";
+import { AMOY, placeOf, type Place } from "./places.mts";
+import { aboutNow, checkSale, holdsOffer, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, shownAsOwner, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
+import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenUrl, type Token } from "./shop.mts";
+import { seesApproval, seesOwner } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { signs } from "./stops.mts";
 
@@ -27,22 +27,29 @@ async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string)
   const theirs = own || !other.wallet ? undefined : await free(other);
   if (!theirs) return own;
   await moveToken(c, other, theirs, x.address);
-  await s.wait(`the Shop to show that ${x.name} holds it`, async () => ((await tokenRecord(c.sites, theirs))?.owner === lower(x.address) ? true : undefined), INDEXED_MS);
+  await shownAsOwner(c, s, theirs, x);
   s.note(`${x.name} had none, so ${other.name} gave it one`);
   return theirs;
 }
-/** A token of the harness's collection that `x` holds and isn't on sale, or one `of` another. */
+/** A token of the harness's collection that `x` holds and isn't on sale, or one `of` another. In a run that sends nothing, one
+ * that holds none, as an account by email, is seen to hold one of the other's. */
 export const holds = (c: Context, x: Person, got: (t: Token) => void, of?: { contract: string; called: string }): Step => ({
   name: `${x.name} holds ${of?.called ?? "a token"} that isn't on sale`, part: "given",
   actor: "Chain",
   async run(s) {
     const contract = of?.contract ?? lower(c.item.contract);
-    const token = await (c.gas ? ownOrGiven(c, s, x, contract) : idleToken(c.sites, contract, x.address));
+    const own = await (c.gas ? ownOrGiven(c, s, x, contract) : idleToken(c.sites, contract, x.address));
+    const has = own ? 1n : await c.chain.readContract({ address: contract as Hex, abi: erc721Abi, functionName: "balanceOf", args: [x.address] });
+    if (!own && has) throw new Error(`the chain says that ${x.name} holds ${has}, and the Shop shows none that is free`);
+    const other = otherThan(c, x);
+    const token = own ?? (c.gas ? undefined : await idleToken(c.sites, contract, other.address));
     if (!token) throw new Error(`${x.name} holds none`);
+    const holder = own ? x : other;
     const owner = await c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
-    if (lower(owner) !== lower(x.address)) throw new Error(`the Shop says that ${x.name} holds ${named(token)}, and the chain says someone else does`);
+    if (lower(owner) !== lower(holder.address)) throw new Error(`the Shop says that ${holder.name} holds ${named(token)}, and the chain says someone else does`);
+    if (!own) await Promise.all(people(c).map((p) => seesOwner(p, placeOf(c.chain.chain.id), token, x.address)));
     got(token);
-    return `It is ${named(token)}`;
+    return own ? `It is ${named(token)}` : `${x.name} holds none, so this run's windows see it hold ${named(token)}, which is ${other.name}'s`;
   },
 });
 
@@ -75,9 +82,9 @@ export const onSale = (c: Context, x: Person, token: () => Token, price: string,
       async run() {
         const trade = await stagedTrade(c, "listing", x, token(), price);
         const offs = await Promise.all(people(c).map((p) => showStaged(p.page, trade)));
-        // On Amoy it really gave the permission, on an earlier day.
-        const { at, of } = pages;
-        if (of) await Promise.all(people(c).map((p) => seesApproval(p, at, { contract: of, owner: x.address, operator: at.marketplace })));
+        // On Amoy A's and B's wallets really gave the permission, on an earlier day. An account by email never did.
+        const { at, of = c.item.contract } = pages;
+        if (pages.of || x.mail) await Promise.all(people(c).map((p) => seesApproval(p, at, { contract: of, owner: x.address, operator: at.marketplace })));
         got(async () => void (await Promise.all(offs.map((off) => off()))));
         return "Only this run's windows see it";
       },

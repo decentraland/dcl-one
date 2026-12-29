@@ -7483,14 +7483,6 @@
           "kind": "regular"
         },
         {
-          "name": "ShopFlowBanner.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopFlowBanner.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ShopFooter.module.css",
           "kind": "regular"
         },
@@ -15917,7 +15909,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "e1f765c4b64f2546336df44fe9d1c92905f2b77b4af1343fc09c86025a3f65a2"
+      "sha256": "e93b24fa990461dddf0b28fd72294a356fa40badbddb2d12325b61048c5fbd6b"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -15925,7 +15917,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "f59b042226554b60834fe3cd28be9a507715c52d04d911c8db83ede76cb06139"
+      "sha256": "0153b938d9640c74e5adfc168167e4a0687183025a197c905a86f0ca194d7c17"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -20401,11 +20393,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.module.css",
-      "sha256": "d53de8af801c92ebca86f7c05d51fd69e23cdbe83e5ded7c91f354fe1abbb65e"
+      "sha256": "ccbf9782796bbfe91a91ff1ea7a4e381e43e61eeb03c39da0619d44f475b9060"
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.tsx",
-      "sha256": "b60f901544632a87c9d6a1cd3b26d6af6ba1232ea7a9a5935446d90c7077801a"
+      "sha256": "796f4b549391d8e8a5b50b8436a542ea6b65012a429f8afad978bd9cbbcbb1cd"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
@@ -20497,7 +20489,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "4e100393c67c3d550c589a2433f5e97b65f86788c952d45620b6c26ef98bde9f"
+      "sha256": "3ff14b804bd7561f6d39572dd59913ad57e8b144df622f384a526b82b2a76a24"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20530,14 +20522,6 @@
     {
       "path": "library/ui/apps/shop/ShopFittingRoom.tsx",
       "sha256": "857005f3af4cd9581e25ec65b21dc25683ee6336e166a90517340c9a38544bc0"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "sha256": "193bb5699de4fbe7da61e942d8332ec58f764e08ece4c9d9d19e0b59060c9fa7"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "sha256": "3262444e284a24d8e99860ddb5eea7fb53c1c60080330a3f24c569793904240f"
     },
     {
       "path": "library/ui/apps/shop/ShopFooter.module.css",
@@ -20701,11 +20685,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentCtas.module.css",
-      "sha256": "b1d4e86462e03fe272498cc36e8dd0e940bce26a7e3ddd7df9eb7062dbc07f30"
+      "sha256": "99e6b4e3355b285f6487de8c3373a9035cacbb7f5ab402b8eba4aaf02190aad4"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentCtas.tsx",
-      "sha256": "2fa5ca85c12bff63ad1392749da2c403b23d8456d412d0807974a7f4d61ee999"
+      "sha256": "cb5a89a675cfbe94005fb6f3a5166ef340d3510f197cd95ea0ea757cb8febeff"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
@@ -21001,7 +20985,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "65a85f733086665edc9a288ee17543a6d1d66f33f20165e411734276139ee4b4"
+      "sha256": "fc95112d01ca6e8e599656715a19fd6da14fe30fe97ee635c2339dc6e8ace77a"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -22545,11 +22529,11 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.module.css",
-      "sha256": "eacd7b6ca63c237e942f2d28ea276a253b23d36e7f644db3b03a9a025c127091"
+      "sha256": "621db3cf22324bca026138d34d92edb5da26b5d56d7be31b12b50f11a6954d0e"
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "7f62d454bfc9ad80fe975892c6e7731ed0e32b63a18f85554be139a21cb45e9a"
+      "sha256": "009ebc13412a2724328baec6e2ae90f883294bfbd0479308b654c94c1e50204e"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -23353,7 +23337,7 @@
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
-      "sha256": "699bb2040cd480cf1368c6f27dc1b284e0269ffb9dc9a04f4efe3a838b9bc404"
+      "sha256": "cd51632dabf9739584621dc3862a5c0f039c72395d20cd29762ebdc9f0ca5921"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
@@ -73737,21 +73721,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/shop/ShopFooter.tsx",
       "to": "library/ui/apps/shop/ShopFooter.module.css",
       "kind": "native:runtime"
@@ -77229,21 +77198,6 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopFittingRoom.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
       "kind": "test:runtime"
     },
     {
@@ -103219,11 +103173,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopFittingRoom.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
       "kind": "type"
     },
     {
