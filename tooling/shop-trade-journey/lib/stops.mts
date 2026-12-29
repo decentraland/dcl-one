@@ -77,6 +77,8 @@ export const signs = (kind: "listing" | "offer", asset: Item | Token, price: str
   must(items.length === 1 && isAsset(items[0]!, asset), asked, `about the ${"tokenId" in asset ? "token" : "item"} on the screen`, at);
   must(mana.length === 1 && mana[0]!.kind === "MANA" && mana[0]!.value === parseEther(price), asked, `for ${price} MANA`, at);
   must((kind === "listing" ? mana : items).every((a) => isIts(a, asked)), asked, `for the wallet's own account to get the ${kind === "listing" ? "MANA" : "asset"}`, at);
+  // One that can be taken again stays open after its first sale, where nothing here would cancel it.
+  must(trade!.uses === 1 && !trade!.conditions, asked, "to be taken once, and on no other condition", at);
   const days = (trade!.expires - Date.now() / 1000) / DAY;
   must(days > 0 && days < 731, asked, "with an end date in the next two years", at);
   return `${ends(asked)}. It would end in ${Math.round(days)} days`;
@@ -181,6 +183,7 @@ export const sellsNew = (item: Item, credits: number): Stops => (asked) => {
   must(trade!.gives.length === 1 && isAsset(trade!.gives[0]!, item), asked, "about the item on the screen");
   must(trade!.gets.length === 1 && trade!.gets[0]!.kind === "dollars" && trade!.gets[0]!.value === CREDIT * BigInt(credits), asked, `for ${credits} Credits`);
   must(isIts(trade!.gets[0]!, asked), asked, "for the wallet's own account to get the MANA");
+  must(!trade!.conditions, asked, "on no other condition");
   return ends(asked);
 };
 

@@ -19,11 +19,23 @@ export type Asked = {
   /** The call it makes there, by the wallet or by the relay for it. */
   call?: { name: string; args: readonly unknown[] };
   /** A signed listing or offer, which stays open until someone takes it, it expires or it is cancelled. */
-  trade?: { gives: Asset[]; gets: Asset[]; expires: number };
+  trade?: { gives: Asset[]; gets: Asset[]; expires: number; /** How many times it can be taken. */ uses: number; /** What else has to be so on the chain for it to be taken. */ conditions: number };
   /** A signed rental listing, which stays open the same way. */
   rental?: { contract: string; tokenId: string; perDay: bigint[]; days: { least: bigint; most: bigint }[]; to: string; expires: number };
 };
 export type TypedData = { domain: { name?: unknown; verifyingContract?: unknown; chainId?: unknown; salt?: unknown }; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
+
+/** `value`, a `type` of `types`, as its signature covers it: a signature says nothing of a field that no type declares, so
+ * nobody may be told of one. */
+function covered(types: TypedData["types"], type: string, value: unknown): unknown {
+  const list = /^(.+)\[\d*\]$/.exec(type);
+  if (list) return Array.isArray(value) ? value.map((v) => covered(types, list[1]!, v)) : value;
+  const fields = types[type] as { name: string; type: string }[] | undefined;
+  if (!fields || typeof value !== "object" || !value) return value;
+  return Object.fromEntries(fields.filter((f) => Object.hasOwn(value, f.name)).map((f) => [f.name, covered(types, f.type, (value as Record<string, unknown>)[f.name])]));
+}
+/** A request to sign typed data, with only what is signed of its message. */
+export const asSigned = (data: TypedData): TypedData => ({ ...data, message: covered(data.types, data.primaryType, data.message) as TypedData["message"] });
 
 export const CALLS = parseAbi([
   "struct ExternalCheck { address contractAddress; bytes4 selector; bytes value; bool required; }",
@@ -138,7 +150,8 @@ export function askedToSign({ domain, primaryType, message }: TypedData, by: By)
   const at = { by, ...(contract ? { contract } : {}) };
   const place = placeOf(by.chain);
   if (primaryType === "Trade" && message.sent && message.received) {
-    const trade = { gives: assets(message.sent, place), gets: assets(message.received, place), expires: Number((message.checks as { expiration?: unknown } | undefined)?.expiration ?? 0) };
+    const { expiration, uses, externalChecks } = (message.checks ?? {}) as { expiration?: unknown; uses?: unknown; externalChecks?: unknown[] };
+    const trade = { gives: assets(message.sent, place), gets: assets(message.received, place), expires: Number(expiration ?? 0), uses: Number(uses ?? 0), conditions: externalChecks?.length ?? 0 };
     const offer = trade.gives[0]?.kind === "MANA";
     return { what: offer ? `to sign an offer of ${told(trade.gives)} for ${told(trade.gets)}` : `to sign a listing of ${told(trade.gives)} for ${told(trade.gets)}`, ...at, trade };
   }
@@ -156,9 +169,9 @@ export function askedToSign({ domain, primaryType, message }: TypedData, by: By)
 }
 
 /** A transaction, whose gas the wallet pays. */
-export function askedToSend(tx: { to?: string; data?: string; input?: string }, by: By): Asked {
+export function askedToSend(tx: { to?: string; data?: string }, by: By): Asked {
   const contract = tx.to?.toLowerCase();
-  const call = callIn(tx.data ?? tx.input);
+  const call = callIn(tx.data);
   return { what: `${callWords(contract, call, placeOf(by.chain))}, and to pay the gas`, by, ...(contract ? { contract } : {}), ...(call ? { call } : {}) };
 }
 

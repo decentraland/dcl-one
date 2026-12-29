@@ -90,11 +90,11 @@ describe("what a creator's wallet is asked", () => {
   });
 
   it("puts one item on sale for its Credits", () => {
-    const lists = (o: { type?: number; dollars?: string; id?: bigint; paidIn?: string; at?: string; to?: string; gives?: number; gets?: number }) =>
+    const lists = (o: { type?: number; dollars?: string; id?: bigint; paidIn?: string; at?: string; to?: string; gives?: number; gets?: number; only?: object[] }) =>
       askedToSign({
         domain: { verifyingContract: o.at ?? MARKETPLACE }, types: {}, primaryType: "Trade",
         message: {
-          checks: { expiration: 4102444800 },
+          checks: { expiration: 4102444800, uses: 100, externalChecks: o.only ?? [] },
           sent: Array.from({ length: o.gives ?? 1 }, () => ({ assetType: 4, contractAddress: COLLECTION, value: o.id ?? 2n })),
           received: Array.from({ length: o.gets ?? 1 }, () => ({ assetType: o.type ?? 2, contractAddress: o.paidIn ?? AMOY_MANA, value: parseEther(o.dollars ?? "1"), beneficiary: o.to ?? ME })),
         },
@@ -104,6 +104,7 @@ describe("what a creator's wallet is asked", () => {
     for (const wrong of [lists({ dollars: "0.1" }), lists({ type: 1 }), lists({ paidIn: OTHER }), lists({ gets: 2 })]) assert.throws(() => stops(wrong), /for 10 Credits/);
     assert.throws(() => stops(lists({ gives: 2 })), /about the item on the screen/);
     assert.throws(() => stops(lists({ to: OTHER })), /own account to get the MANA/);
+    assert.throws(() => stops(lists({ only: [{ contractAddress: OTHER }] })), /on no other condition/);
     assert.throws(() => stops(lists({ id: 1n })), /about the item on the screen/);
     assert.throws(() => stops(lists({ at: AMOY_CREDITS_MANAGER })), /on Marketplace V3/);
   });

@@ -2,7 +2,7 @@
 // chain RPC is a recorded fake.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { custom, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
+import { custom, encodeFunctionData, erc20Abi, HttpRequestError, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
 import { answer, keyFrom, testnetWallet, WalletRefusal, type TestnetWallet } from "./wallet.mts";
 
@@ -35,7 +35,8 @@ function fakeRpc() {
             throw new Error(`unexpected ${method}`);
         }
       },
-    });
+      // What this chain doesn't answer is not worth asking again.
+    }, { retryCount: 0 });
   return { calls, transport };
 }
 
@@ -187,7 +188,7 @@ describe("testnetWallet", () => {
   it("signs a transaction locally for the current testnet and broadcasts it there", async () => {
     const { calls, transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport });
-    const hash = await w.request({ method: "eth_sendTransaction", params: [{ from: w.address, to: "0x0000000000000000000000000000000000000002", value: "0x1", data: "0x" }] });
+    const hash = await w.request({ method: "eth_sendTransaction", params: [{ from: w.address, to: "0x0000000000000000000000000000000000000002", value: "0x0", data: "0x" }] });
     const raw = calls.find((c) => c.method === "eth_sendRawTransaction")!;
     assert.equal(raw.chainId, 80002);
     const tx = parseTransaction((raw.params as [Hex])[0]);
@@ -335,6 +336,73 @@ describe("testnetWallet", () => {
     for (const from of [other, wallet.address]) await assert.rejects(wallet.request({ method: "personal_sign", params: [login, from] }), WalletRefusal);
     await assert.rejects(wallet.request({ method: "personal_sign", params: [stringToHex("Anything else"), other] }), WalletRefusal);
     assert.deepEqual(wallet.wanted.map((w) => [w.asked.what, w.declined ?? false]), [["to sign “Decentraland Login”", false], ["for personal_sign", true], ["for personal_sign", true]]);
+  });
+  it("lets the site ask the account it was switched to for one login, and declines it", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+    const other = `0x${"bb".repeat(20)}` as Hex;
+    Object.assign(wallet, { switchedTo: other, signsIn: true, allows: () => { throw new Error("not expected"); } });
+    for (let n = 0; n < 2; n++) await assert.rejects(wallet.request({ method: "personal_sign", params: [login, other] }), WalletRefusal);
+    assert.deepEqual(wallet.wanted.map((w) => w.why), [undefined, "not expected"]);
+  });
+  it("counts a transaction that the node never answered for, and none that was never sent", async () => {
+    const silent = new HttpRequestError({ url: "https://rpc.example.com" });
+    for (const [fails, why, lost] of [["eth_sendRawTransaction", silent, 1], ["eth_sendRawTransaction", new Error("nonce too low"), 0], ["eth_getBlockByNumber", silent, 0]] as const) {
+      const { transport } = fakeRpc();
+      const cut = (chainId: number) => (o: never) => {
+        const t = transport(chainId)(o);
+        return { ...t, request: async (r: { method: string }) => {
+          if (r.method === fails) throw why;
+          return t.request(r as never);
+        } };
+      };
+      const wallet = testnetWallet({ key: KEY, transport: cut as never });
+      await assert.rejects(wallet.sendOwn({ to: `0x${"aa".repeat(20)}`, data: "0x" }));
+      assert.deepEqual([wallet.lost, wallet.sent], [lost, []], `${fails}: ${why.name}`);
+    }
+  });
+  it("lets a sign-in alone ask for a login, and only for one", async () => {
+    for (const holds of [false, true]) {
+      const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds });
+      wallet.allows = () => {
+        throw new Error("not expected");
+      };
+      const signs = () => wallet.request({ method: "personal_sign", params: [login, wallet.address] });
+      await assert.rejects(signs(), WalletRefusal);
+      wallet.signsIn = true;
+      await signs();
+      await assert.rejects(signs(), WalletRefusal);
+      assert.deepEqual([wallet.wanted.map((w) => w.why), wallet.bound], [["not expected", undefined, "not expected"], []]);
+    }
+  });
+  it("writes down and refuses every method that it doesn't know to be a read", async () => {
+    const { calls, transport } = fakeRpc();
+    const wallet = testnetWallet({ key: KEY, transport });
+    const unknown = ["eth_sendRawTransactionSync", "eth_getEncryptionPublicKey", "eth_decrypt", "wallet_invokeMethod", "any_other"];
+    for (const method of unknown) await assert.rejects(wallet.request({ method, params: ["0x00"] }), (e: WalletRefusal) => e.code === 4200);
+    assert.deepEqual([calls, wallet.wanted.map((w) => w.asked.what), wallet.wanted.every((w) => w.declined && w.why)], [[], unknown.map((m) => `for ${m}`), true]);
+  });
+  it("tells its step of the very call that it sends, and refuses one with two or with the chain's coin", async () => {
+    const { calls, transport } = fakeRpc();
+    const wallet = testnetWallet({ key: KEY, transport });
+    const [to, approve, other] = [`0x${"01".repeat(20)}` as Hex, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [`0x${"02".repeat(20)}`, 5n] }), "0x12345678"];
+    const sends = (tx: object) => wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to, ...tx }] });
+    await sends({ input: approve, value: "0x0" });
+    await sends({ data: approve, input: approve.toUpperCase().replace("0X", "0x") });
+    const sent = calls.filter((c) => c.method === "eth_sendRawTransaction").map((c) => parseTransaction((c.params as [Hex])[0]));
+    assert.deepEqual([sent.map((t) => t.data), wallet.wanted.map((w) => w.asked.call?.name)], [[approve, approve], ["approve", "approve"]]);
+    calls.length = 0;
+    await assert.rejects(sends({ data: approve, input: other }), /two different calls/);
+    await assert.rejects(sends({ data: approve, value: "0x1" }), /gives away 1 wei/);
+    assert.deepEqual([calls, wallet.wanted.slice(2).map((w) => w.declined)], [[], [true, true]]);
+  });
+  it("tells its step only of the fields that it signs, and signs the same with or without the rest", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+    const approve = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [`0x${"02".repeat(20)}`, 5n] });
+    const data = { domain: { name: "Any", version: "1", verifyingContract: "0x0000000000000000000000000000000000000001", salt: salt(80002) }, types: { MetaTransaction: [{ name: "functionData", type: "bytes" }] }, primaryType: "MetaTransaction", message: { functionData: "0x12345678" } };
+    const sign = (message: object) => wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify({ ...data, message: { ...data.message, ...message } })] });
+    // The call that nobody signs is one a person would agree to.
+    assert.equal(await sign({ functionSignature: approve }), await sign({}));
+    assert.deepEqual(wallet.wanted.map((w) => w.asked.call), [undefined, undefined]);
   });
   it("passes reads through to the testnet RPC", async () => {
     const { calls, transport } = fakeRpc();

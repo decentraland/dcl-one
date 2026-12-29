@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, erc20Abi, erc721Abi, parseAbi, parseEther } from "viem";
-import { askedToSend as sends, askedToSign, type Asked } from "./asked.mts";
+import { asSigned, askedToSend as sends, askedToSign, type Asked } from "./asked.mts";
 import { AMOY_MANA } from "./contracts.mts";
 import { accepts, buysNew, cancels, letsSell, letsSpendMana, MARKETPLACE, once, signs, STORE, stopsMana, transfers } from "./stops.mts";
 
@@ -28,8 +28,17 @@ const listing = { signer: YOU, signature: "0x12" as const, checks, sent: [theTok
 const BY = { from: ME, chain: 80002 };
 const askedToSend = (tx: { to?: string; data?: string }) => sends(tx, BY);
 const relayed = (contract: string, functionSignature: string) => askedToSign({ domain: { name: "Any", verifyingContract: contract }, types: {}, primaryType: "MetaTransaction", message: { nonce: "0", from: ME, functionSignature } }, BY);
-const signed = (sent: object[], received: object[]) => askedToSign({ domain: { name: "DecentralandMarketplacePolygon", verifyingContract: MARKETPLACE }, types: {}, primaryType: "Trade", message: { checks, sent, received } }, BY);
+const signed = (sent: object[], received: object[], more: object = {}) => askedToSign({ domain: { name: "DecentralandMarketplacePolygon", verifyingContract: MARKETPLACE }, types: {}, primaryType: "Trade", message: { checks: { ...checks, ...more }, sent, received } }, BY);
 const buy = encodeFunctionData({ abi: TRADES, functionName: "buy", args: [[{ collection: COLLECTION, ids: [3n], prices: [parseEther("1")], beneficiaries: [ME] }]] });
+
+describe("a message to sign", () => {
+  const types = { Trade: [{ name: "checks", type: "Checks" }, { name: "sent", type: "Asset[]" }, { name: "pair", type: "uint256[2]" }], Checks: [{ name: "uses", type: "uint256" }], Asset: [{ name: "value", type: "uint256" }] };
+  it("is told without what its signature doesn't cover, at any depth", () => {
+    const message = { checks: { uses: "1", expiration: "9" }, sent: [{ value: "5", beneficiary: ME }], pair: ["1", "2"], received: [] };
+    assert.deepEqual(asSigned({ domain: { name: "Any" }, types, primaryType: "Trade", message }), { domain: { name: "Any" }, types, primaryType: "Trade", message: { checks: { uses: "1" }, sent: [{ value: "5" }], pair: ["1", "2"] } });
+  });
+  it("keeps what isn't as its type says for the signature to refuse", () => assert.deepEqual(asSigned({ domain: {}, types, primaryType: "Trade", message: { checks: 3, sent: "none" } }).message, { checks: 3, sent: "none" }));
+});
 
 describe("what a wallet is asked", () => {
   it("is told by what the call or the signature does", () => {
@@ -85,6 +94,12 @@ describe("where a run that sends nothing ends", () => {
     refuses(signs("offer", token, "2"), signed([theToken], [manaOf("2")]), /token on the screen/);
     refuses(signs("listing", token, "2"), signed([theToken], [side(1n, COLLECTION, parseEther("2"))]), /for 2 MANA/);
     passes(signs("offer", token, "2"), signed([manaOf("2")], [theToken]));
+  });
+  it("takes a listing or an offer only when it can be taken once, on no other condition", () => {
+    const check = { contractAddress: YOU, selector: "0x70a08231", value: "0x", required: true };
+    for (const [kind, sent, received] of [["listing", [theToken], [manaOf("2")]], ["offer", [manaOf("2")], [theToken]]] as const) {
+      for (const more of [{ uses: 100n }, { uses: 0n }, { externalChecks: [check] }]) refuses(signs(kind, token, "2"), signed([...sent], [...received], more), /to be taken once, and on no other condition/);
+    }
   });
   it("takes a trade only if the wallet itself gets its side of it", () => {
     const to = (one: object, beneficiary: string) => ({ ...one, beneficiary });

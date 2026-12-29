@@ -12,7 +12,7 @@ import type { SignedTrade } from "./wallet.mts";
 const COUNTS = parseAbi(["function getAssetIndex(address _contractAddress, uint256 _tokenId, address _signer) view returns (uint256)"]);
 const MINED_MS = 2 * 60_000;
 /** What a transaction of a step that is over still gets to be mined. */
-const LATE_MS = 30_000;
+export const LATE_MS = 30_000;
 
 type Chain = Pick<Context, "chain" | "item">;
 type Sender = Pick<Person, "name" | "address" | "wallet">;
@@ -65,14 +65,17 @@ export async function permitOnly(c: Chain, x: Sender, wanted: Permission[]): Pro
 }
 const named = (p: Permission) => `${contractName(p.for)} ${p.what === "MANA" ? "to spend its MANA" : "to move its items"}`;
 /** Every permission of a wallet as it is now. The function it returns puts them all back, one that fails or not, and says
- * how many it had to, and which ones `left` as they shouldn't be. */
-export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"]): Promise<() => Promise<{ said: string; left: string[] }>> {
+ * how many it had to, and which ones `left` as they shouldn't be. It first waits for what the batch `sent`: a permission
+ * that isn't mined yet would be read as it was. Null: one that may have gone out, and nobody knows which. */
+export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"]): Promise<(sent: (Hex | null)[]) => Promise<{ said: string; left: string[] }>> {
   const x = { name, address: wallet.address, wallet };
   const list = all(c);
   const were = await Promise.all(list.map((p) => given(c, x, p)));
-  return async () => {
+  return async (sent) => {
     let changed = 0;
-    const left: string[] = [];
+    const mined = await Promise.all(sent.map((hash) => hash !== null && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).then(() => true, () => false)));
+    const late = mined.filter((m) => !m).length;
+    const left = late ? [`${name}'s permissions may not stay as they were: ${late === 1 ? "a transaction" : `${late} transactions`} of the batch may still be mined`] : [];
     for (const [n, p] of list.entries()) {
       try {
         if ((await given(c, x, p)) === were[n]) continue;

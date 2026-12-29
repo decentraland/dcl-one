@@ -13,13 +13,13 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
+import { allSent, leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
-import { cancelLeftOpen, permissionsNow } from "./lib/direct.mts";
+import { cancelLeftOpen, LATE_MS, permissionsNow } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
@@ -101,8 +101,9 @@ const tidies = (c: Context, people: Person[]): Step => ({
   },
 });
 
-/** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends by turning the permissions off. */
-async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promise<{ run: RunRecord; dir: string; full: string | null }> {
+/** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends
+ * by turning the permissions off. `sent`: gets what its windows sent, however it ends, with a null for what may have gone out and nobody knows. */
+async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: (Hex | null)[]): Promise<{ run: RunRecord; dir: string; full: string | null }> {
   const { origin, commit } = o.site;
   const on = placeFor(scenario);
   const { chain, maxGas } = o.at[on.name];
@@ -122,12 +123,15 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
   ];
   const [relayAround, balances] = await Promise.all([relayBalance(chain, relay), o.gas ? null : ledger(chain, accounts)]);
   const browser = await launchWithGraphics();
+  const opened: Person[] = [];
   try {
     const open = async (x: "a" | "b"): Promise<Person> => {
       const [name, key] = [x.toUpperCase(), keys[x]];
       const person = { name, key, address: address(key) };
       if (!names.includes(x)) return person as Person;
-      return { ...(await openActor(browser, { name, key, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds })), ...person };
+      const actor = { ...(await openActor(browser, { name, key, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds })), ...person };
+      opened.push(actor);
+      return actor;
     };
     const [a, b] = await Promise.all([open("a"), open("b")]);
     const people = [a, b].filter((x) => names.includes(x.name.toLowerCase() as "a"));
@@ -177,6 +181,8 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
         await evidence.step(step.name, step.actor, step.run, step.onFailure);
       }
     } finally {
+      // A window that closes takes the relay's answers with it.
+      if (o.gas) await Promise.all(people.map((x) => allSent(x, LATE_MS)));
       const around = await relayAround(run.steps.flatMap((s) => s.tx));
       await evidence.close(async (r) => {
         // Read once the windows are closed, when no page can send anything any more.
@@ -187,6 +193,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean): Promi
     }
     return { run, dir, full: relayFull(people) };
   } finally {
+    sent.push(...(await Promise.all(opened.map((x) => allSent(x, 0)))).flat());
     await browser.close();
   }
 }
@@ -286,7 +293,11 @@ async function main(): Promise<boolean> {
   // batch stopped.
   const people = gas && scenarios.some((s) => s !== PREFLIGHT) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
   const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
-  const putBack = await Promise.all(used.flatMap((p) => people.map(([name, key]) => permissionsNow({ chain: setup.at[p.name].chain, item: setup.item }, name, testnetWallet({ key, allowedTo: allowedTo(setup) })))));
+  const sent: Record<Place["name"], (Hex | null)[]> = { Amoy: [], Sepolia: [] };
+  const putBack = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
+    const back = await permissionsNow({ chain: setup.at[p.name].chain, item: setup.item }, name, testnetWallet({ key, allowedTo: allowedTo(setup) }));
+    return () => back(sent[p.name]);
+  })));
   const spent = { Amoy: 0, Sepolia: 0 };
   let full: string | null = null;
   // Nothing starts at a price that nobody could read, either.
@@ -300,7 +311,7 @@ async function main(): Promise<boolean> {
     const stop = asked[n] || !gas || scenario === PREFLIGHT ? null : (on === AMOY ? full : null) ?? whyStop(spent[on.name], maxBatchGas, await relayHolds(), on.coin) ?? (await dear(on));
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
     // One that sends may have used up what the next one waits for.
-    const row = asked[n] ?? (gas && !stop ? await waits(scenario) : null) ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
+    const row = asked[n] ?? (gas && !stop ? await waits(scenario) : null) ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);

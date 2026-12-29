@@ -490,7 +490,9 @@ const CHANGES = variants("UC-06", "Something changes while the purchase is open"
           await appears(c.a.page, s, c.a.page.getByTestId("price-changed"));
           await s.shot("the purchase, with the new price");
           if (c.a.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay before A saw the new price");
-          return `${mustSay(await text(c.a.page, "price-changed"), /price .*changed/i)}. It now costs ${await text(c.a.page, "pay-with-mana-amount")}`;
+          const [told, amount] = [mustSay(await text(c.a.page, "price-changed"), /price .*changed/i), await text(c.a.page, "pay-with-mana-amount")];
+          if (parseEther(amount.replaceAll(",", "")) !== parseEther(c.price) * 2n) throw new Error(`the purchase asks for ${amount} MANA, not twice ${c.price}`);
+          return `${told}. It now costs ${amount} MANA`;
         },
       },
     ],

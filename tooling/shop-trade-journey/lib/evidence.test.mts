@@ -160,6 +160,14 @@ describe("Evidence", () => {
     await assert.rejects(evidence.step("one", "A", (s) => (decline("to buy"), s.wait("the receipt", async () => undefined, 60_000)), "ends", wantsBuy), Held);
     assert.equal(evidence.run.steps[0]!.stopped, true);
   });
+  it("fails a run whose page asks for the same again once the wallet declined, unless the step takes both", async () => {
+    const again = await holding("held-again");
+    await assert.rejects(again.evidence.step("one", "A", async () => (again.decline("to buy"), again.decline("to buy")), "ends", wantsBuy), /asked to buy, which this step does not expect after the one before/);
+    assert.deepEqual([again.evidence.run.steps[0]!.stopped, outcome(again.evidence.run)], [undefined, "failed"]);
+    const both = await holding("held-both");
+    await assert.rejects(both.evidence.step("one", "A", async () => (both.decline("to buy"), both.decline("to buy")), "ends", wantsBuy, [wantsBuy, wantsBuy]), Held);
+    assert.equal(both.evidence.run.steps[0]!.stopped, true);
+  });
   it("keeps what the page said once the wallet declined as a note, not as the step's failure", async () => {
     const { evidence, decline } = await holding("held-said");
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), Promise.reject(new Error("You cancelled"))), "ends", wantsBuy), Held);
@@ -345,11 +353,12 @@ describe("Evidence", () => {
   });
   describe("with wallets that send", () => {
     /** Asks a window's wallet as a page would, and says whether it agreed. */
-    const asks = ({ wallet }: Actor, what: string) => {
-      const one: Wanted = { asked: { what }, answered: Promise.resolve() };
+    const asks = ({ wallet }: Actor, what: string, binds = true) => {
+      const asked = { what, ...(binds ? { by: { from: "0x0000000000000000000000000000000000000001", chain: 80002 } } : {}) } as Asked;
+      const one: Wanted = { asked, answered: Promise.resolve() };
       wallet.wanted.push(one);
       try {
-        return (wallet.allows?.({ what }), "agreed");
+        return (wallet.allows?.(asked), "agreed");
       } catch (e) {
         Object.assign(one, { declined: true, why: (e as Error).message });
         return "declined";
@@ -379,6 +388,10 @@ describe("Evidence", () => {
       const free = await filmed("any", {});
       await free.evidence.step("one", "A", async () => [1, 2].map(() => asks(free.actors[0]!, "to tidy up")).join(), "ends", undefined, "any");
       assert.equal(free.evidence.run.steps[0]!.detail, "agreed,agreed");
+    });
+    it("fails even a step that may ask for anything when it asks for a login that no sign-in is waiting for", async () => {
+      const { evidence, actors } = await filmed("any-login", {});
+      await assert.rejects(evidence.step("one", "A", async () => void asks(actors[0]!, "to sign “Decentraland Login”", false), "ends", undefined, "any"), /asked to sign “Decentraland Login”, which this step does not expect/);
     });
     it("lets only the window that acts agree to what it likes", async () => {
       const { evidence, actors } = await filmed("any-whose", {});

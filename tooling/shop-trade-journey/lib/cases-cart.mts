@@ -5,8 +5,8 @@ import { passLogin, sentFromNow } from "./actor.mts";
 import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
 import { mintsIn, succeeded } from "./chain.mts";
 import { CHAIN_MS, CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, type Item, type ItemRow, type Token } from "./shop.mts";
-import type { Stops } from "./evidence.mts";
+import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import type { Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { SEPOLIA } from "./places.mts";
 import { restage } from "./stage.mts";
@@ -66,6 +66,17 @@ const pays = async (x: Person, s: Parameters<Step["run"]>[0]) => {
   await payAll(x).click();
   await followPurchase(x.page, s, "success-done");
 };
+
+/** Waits until what `x` has `sent` gave it one of each of `items`, and throws at more than one. */
+async function gotEach(c: Context, x: Person, s: StepTools, sent: () => Hex[], items: Item[]): Promise<string> {
+  const got = await s.wait("the receipts of one of each item", async () => {
+    const receipts = await succeeded(c.chain, sent());
+    const minted = items.map((i) => mintsIn(receipts, i.contract, x.address).filter((t) => t.itemId === i.itemId).length);
+    return minted.every(Boolean) ? minted : undefined;
+  }, CHAIN_MS);
+  if (got.some((n) => n !== 1)) throw new Error(`${x.name} got ${got.join(" and ")} of the items, in their order, not one of each`);
+  return `${x.name} has one of each`;
+}
 
 const fillsAndPays = "fills the cart and pays";
 const CART = variants("UC-07", "Pay for several items at once", [
@@ -138,9 +149,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
           name: "A owns one of each and paid for them once, and the cart is empty", part: "then",
           actor: "A",
           async run(s) {
-            const receipts = await succeeded(c.chain, sent());
-            const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
-            if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
+            await gotEach(c, c.a, s, () => sent(), [c.item, asItem(listed)]);
             await c.a.page.goto(`${c.sites}/shop/cart`);
             await c.a.page.getByTestId("cart-empty").waitFor({ timeout: PAGE_MS });
             // The relay can send a payment and lose its answer: only the balance tells of that one.
@@ -309,7 +318,9 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           async run(s) {
             await c.a.page.getByRole("button", { name: "Accept the changes" }).click();
             await appears(c.a.page, s, payAll(c.a));
-            return "The cart can be paid at the new total";
+            const [total, wanted] = [/\d[\d.,]*/.exec(await text(c.a.page, "pay-with-mana"))?.[0] ?? "0", (parseEther(c.price) * 22n) / 10n];
+            if (parseEther(total.replaceAll(",", "")) !== wanted) throw new Error(`the cart asks for ${total} MANA, not ${formatEther(wanted)}`);
+            return `The cart can be paid at the new total, ${total} MANA`;
           },
         },
       ];
@@ -346,7 +357,8 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           name: "A pays the first, and says no to the second", part: "when",
           actor: "A",
           stops: either(fromStore!, permission!, listing!),
-          asks: [payments[0]!, saysNo],
+          // One that sends nothing declines the first, and the Shop can go on to the second and its permission.
+          asks: c.gas ? [payments[0]!, saysNo] : inAnyOrder(fromStore!, permission!, listing!),
           async run(s) {
             sent = sentFromNow(c.a);
             await appears(c.a.page, s, payAll(c.a));
@@ -356,7 +368,11 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
               c.a.wallet.refuses = () => ++payment > 1;
             }
             await payAll(c.a).click();
-            await appears(c.a.page, s, c.a.page.getByTestId("resume-checkout"), 4 * PAGE_MS);
+            const failed = c.a.page.getByTestId("cart-checkout").filter({ has: c.a.page.getByTestId("buy-error") });
+            await appears(c.a.page, s, failed, 4 * PAGE_MS);
+            await s.shot("what the Shop says of the payment that failed");
+            await failed.getByRole("button", { name: "Cancel", exact: true }).click();
+            await appears(c.a.page, s, c.a.page.getByTestId("resume-checkout"));
             await s.shot("the cart, with one paid and one to pay");
           },
         },
@@ -367,10 +383,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           async run(s) {
             await c.a.page.getByTestId("resume-checkout").click();
             await followPurchase(c.a.page, s, "success-done");
-            const receipts = await succeeded(c.chain, sent());
-            const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
-            if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
-            return "A has one of each";
+            return gotEach(c, c.a, s, () => sent(), [c.item, asItem(listed)]);
           },
         },
       ];

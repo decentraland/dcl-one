@@ -221,8 +221,9 @@ stopped before sending, or that it wasn't reached.
   people pay the relay's account, or it pays for them, doesn't count.
 - The wallet writes down every signature and transaction it is asked for, the moment it is asked, and each step answers for
   all of them, up to its last picture. One that the step doesn't expect is declined and fails it, and so is one for another
-  chain, account or contract, or that comes between two steps. One that the person says no to is checked all the same. One
-  that comes once the last step is over fails the run.
+  chain, account or contract, or that comes between two steps. So is the same request again once the wallet declined it, and
+  a login that no sign-in is waiting for. One that the person says no to is checked all the same. One that comes once the
+  last step is over fails the run.
 - What an earlier step would have left on the site is **staged**: a listing or an offer signed by its owner's key, for an
   hour, and shown only in the run's own windows (`lib/staged.mts`). A staged rental carries no signature that a contract takes.
 - What an earlier transaction would have left on Sepolia, such as a permission, is staged in what the run's windows read from
@@ -267,7 +268,9 @@ A use case that sends goes on where it stops without `--spend-gas`:
   one batch need three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a
   comes after them.
 
-Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before it.
+Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
+it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
+fails: check the permissions by hand.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
@@ -360,6 +363,7 @@ for each run, and the videos of the latest and of the runs that failed. An older
 in. A batch of 20 or more goes by use case, folded, with a button for each result. `--top <batch>` shows another batch in
 full, `--note <text>` adds a line at the top, and a `catalogue.html` already in the folder gets a link. It deletes from the
 folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs, or that has runs of its own.
+It refuses to write through a link, and to show a run whose folder is one.
 
 A step pictures the forms as they open and as they are filled, and any other screen its dialog shows on the way. The test
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says
@@ -387,7 +391,11 @@ there with viem. It names its account only to a page that asked to connect. Only
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;
-- requests for another address, and `eth_sign`, `eth_signTransaction` and `eth_sendRawTransaction`.
+- a transaction that gives away the chain's coin, or whose `data` and `input` are two different calls;
+- requests for another address, and any method that it doesn't know to be a read, such as `eth_sign` or
+  `eth_sendRawTransaction`.
+
+It tells its step only of the fields of a message that the signature covers.
 
 `personal_sign` is not chain-bound, which is one more reason to use a wallet that holds nothing on
 mainnet.

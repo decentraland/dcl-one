@@ -65,7 +65,7 @@ describe("what a wallet is asked on Sepolia", () => {
   });
   it("is to sign a listing of it, on Sepolia's marketplace", () => {
     const signsIt = (chain: number, contract: string = SEPOLIA.marketplace) =>
-      askedToSign({ domain: { verifyingContract: contract }, types: {}, primaryType: "Trade", message: { checks: { expiration: String(Math.floor(Date.now() / 1000) + 86_400) }, sent: [nft(LAND)], received: [{ ...mana("2"), beneficiary: ME }] } }, { ...by, chain });
+      askedToSign({ domain: { verifyingContract: contract }, types: {}, primaryType: "Trade", message: { checks: { uses: "1", expiration: String(Math.floor(Date.now() / 1000) + 86_400) }, sent: [nft(LAND)], received: [{ ...mana("2"), beneficiary: ME }] } }, { ...by, chain });
     const stops = signs("listing", LAND, "2", SEPOLIA);
     assert.match(stops(signsIt(sepolia.id)), /to sign a listing of the LAND -5,12 for 2 MANA.*in 1 days/);
     assert.throws(() => stops(signsIt(80002)), /this run is on Sepolia/);

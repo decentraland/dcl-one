@@ -998,8 +998,9 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
       const amount = c.gas ? c.price : "50";
       return [
         holds(c, c.a, (t) => (token = t)),
+        // With it off, the Shop would ask for that permission first.
+        sellPermission(c, c.a, true),
         ...(c.gas ? [
-          sellPermission(c, c.a, true),
           ...offered(c, c.b, c.a, () => token, amount),
           {
             name: "B spends its MANA", part: "given",
