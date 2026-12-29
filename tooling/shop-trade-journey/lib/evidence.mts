@@ -23,7 +23,7 @@ const MOST_SCREENS = 20;
 /** For a page's init script: covers each address it writes whole, of a wallet or of the tests' inbox, or that someone types in
  * a field, before it is drawn, and the code of a sign-in, so no picture or video shows one. */
 export const COVER_ADDRESSES = `(() => {
-  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@]+[+][^\\s@]+@[^\\s@]+/;
+  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@+]{1,64}[+][^\\s@]{1,200}@[^\\s@]/;
   const field = (node) => node.matches?.("input, textarea") && node.toggleAttribute("data-e2e-address", whole.test(node.value));
   const cover = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
