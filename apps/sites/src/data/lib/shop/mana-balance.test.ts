@@ -172,6 +172,45 @@ it.each([1, 2])("back online, reads an old balance once more, shown in %i places
   expect(call).toHaveBeenCalledOnce();
 });
 
+it("back online after the device slept, reads a balance that got old meanwhile", async () => {
+  const balance = mounted();
+  await vi.waitFor(() => expect(balance()).toEqual(READ));
+  call.mockClear().mockImplementation(answers(7n));
+  // Asleep, the clock goes on and the page's timers don't.
+  const woke = Date.now() + 3_600_000;
+  vi.spyOn(Date, "now").mockImplementation(() => woke);
+  await browserSays("online");
+  await vi.waitFor(() => expect(balance()).toEqual({ ...READ, data: 7n }));
+  expect(call).toHaveBeenCalledOnce();
+});
+
+it("back online, makes again a read that a closed dialog left going, though what is still on screen takes its balance for new", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  const reader = { call };
+  const { result, rerender } = renderHook(
+    ({ dialog }) => {
+      useManaBalanceRead(dialog ? ACCOUNT : null, 137, reader, 0);
+      return useManaBalanceRead(ACCOUNT, 137, reader, 300_000);
+    },
+    { wrapper, initialProps: { dialog: false } },
+  );
+  await vi.waitFor(() => expect(result.current.data).toBe(5n));
+  call.mockClear();
+  const fail = held();
+  call.mockImplementation(answers(7n));
+  rerender({ dialog: true });
+  await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+  await browserSays("offline");
+  rerender({ dialog: false });
+  expect(result.current.fetchStatus).toBe("fetching");
+  await browserSays("online");
+  expect(call.mock.calls[0]![3]!.aborted).toBe(true);
+  await fail();
+  await vi.waitFor(() => expect(result.current).toMatchObject({ ...READ, data: 7n }));
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
 it("back online, reads again a balance whose last read failed, with the one before it on screen", async () => {
   const balance = mounted();
   await vi.waitFor(() => expect(balance()).toEqual(READ));

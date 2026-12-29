@@ -26,8 +26,9 @@ export function useManaBalanceRead(address: string | null | undefined, chainId: 
     const read = { queryKey: manaBalanceKey(address, chainId), exact: true, type: "active" } as const;
     const again = async (event: Event) => {
       const query: Query | undefined = client.getQueryCache().find(read);
-      // One that never answered or failed counts as old too.
-      if (!query?.isStale()) return;
+      // One that never answered or failed counts as old too. By the clock, not by what the query last told the page: that
+      // waits for a timer, and a device that slept can be back online before it runs.
+      if (!query || (query.state.fetchStatus === "idle" && !query.isStaleByTime(staleTime))) return;
       const done = readAgainOn.get(event) ?? new Set();
       if (done.has(query)) return;
       readAgainOn.set(event, done.add(query));
@@ -36,7 +37,7 @@ export function useManaBalanceRead(address: string | null | undefined, chainId: 
     };
     window.addEventListener("online", again);
     return () => window.removeEventListener("online", again);
-  }, [client, address, chainId]);
+  }, [client, address, chainId, staleTime]);
   return useQuery({
     queryKey: manaBalanceKey(address, chainId),
     enabled: !!address,
