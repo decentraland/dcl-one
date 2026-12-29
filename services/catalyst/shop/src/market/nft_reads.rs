@@ -4951,17 +4951,23 @@ mod tests {
     /// The owner of [`seed_owner_reads`].
     const OWNER_READS_OWNER: &str = "0x00000000000000000000000000000000000000aa";
 
-    // These parity matrices bind many windows to the same SQL. Exercise a
-    // custom plan for the first window of every shape, then let PostgreSQL
-    // reuse a generic plan for the remaining limits and offsets. The setting
-    // ends with the transaction, before any independent plan checks.
+    // Give the first window of every shape a custom plan with the usual
+    // join search. For repeated limits and offsets, reuse a generic plan
+    // and keep explicit join groups together. These checks compare rows.
+    // The separate plan checks run outside these transactions.
     async fn parity_window_plan(tx: &mut PgConnection, window: usize) {
         let mode = match window {
-            0 => "SET LOCAL plan_cache_mode = force_custom_plan",
-            1 => "SET LOCAL plan_cache_mode = force_generic_plan",
+            0 => {
+                "SET LOCAL plan_cache_mode = force_custom_plan; \
+                  SET LOCAL join_collapse_limit = DEFAULT; SET LOCAL from_collapse_limit = DEFAULT"
+            }
+            1 => {
+                "SET LOCAL plan_cache_mode = force_generic_plan; \
+                  SET LOCAL join_collapse_limit = 1; SET LOCAL from_collapse_limit = 1"
+            }
             _ => return,
         };
-        sqlx::query(mode).execute(tx).await.unwrap();
+        sqlx::raw_sql(mode).execute(tx).await.unwrap();
     }
 
     /// An owner's read that looks each candidate's orders up answers, page
