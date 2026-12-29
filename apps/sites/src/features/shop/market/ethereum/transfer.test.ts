@@ -1128,6 +1128,37 @@ describe("a transfer on Ethereum", () => {
       expect([controller, owner]).toEqual([ANA, ANA]);
     });
 
+    it("should stop saying another transaction goes first once a read after it can't tell, and keep that the record went", async () => {
+      const s = await feeRisesAfterRecord();
+      const nonce = parseTransaction(raws[0]!).nonce! + 1;
+      const elsewhere = { purchase: purchaseKey(transfer(BETO, { tokenId: "8" }), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b7".repeat(32)}` as Hex, nonce, maxFee: "1", sentAt: clock };
+      records.write(account, [...records.read(account), elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = nonce + 1;
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ cause: "another-pending" });
+      // The other one went through, and the read after it gets no answer for the transfer's gas.
+      chain.receipts.set(elsewhere.hash, { status: 1, gasUsed: 130_000n, price: 1n, block: chain.block });
+      chain.minedNonce = BigInt(nonce + 1);
+      chain.estimate = () => {
+        throw new RpcError("timeout", null);
+      };
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] } });
+      expect(s.snapshot().send).not.toHaveProperty("cause");
+      expect(raws).toHaveLength(1);
+    });
+
+    it("should keep that the record went when Check again over its new fee ends in a refusal", async () => {
+      const s = await feeRisesAfterRecord();
+      // Read again, the recipient now takes more gas than a transfer may: the rest can't go.
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 500_001n);
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] });
+      expect(raws).toHaveLength(1);
+    });
+
     it("should say that another transaction goes first, with no hash to link, when another send holds the account's turn", async () => {
       const s = await feeRisesAfterRecord();
       let release!: () => void;

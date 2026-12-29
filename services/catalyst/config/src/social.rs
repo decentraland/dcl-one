@@ -1045,8 +1045,9 @@ pub struct SocialConfig {
     )]
     pub segment_web_project_id: String,
 
-    /// Days a `social.client_events` row is kept before the purge deletes it.
-    #[arg(long, env = "CLIENT_EVENTS_RETENTION_DAYS", default_value_t = 30)]
+    /// Days a `social.client_events` row is kept before the purge deletes it. A stored key refuses
+    /// a repeated delivery (Segment retries for 4 hours) and a stopped badge processor resumes from the rows.
+    #[arg(long, env = "CLIENT_EVENTS_RETENTION_DAYS", default_value_t = 3)]
     pub client_events_retention_days: u32,
 }
 
@@ -1370,7 +1371,7 @@ mod tests {
         assert_eq!(defaults.segment_expected_realm, None);
         assert_eq!(defaults.segment_expected_realm_url, None);
         assert_eq!(defaults.segment_web_project_id, "ncCetmghaPEGFVVa1n8hKY");
-        assert_eq!(defaults.client_events_retention_days, 30);
+        assert_eq!(defaults.client_events_retention_days, 3);
         let configured = social(&[
             ("SEGMENT_SIGNING_KEY", "k"),
             ("FORCE_EXPLORER_CONTEXT_VALIDATION", "true"),

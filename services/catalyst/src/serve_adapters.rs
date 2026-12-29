@@ -280,11 +280,13 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             let held = held.map(|g| {
                 let build::MarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 } = g;
                 land_map::LandMarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 }
@@ -306,6 +308,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             .map_err(land_market_error)?;
             let land_map::LandMarketGeneration {
                 rewrites,
+                flags,
                 orders,
                 data,
             } = generation;
@@ -315,6 +318,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
                 rows: market_snapshot(rows),
                 generation: Some(build::MarketGeneration {
                     rewrites,
+                    flags,
                     orders,
                     data,
                 }),

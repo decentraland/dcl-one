@@ -20,7 +20,7 @@ import { evmAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { usdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
-import { BOOK, storeMint, wearableResale } from "@shop/payment/fixtures";
+import { BOOK, cheapResale, storeMint, wearableResale } from "@shop/payment/fixtures";
 import type { OfferFetcher } from "@shop/cart/revalidate";
 import { subscribeShopQueries } from "@shop/discovery/queryCache";
 import BuyModal, { resetBuyNowCarts, splitReason } from "./BuyModal";
@@ -171,6 +171,14 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(authorizations(demo)).toHaveLength(0);
     // The buyer's own cart never held it.
     expect(demo.cart.getSnapshot().lines).toEqual([]);
+  });
+
+  it("tells a web3 wallet that it also pays the network fee of a price below the relay's minimum, and only of that", async () => {
+    buyResale("web3", 10n ** 21n, { item: { ...RESALE, offer: (x) => cheapResale(x) } });
+    expect(await settledDialog()).toHaveTextContent("Paid with MANA on Polygon. Your wallet also pays the network fee.");
+    cleanup();
+    buyResale("web3", 10n ** 21n);
+    expect(await settledDialog()).not.toHaveTextContent("network fee");
   });
 
   it("bought, it leaves the cart it was saved in before; until then it stays there, and so does the rest", async () => {

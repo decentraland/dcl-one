@@ -125,6 +125,16 @@ describe("the Shop's pinned bars", () => {
     expect(top - bar).toBeGreaterThanOrEqual(16);
     expect(top - bar).toBeLessThanOrEqual(18);
     expect(bottom).toBeLessThanOrEqual(800 - 16);
+    // Taller than the window, it scrolls on its own: its Checkout is reached with the page where it was.
+    const reached = await page.evaluate<{ below: boolean; hit: boolean; page: number }>(`(() => {
+      const summary = document.querySelector(".shop-cart__side");
+      const checkout = summary.querySelector("button");
+      const below = checkout.getBoundingClientRect().top > summary.getBoundingClientRect().bottom;
+      summary.scrollTop = summary.scrollHeight;
+      const c = checkout.getBoundingClientRect();
+      return { below, hit: document.elementFromPoint((c.left + c.right) / 2, (c.top + c.bottom) / 2) === checkout, page: window.scrollY };
+    })()`);
+    expect(reached).toEqual({ below: true, hit: true, page: 1000 });
   }, 60_000);
 
   it("on a desktop: each on its own layer, so a blurred bar can't drop out for a frame while the page scrolls, blur kept", async () => {
