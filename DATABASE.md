@@ -7801,9 +7801,9 @@ transaction that clears its block. Balance, stream and progress requests combine
 a flag lookup with the operator block by wallet. Only the boolean and a generic
 message are public to that wallet. The admin listing retains the evidence.
 Spending and reservation check the operator's
-block alone, so a flag never holds credits a wallet has. Other readers are a studio's grant
-(`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
-studio's own checks) and the admin list
+block alone, so a flag never holds credits a wallet has. A studio's grant
+(`studio_grants.rs`) and a scene's reward (`scene_rewards.rs`) read both under the
+studio's lock, after their own checks. The other reader is the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
@@ -7826,8 +7826,8 @@ INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
 
-Invariants. A flag sets the wallet's claim block indicator and
-refuses a studio's grant to the wallet. The admin's unflag
+Invariants. A flag sets the wallet's claim block indicator and, as the operator's
+block does, refuses a studio's grant or a scene's reward to the wallet. The admin's unflag
 or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,

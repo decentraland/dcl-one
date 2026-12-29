@@ -1535,15 +1535,9 @@ impl Credits {
         }
 
         // Keep private account restrictions behind every public eligibility,
-        // budget and cap check so an unpaid request cannot probe the flag.
-        let flagged: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM credits.wallet_flags WHERE address = $1)",
-        )
-        .bind(&ask.recipient)
-        .fetch_one(&mut *tx)
-        .await?;
-        if flagged {
-            return Err(ineligible(ask, "wallet_flag"));
+        // budget and cap check so an unpaid request cannot probe them.
+        if Credits::claim_blocked_on(&mut *tx, &ask.recipient).await? {
+            return Err(ineligible(ask, "wallet_restricted"));
         }
 
         let credits = (amount / USD_CENTS_PER_CREDIT).to_string();
