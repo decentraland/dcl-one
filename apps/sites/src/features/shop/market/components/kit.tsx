@@ -11,7 +11,7 @@ import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttem
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useMemo, useState, type ReactNode } from "react";
 
-import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -106,16 +106,19 @@ export function WalletRequired({ what, managed = false }: { what: string; manage
   const { account } = useShopWallet();
   const { signsIn, action } = useNoSigner(managed);
   return (
-    <div className="mk-note" role="status" data-testid="shop-wallet-required">
-      <p>
-        {signsIn ? "Sign in again to continue." : `${what} needs a web3 wallet to sign${account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.`}
-      </p>
-      {action ? (
-        <Button size="sm" onClick={action.run}>
-          {action.label}
-        </Button>
-      ) : null}
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-wallet-required"
+      actions={
+        action ? (
+          <Button size="sm" onClick={action.run}>
+            {action.label}
+          </Button>
+        ) : undefined
+      }
+    >
+      {signsIn ? "Sign in again to continue." : `${what} needs a web3 wallet to sign${account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.`}
+    </Alert>
   );
 }
 

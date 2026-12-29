@@ -56,6 +56,7 @@ describe("the offer dialog when the account can't sign one here", () => {
     const email = withNoSigner(137, { session: "web2" });
     expect(within(email.dialog).queryByTestId("shop-offer-needs-wallet")).toBeNull();
     expect(within(email.dialog).getByTestId("shop-wallet-required")).toHaveTextContent(/^Sign in again to continue\.Sign in$/);
+    expect(within(email.dialog).getByRole("status")).toHaveAttribute("data-tone", "warning");
     fireEvent.click(within(email.dialog).getByRole("button", { name: "Sign in" }));
     expect([email.onSignIn.mock.calls.length, email.onConnectWallet.mock.calls.length]).toEqual([1, 0]);
     cleanup();
