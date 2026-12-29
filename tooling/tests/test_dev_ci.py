@@ -291,6 +291,10 @@ class DevCiTest(unittest.TestCase):
 
     def test_files_that_rust_sources_name_run_the_rust_tests(self):
         references = self.scanned_once()
+        # The Rust order handler and the Shop client share the missing-order response.
+        self.assertIn('library/ui/apps/shop/credits/payments-stripe.ts', references)
+        self.assertTrue(self.rust('library/ui/apps/shop/credits/payments-stripe.ts'))
+        self.assertFalse(self.rust('library/ui/apps/shop/InWorldShop.module.css'))
         # The event poster default that the backend embeds.
         self.assertIn('apps/sites/public/assets/event-default.webp', references)
         for reference in references:
