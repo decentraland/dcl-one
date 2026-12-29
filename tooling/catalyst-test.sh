@@ -179,7 +179,13 @@ if [ "$planned" = true ]; then
 fi
 if [ -n "$inventory" ]; then exit 0; fi
 # Keep the planner and its coverage independent of the storage available on each runner.
+unset CATALYST_SHOP_SCOPE
 if [ "${CATALYST_TEST_BATCHES:-}" = 1 ]; then
+  if [ "${GITHUB_BASE_REF:-}" = ci/audit-shop-query-scope ]; then
+    CATALYST_SHOP_SCOPE=$(python3 "$root/tooling/catalyst-test-scope.py") || CATALYST_SHOP_SCOPE=full
+    export CATALYST_SHOP_SCOPE
+    echo "Shop query trial selection: $CATALYST_SHOP_SCOPE"
+  fi
   python3 "$root/tooling/catalyst-test-targets.py" batches < "$logs/shard" > "$logs/batches"
   mv "$logs/batches" "$logs/shard"
 fi

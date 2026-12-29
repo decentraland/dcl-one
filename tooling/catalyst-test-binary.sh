@@ -94,6 +94,20 @@ for line in listed.stdout.splitlines():
 if not names or len(names) != len(set(names)):
     sys.exit(f"catalyst-test: invalid test inventory from {binary} ({len(names)} entries)")
 selected = sorted(names)[part - 1 :: total]
+# Filter after the stride. Even with a full run on another shard, every
+# retained test stays on its original worker and in its original batch.
+if (os.environ.get("CATALYST_SHOP_SCOPE") == "query-audit" and total == 64
+        and re.fullmatch(r"catalyst_shop-[0-9a-f]+", os.path.basename(binary))):
+    queries = {
+        "market::nft_reads::land_listing_tests::the_offers_read_a_bounded_number_of_buffers",
+        "market::nft_reads::tests::the_owner_gate_reads_what_the_per_candidate_lookup_reads",
+        "market::nft_reads::tests::the_per_source_window_pages_like_the_whole_set",
+        "market::nft_reads::tests::the_recently_sold_lane_pages_like_the_whole_set",
+    }
+    if queries.issubset(names):
+        for name in sorted(queries.intersection(selected)):
+            print(f"Shop query trial omitted {name}", flush=True)
+        selected = [name for name in selected if name not in queries]
 if not selected:
     print("test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s")
     sys.exit(0)
@@ -126,6 +140,7 @@ wait "$running" || status=$?
 disarm
 trap - INT TERM
 if [ "$status" -eq 0 ]; then
+  sed -n "/^Shop query trial omitted /p" "$log"
   sed -n "s|^test result|$label|p" "$log"
   exit 0
 fi
