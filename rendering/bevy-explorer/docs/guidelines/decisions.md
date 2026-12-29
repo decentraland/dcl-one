@@ -768,11 +768,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,
@@ -799,7 +800,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   moderator cannot delete another member's. Anyone who sees the list likes and unlikes, one
   request at a time for each announcement, and the count changes once the service answers. The
   author shows a verified mark or their #tag, and the official mark when the post comes marked
-  `isOfficial` by the social API. A post or a delete reads the first page again. Every failure is
+  `isOfficial` by the social API. A post or a delete reads the first page again. The same text sent again
+  after a failure keeps its `Idempotency-Key`, and this node's social API stores one post for it. The page
+  remembers only the last announcement that has not gone through, and only until the list's first page shows it.
+  After that, or once another text or community was sent in between, the same text gets a new key. Every failure is
   toasted with unity-explorer's four texts. A member who sees no announcements reads "No
   Announcements here yet!". A private community's announcements are not read for someone who
   isn't a member (the service refuses them); their tab stays empty. Differences: POST stays off
@@ -1649,6 +1653,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: the calendar never steps before today.** unity-explorer steps back by the days
   shown and locks the arrow only on today itself, so after the highlighted events come or go,
   or past midnight, it reaches earlier days. Here a step back stops at today.
+- **Events page: a repeating event is on each of its dates.** Upstream shows it under its next
+  date only, in the calendar and in the day view. Here each date has its card, as on the website,
+  and the detail opens on the date pressed. The reminder is the event's, so it shows on
+  every one. A day view of today also lists the events live since an earlier day, as its column.
+  The service sends ten dates of an event. The bridge scene works out the later ones of a daily or
+  weekly rule; an event with another rule keeps its ten. The read has only an end, and this node's
+  service answers it with at most 500 events, by their next start: with more before that end, the
+  ones that start last are missing.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and
@@ -2781,6 +2793,34 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   never stop spinning. The held facing is re-applied over scene writes; skipping the billboard
   instead would show the scene's raw rotation and swing the camera with it. We don't keep Unity's
   distance: walking up to a billboard, it faces the player until they pass it.
+- **A web crash that memory caused says so, and nothing warns before it.** The crash screen reads
+  "The world ran out of memory" when the browser's error says it as the frames stop, when the
+  engine's allocator was refused memory (`src/memory.rs`), or when the graphics card refused a
+  texture or buffer before the errors that stopped the picture (`deploy/web/engine/boot.js`). The
+  Explorer Error's text starts with which memory ran out, and its source is that of the error that
+  told of it, if one did, even when a panic or a stall came after. A refusal that was survived names
+  a later crash too, for as long as the page lives: nothing says when its effect ends. The player's
+  advice is the same either way, but the Explorer Error keeps the two apart: `confirmed` when the
+  error that stopped the engine tells of the memory, else `suspected`, with the time since the
+  refusal and whose memory it was (`crates/analytics/README.md`). The first
+  panic, trap, or error that says memory ran out, that the frames did not outlive is what stopped them,
+  and what comes after it does not change the cause. So the engine's refusal names a stall or a
+  trap, but not a panic that came first. A hidden tab draws no frames unless Run in Background is on,
+  so there an early memory
+  error can name a later, unrelated crash. The graphics card's refusal names a flood of GPU errors
+  or a lost device, but not a stall. A lost device with no refusal before it stays an ordinary crash
+  unless its own message says memory, since the browser does not reliably say why it was lost. It
+  also explains the errors around it, such as a refused buffer, but not a panic or a trap that came
+  before it: the engine had already died of that. A browser that refuses the engine
+  its memory at start-up is not covered: the engine has not started, and the page shows its start-up
+  error.
+  No notice comes earlier because nothing the page can read moves before such a death. The memory
+  tiers (`MemoryPressure`) compare the engine's live allocations with 4 GiB: Warning starts at
+  2,867 MiB, and the web readings on record peak at 734 MiB. WebGPU tells neither how much
+  graphics memory there is nor how much is used, and a browser that ends the whole tab leaves no
+  page to say anything. Reopen with a reading that rises before a real death.
+  unity-explorer has no counterpart: it has no browser client, its memory budget only drives what
+  it loads and unloads, and its one player-facing check is of the machine's specs before it starts.
 
 ## Deliberate choices that look like mistakes
 

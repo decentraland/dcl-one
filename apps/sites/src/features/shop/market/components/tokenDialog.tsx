@@ -13,7 +13,7 @@ import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useShopProvider } from "./kit";
+import { useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -96,6 +96,7 @@ export type Block = { title?: string; text: ReactNode; /** It only says how some
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
+  const { signsIn, action } = useNoSigner(managed);
   const { host } = wallet;
   if (!wallet.account)
     return {
@@ -108,10 +109,10 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
     };
   if (!provider)
     return {
-      text: <>{what} needs a web3 wallet.</>,
-      action: host?.onConnectWallet ? (
-        <DialogButton variant="primary" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
+      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet.</>,
+      action: action ? (
+        <DialogButton variant="primary" onClick={action.run}>
+          {action.label}
         </DialogButton>
       ) : undefined,
     };

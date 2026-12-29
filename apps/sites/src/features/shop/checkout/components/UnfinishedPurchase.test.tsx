@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { ComponentProps } from "react";
+
+import type { CartGroup } from "@shop/cart/partition";
+import type { CartLine, GroupProgress } from "@shop/model/purchase";
+import UnfinishedPurchase from "./UnfinishedPurchase";
+
+type Props = ComponentProps<typeof UnfinishedPurchase>;
+
+const HASH = `0x${"1".repeat(64)}` as const;
+const names = ["Black Sun Glasses", "Party Bundle", "Rainbow Hat", "Green Hoodie"];
+const lines = names.map((name, i) => ({ id: `line-${i}`, display: { name }, asset: { token: { kind: "item" } }, quantity: 1 }) as CartLine);
+
+const payment = (status: GroupProgress["status"], over: Partial<GroupProgress> = {}, method: "credits" | "mana" = "credits"): GroupProgress =>
+  ({
+    keyId: `${method}-${over.lineIds?.join() ?? status}`,
+    key: { method, chainId: 137, contract: `0x${"ab".repeat(20)}`, call: { kind: "storeBuy" } },
+    lineIds: ["line-0"],
+    status,
+    creditIds: [],
+    txHash: null,
+    failure: null,
+    updatedAt: 0,
+    attempts: 1,
+    ...over,
+  }) as unknown as GroupProgress;
+
+const MANA = 10n ** 18n;
+/** What Resume charges for `of`: 12 Credits, or 2.5 MANA. */
+const priced = (of: GroupProgress, total: object = of.key.method === "credits" ? { method: "credits", quoted: 120, charged: 120 } : { method: "mana", amount: (5n * MANA) / 2n }) => ({ keyId: of.keyId, total }) as CartGroup;
+
+function show(payments: GroupProgress[], over: Partial<Props> = {}) {
+  const spies = { onCheckAgain: vi.fn(), onResume: vi.fn(), onStartOver: vi.fn() };
+  const drawn = (of: GroupProgress[]) => <UnfinishedPurchase titleId="t" payments={of} unpaid={of.map((p) => priced(p))} results={{}} lines={lines} canSendAgain managed={false} canResume signedIn {...spies} {...over} />;
+  const view = render(drawn(payments));
+  const notice = screen.getByTestId("cart-unfinished");
+  const [title, message] = [...notice.querySelectorAll("p")].map((p) => p.textContent);
+  return { ...spies, notice, title, message, rerender: (now: GroupProgress[]) => view.rerender(drawn(now)), says: () => within(notice).getAllByRole("listitem").map((li) => li.textContent) };
+}
+
+const CONFIRMING = "A purchase from this cart is still being confirmed";
+const UNFINISHED = "A purchase from this cart didn't finish";
+const cancelled = { failure: { kind: "rejected" as const, message: "You cancelled the request in your wallet." } };
+
+describe("the notice of a purchase with one payment", () => {
+  it.each<[string, GroupProgress, string, string, string]>([
+    ["failed", payment("failed", cancelled), "error", UNFINISHED, "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["failed on chain", payment("failed", { txHash: HASH, failure: { kind: "reverted", message: "The transaction failed on-chain. Nothing was bought." } }), "error", UNFINISHED, "The transaction failed on-chain. Nothing was bought. Not paid yet: Black Sun Glasses for 12 Credits. View transaction"],
+    ["expired", payment("expired"), "error", UNFINISHED, "The reservation expired before it was used. Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["never started", payment("idle"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["never started, in MANA", payment("idle", {}, "mana"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 2.5 MANA on Polygon."],
+    ["was being prepared when the page went", payment("authorizing"), "warning", UNFINISHED, "Not paid yet: Black Sun Glasses for 12 Credits."],
+    ["has a transaction", payment("submitted", { txHash: HASH }), "info", CONFIRMING, "Sent. Waiting for the network… View transaction"],
+    ["was handed to the wallet", payment("submitted"), "info", CONFIRMING, "Sent. Confirm in your wallet if it asks…"],
+    ["is on the network", payment("pending", { txHash: HASH }), "info", CONFIRMING, "Waiting for the network to confirm it. This can take a few minutes. View transaction"],
+    ["has no answer, and nothing of it was kept", payment("submitted", {}, "mana"), "warning", CONFIRMING, "We can't tell whether this payment went through, and it can't be sent again from here. Check My Items to see if it arrived."],
+  ])("that %s: says what became of it, once, in its tone", (_, only, tone, title, message) => {
+    const shown = show([only]);
+    expect([shown.notice.dataset.tone, shown.title, shown.message]).toEqual([tone, title, message]);
+    expect(shown.notice).toHaveAttribute("role", "status");
+    expect(within(shown.notice).queryByRole("list")).toBeNull();
+    expect(screen.getByText(title)).toHaveAttribute("id", "t");
+    if (only.txHash) expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(HASH));
+  });
+
+  it.each<[string, "credits" | "mana", number, string]>([
+    ["Credits", "credits", 137, "Not paid yet: Black Sun Glasses, to be paid in Credits."],
+    ["MANA on Polygon", "mana", 137, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon."],
+    ["MANA on Ethereum", "mana", 1, "Not paid yet: Black Sun Glasses, to be paid in MANA on Ethereum."],
+  ])("still says it is paid in %s when its price can't be told", (_, method, chainId, message) => {
+    const only = payment("idle", {}, method);
+    expect(show([{ ...only, key: { ...only.key, chainId: chainId as 1 } }], { unpaid: [] }).message).toBe(message);
+  });
+
+  it.each([
+    ["one Credit", { method: "credits", quoted: 10, charged: 10 }, 1, "Not paid yet: Black Sun Glasses for 1 Credit."],
+    ["what is charged after a discount", { method: "credits", quoted: 360, charged: 300 }, 3, "Not paid yet: Black Sun Glasses × 3 for 30 Credits."],
+  ])("counts %s", (_, total, quantity, message) => {
+    const only = payment("idle");
+    const several = lines.map((l) => ({ ...l, quantity }));
+    expect(show([only], { lines: several, unpaid: [priced(only, total)] }).message).toBe(message);
+  });
+
+  it.each<[string, Partial<GroupProgress>, string]>([
+    ["interrupts when it fails while it is waited for here", { txHash: HASH, status: "pending" }, "alert"],
+    ["waits its turn when it had failed before, which the purchase window said", { status: "idle" }, "status"],
+  ])("%s", (_, before, role) => {
+    const { rerender } = show([{ ...payment("idle"), ...before }]);
+    expect(screen.getByTestId("cart-unfinished")).toHaveAttribute("role", "status");
+    rerender([payment("failed", { ...cancelled, txHash: HASH })]);
+    expect(screen.getByTestId("cart-unfinished")).toHaveAttribute("role", role);
+    expect(screen.getByTestId("cart-unfinished").dataset.tone).toBe("error");
+  });
+
+  it("says when to look again while the relay asks to wait", () => {
+    const sent = payment("submitted");
+    const results: Props["results"] = { [sent.keyId]: { status: "pending", txHash: null, wait: "Try again in 5 minutes." } };
+    const { notice, message } = show([sent], { results });
+    expect([notice.dataset.tone, message]).toEqual(["warning", "Payment unconfirmed. Check your wallet before retrying. Try again in 5 minutes."]);
+  });
+
+  it("never sends an email account to a wallet", () => {
+    const sent = payment("submitted");
+    expect(show([sent], { managed: true }).message).toBe("Sent. Waiting for an answer…");
+    const results: Props["results"] = { [sent.keyId]: { status: "pending", txHash: null, wait: "Try again in 5 minutes." } };
+    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onStartOver={() => {}} />);
+    expect(screen.getByText("Payment unconfirmed. Check My Items before retrying. Try again in 5 minutes.")).toBeVisible();
+  });
+});
+
+describe("the notice of a purchase with several payments", () => {
+  it("names what each one left buys, and says the others won't be charged again", () => {
+    const { says, notice } = show([
+      payment("confirmed", { txHash: HASH, lineIds: ["gone"] }),
+      payment("failed", { ...cancelled, lineIds: ["line-0"] }),
+      payment("idle", { lineIds: ["line-1", "line-2"] }, "mana"),
+    ]);
+    expect(says()).toEqual([
+      "You cancelled the request in your wallet. Not paid yet: Black Sun Glasses for 12 Credits.",
+      "Not paid yet: Party Bundle and Rainbow Hat for 2.5 MANA on Polygon.",
+      "Another payment went through and won't be charged again. View transaction",
+    ]);
+    expect(notice.dataset.tone).toBe("error");
+    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(HASH));
+  });
+
+  it("says an expired reservation charged nothing while another payment is being confirmed", () => {
+    const { says } = show([payment("expired", { lineIds: ["line-0"] }), payment("pending", { lineIds: ["line-1"], txHash: HASH })]);
+    expect(says()[0]).toBe("Black Sun Glasses: The reservation expired before it was used. Nothing was charged.");
+  });
+
+  it("holds the ones that wait on another, with nothing to do but wait", () => {
+    const { says, notice, title } = show([payment("idle", { lineIds: ["line-0"] }), payment("pending", { lineIds: names.map((_, i) => `line-${i}`), txHash: HASH })]);
+    expect(says()).toEqual([
+      "Black Sun Glasses: Waiting for another payment in this checkout to be confirmed.",
+      "Black Sun Glasses and 3 more: Waiting for the network to confirm it. This can take a few minutes. View transaction",
+    ]);
+    expect([notice.dataset.tone, title]).toEqual(["info", CONFIRMING]);
+  });
+
+  it("links every payment that went through, and tells one whose items were removed", () => {
+    const { says, notice } = show([payment("confirmed", { txHash: HASH, lineIds: ["a"] }), payment("confirmed", { txHash: `0x${"2".repeat(64)}`, lineIds: ["b"] }), payment("submitted", { lineIds: ["removed"] }, "mana")], { canSendAgain: false });
+    expect(says()).toEqual([
+      "An item you removed: We can't tell whether this payment went through, and it can't be sent again from here. Check My Items to see if it arrived.",
+      "Other payments went through and won't be charged again. View transaction 1 View transaction 2",
+    ]);
+    expect(notice.dataset.tone).toBe("warning");
+    expect(within(notice).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      ["View transaction 1", expect.stringContaining(HASH)],
+      ["View transaction 2", expect.stringContaining("2".repeat(64))],
+    ]);
+  });
+
+  it("numbers a payment's own link beside those of the ones that went through", () => {
+    const { says } = show([payment("confirmed", { txHash: HASH, lineIds: ["a"] }), payment("failed", { ...cancelled, txHash: `0x${"2".repeat(64)}`, lineIds: ["removed"] })]);
+    expect(says()).toEqual([
+      "You cancelled the request in your wallet. Not paid yet: an item you removed for 12 Credits. View transaction 1",
+      "Another payment went through and won't be charged again. View transaction 2",
+    ]);
+  });
+});
+
+describe("the way on from a purchase that isn't over", () => {
+  it("only checks one that was sent: it is never resumed nor dropped", () => {
+    const { onCheckAgain, onResume } = show([payment("pending", { txHash: HASH })], { canResume: false });
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(onCheckAgain).toHaveBeenCalledTimes(1);
+    expect(onResume).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Resume|Start over/ })).toBeNull();
+  });
+
+  it("resumes or drops one that wasn't", () => {
+    const { onCheckAgain, onResume, onStartOver } = show([payment("failed", cancelled)]);
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+    expect([onResume, onStartOver, onCheckAgain].map((f) => f.mock.calls.length)).toEqual([1, 1, 0]);
+  });
+
+  it.each([
+    ["it can't be resumed now", { canResume: false }],
+    ["nobody is signed in", { signedIn: false }],
+  ])("keeps Resume off while %s", (_, over) => {
+    show([payment("failed", cancelled)], over);
+    expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+  });
+});

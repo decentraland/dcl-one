@@ -28,7 +28,7 @@ export function WalletTransactions({ account, network, display }: WalletTransact
     ? rows
       ? "Couldn't refresh transactions. The history shown may be out of date."
       : isHistoryUnavailable(transfers.error)
-        ? "Transaction history is not available on this node."
+        ? "Transaction history is not available right now."
         : "We couldn't load your transactions. Please try again later."
     : undefined;
 

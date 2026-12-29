@@ -32,7 +32,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::email::{self, BODY, CONTENT_WIDTH, FONT, HEADING};
-use crate::market::MarketplaceState;
+use crate::market::{MarketplaceState, moderation};
 use crate::shared::identity::Address;
 use crate::shared::markup::escape_html;
 use crate::shared::notifications::{
@@ -272,7 +272,8 @@ pub fn backoff(attempts: i32) -> Duration {
 /// Enqueues one delivery per pending subscriber of the item, each with its
 /// inbox notice (the `pending_once` unique makes a duplicate trigger a no-op
 /// for both), in the caller's transaction, so both commit with the signal.
-/// The inbox keeps each wallet's own preferences. Returns the rows enqueued.
+/// The inbox keeps each wallet's own preferences. A flagged item
+/// (`moderation`) is announced to nobody. Returns the rows enqueued.
 pub async fn enqueue_on(
     conn: &mut sqlx::PgConnection,
     item: &OnSaleItem,
@@ -280,18 +281,19 @@ pub async fn enqueue_on(
     shop_base_url: &str,
     trigger: &str,
 ) -> sqlx::Result<u64> {
-    let queued: Vec<(i64, String)> = sqlx::query_as(
+    let queued: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH queued AS ( \
              INSERT INTO shop.item_notify_outbox (request_id, contract_address, item_id, item_name, trigger) \
              SELECT r.id, r.contract_address, r.item_id, $3, $4 \
              FROM shop.item_notify_requests r \
-             WHERE r.contract_address = $1 AND r.item_id = $2 AND r.status = 'pending' \
+             WHERE r.contract_address = $1 AND r.item_id = $2 AND r.status = 'pending' AND NOT {flagged} \
              ON CONFLICT (request_id) WHERE status = 'pending' DO NOTHING \
              RETURNING id, request_id \
          ) \
          SELECT q.id, r.address::text FROM queued q JOIN shop.item_notify_requests r ON r.id = q.request_id \
          ORDER BY q.id",
-    )
+        flagged = moderation::item_flagged_sql("$1", "$2"),
+    )))
     .bind(&item.contract_address)
     .bind(&item.item_id)
     .bind(&item.item_name)
@@ -422,7 +424,9 @@ async fn known(pool: &PgPool, keys: Vec<(String, String)>) -> sqlx::Result<Vec<K
 /// (bounded): ask once which of them their creator sells, record each change
 /// and, on a false -> true transition, enqueue the waitlist in the same
 /// transaction. Only a change needs a write transaction, and it is recorded
-/// only over the observation it was decided against.
+/// only over the observation it was decided against. What is recorded is what
+/// the creator sells, flagged (`moderation`) or not, so clearing a flag is no
+/// transition.
 pub async fn watch_pass(
     pool: &PgPool,
     sales: Sales<'_>,
@@ -442,7 +446,7 @@ pub async fn watch_pass(
         .iter()
         .map(|k| (k.contract.clone(), k.item_id.clone()))
         .collect();
-    let on_sale_now = sales(keys).await?;
+    let on_sale_now = moderation::own(sales(keys)).await?;
     for Known {
         contract,
         id: item_id,
@@ -667,7 +671,8 @@ const OFF_SALE: &str = "the item is no longer on sale";
 
 /// Why this claim's row is not to be sent now: `Some(None)` when nothing speaks
 /// against it, `None` when the claim no longer holds the pending row, which was
-/// claimed again after this claim's lease ended, or ended.
+/// claimed again after this claim's lease ended, or ended. A flagged item's row
+/// (`moderation`) ends without a send.
 /// "On sale" is the watcher's own verdict, so a row dropped for it is enqueued
 /// again by the watcher's next transition. It names the claim, not the time
 /// left on it: a claim whose lease ran out and that nobody took yet still
@@ -676,15 +681,17 @@ pub(super) async fn claim_at_dispatch(
     pool: &PgPool,
     claimed: &Claimed,
 ) -> sqlx::Result<Option<Option<String>>> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT CASE WHEN r.status <> 'pending' THEN 'the request is no longer pending' \
+                     WHEN {flagged} THEN 'the item is not available' \
                      WHEN NOT w.on_sale THEN $4 END \
          FROM shop.item_notify_outbox o \
          JOIN shop.item_notify_requests r ON r.id = o.request_id \
          LEFT JOIN shop.item_availability_watch w \
              ON w.contract_address = o.contract_address AND w.item_id = o.item_id \
          WHERE o.id = $1 AND o.status = 'pending' AND o.attempts = $2 AND o.next_attempt_at = $3",
-    )
+        flagged = moderation::item_flagged_sql("o.contract_address", "o.item_id"),
+    )))
     .bind(claimed.id)
     .bind(claimed.attempts)
     .bind(claimed.lease_until)

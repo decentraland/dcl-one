@@ -116,8 +116,8 @@ describe('World DetailsTab', () => {
       expect(descriptionField().getAttribute('placeholder')).toBe(
         'Write something about your world here',
       );
-      expect(screen.getByText('5/50')).toBeTruthy();
-      expect(screen.getByText('8/140')).toBeTruthy();
+      expect(screen.getByText('5/100')).toBeTruthy();
+      expect(screen.getByText('8/1000')).toBeTruthy();
     });
 
     it('should show the categories and the thumbnail, with neither CANCEL nor SAVE', async () => {
@@ -127,7 +127,7 @@ describe('World DetailsTab', () => {
       expect(screen.getByRole('img', { name: 'Thumbnail' }).getAttribute('src')).toBe(
         'https://content.example/thumb.png',
       );
-      expect(screen.getByText('PNG or JPG | 1920x1080 (16:9)')).toBeTruthy();
+      expect(screen.getByText('PNG or JPG | 1920x1080 (16:9) | up to 1 MB')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Change thumbnail' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
@@ -141,6 +141,56 @@ describe('World DetailsTab', () => {
       expect(screen.getByText('No image set')).toBeTruthy();
       expect(screen.queryByRole('img', { name: 'Thumbnail' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Change thumbnail' })).toBeTruthy();
+    });
+  });
+
+  describe('when a thumbnail is picked', () => {
+    const LIMIT = 1024 * 1024;
+    const pick = (size: number) =>
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+        target: { files: [new File([new Uint8Array(size)], 'thumb.png', { type: 'image/png' })] },
+      });
+    const tooLarge = () => screen.queryByRole('alert')?.textContent;
+
+    it('should refuse one over the limit of the service and keep the picture', async () => {
+      await renderTab();
+
+      pick(LIMIT + 1);
+
+      expect(tooLarge()).toBe('This image is over 1 MB. Choose a smaller one.');
+      expect(screen.getByRole('img', { name: 'Thumbnail' }).getAttribute('src')).toBe(
+        'https://content.example/thumb.png',
+      );
+      edit(nameField(), 'Fixture Plaza');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      });
+      expect(putWorldSettings).toHaveBeenCalledWith('0xme', 'plaza.dcl.eth', {
+        title: 'Fixture Plaza',
+      });
+    });
+
+    it.each(['Cancel', 'Save'])('should drop the refusal at %s', async button => {
+      await renderTab();
+      edit(nameField(), 'Fixture Plaza');
+      pick(LIMIT + 1);
+      expect(tooLarge()).toBeDefined();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: button }));
+      });
+
+      expect(tooLarge()).toBeUndefined();
+    });
+
+    it('should take one at the limit, also after a refused one', async () => {
+      await renderTab();
+      pick(LIMIT + 1);
+
+      pick(LIMIT);
+
+      expect(await screen.findByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+      expect(tooLarge()).toBeUndefined();
     });
   });
 
@@ -273,24 +323,85 @@ describe('World DetailsTab', () => {
       expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
     });
 
-    it('should block SAVE over a limit and say so', async () => {
+    it.each([
+      ['a name of 3 characters', nameField, 'x'.repeat(3)],
+      ['a name of 100 characters', nameField, 'x'.repeat(100)],
+      ['a description of 3 characters', descriptionField, 'x'.repeat(3)],
+      ['a description of 1,000 characters', descriptionField, 'x'.repeat(1000)],
+      ['a description whose line breaks fill it to 1,000', descriptionField, '\n'.repeat(500)],
+    ])('should allow %s', async (_, field, value) => {
       await renderTab();
-      edit(descriptionField(), 'x'.repeat(141));
+      edit(field(), value);
 
-      expect(screen.getByText('141/140')).toBeTruthy();
-      expect(screen.getByText('Use 140 characters or fewer.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+    });
+
+    it.each([
+      ['an empty name', nameField, '', '0/100', 'Use 3 to 100 characters.'],
+      ['a name of 2 characters', nameField, 'xx', '2/100', 'Use 3 to 100 characters.'],
+      [
+        'a name of 101 characters',
+        nameField,
+        'x'.repeat(101),
+        '101/100',
+        'Use 3 to 100 characters.',
+      ],
+      ['an empty description', descriptionField, '', '0/1000', 'Use 3 to 1000 characters.'],
+      [
+        'a description of 1,001 characters',
+        descriptionField,
+        'x'.repeat(1001),
+        '1001/1000',
+        'Use 3 to 1000 characters.',
+      ],
+      // Form data sends each line break as two characters.
+      [
+        'a description whose line breaks take it over 1,000',
+        descriptionField,
+        `${'x'.repeat(998)}\nx`,
+        '1001/1000',
+        'Use 3 to 1000 characters.',
+      ],
+    ])('should block SAVE for %s and say so', async (_, field, value, counter, error) => {
+      await renderTab();
+      edit(field(), value);
+
+      expect(screen.getByText(counter)).toBeTruthy();
+      expect(screen.getByText(error)).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
     });
   });
 
-  describe('when the World already has a name over the limit', () => {
-    it('should open in the error state, with SAVE blocked until the name fits', async () => {
-      await renderTab({ ...saved, title: 'x'.repeat(51) });
+  describe('when a stored text is outside the limits', () => {
+    it.each([
+      ['a name over the limit', { title: 'x'.repeat(101) }],
+      ['a description over the limit', { description: 'x'.repeat(1001) }],
+      ['no description', { description: undefined }],
+    ])('should save the other fields with %s', async (_, stored) => {
+      await renderTab({ ...saved, categories: [], ...stored });
+      expect(screen.queryByText(/^Use 3 to/)).toBeNull();
 
-      expect(screen.getByText('Use 50 characters or fewer.')).toBeTruthy();
+      fireEvent.click(categories());
+      fireEvent.click(byText(within(screen.getByRole('listbox')).getAllByRole('option'), '🎨 Art'));
+      await act(async () => {
+        fireEvent.click(byText(screen.getAllByRole('button', { hidden: true }), 'Save'));
+      });
 
+      expect(putWorldSettings).toHaveBeenCalledWith('0xme', 'plaza.dcl.eth', {
+        categories: ['art'],
+      });
+    });
+
+    it('should block SAVE once that text is edited, until it fits or is as stored', async () => {
+      const title = 'x'.repeat(102);
+      await renderTab({ ...saved, title });
       edit(descriptionField(), 'A bigger square');
+
+      edit(nameField(), 'x'.repeat(101));
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+
+      edit(nameField(), title);
+      expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
 
       edit(nameField(), 'Plaza');
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);

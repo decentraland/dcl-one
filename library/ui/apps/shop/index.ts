@@ -1,6 +1,7 @@
 export { ShopFooter } from './ShopFooter'
 export { default as ShopChrome, ShopNavigation } from './ShopChrome'
 export type { ShopNavSet, ShopNavTab, ShopSection } from './ShopChrome'
+export { heightInChrome } from './heightInChrome'
 export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './ShopManaAction'
 export { ShopManaMark } from './ShopManaMark'
 export { ShopManaLine, ShopManaText } from './ShopManaText'
@@ -126,7 +127,6 @@ export {
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
-export { ShopFlowBanner } from './ShopFlowBanner'
 export {
   ShopCataloguePrice,
   ShopCatalogueCreditsAmount,
@@ -134,7 +134,6 @@ export {
 } from './ShopCataloguePrice'
 export { ShopSaleTag } from './ShopSaleTag'
 export { ShopCartSummary, type CartSummaryProps } from './ShopCartSummary'
-export type { FlowTone } from './ShopFlowBanner'
 export { ShopPaymentCtas, type PaymentCtasProps } from './ShopPaymentCtas'
 export { cardRarity } from './cardRarity'
 export {

@@ -1,6 +1,6 @@
 ---
 name: engine-design-note
-description: Use before writing code for a new Explorer engine feature, a new mechanism (state, queue, console command, launch option, HUD bridge message, background task) or a change that spans more than one engine plugin or the engine and the HUD. Produces a half-page design note for the engine's code owner to accept before implementation, so the design is settled before the code is written.
+description: Use before writing code for a new Explorer engine feature, a new mechanism (state, queue, console command, launch option, HUD bridge message, background task) or a change spanning more than one engine plugin or the engine and the HUD. Produces a half-page design note for the engine's code owner to accept first.
 ---
 
 # Write an engine design note

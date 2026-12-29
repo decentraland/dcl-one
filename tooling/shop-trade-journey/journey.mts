@@ -18,30 +18,19 @@ import { fileURLToPath } from "node:url";
 import { createPublicClient, erc721Abi, erc20Abi, formatEther, http, isAddress, keccak256, parseAbi, parseEther, toHex, zeroAddress, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
 import { polygonAmoy } from "viem/chains";
-import type { Browser, BrowserContext, Page, Response } from "playwright-core";
+import type { Page, Response } from "playwright-core";
 import { launch, waitForDiscountedPrice } from "./lib/browser.mts";
-import { AMOY_CREDITS_MANAGER } from "./lib/contracts.mts";
+import { openActor, signIn, type Actor } from "./lib/actor.mts";
+import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./lib/contracts.mts";
 import { journeyEnv, parseDiscount, parseItem, parseToken, parseTopup } from "./lib/env.mts";
+import { capAmoy, gweiNow } from "./lib/fees.mts";
+import { maxGweiIn, tooDear } from "./lib/mode.mts";
 import { signedPost } from "./lib/signed.mts";
 import { chargedMana, collectionInRoot, couponData, couponProofs, settledCall, soldItem } from "./lib/settlement.mts";
-import { answer, DEFAULT_RPC, keyFrom, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./lib/wallet.mts";
+import { DEFAULT_RPC, keyFrom } from "./lib/wallet.mts";
 
-const AMOY_MANA = "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" as const;
 const RELAYED = 4 * 60_000; // a relayed or mined step: signature, relay, inclusion, the Shop's indexing
 const OUT = fileURLToPath(new URL("../../state/shop-trade-journey/", import.meta.url));
-// The Decentraland contracts on Amoy a trade sends transactions to (contracts.decentraland.org's
-// addresses.json under `amoy`), plus the token's own collection.
-const AMOY_TRADE_CONTRACTS = [
-  AMOY_MANA,
-  // The off-chain marketplaces V3, V2 and V1 (MarketplaceV5, V4 and V3 in that list), as the Shop names
-  // them in library/ui/apps/shop/checkout/chain/contracts.ts.
-  "0x36fd1434a6c4b8ade80c9847c1d15033ce34488c",
-  "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
-  "0x6ab20ae56673ed65f520b7be332aeb61b3ed727d",
-  "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0", // MarketplaceV2: on-chain orders
-  "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d", // BidV2
-  "0xe36abc9ec616c83caaa386541380829106149d68", // CollectionStore
-];
 // The primary loop's other destinations: ending a discount calls the CouponManager V3 (under `amoy` in
 // addresses.json), and a credits purchase goes through dcl-one's own CreditsManager (./lib/contracts.mts).
 const AMOY_COUPON_MANAGER = "0x6c956587d9fe70032781edcdc626310648575382";
@@ -61,6 +50,8 @@ const MY_STORE_ON = "window.__SHOP_FLAGS__ = { ...(window.__SHOP_FLAGS__ || {}),
 const env = journeyEnv();
 const preflightOnly = process.argv.includes("--preflight");
 const primaryLoop = process.argv.includes("--primary");
+const { maxGwei } = maxGweiIn(process.argv.slice(2));
+capAmoy(maxGwei);
 const sites = (env.E2E_SITES_URL ?? env.FOUNDATION_DEV_SITES_URL ?? "").replace(/\/$/, "");
 if (!sites) throw new Error("Set E2E_SITES_URL, or run under eval \"$(foundation-dev env)\" so FOUNDATION_DEV_SITES_URL names the stack");
 // Trades signed here are written to the stack's database, so it must be a testnet stack's. The profile
@@ -81,29 +72,8 @@ const repriced = env.E2E_REPRICE ?? "2";
 const bid = env.E2E_BID ?? "1";
 const amoy = createPublicClient({ chain: polygonAmoy, transport: http(env.E2E_RPC_AMOY ?? DEFAULT_RPC[polygonAmoy.id]) });
 
-type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page };
 type Step = { name: string; ok: boolean; ms: number; detail?: string; tx: Hex[] };
 const steps: Step[] = [];
-
-async function actor(browser: Browser, name: string, key: Hex, allowedTo: string[], initScript?: string): Promise<Actor> {
-  const wallet = testnetWallet({ key, chainId: polygonAmoy.id, allowedTo });
-  // No __SHOP_CHAIN__ override: the Shop settles on whatever the profile's VITE_SHOP_CHAIN_ID built it
-  // for, and the wallet refuses Polygon, so a stack not wired for Amoy fails at its first signature.
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
-  await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
-    if (source.frame !== source.page.mainFrame() || new URL(source.frame.url()).origin !== new URL(sites).origin) {
-      return { error: { code: 4100, message: `refused: ${source.frame.url()} is not the Shop's page` } };
-    }
-    return answer(wallet, req);
-  });
-  await context.addInitScript(PAGE_PROVIDER);
-  if (initScript) await context.addInitScript(initScript);
-  const page = await context.newPage();
-  wallet.onChainChanged = (id) => void page.evaluate((hex) => (window as never as { __e2eWalletEmit: (e: string, v: string) => void }).__e2eWalletEmit("chainChanged", hex), `0x${id.toString(16)}`).catch(() => {});
-  page.on("pageerror", (e) => console.log(`  [${name}] page error: ${e.message}`));
-  return { name, wallet, context, page };
-}
 
 async function step(name: string, who: Actor, run: () => Promise<string | void>): Promise<void> {
   const started = Date.now();
@@ -121,23 +91,6 @@ async function step(name: string, who: Actor, run: () => Promise<string | void>)
     console.log(`FAILED\n  ${(e as Error).message.split("\n")[0]}\n  screenshot: ${shot}`);
     throw e;
   }
-}
-
-async function signIn(a: Actor): Promise<void> {
-  // networkidle: the dev server's first visit compiles modules, and a click before hydration does nothing.
-  await a.page.goto(`${sites}/shop`, { waitUntil: "networkidle" });
-  await a.page.getByRole("button", { name: "Sign in" }).or(a.page.getByRole("link", { name: "Sign in" })).first().click();
-  // The Shop's sign-in leaves for the login page, whose injected-wallet option is MetaMask's (PAGE_PROVIDER
-  // reports isMetaMask). It is a first option when the browser has a wallet, or under "More options".
-  await a.page.waitForURL(/\/auth\/login/, { timeout: 60_000 });
-  await a.page.getByTestId("login-page").waitFor({ timeout: 60_000 });
-  await a.page.waitForLoadState("networkidle");
-  const metamask = a.page.locator('[data-testid="primary-metamask-button"], [data-testid="more-metamask-button"]');
-  if (!(await metamask.first().isVisible())) await a.page.getByTestId("show-more-button").click();
-  await metamask.first().click();
-  // Back on the Shop, signed in: the top bar's sign-in entry gives way to the account's avatar.
-  await a.page.waitForURL((url) => url.pathname.startsWith("/shop"), { timeout: 60_000 });
-  await a.page.locator(".dtb__signin").waitFor({ state: "detached", timeout: 60_000 });
 }
 
 const tokenPath = (t: { contract: string; tokenId: string }) => `${sites}/shop/token/${t.contract}/${t.tokenId}`;
@@ -308,18 +261,24 @@ async function trade(seller: Actor, buyer: Actor, s: Funds, b: Funds, token: { c
 /** Confirms the cart and walks its steps (approvals, the credits authorization, the purchase) to the receipt. */
 async function checkout(page: Page): Promise<void> {
   await page.getByTestId("confirm-checkout").click();
-  // The step's button is disabled while its approval runs (AuthorizeStep's `busy`), and the modal goes away
-  // once the cart moves on, so each pass waits for an enabled button, the receipt or the step's error.
-  const ready = page.locator('[data-testid="authorize-step-action"]:not([disabled])');
-  const busy = page.locator('[data-testid="authorize-step-action"][disabled]');
+  // The step's button is busy while its approval runs (`disabled`, or only `aria-disabled`, by the version of the
+  // dialog), and the modal goes away once the cart moves on, so each pass waits for a button that can be pressed, the
+  // receipt or the step's error.
+  const ready = page.locator('[data-testid="authorize-step-action"]:not([disabled]):not([aria-disabled="true"])');
+  const busy = page.locator('[data-testid="authorize-step-action"]:is([disabled], [aria-disabled="true"])');
   // Errors show in the approval modal or, for a refused authorization, a revert or a declined approval, in the group.
-  const failed = page.getByTestId("authorize-step").getByRole("alert").or(page.locator(".shop-group__status[role=alert]"));
+  // Later versions name both: the step's own error, and one notice over the cart, red only when a payment failed.
+  const failed = page
+    .getByTestId("authorize-step").getByRole("alert")
+    .or(page.getByTestId("authorize-step-error"))
+    .or(page.locator(".shop-group__status[role=alert]"))
+    .or(page.locator('[data-testid="cart-unfinished"][data-tone="error"]'));
   const done = page.getByTestId("success-done");
   for (let n = 0; n < 6; n++) {
     await ready.or(done).or(failed).first().waitFor({ timeout: RELAYED });
     if (await done.isVisible()) return;
     // A failed approval re-enables its button: report it rather than clicking it again.
-    if (await failed.isVisible()) throw new Error(`the cart's step failed: ${(await failed.first().innerText()).trim()}`);
+    if (await failed.first().isVisible()) throw new Error(`the cart's step failed: ${(await failed.first().innerText()).trim()}`);
     await ready.first().click();
     await busy.waitFor({ timeout: 5_000 }).catch(() => {});
   }
@@ -688,6 +647,9 @@ async function primary(seller: Actor, buyer: Actor, buyerKey: Hex, s: Funds, b: 
 }
 
 async function main(): Promise<void> {
+  // Over the limit its first transaction would wait and then not be sent, with the journey part done.
+  const dear = preflightOnly ? null : tooDear(await gweiNow(polygonAmoy.id, amoy), maxGwei);
+  if (dear) throw new Error(`it doesn't start: ${dear}`);
   const sellerKey = preflightOnly && !env.E2E_SELLER_KEY ? generatePrivateKey() : keyFrom(env, "E2E_SELLER_KEY");
   const buyerKey = preflightOnly && !env.E2E_BUYER_KEY ? generatePrivateKey() : keyFrom(env, "E2E_BUYER_KEY");
   const token = primaryLoop || (preflightOnly && !env.E2E_TOKEN) ? null : parseToken(env.E2E_TOKEN);
@@ -702,8 +664,8 @@ async function main(): Promise<void> {
   const flags = primaryLoop ? `${CREATOR_SALES_ON}\n${MARKETPLACE_ON}\n${MY_STORE_ON}` : MARKETPLACE_ON;
   const browser = await launch();
   try {
-    const seller = await actor(browser, "seller", sellerKey, sellerTo, flags);
-    const buyer = await actor(browser, "buyer", buyerKey, buyerTo, flags);
+    const seller = await openActor(browser, { name: "seller", key: sellerKey, allowedTo: sellerTo, sites, initScript: flags, holds: false });
+    const buyer = await openActor(browser, { name: "buyer", key: buyerKey, allowedTo: buyerTo, sites, initScript: flags, holds: false });
     console.log(`Stack ${sites}, settling on Amoy`);
     const s = await balances("seller", seller.wallet.address);
     const b = await balances("buyer ", buyer.wallet.address);
@@ -715,8 +677,8 @@ async function main(): Promise<void> {
       const body = (await res.json()) as { data?: { completedAt?: string | null } };
       return body.data?.completedAt ? `trades mirrored ${body.data.completedAt}` : "trades mirror has no complete pass yet";
     });
-    await step("seller signs in", seller, () => signIn(seller));
-    await step("buyer signs in", buyer, () => signIn(buyer));
+    await step("seller signs in", seller, () => signIn(seller, sites));
+    await step("buyer signs in", buyer, () => signIn(buyer, sites));
     if (primaryLoop) await primary(seller, buyer, buyerKey, s, b, item);
     else await trade(seller, buyer, s, b, token);
   } finally {

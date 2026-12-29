@@ -596,7 +596,7 @@ describe("EthereumOffer", () => {
 
   it.each<[string, string | RegExp]>([
     ["The offer is too low.", "The offer is too low. The offer wasn't sent."],
-    ["the trade must expire within 730 days", /^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/],
+    ["the trade must expire within 730 days", /^That date is too far ahead\. Choose an earlier one, or check the date and time on this device\. The offer wasn't sent\.$/],
   ])("should say why the node refused it: %s", async (message, said) => {
     api.post.mockRejectedValue(new ShopApiError(message, 400, "/v1/trades"));
     await mount();
