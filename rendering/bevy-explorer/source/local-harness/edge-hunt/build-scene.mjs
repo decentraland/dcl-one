@@ -1,4 +1,4 @@
-// Builds the track into build/realm with the movement scene's own SDK pins and exporter.
+// Rebuilds the committed track/ from scene/index.ts with the movement scene's own SDK pins and exporter.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const source = join(here, '../..')
 const work = join(here, 'build/scene')
-const out = join(here, 'build/realm')
+const out = join(here, 'track')
 for (const path of [work, out]) rmSync(path, { recursive: true, force: true })
 mkdirSync(join(work, 'src'), { recursive: true })
 for (const name of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json', '.dclignore']) {

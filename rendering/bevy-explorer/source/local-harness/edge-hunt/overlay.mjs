@@ -4,14 +4,14 @@ import { Hunt } from './analyze.mjs'
 
 const FPS = [null, 60, 30, 15, 10]
 const HITCHES = [0, 100, 200, 400]
-const SCENES = [['empty', 'пустая'], ['crowd', 'толпа'], ['layers', 'слои'], ['both', 'толпа и слои']].map(([id, name]) => ({ id, name }))
+const SCENES = [['empty', 'empty'], ['crowd', 'crowd'], ['layers', 'layers'], ['both', 'crowd + layers']].map(([id, name]) => ({ id, name }))
 const SESSION = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
 const POLL_MS = 30
 const SAVE_MS = 10000
-const NAMES = { Space: 'Пробел', ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Ctrl', MouseLeft: 'ЛКМ', MouseRight: 'ПКМ', MouseMiddle: 'СКМ' }
+const NAMES = { ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Ctrl', MouseLeft: 'left mouse', MouseRight: 'right mouse', MouseMiddle: 'middle mouse' }
 const name = input => NAMES[input] ?? input.replace(/^(Key|Digit)/, '')
 const number = value => String(Math.round(value))
-const seconds = ms => (ms / 1000).toFixed(ms < 950 ? 2 : 1).replace('.', ',')
+const seconds = ms => (ms / 1000).toFixed(ms < 950 ? 2 : 1)
 
 const load = { fps: null, hitch: 0, scene: 'empty' }
 const engine = await import('/engine/pkg/webgpu_build.js')
@@ -57,24 +57,24 @@ function show(kind, words, until) {
   text(title, words[0]); text(line, words[1]); text(detail, words[2])
   flashUntil = until
 }
-const facts = pair => `${name(pair.input)}, пауза ${number(pair.gapMs)} мс, кадр ${number(pair.frameMs)} мс`
-const origin = pair => pair.artificialHitch ? 'хич искусственный' : pair.load.fps && pair.load.fps < 60 ? `предел ${pair.load.fps} FPS`
-  : pair.load.scene !== 'empty' ? 'тяжёлая сцена, без искусственных хичей' : 'без нагрузки'
+const facts = pair => `${name(pair.input)}, pause ${number(pair.gapMs)} ms, frame ${number(pair.frameMs)} ms`
+const origin = pair => pair.artificialHitch ? 'artificial hitch' : pair.load.fps && pair.load.fps < 60 ? `FPS capped at ${pair.load.fps}`
+  : pair.load.scene !== 'empty' ? 'heavy scene, no artificial hitches' : 'no extra load'
 function outcome(stuck) {
-  if (!stuck.move) return `сцена ${seconds(stuck.ms)} с считала клавишу отпущенной`
-  if (stuck.stoodMs) return `персонаж встал на ${seconds(stuck.stoodMs)} с`
-  return stuck.otherMoves ? `персонаж ${seconds(stuck.ms)} с шёл не туда` : `персонаж не успел встать (${seconds(stuck.ms)} с)`
+  if (!stuck.move) return `the scene saw the key as released for ${seconds(stuck.ms)} s`
+  if (stuck.stoodMs) return `the avatar stood still for ${seconds(stuck.stoodMs)} s`
+  return stuck.otherMoves ? `the avatar went the wrong way for ${seconds(stuck.ms)} s` : `too short to stop the avatar (${seconds(stuck.ms)} s)`
 }
 function stuckWords(stuck) {
-  if (!stuck.pair) return [`ЗАЛИПЛО: ${name(stuck.input)}`, `другая причина, не один кадр: ${outcome(stuck)}`, 'клавиша зажата, а сцена считает её отпущенной']
-  return [`ЗАЛИПЛО: ${name(stuck.input)}`, `поймал: ${facts(stuck.pair)}, ${outcome(stuck)}`, origin(stuck.pair)]
+  if (!stuck.pair) return [`STUCK: ${name(stuck.input)}`, `another cause, not one frame: ${outcome(stuck)}`, 'the key is held, but the scene sees it as released']
+  return [`STUCK: ${name(stuck.input)}`, `caught: ${facts(stuck.pair)}, ${outcome(stuck)}`, origin(stuck.pair)]
 }
 const hunt = new Hunt({
   load: () => load,
   notify(kind, item) {
     const now = performance.now()
     if (kind === 'caught') {
-      if (!shownStuck) show('caught', [`ПОЙМАЛ: ${name(item.input)}`, facts(item), `сцене ушло ${item.scene} · ${origin(item)}`], now + 3000)
+      if (!shownStuck) show('caught', [`CAUGHT: ${name(item.input)}`, facts(item), `the scene got ${item.scene} · ${origin(item)}`], now + 3000)
     } else if (kind === 'stuck') {
       shownStuck = item
       if (now > (item.shownAt ?? 0) + 90) { item.shownAt = now; show('stuck', stuckWords(item), Infinity) }
@@ -126,14 +126,14 @@ const KEYS = {
   F10: () => save(true),
 }
 function labels() {
-  text(buttons.F2, `F2 FPS: ${load.fps ?? 'настройки'}`)
-  text(buttons.F4, `F4 хичи: ${load.hitch ? `${load.hitch} мс` : 'нет'}`)
-  text(buttons.F9, `F9 сцена: ${SCENES.find(row => row.id === load.scene).name}`)
+  text(buttons.F2, `F2 FPS: ${load.fps ?? 'settings'}`)
+  text(buttons.F4, `F4 hitches: ${load.hitch ? `${load.hitch} ms` : 'off'}`)
+  text(buttons.F9, `F9 scene: ${SCENES.find(row => row.id === load.scene).name}`)
   buttons.F2.className = load.fps ? 'on' : ''
   buttons.F4.className = load.hitch ? 'on' : ''
   buttons.F9.className = load.scene !== 'empty' ? 'on' : ''
 }
-text(buttons.F6, 'F6 хич 100'); text(buttons.F7, 'F7 хич 200'); text(buttons.F8, 'F8 хич 400'); text(buttons.F10, 'F10 лог')
+text(buttons.F6, 'F6 hitch 100'); text(buttons.F7, 'F7 hitch 200'); text(buttons.F8, 'F8 hitch 400'); text(buttons.F10, 'F10 log')
 labels()
 for (const [key, button] of Object.entries(buttons)) {
   // The canvas keeps the keyboard, and the engine never sees the click.
@@ -159,8 +159,8 @@ async function save(full) {
     link.download = `edge-hunt-${SESSION}.json`
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 10000)
-    text(buttons.F10, await post({ full: data }).then(() => 'F10 лог сохранён', () => 'F10 лог только в загрузках'))
-    setTimeout(() => text(buttons.F10, 'F10 лог'), 2500)
+    text(buttons.F10, await post({ full: data }).then(() => 'F10 log saved', () => 'F10 log only in Downloads'))
+    setTimeout(() => text(buttons.F10, 'F10 log'), 2500)
     return
   }
   if (saving) return
@@ -183,12 +183,12 @@ let recent = []
 const own = { ms: 0, calls: 0, worstMs: 0 } // what this loop itself costs the page
 function counts() {
   const { total } = hunt
-  const shortest = total.shortestGapMs === null ? '–' : `${number(total.shortestGapMs)} мс`
-  text($('#hunt-count'), `Отпустил-нажал: ${total.attempts} · Поймано: ${total.caught} · Залипло: ${total.stuck} · Встал: ${total.stood} · Без вреда: ${total.harmless}`)
+  const shortest = total.shortestGapMs === null ? '–' : `${number(total.shortestGapMs)} ms`
+  text($('#hunt-count'), `Release-press: ${total.attempts} · Caught: ${total.caught} · Stuck: ${total.stuck} · Stood still: ${total.stood} · No harm: ${total.harmless}`)
   $('#hunt-count').className = total.stuck ? 'hot' : ''
   const worst = recent.length ? Math.max(...recent) : 0
   const mean = recent.length ? recent.reduce((sum, dt) => sum + dt, 0) / recent.length : 0
-  text($('#hunt-more'), ready ? `самая короткая пауза ${shortest} · кадр ${number(mean)} мс, худший за секунду ${number(worst)} мс (${number(mean ? 1000 / mean : 0)} FPS) · ожидалось поймать ${total.expectedCaught.toFixed(1).replace('.', ',')}${total.stuckOther ? ` · залипло по другой причине: ${total.stuckOther}` : ''}` : probed ? 'жду движок…' : 'в этой сборке нет датчика: возьми сборку этой ветки')
+  text($('#hunt-more'), ready ? `shortest pause ${shortest} · frame ${number(mean)} ms, worst in the last second ${number(worst)} ms (${number(mean ? 1000 / mean : 0)} FPS) · expected to catch ${total.expectedCaught.toFixed(1)}${total.stuckOther ? ` · stuck for another cause: ${total.stuckOther}` : ''}` : probed ? 'waiting for the engine…' : 'this build has no probe: use the one that pnpm start downloads')
   recent = []
 }
 setInterval(() => {

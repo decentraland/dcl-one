@@ -1,0 +1,2 @@
+# The files are addressed by the hash of their bytes.
+track/** -text -whitespace

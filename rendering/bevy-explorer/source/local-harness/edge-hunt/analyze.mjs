@@ -107,7 +107,7 @@ export class Hunt {
     for (const pair of pairs) if (pair.sameFrame) this.catch(pair, rec, sent, paused)
     for (const [action, order] of sent) {
       const stuck = this.stuck.get(action)
-      if (stuck && this.scene.get(action)) this.endStuck(action, stuck, 'чистое нажатие')
+      if (stuck && this.scene.get(action)) this.endStuck(action, stuck, 'next clean press')
       if (order.at(-1) === 'Up' && action !== 'IaWalk' && this.held(action, rec) && !this.stuck.has(action)) {
         this.startStuck(action, rec, pairs.find(pair => pair.sameFrame && pair.actions.includes(action)) ?? null)
       } else if (stuck && !this.scene.get(action)) {
@@ -192,9 +192,9 @@ export class Hunt {
     const held = this.held(action, rec)
     if (!held && !rec.h.some(input => this.actions.get(input)?.includes(action))) {
       stuck.ms = rec.t - stuck.from
-      return this.endStuck(action, stuck, 'клавишу отпустили')
+      return this.endStuck(action, stuck, 'key released')
     }
-    if (!held) return this.endStuck(action, stuck, 'клавиши забрал интерфейс')
+    if (!held) return this.endStuck(action, stuck, 'keys taken by the interface')
     // A new press in this very frame ends it below; the avatar stood until now all the same.
     stuck.ms = rec.t - stuck.from
     if (stuck.move) {

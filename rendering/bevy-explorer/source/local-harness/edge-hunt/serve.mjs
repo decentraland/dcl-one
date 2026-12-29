@@ -1,21 +1,20 @@
 // Serves a built Explorer with the hunt overlay, the track realm and the log on one loopback port.
 import { appendFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
-import { createReadStream, existsSync, readFileSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { explorer } from './download.mjs'
 
+process.once('uncaughtException', error => { console.error(`\n${error.message}\n`); process.exit(1) })
 const here = dirname(fileURLToPath(import.meta.url))
-const local = existsSync(join(here, 'local.json')) ? JSON.parse(readFileSync(join(here, 'local.json'), 'utf8')) : {}
 const { values } = parseArgs({ options: {
-  app: { type: 'string', default: local.app }, logs: { type: 'string', default: local.logs ?? join(here, 'build/logs') },
-  port: { type: 'string', default: String(local.port ?? 4322) },
+  app: { type: 'string' }, logs: { type: 'string', default: join(here, 'build/logs') }, port: { type: 'string', default: '4322' },
 } })
-if (!values.app) throw Error('Pass --app <extracted bevy-explorer-web build>, or set "app" in local.json')
-const app = await realpath(resolve(values.app))
-const realm = await realpath(join(here, 'build/realm')).catch(() => { throw Error('Build the track first: pnpm run scene') })
+const app = await realpath(values.app ? resolve(values.app) : await explorer(join(here, 'build')))
+const realm = await realpath(join(here, 'track'))
 const logs = resolve(values.logs)
 await mkdir(logs, { recursive: true })
 const port = Number(values.port)
@@ -128,13 +127,23 @@ for (const address of ['127.0.0.1', '::1']) {
     response.end()
   }))
   await new Promise((done, fail) => server.once('error', fail).listen(port, address, done)).catch(error => {
-    if (error.code === 'EADDRINUSE') throw Error(`Порт ${port} занят: возможно, охота уже запущена. Другой порт: --port 4323`)
+    if (error.code === 'EADDRINUSE') throw Error(`Port ${port} is busy: maybe the hunt already runs. Another port: pnpm start --port 4323`)
     if (address === '127.0.0.1') throw error
   })
   servers.push(server)
 }
-const guide = { origin, logs, build: build.revision?.slice(0, 10) ?? 'без номера' }
-console.log((await readFile(join(here, 'HOWTO.ru.txt'), 'utf8')).replace(/\{(\w+)\}/g, (_, name) => guide[name]))
+console.log(`
+  STUCK KEY HUNT   build ${build.revision?.slice(0, 10) ?? 'unknown'}: main without the fix, plus a probe
+
+  Open in Chrome:  ${origin}
+  No sign-in or sound needed. Keep the tab in front. Wait for the counters at the top of the page.
+
+  F2 FPS cap    F4 repeated hitches    F6 F7 F8 one hitch    F9 scene load    F10 save the log
+  The buttons at the top of the page do the same. What to try: README.md
+
+  Logs:  ${logs}
+  Stop:  close the tab, then press Ctrl+C here
+`)
 const stop = () => { for (const server of servers) { server.closeAllConnections(); server.close() } process.exit(0) }
 process.once('SIGINT', stop)
 process.once('SIGTERM', stop)

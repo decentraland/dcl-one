@@ -44,7 +44,7 @@ test('a release and a press in one frame is caught, and the avatar stands until 
   assert.equal(row.frameMs, 112)
   assert.equal(row.physical, 'Up → Down')
   assert.equal(row.scene, 'IaForward: Down → Up')
-  assert.equal(row.stuck[0].endedBy, 'клавишу отпустили')
+  assert.equal(row.stuck[0].endedBy, 'key released')
   assert.equal(row.stuck[0].stoodMs, 400)
   assert.equal(row.harm, 'stood')
   assert.deepEqual(events.map(([kind]) => kind).filter((kind, i, all) => kind !== all[i - 1]), ['caught', 'stuck', 'released'])
