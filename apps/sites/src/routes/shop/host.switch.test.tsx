@@ -7,15 +7,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true, $RefreshSig$: () => (type: unknown) => type, $RefreshReg$: () => {} });
 });
-const auth = vi.hoisted(() => ({ finish: null as null | (() => void), disconnect: vi.fn(), openSignIn: vi.fn() }));
+const auth = vi.hoisted(() => ({ identity: null as null | { signer: string; expiration: Date; authChain: [] }, finish: null as null | (() => void), disconnect: vi.fn(), openSignIn: vi.fn() }));
 vi.mock("@/data/lib/auth/index", () => ({
-  useAuth: () => ({ identity: null, disconnect: auth.disconnect }),
+  useAuth: () => ({ identity: auth.identity, disconnect: auth.disconnect }),
 }));
 vi.mock("@/features/components/auth/signin-store", () => ({ openSignIn: auth.openSignIn }));
 
+import { recordSignIn } from "@/data/lib/auth/signin-kind";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { useSitesShopHost } from "./host";
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  auth.identity = null;
+});
+
+const ACCOUNT = "0x00000000000000000000000000000000000000a1";
+const signedInAs = () => (auth.identity = { signer: ACCOUNT, expiration: new Date(Date.now() + 3_600_000), authChain: [] });
 
 describe("switching accounts in the Shop", () => {
   it("sends the buyer to sign in only once the sign-out (Magic's included) has finished", async () => {
@@ -36,4 +45,41 @@ it("a sign-in comes back to the page it was opened from, or where its opener ask
   result.current.onSignIn?.();
   result.current.onSignIn?.({ returnTo: "/shop/cart#checkout" });
   expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }], [{ redirectTo: "/shop/cart#checkout" }]]);
+});
+
+describe("signing in while an account is signed in", () => {
+  const open = () =>
+    renderHook(() => useSitesShopHost(), { wrapper: ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/shop/my-store?tab=items"]}>{children}</MemoryRouter> }).result.current;
+
+  it("ends the sign-in of an email account whose signer isn't here, then opens the login page", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "managed");
+    auth.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => (auth.finish = resolve)));
+    const host = open();
+    act(() => host.onSignIn?.());
+    expect(auth.disconnect).toHaveBeenCalledOnce();
+    expect(auth.openSignIn).not.toHaveBeenCalled();
+    await act(async () => auth.finish!());
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/my-store?tab=items" }]]);
+  });
+
+  it("keeps where its opener asks to come back to", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "managed");
+    auth.disconnect.mockResolvedValueOnce(undefined);
+    const host = open();
+    await act(async () => host.onSignIn?.({ returnTo: "/shop/cart#checkout" }));
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart#checkout" }]]);
+  });
+
+  it("leaves a sign-in alone while its signer is here, and a wallet's", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "web3");
+    open().onSignIn?.();
+    recordSignIn(ACCOUNT, "managed");
+    setThirdwebSession({ address: ACCOUNT, token: "example-session-1" });
+    open().onSignIn?.();
+    expect(auth.disconnect).not.toHaveBeenCalled();
+    expect(auth.openSignIn).toHaveBeenCalledTimes(2);
+  });
 });
