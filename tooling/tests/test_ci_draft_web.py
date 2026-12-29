@@ -63,6 +63,86 @@ esac
         self.assertLessEqual(len((self.root / 'calls').read_text().splitlines()), 2)
         return out.read_text()
 
+    def rust_jobs(self):
+        names = ['Verify the exact public ENet source pin', 'Render the pull request base for rolling schema tests',
+                 'Run backend tests with PostgreSQL and isolated NATS']
+        jobs = [passed(f'Rust tests (ubuntu-26.04, {i})', *names) for i in (1, 2, 3)]
+        for index, job in enumerate(jobs):
+            job['steps'].append(dict(name='Run provisioned auth stress',
+                                     conclusion='success' if index == 1 else 'skipped'))
+        return jobs
+
+    def test_rust_needs_the_same_merge_and_exact_successful_shards(self):
+        self.jobs += self.rust_jobs()
+        self.assertEqual(self.invoke(), 'run=90\n')
+        self.env['RUST_PLAN'] = 'true'
+        self.assertEqual(self.invoke(), 'run=90\nrust=90\n')
+        for entry, expected in [('false', 'run=90\n'), ('', 'run=90\n'), ('unknown', 'run=90\n')]:
+            self.env['RUST_PLAN'] = entry
+            self.assertEqual(self.invoke(), expected)
+        self.env['RUST_PLAN'] = 'true'
+        self.env['GITHUB_SHA'] = 'c' * 40
+        self.assertEqual(self.invoke(), '')
+        self.env['GITHUB_SHA'] = 'a' * 40
+        self.previous['run_attempt'] = 2
+        self.assertEqual(self.invoke(), '')
+
+    def test_cancelled_draft_then_green_draft_then_a_ready_run_cannot_chain_reuse(self):
+        self.env['RUST_PLAN'] = 'true'
+        self.jobs += self.rust_jobs()
+        # A ready event can cancel an unfinished draft that already has successful jobs.
+        self.previous['conclusion'] = 'cancelled'
+        self.assertEqual(self.invoke(), '')
+        self.previous['conclusion'] = 'success'
+        self.assertEqual(self.invoke(), 'run=90\nrust=90\n')
+        # The same merge might return to draft and become ready again without another push.
+        # Its last success came from a ready run, so it cannot prove fresh draft coverage.
+        self.jobs[0] = passed('Changes', MARKER.replace('(draft)', '(ready)'))
+        self.assertEqual(self.invoke(), '')
+
+    def test_incomplete_rust_evidence_keeps_rust_running(self):
+        self.env['RUST_PLAN'] = 'true'
+        regular = self.jobs.copy()
+        def check(rows):
+            self.jobs = regular + rows
+            self.assertEqual(self.invoke(), 'run=90\n')
+        rs = self.rust_jobs()
+        check(rs[:2])
+        check(rs + [rs[0]])
+        check([rs[0], rs[0], rs[2]])
+        check(rs + [passed('Rust tests (macos-15, 1)')])
+        for result in ('failure', 'cancelled', 'skipped', None):
+            rows = self.rust_jobs()
+            rows[1]['conclusion'] = result
+            check(rows)
+        for i in range(3):
+            for k in range(4):
+                rows = self.rust_jobs()
+                rows[i]['steps'].pop(k)
+                check(rows)
+        rows = self.rust_jobs()
+        rows[1]['steps'][-1]['conclusion'] = 'skipped'
+        check(rows)
+        rows = self.rust_jobs()
+        rows[0]['steps'][2]['conclusion'] = 'skipped'
+        check(rows)
+        rows = self.rust_jobs()
+        rows[2]['steps'].append(rows[2]['steps'][2])
+        check(rows)
+
+    def test_only_the_repeated_backend_step_can_use_a_receipt(self):
+        workflow = (ROOT / '.github/workflows/development.yml').read_text()
+        self.assertIn('RUST_PLAN: ${{ steps.plan.outputs.rust }}', workflow)
+        self.assertIn('draft-rust: ${{ steps.draft-web.outputs.rust }}', workflow)
+        rust = workflow.split('\n  rust:\n')[1].split('\n  clippy:\n')[0]
+        step = rust.split('      - name: Run backend tests with PostgreSQL and isolated NATS\n')[1].split('\n      - ')[0]
+        self.assertIn("        if: github.run_attempt != '1' || needs.changes.result != 'success' || needs.changes.outputs.draft-rust == ''\n", step)
+        self.assertEqual(rust.count('needs.changes.outputs.draft-rust'), 1)
+        self.assertIn('      - name: Run provisioned auth stress\n        if: matrix.shard == 2\n', rust)
+        self.assertIn('      - name: Verify the exact public ENet source pin\n        run:', rust)
+        self.assertIn('DRAFT_RUST: ${{ needs.changes.outputs.draft-rust }}', workflow)
+        self.assertEqual(workflow.count('needs.changes.outputs.draft-rust'), 2)
+
     def test_exact_draft_then_changed_merge(self):
         self.assertEqual(self.invoke(), 'run=90\n')
         self.env['GITHUB_SHA'] = 'c' * 40
@@ -146,5 +226,13 @@ esac
                                       ({'SMOKE': 'failure'}, 1, True), ({'WEB': 'failure'}, 1, False)]:
             summary.write_text('')
             result = subprocess.run(['bash', '-e', '-c', command], env=dict(env, **changes), capture_output=True)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual('https://github.com/org/project/actions/runs/90' in summary.read_text(), linked)
+        for rust, attempt, code, linked in [('success', '1', 0, True), ('failure', '1', 1, False),
+                                             ('cancelled', '1', 1, False), ('success', '2', 0, False)]:
+            summary.write_text('')
+            result = subprocess.run(['bash', '-e', '-c', command],
+                                    env=dict(env, GITHUB_RUN_ATTEMPT=attempt, DRAFT_WEB='', DRAFT_RUST='90', RUST=rust),
+                                    capture_output=True)
             self.assertEqual(result.returncode, code)
             self.assertEqual('https://github.com/org/project/actions/runs/90' in summary.read_text(), linked)
