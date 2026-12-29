@@ -128,10 +128,17 @@ format checks. When one of those checks fails on a pull request from this reposi
 job cancels the run; a pull request from a fork runs to the end, because its token cannot cancel a run.
 
 On main, *APIs + Sites / Main* runs one push at a time and keeps the latest pending push.
-It compares image inputs with the last successful pair of image builds. Compilation runs
-independently of Explorer CI. The image jobs can import an existing matching web artifact
-or wait up to 75 minutes for an upload. The publisher allows up to 90 minutes for the
-producer to pass and checks both receipts again before writing to Quay. PRs keep the
+It compares image inputs with the last pair of image builds that was published; a pair
+built within the last 150 minutes also counts, because its publication can still be under
+way. Compilation runs independently of Explorer CI. The image jobs import a finished web
+artifact of the same inputs at once, also when the Explorer run of their own commit is
+still waiting, or wait up to 75 minutes for an upload. When a newer push with other web
+inputs replaces the waiting Explorer run, no run builds these inputs any more: the import
+ends at its next poll and the image run fails. The next main run builds the same changes,
+because the comparison starts from the last published pair. The publisher allows up to
+90 minutes for the producer to pass and checks both receipts again before writing to Quay.
+After the write it records the revision as the artifact `apis-sites-published-<sha>` of its
+own run, which the comparison and the superseded check read. PRs keep the
 compile and web dependencies in Explorer CI and import immediately. The image build
 restores the compiled packages, so it imports the web build and assembles the images. When the
 compile job saved no entry (a rerun, or a `main` that moved before the save), the image build
@@ -178,13 +185,16 @@ scripts' tests (`test-*.sh`, against a stubbed `gh`) run in CI's *Integration gu
 On main, a new push does not cancel a running CI run: it waits, replacing any run already waiting,
 so each completed run tests every earlier commit. A manual dispatch or re-run on main also waits
 and can replace a waiting push; to re-test main, push or dispatch rather than re-running an older
-run. To publish after the newest main run failed, use "re-run failed jobs" on it within 3 days,
-the retention of its image artifacts. If a web producer fails, retry it before retrying the image publisher. After the web package is published, any retry that re-runs the web jobs, "re-run all
+run. To publish after the newest main run failed, use "re-run failed jobs" on it. The image
+archives belong to the *APIs + Sites / Main* run of the push and are kept for 3 days. Their publisher
+is the *APIs + Sites / Images* run that follows it, not the Explorer run: if a web producer fails,
+retry it first, then use "re-run failed jobs" on that publisher run. A newer image build that was
+never published does not stop the retry of an older publisher. After the web package is published, any retry that re-runs the web jobs, "re-run all
 jobs" included, fails, because npm refuses the version again. Otherwise push, or dispatch: a
 dispatched run on main publishes nothing (no web package, rollout, headless packages or images);
 once it passes, run `apis-sites-images.yml` on main with `publish` for the images. A pull request
-push replaces that pull request's running run. Image and headless publishers run on successful
-main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
+push replaces that pull request's running run. The headless publisher runs on successful
+main CI completion, the image publisher on successful completion of *APIs + Sites / Main*. They verify the source repository, workflow, SHA, attempt, complete platform
 matrix and artifacts before publishing. The launcher takes its version from the platform packages
 it pins (the four required ones, and Linux ARM64 when it was built and published), never the
 callback run ID. The Linux ARM64 headless package and image are optional until the lane passes

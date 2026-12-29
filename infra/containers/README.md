@@ -736,8 +736,9 @@ release check in place. Remove the variable to stop sending notifications.
   The APIs, Sites app and UI gallery runtime caches require an exact identity for every event.
 - A Sites cache miss rebuilds the pnpm dependency sets; the Node toolchain
   substitutes from cache.nixos.org on both architectures.
-  Fully cold ARM64 main/tag dependency builds have not been timed. They retain the
-  100-minute job limit; a timeout saves no replacement cache, so another run may
+  Fully cold ARM64 main/tag dependency builds have not been timed. Tag and manual builds retain the
+  100-minute job limit; main builds get 175 minutes, which include the wait of up to 75 minutes
+  for the web build. A timeout saves no replacement cache, so another run may
   also start cold and publication remains blocked until a successful build.
 - Cache quota and idle eviction apply; dependency keys remain stable across
   source-only changes. Runtime caches exclude Cargo target trees. Hosted image
