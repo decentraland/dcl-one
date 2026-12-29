@@ -6,34 +6,34 @@
 // turned on here: each purchase, offer, sale or rental asks for the one it needs.
 import { Alert, Button, cardRarity, CopyFeedback, GeneralCheck, GeneralCopy, ProfilePic, ShopCategoryLandsIcon, ShopCategoryNamesIcon, ShopCollectionBadge, ShopContractLink, ShopManaMark, useShopQuery } from "@dcl/one-ui";
 import { onlineManager, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { ThirdwebError } from "@/data/lib/auth/thirdweb";
 import { signedInAs } from "@/data/lib/auth/typed-data";
 import { WalletSignInEndedError } from "@/data/lib/auth/wallet";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import { collectionNameQuery, itemPermissions, manaPermissions, permissionQuery, permissionSentQuery, readPermissionNow, type Permission } from "@/data/lib/shop/checkout/permissions";
-import { keepSentPermission, sentPermission } from "@/data/lib/shop/checkout/permissionSends";
+import { collectionNameQuery, itemPermissions, manaPermissions, permissionKeys, permissionQuery, permissionSentQuery, readPermissionNow, type Permission, type PermissionState } from "@/data/lib/shop/checkout/permissions";
+import { forgetSentPermission, inTurn, keepSentPermission, noteUnknownSend, raisePermissionBlock, sentPermission, unknownSendSince } from "@/data/lib/shop/checkout/permissionSends";
 import { shopReads } from "@/data/lib/shop/reads";
 import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
-import { isPendingTxError, isRevertedTxError, type TxPendingError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { isPendingTxError, isRevertedTxError, type TxRevertedError } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { setAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { readPages } from "@shop/api/pages";
 import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { provedNotSent } from "@shop/checkout/chain/metatx";
+import { isGaslessUnavailable, provedNotSent } from "@shop/checkout/chain/metatx";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { collectionPreviewQuery } from "@shop/discovery/lib/collectionPreview";
 import { fetchSellerSales } from "@shop/market/sales";
 import { shortAddress } from "@shop/model/address";
-import { chainLabel, isPolygon } from "@shop/model/chain";
+import { chainLabel, gasTokenSymbol, isPolygon } from "@shop/model/chain";
 import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { CardLink } from "../discovery/components/CardLink";
-import { walletRefused } from "../market/lib/tx";
+import { noFundsForFee, walletRefused } from "../market/lib/tx";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import accessibility from "../ShopAccessibility.module.css";
 import { actionOf, ACTIONS, alsoFor, holderName, limitText, permissionText, propertyName } from "./permissionText";
@@ -103,28 +103,44 @@ function PropertyTitle({ name }: { name: string }) {
   );
 }
 
-type RowProps = { permission: Permission; account: string; control: Control; onOff: (name: string) => void };
+/**
+ * `heading` draws it and `named` says it in words. `twin`: another collection here has the same name, so its address tells
+ * them apart. `sameHolder`: another row reads the same, so the address of who holds it does.
+ */
+type Row = { permission: Permission; named: string; heading: ReactNode; twin: boolean; sameHolder: boolean };
 
-/** `title` names it in words and `heading` draws it. `twin`: another collection here has the same name, so its address tells them apart. */
-function PermissionRow({ permission, account, control, onOff, title, heading, twin = false }: RowProps & { title: string; heading: ReactNode; twin?: boolean }) {
+/** `hadFocus` is set when the row goes with the focus, or with the press that turned it off when nothing has it by then. */
+function PermissionRow({ permission, account, control, named, heading, twin, sameHolder, hadFocus }: Row & { account: string; control: Control; hadFocus: RefObject<boolean> }) {
   const services = useShopServices();
   const wallet = useShopWallet();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
+  /** Its wallet is open, asking for this. */
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState<{ text: string; switchTo?: number } | null>(null);
   // Each press is the account's confirmation (`@shop/model/review`), ended when the page goes.
   const attempts = useReviewAttempts();
   /** A press whose outcome is unknown: it may still land, so no later failure says the permission is on. */
   const sent = useRef(false);
+  /** Being turned off from here, or just turned off. */
+  const pressed = useRef(false);
   const query = permissionQuery(permission, account, services.reader);
   const sentQuery = permissionSentQuery(permission, account, services.reader);
   /** On its way, whoever sent it: nothing else is sent for this permission until the chain says how it ended. */
   const { data: onItsWay = null } = useQuery(sentQuery);
   const network = chainLabel(permission.chainId);
-  const holder = holderName(permission);
+  // The wallet is asked for a permission in one tab at a time. The relay runs an account's signatures for a token in order,
+  // so on its network all of a token's permissions take turns.
+  const turn = `dcl:shop:permission-off:${account.toLowerCase()}:${permission.chainId === settlementChainId() ? permission.contractAddress.toLowerCase() : permission.id}`;
   const text = permissionText(permission);
   const also = alsoFor(permission);
-  const named = `${twin ? `${title} (${shortAddress(permission.contractAddress)})` : title}, ${holder} on ${network}`;
+  const li = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    const row = li.current;
+    return () => {
+      hadFocus.current ||= !!row?.contains(document.activeElement) || (pressed.current && document.activeElement === document.body);
+    };
+  }, [hadFocus]);
 
   const settings = () => ({
     auth: permission,
@@ -135,21 +151,24 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
     fetchImpl: services.fetchImpl,
   });
 
+  /** As soon as it is sent, so a reload or another tab finds it. `sentQuery` lets it go once the chain says how it ended. */
   function keep(hash: string) {
     keepSentPermission(account, permission.id, hash);
     qc.setQueryData(sentQuery.queryKey, hash);
   }
 
-  /** One whose receipt never came. The wallet's was kept as it was sent, and another tab may have sent a later one since: that one stays. */
-  function keepPending({ txHash }: TxPendingError) {
-    if (!sentPermission(account, permission.id)) keep(txHash);
-  }
-
   const readNow = async () => (await readPermissionNow(qc, permission, account, services.reader))?.on ?? null;
 
-  /** What the chain says once it was turned off; a read that fails leaves that unknown. */
-  async function readAgain() {
-    if ((await readNow()) === null) setError({ text: UNKNOWN });
+  /** What was handed over may still land, if `may`. The other tabs are told too: a press that waits there doesn't go on by itself. */
+  function noteSent(may: boolean) {
+    if (!may) return;
+    sent.current = true;
+    noteUnknownSend(account, permission.id);
+  }
+
+  /** Where the network rejected it, if that is what `e` says: no later read tells what was true before, as another one may have run. */
+  function noteRejected(e: unknown) {
+    if (isRevertedTxError(e)) raisePermissionBlock(account, permission.id, (e as TxRevertedError).receipt.blockNumber);
   }
 
   /**
@@ -187,18 +206,21 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
         walletKind: "managed",
         relayOnly: true,
         review: liveWhile(review, signedIn),
+        onRelayed: keep,
       });
-      return await readAgain();
+      return;
     } catch (e) {
-      sent.current ||= mayHaveLanded(e, signed);
-      if (isPendingTxError(e)) return keepPending(e as TxPendingError);
+      noteSent(mayHaveLanded(e, signed));
+      noteRejected(e);
+      if (isPendingTxError(e)) return;
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
       const now = isRevertedTxError(e) ? await readNow() : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
       if (now !== false) setError({ text: revokeFailure(e, sent.current && now !== true, now === true || (signedIn() && !ended)) });
+      // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes. One the network
+      // rejected was read above, as of its block, which a second read could be behind.
+      if (signed && !isRevertedTxError(e)) await readNow();
     }
-    // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes.
-    if (signed) await readNow();
   }
 
   async function turnOffByWallet(pressed: ReviewToken) {
@@ -206,70 +228,103 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
     if (!provider) return setError({ text: sent.current ? UNKNOWN : "Connect your wallet again to turn this off. It's still on." });
     const review = whileUnsent(pressed);
     let signed = false;
+    let relayed: string | null = null;
     try {
       await setAuthorization({
         ...settings(),
         provider: {
           async request(asked) {
             const sends = asked.method === "eth_sendTransaction";
+            const signs = asked.method === "eth_signTypedData_v4";
             if (sends) await assertStillOn(review);
-            const answer = await provider.request(asked).catch((e: unknown) => {
-              sent.current ||= sends && !walletRefused(e);
-              throw e;
-            });
-            signed ||= asked.method === "eth_signTypedData_v4";
+            if (sends || signs) setAsking(true);
+            const answer = await provider
+              .request(asked)
+              .catch((e: unknown) => {
+                noteSent(sends && !walletRefused(e));
+                throw e;
+              })
+              .finally(() => setAsking(false));
+            signed ||= signs;
             if (sends) keep(answer as string);
             return answer;
           },
         },
         walletKind: wallet.host?.walletKind ?? null,
+        onRelayed: (hash) => keep((relayed = hash)),
         onRelayFailed: (e) => {
-          sent.current ||= mayHaveLanded(e, signed);
+          noteRejected(e);
+          // Rejected by the network, it holds back the wallet's own no longer.
+          if (relayed && isRevertedTxError(e)) {
+            forgetSentPermission(account, permission.id, relayed);
+            qc.setQueryData(sentQuery.queryKey, null);
+          }
+          noteSent(mayHaveLanded(e, signed));
           // What fails from here on is the wallet's own transaction, not what was signed for the relay.
           signed = false;
         },
         review,
       });
-      await readAgain();
     } catch (e) {
       if (e instanceof ReviewEndedError) {
         // Off or on its way already: its row goes, or links the one on its way.
         const needless = qc.getQueryData(query.queryKey)?.on === false || sentPermission(account, permission.id);
         return needless ? undefined : setError({ text: sent.current ? UNKNOWN : NOT_SENT });
       }
-      sent.current ||= mayHaveLanded(e, signed);
-      if (isPendingTxError(e)) return keepPending(e as TxPendingError);
-      if (isWrongNetworkError(e) && !sent.current) return setError({ text: `Switch your wallet to ${chainLabel(e.required)} to turn this off.`, switchTo: e.required });
+      noteSent(mayHaveLanded(e, signed));
+      noteRejected(e);
+      if (isPendingTxError(e)) return;
+      const limited = relayLimitText(e);
+      // The relay didn't take it, and the wallet can send it itself only on the permission's network.
+      const elsewhere = isWrongNetworkError(e) || (provedNotSent(e) && !limited && wallet.chainId !== null && wallet.chainId !== permission.chainId);
+      if (elsewhere && !sent.current) return setError({ text: `Switch your wallet to ${network} to turn this off.`, switchTo: permission.chainId });
       const now = await readNow();
       // Off already: its row goes, with nothing to say.
       if (now === false) return;
-      const declined = isRejection(e);
-      setError({ text: sent.current || (declined && now === null) ? UNKNOWN : declined ? "You declined it in your wallet. It's still on." : friendlyError(e, NOT_SENT) });
+      // A relay's refusal carries the relay's words, which can sound like the wallet's.
+      const relays = isGaslessUnavailable(e);
+      const declined = !relays && isRejection(e);
+      if (sent.current || (declined && now === null)) return setError({ text: UNKNOWN });
+      if (declined) return setError({ text: "You declined it in your wallet. It's still on." });
+      if (relays) return setError({ text: limited ?? NOT_SENT });
+      setError({ text: noFundsForFee(e) ? `You don't have enough ${gasTokenSymbol(permission.chainId)} for the network fee.` : friendlyError(e, NOT_SENT) });
     }
   }
 
   async function turnOff() {
-    const offline = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
+    const stop = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
     // The check below would wait for the connection, and the wallet open by itself when it is back.
-    if (!onlineManager.isOnline()) return offline();
+    if (!onlineManager.isOnline()) return stop();
     // Begun with the press, so a page that goes while it looks sends nothing.
     const review = attempts.begin();
+    const pressedAt = Date.now();
+    pressed.current = true;
     setBusy(true);
     setError(null);
-    // Another tab may have sent it since this one looked.
-    if (!(await qc.fetchQuery(sentQuery)) && qc.getQueryData(query.queryKey)?.on !== false) {
-      if (!onlineManager.isOnline()) offline();
+    await inTurn(services.locks, turn, async (waited) => {
+      // It may have gone during the wait too.
+      if (!onlineManager.isOnline()) return stop();
+      // Another tab may have sent it since this one looked.
+      if (!review.live() || (await qc.fetchQuery(sentQuery))) return;
+      // Or turned it off, and be done by now: nothing is signed on what the page read before the press.
+      const on = await readNow();
+      if (on === false) return;
+      // Or handed it to its wallet during the wait, which didn't say whether it was sent.
+      const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
+      sent.current ||= unknown;
+      if (on === null || unknown || !onlineManager.isOnline()) stop();
       else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
       // One that ended is let go, once the permission was read after it.
       await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
-    }
+    });
+    // Read as off, its row is about to go. Otherwise the focus stays where the user takes it.
+    pressed.current = qc.getQueryData(query.queryKey)?.on === false;
     setBusy(false);
-    if (qc.getQueryData(query.queryKey)?.on === false) onOff(named);
   }
 
   const txUrl = onItsWay ? explorerTxUrl(permission.chainId, onItsWay) : null;
   return (
-    <li className={styles.permission} data-testid="authorization">
+    <li ref={li} className={styles.permission} data-testid="authorization">
       <div className={styles.about}>
         <h3 className={styles.name}>{heading}</h3>
         {also ? <p className={styles.also}>{also}</p> : null}
@@ -279,7 +334,8 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
           </p>
         ) : null}
         <p className={styles.text}>
-          <ShopContractLink name={holder} href={explorerAddressUrl(permission.chainId, permission.spenderAddress)} /> on {network}
+          <ShopContractLink name={holderName(permission)} href={explorerAddressUrl(permission.chainId, permission.spenderAddress)} />
+          {sameHolder ? <span className={styles.whole}> ({shortAddress(permission.spenderAddress)})</span> : null} on {network}
         </p>
         <p className={styles.text}>
           <WithMana text={text.what} chainId={permission.chainId} />
@@ -290,7 +346,7 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
           <Alert className={styles.failed} tone="error" action={txUrl ? <ShopContractLink name="View transaction" href={txUrl} /> : undefined}>
             {UNKNOWN}
           </Alert>
-        ) : error ? (
+        ) : error && !(error.switchTo && wallet.chainId === error.switchTo) ? (
           <Alert
             className={styles.failed}
             tone="error"
@@ -310,12 +366,13 @@ function PermissionRow({ permission, account, control, onOff, title, heading, tw
         {control === "none" ? (
           <p className={styles.status}>An email account can&apos;t turn this off here.</p>
         ) : (
-          <Button variant="secondary" size="sm" loading={busy} disabled={busy || onItsWay !== null} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
+          // Busy, it takes no press but keeps the focus, which a disabled one would lose.
+          <Button variant="secondary" size="sm" loading={busy} disabled={!busy && onItsWay !== null} aria-label={`Turn off ${named}`} onClick={() => void turnOff()}>
             Turn off
           </Button>
         )}
         <p className={styles.progress} role="status">
-          {busy ? (control === "relay" || onItsWay ? "Turning it off…" : "Confirm it in your wallet") : null}
+          {busy ? (asking ? "Confirm it in your wallet" : "Turning it off…") : null}
         </p>
       </div>
     </li>
@@ -328,7 +385,7 @@ function usePermissions(account: string | null) {
   const eth = ethereumChainId();
   const pol = settlementChainId();
   const held = useQuery({
-    queryKey: ["shop-held-collections", account],
+    queryKey: ["private", account, "shop-held-collections"],
     enabled: !!account,
     // A wallet's window that closes doesn't read them all again.
     refetchOnWindowFocus: false,
@@ -342,7 +399,7 @@ function usePermissions(account: string | null) {
   });
   // A permission outlives the last item it let sell, so the collections the account sold from are read too.
   const sold = useQuery({
-    queryKey: ["shop-sold-collections", account],
+    queryKey: ["private", account, "shop-sold-collections"],
     enabled: !!account,
     // A wallet's window that closes doesn't read them all again.
     refetchOnWindowFocus: false,
@@ -384,6 +441,30 @@ function usePermissions(account: string | null) {
   };
 }
 
+/**
+ * Says which of the listed permissions went off, whoever turned it off and however the page found out. The focus moves to
+ * `intro` only when it went with the row (`hadFocus`), never from where the user is by then.
+ */
+function useTurnedOff(account: string | null, rows: Row[], intro: RefObject<HTMLElement | null>) {
+  const qc = useQueryClient();
+  const hadFocus = useRef(false);
+  const last = useRef({ account, rows });
+  const [turnedOff, setTurnedOff] = useState("");
+  useLayoutEffect(() => {
+    const before = last.current;
+    last.current = { account, rows };
+    const focus = hadFocus.current;
+    hadFocus.current = false;
+    if (!account || before.account !== account) return;
+    // One can also go because its collection isn't held any more.
+    const off = before.rows.filter(({ permission: { id } }) => !rows.some((row) => row.permission.id === id) && qc.getQueryData<PermissionState>(permissionKeys.state(account, id))?.on === false);
+    if (off.length === 0) return;
+    setTurnedOff(`Turned off: ${off.map(({ named }) => named).join("; ")}.`);
+    if (focus) intro.current?.focus();
+  });
+  return { turnedOff, hadFocus };
+}
+
 function SettingsScreen() {
   const wallet = useShopWallet();
   const account = wallet.account;
@@ -391,8 +472,27 @@ function SettingsScreen() {
   const pol = settlementChainId();
   const controlOf = ({ chainId }: Permission): Control => (showsWalletConfirmations(kind) ? "wallet" : kind === "managed" && chainId === pol ? "relay" : "none");
   const { on, names, offline, checking, failed, cut, retry } = usePermissions(account);
+  const listed = on.map(({ permission, state }) => {
+    const row = (title: string, heading: ReactNode, twin = false) => {
+      const about = twin ? `${title} (${shortAddress(permission.contractAddress)})` : title;
+      return { permission, heading, twin, names: (holder: string) => `${about}, ${holder} on ${chainLabel(permission.chainId)}` };
+    };
+    if (state.amount !== null) return row(limitText(state.amount), <WithMana text={limitText(state.amount)} chainId={permission.chainId} />);
+    const property = propertyName(permission);
+    if (property) return row(`All your ${property}`, <PropertyTitle name={property} />);
+    const contract = permission.contractAddress;
+    const name = names.get(contract) ?? shortAddress(contract);
+    const twin = [...names.values()].filter((other) => other.trim().toLowerCase() === name.trim().toLowerCase()).length > 1;
+    return row(`All your items in ${name}`, <CollectionTitle contract={contract} name={name} />, twin);
+  });
+  const rows = listed.map(({ names: naming, ...row }): Row => {
+    const holder = holderName(row.permission);
+    // The Credits contracts share a name: two with the same limit are told apart by their address.
+    const sameHolder = listed.filter((other) => other.names(holderName(other.permission)) === naming(holder)).length > 1;
+    return { ...row, sameHolder, named: naming(sameHolder ? `${holder} (${shortAddress(row.permission.spenderAddress)})` : holder) };
+  });
   const intro = useRef<HTMLDivElement>(null);
-  const [turnedOff, setTurnedOff] = useState("");
+  const { turnedOff, hadFocus } = useTurnedOff(account, rows, intro);
 
   if (!account) {
     return (
@@ -401,23 +501,6 @@ function SettingsScreen() {
       </div>
     );
   }
-
-  // The button that had the focus goes with its row.
-  const onOff = (name: string) => {
-    setTurnedOff(`Turned off: ${name}.`);
-    intro.current?.focus();
-  };
-  const row = ({ permission, state }: (typeof on)[number]) => {
-    const shared = { permission, account, control: controlOf(permission), onOff };
-    const key = `${account}:${permission.id}`;
-    if (state.amount !== null) return <PermissionRow key={key} {...shared} title={limitText(state.amount)} heading={<WithMana text={limitText(state.amount)} chainId={permission.chainId} />} />;
-    const property = propertyName(permission);
-    if (property) return <PermissionRow key={key} {...shared} title={`All your ${property}`} heading={<PropertyTitle name={property} />} />;
-    const contract = permission.contractAddress;
-    const name = names.get(contract) ?? shortAddress(contract);
-    const twin = [...names.values()].filter((other) => other.trim().toLowerCase() === name.trim().toLowerCase()).length > 1;
-    return <PermissionRow key={key} {...shared} title={`All your items in ${name}`} heading={<CollectionTitle contract={contract} name={name} />} twin={twin} />;
-  };
 
   return (
     <main className={styles.page} aria-labelledby="shop-settings-title">
@@ -462,13 +545,17 @@ function SettingsScreen() {
             </div>
           ) : null}
           {(Object.keys(ACTIONS) as (keyof typeof ACTIONS)[]).map((action) => {
-            const rows = on.filter(({ permission }) => actionOf(permission) === action);
-            return rows.length === 0 ? null : (
+            const group = rows.filter(({ permission }) => actionOf(permission) === action);
+            return group.length === 0 ? null : (
               <section key={action} className={styles.group} aria-labelledby={`shop-settings-${action}`}>
                 <h2 id={`shop-settings-${action}`} className={styles.groupTitle}>
                   {ACTIONS[action]}
                 </h2>
-                <ul className={styles.list}>{rows.map(row)}</ul>
+                <ul className={styles.list}>
+                  {group.map((row) => (
+                    <PermissionRow key={`${account}:${row.permission.id}`} {...row} account={account} control={controlOf(row.permission)} hadFocus={hadFocus} />
+                  ))}
+                </ul>
               </section>
             );
           })}
