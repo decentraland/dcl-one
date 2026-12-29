@@ -436,6 +436,24 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     expect(review.unavailable).toEqual([lines[0]!.id, lines[1]!.id]);
   });
 
+  it("a listing taken down or already sold is gone, paid either way; one the node can't tell about, or says nothing of, still settles", async () => {
+    const { lines } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
+    const line = lines[0]!;
+    const reads = (status: SignedTrade["status"]) => {
+      const trade = creatorTrade({ status });
+      return Promise.all((["credits", "mana"] as const).map((method) => resolveLine({ ...line, method }, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => trade }))));
+    };
+    for (const status of ["cancelled", "sold"] as const) {
+      expect(await reads(status)).toEqual([{ status: "gone", lineId: line.id }, { status: "gone", lineId: line.id }]);
+      expect(classifyTrade(line, creatorTrade({ status }))).toBe("sold-out");
+      expect(classifyTrade({ asset: wearableResale(session).asset }, resaleTrade({ status }))).toBe("unavailable");
+    }
+    for (const status of ["open", "unknown", undefined] as const) {
+      expect(await reads(status)).toMatchObject([{ status: "buyable" }, { status: "buyable" }]);
+      expect(classifyTrade(line, creatorTrade({ status }))).toBe("available");
+    }
+  });
+
   it("availability and coupons fail closed", () => {
     expect(isLineBuyable(undefined)).toBe(true);
     expect(classifyTrade({ asset: storeMint(session).asset }, null)).toBe("sold-out");
