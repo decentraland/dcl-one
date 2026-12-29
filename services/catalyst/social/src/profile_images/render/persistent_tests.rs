@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::profile_images::RawSettings;
+use crate::shared::test_wait;
 
 // Write files the worker accepts and record the actual process that handled each request.
 const RENDERER: &str = r#"#!/bin/sh
@@ -39,7 +40,7 @@ while IFS= read -r line; do
   dd if=/dev/zero bs=4096 count=1 2>/dev/null >> "$dir/0.png"
   printf '\000\000\000\000IEND\256B\140\202' >> "$dir/0.png"
   cp "$dir/0.png" "$dir/0_face.png"
-  if test "$(cat "$root/mode")" = "late"; then sleep 60; fi
+  if test "$(cat "$root/mode")" = "late"; then echo drawn > "$root/drawn"; sleep 60; fi
   echo "log output"
   echo "@avatar_render $id 0"
   if test "$mode" = "closed"; then sleep 60; fi
@@ -66,7 +67,8 @@ impl Fixture {
             render_batch: batch,
             render_jobs_per_process: jobs,
             render_workdir: root.to_string_lossy().into_owned(),
-            render_timeout_seconds: 5,
+            // The script is a real process: only a test about the limit sets a short one.
+            render_timeout_seconds: test_wait::HANG_GUARD.as_secs(),
             ..Default::default()
         })
         .expect("parse renderer settings");
@@ -123,7 +125,11 @@ async fn the_bevy_renderer_gets_the_workers_budget_for_each_batch() {
         "119000\n224000\n"
     );
 
-    let f = Fixture::new(2, 1);
+    let mut f = Fixture::new(2, 1);
+    f.renderer.cfg.timeout_seconds = 5;
+    // However slow the script starts, it does not reach that limit.
+    tokio::time::pause();
+    let _clock = test_wait::hold_paused_clock();
     for mode in ["first", "second"] {
         assert!(f.draw(mode).await.pictures.contains_key(mode));
     }
@@ -222,7 +228,12 @@ async fn a_dead_spare_is_replaced_before_the_next_draw() {
 async fn a_timeout_still_keeps_both_finished_pictures() {
     let mut f = Fixture::new(8, 1);
     f.renderer.cfg.timeout_seconds = 1;
+    let drawn = f.root.0.join("drawn");
+    // The clock stands still while this thread waits, so the limit passes only after both pictures.
+    tokio::time::pause();
+    let written = tokio::task::spawn_blocking(move || test_wait::until_blocking(|| drawn.exists()));
     let run = f.draw("late").await;
+    assert!(written.await.unwrap());
     assert!(run.error.unwrap().contains("timed out"));
     assert!(run.pictures.contains_key("late"));
     assert!(f.renderer.spare.lock().is_none());
@@ -234,7 +245,6 @@ async fn a_timeout_or_cancellation_cleans_the_work_directory_and_kills_the_rende
     for cancel in [true, false] {
         let mut f = Fixture::new(8, 1);
         assert!(f.draw("ok").await.pictures.contains_key("ok"));
-        f.renderer.cfg.timeout_seconds = 1;
         if cancel {
             let started = async {
                 while f.runs().lines().count() != 2 {
@@ -246,6 +256,7 @@ async fn a_timeout_or_cancellation_cleans_the_work_directory_and_kills_the_rende
                 run = f.draw("hang") => panic!("expected to cancel the job: {run:?}"),
             }
         } else {
+            f.renderer.cfg.timeout_seconds = 1;
             let run = f.draw("hang").await;
             assert!(run.error.unwrap().contains("timed out"));
         }

@@ -21,7 +21,10 @@ use crate::evm::abi::{self, DecodeCall, SaleKind, estate, offchain};
 use crate::land_authz::LAND_MAINNET;
 use crate::policy_entry::USE_CREDITS_SELECTOR;
 use crate::policy_entry::credits_abi::useCreditsCall;
-use crate::types::{ASSET_TYPE_ERC721, ChainId, parse_decimal};
+use crate::types::{
+    ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC721, AssetId, ChainId, EvmAddress, TokenRef,
+    parse_decimal,
+};
 
 const TOKENS_JSON: &str = include_str!("reported/tokens.json");
 
@@ -197,29 +200,79 @@ pub struct Undecodable;
 /// whichever sale contract of the chain the call names; empty for a call that
 /// is none of those.
 pub fn sold_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>, Undecodable> {
+    let (Moves::Settled(assets) | Moves::Offered(assets)) = moves(chain_id, target, call)?;
+    Ok(assets
+        .into_iter()
+        .filter_map(|asset| match asset.token {
+            TokenRef::Token { token_id } => Some(Token {
+                chain_id,
+                contract: asset.contract.address(),
+                token_id,
+            }),
+            TokenRef::Item { .. } => None,
+        })
+        .collect())
+}
+
+/// The assets a contract call settles a sale of, minted items included, read
+/// as [`sold_tokens`] is; empty for a new offer, which sells nothing yet.
+pub fn settled_assets(
+    chain_id: u64,
+    target: Address,
+    call: &[u8],
+) -> Result<Vec<AssetId>, Undecodable> {
+    Ok(match moves(chain_id, target, call)? {
+        Moves::Settled(assets) => assets,
+        Moves::Offered(_) => Vec::new(),
+    })
+}
+
+/// [`settled_assets`] of the call a relayed meta-transaction carries.
+pub fn relayed_assets(
+    chain_id: u64,
+    target: Address,
+    full_data: &[u8],
+) -> Result<Vec<AssetId>, Undecodable> {
+    match abi::decode_meta_tx_full(full_data) {
+        Some(call) => settled_assets(chain_id, target, &call.function_signature),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// What a call does with the assets it names.
+enum Moves {
+    Settled(Vec<AssetId>),
+    /// Offers to buy them.
+    Offered(Vec<AssetId>),
+}
+
+fn moves(chain_id: u64, target: Address, call: &[u8]) -> Result<Moves, Undecodable> {
     if call.starts_with(&USE_CREDITS_SELECTOR) {
         let used = useCreditsCall::decode_call(call).map_err(|_| Undecodable)?;
         let external = used._args.externalCall;
         let inner = [&external.selector[..], &external.data].concat();
-        return sale_tokens(chain_id, external.target, &inner);
+        return sale_moves(chain_id, external.target, &inner);
     }
-    sale_tokens(chain_id, target, call)
+    sale_moves(chain_id, target, call)
 }
 
-fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>, Undecodable> {
-    let token = |contract, token_id| {
-        vec![Token {
-            chain_id,
-            contract,
-            token_id,
-        }]
-    };
+fn sale_moves(chain_id: u64, target: Address, call: &[u8]) -> Result<Moves, Undecodable> {
+    let chain = ChainId(chain_id);
+    let token = |contract, id| vec![AssetId::token(chain, EvmAddress::new(contract), id)];
     let of_trades = |trades: Vec<offchain::Trade>| {
         trades
             .iter()
             .flat_map(|trade| trade.sent.iter().chain(&trade.received))
-            .filter(|asset| asset.assetType == U256::from(ASSET_TYPE_ERC721))
-            .flat_map(|asset| token(asset.contractAddress, asset.value))
+            .filter_map(|asset| {
+                let contract = EvmAddress::new(asset.contractAddress);
+                if asset.assetType == U256::from(ASSET_TYPE_ERC721) {
+                    Some(AssetId::token(chain, contract, asset.value))
+                } else if asset.assetType == U256::from(ASSET_TYPE_COLLECTION_ITEM) {
+                    Some(AssetId::item(chain, contract, asset.value))
+                } else {
+                    None
+                }
+            })
             .collect()
     };
     // The legacy Bid contract settles a bid when it receives the token with
@@ -232,7 +285,7 @@ fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>
         }
     };
     let Some(selector) = call.first_chunk::<4>() else {
-        return Ok(Vec::new());
+        return Ok(Moves::Settled(Vec::new()));
     };
     match *selector {
         offchain::acceptCall::SELECTOR => {
@@ -247,11 +300,27 @@ fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>
         estate::safeExecuteOrderCall::SELECTOR => {
             estate::safeExecuteOrderCall::decode_call(call).map(|c| token(c.nftAddress, c.assetId))
         }
+        abi::buyCall::SELECTOR => abi::buyCall::decode_call(call).map(|c| {
+            c.itemsToBuy
+                .iter()
+                .flat_map(|entry| {
+                    let collection = EvmAddress::new(entry.collection);
+                    entry
+                        .ids
+                        .iter()
+                        .map(move |id| AssetId::item(chain, collection, *id))
+                })
+                .collect()
+        }),
         abi::placeBidCall::SELECTOR => {
-            abi::placeBidCall::decode_call(call).map(|c| token(c._tokenAddress, c._tokenId))
+            return abi::placeBidCall::decode_call(call)
+                .map(|c| Moves::Offered(token(c._tokenAddress, c._tokenId)))
+                .map_err(|_| Undecodable);
         }
         estate::placeBidCall::SELECTOR => {
-            estate::placeBidCall::decode_call(call).map(|c| token(c._tokenAddress, c._tokenId))
+            return estate::placeBidCall::decode_call(call)
+                .map(|c| Moves::Offered(token(c._tokenAddress, c._tokenId)))
+                .map_err(|_| Undecodable);
         }
         abi::safeTransferFromCall::SELECTOR => {
             abi::safeTransferFromCall::decode_call(call).map(|c| transferred(c.to, vec![c.tokenId]))
@@ -259,8 +328,9 @@ fn sale_tokens(chain_id: u64, target: Address, call: &[u8]) -> Result<Vec<Token>
         abi::safeBatchTransferFromCall::SELECTOR => {
             abi::safeBatchTransferFromCall::decode_call(call).map(|c| transferred(c.to, c.tokenIds))
         }
-        _ => return Ok(Vec::new()),
+        _ => Ok(Vec::new()),
     }
+    .map(Moves::Settled)
     .map_err(|_| Undecodable)
 }
 

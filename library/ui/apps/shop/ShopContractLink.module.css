@@ -15,3 +15,8 @@
   margin-inline-start: var(--dcl-space-4);
   vertical-align: -2px;
 }
+
+/* The name's last letter and the mark: the mark never starts a line on its own. */
+.end {
+  white-space: nowrap;
+}

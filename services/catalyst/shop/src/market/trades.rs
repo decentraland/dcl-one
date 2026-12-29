@@ -71,6 +71,7 @@ use crate::http::{
 };
 use crate::jobs::JobContext;
 
+use super::moderation::Asset;
 use super::{MarketplaceState, Settings, SharedState, Source, lambdas_error, unavailable};
 
 pub const DEFAULT_TRADES_SYNC_INTERVAL_SECS: u64 = 900;
@@ -1383,6 +1384,33 @@ fn row_to_list_row(r: &sqlx::postgres::PgRow) -> DbTradeListRow {
 const TRADE_COLUMNS: &str = "id::text AS id, chain_id::int4 AS chain_id, checks, created_at, \
        effective_since, expires_at, network, signature, signer, type::text AS type, contract, mirrored_from";
 
+/// The open trades that name a flagged asset (`moderation`), from the assets
+/// of the flagged contracts. No flag asks nothing.
+async fn hidden_trades(conn: &mut sqlx::PgConnection) -> sqlx::Result<Vec<uuid::Uuid>> {
+    const NOW: &str = "timezone('UTC', statement_timestamp())";
+    let network = "lower(f.network)";
+    let token = super::catalog::uint_or_null("e.token_id");
+    let item = super::catalog::uint_or_null("i.item_id");
+    let asset = Asset::token_or_item(network, "a.contract_address", &token, &item);
+    let Some(hidden) = asset.hidden_sql() else {
+        return Ok(Vec::new());
+    };
+    // The named trades first: the chain state is then asked for only those.
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH named AS MATERIALIZED ( \
+           SELECT f.id FROM shop.trade_assets a JOIN shop.trades f ON f.id = a.trade_id \
+           LEFT JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id \
+           LEFT JOIN shop.trade_assets_item i ON i.asset_id = a.id \
+           WHERE {hidden} AND f.expires_at > {NOW}) \
+         SELECT f.id FROM shop.trades f \
+         WHERE f.id IN (SELECT id FROM named) AND {status} IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = f.hashed_signature)",
+        status = super::trade_events::chain_status_sql("f", NOW)
+    )))
+    .fetch_all(conn)
+    .await
+}
+
 /// The `/v1/trades` page over the trades that count ([`counted_sql`]).
 pub async fn list_trades(
     pool: &PgPool,
@@ -1394,31 +1422,42 @@ pub async fn list_trades(
     let offset = skip.unwrap_or(0).max(0);
     let counted = counted_sql("t.", "$1");
     let served = super::catalog::served_trade_sql("t");
-    let predicate = format!("{counted} AND {served}");
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {TRADE_COLUMNS} FROM shop.trades t WHERE {predicate} \
-         ORDER BY t.created_at DESC, t.id DESC LIMIT $2 OFFSET $3"
+    // Read once for the page and its count; both leave it out when empty.
+    let hidden = hidden_trades(&mut tx).await?;
+    let predicate = |ids: &str| match hidden.is_empty() {
+        true => format!("{counted} AND {served}"),
+        false => format!("{counted} AND {served} AND t.id <> ALL({ids}::uuid[])"),
+    };
+    let mut page = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {TRADE_COLUMNS} FROM shop.trades t WHERE {} \
+         ORDER BY t.created_at DESC, t.id DESC LIMIT $2 OFFSET $3",
+        predicate("$4")
     )))
     .bind(since)
     .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut *tx)
-    .await?;
+    .bind(offset);
+    if !hidden.is_empty() {
+        page = page.bind(&hidden);
+    }
+    let rows = page.fetch_all(&mut *tx).await?;
     let returned = super::casts::len_i64(rows.len());
     // A nonempty short page ends at the exact total. An empty page beyond
     // the first still needs the count, as does a zero-sized page.
     let total = if returned < limit && (returned > 0 || offset == 0) {
         offset + returned
     } else {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM shop.trades t WHERE {predicate}"
+        let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM shop.trades t WHERE {}",
+            predicate("$2")
         )))
-        .bind(since)
-        .fetch_one(&mut *tx)
-        .await?
+        .bind(since);
+        if !hidden.is_empty() {
+            count = count.bind(&hidden);
+        }
+        count.fetch_one(&mut *tx).await?
     };
     tx.commit().await?;
     Ok((rows.iter().map(row_to_list_row).collect(), total))

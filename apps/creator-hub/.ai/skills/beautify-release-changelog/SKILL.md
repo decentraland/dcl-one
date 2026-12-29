@@ -139,33 +139,7 @@ Do **not** update the GitHub release body unless the user asks.
 
 Fetching from GitHub continues to use curl; only the update step uses `gh`. If you do read with `gh`, use `gh api` (REST), because GraphQL commands such as `gh pr list` have a separate rate limit that can run out on its own.
 
-## Short example
-
-**Input (raw):**
-
-```
-* fix: Devtools by @contributor-a in https://github.com/decentraland/creator-hub/pull/1109
-* feat: Multi-Scene Worlds by @contributor-b in https://github.com/decentraland/creator-hub/pull/1089
-* remove save icon by @contributor-c in https://github.com/decentraland/creator-hub/pull/1152
-```
-
-**Output (default: verbose, product-ready):**
-
-```markdown
-## ✨ New & Improved
-
-### Multi-scene worlds
-
-You can now publish and manage worlds that contain multiple scenes. Assign collaborator permissions per world and build richer experiences.
-
-## 🔧 Changes
-
-- The unused **Save** icon has been removed from the top bar for a cleaner interface.
-
-## 🐛 Fixes
-
-- **Devtools:** The panel for inspecting your scene's web traffic works again, so you can debug network requests with confidence.
-```
+## Short format example
 
 **Short format (fallback, when user asks for concise or PR fetch fails):**
 

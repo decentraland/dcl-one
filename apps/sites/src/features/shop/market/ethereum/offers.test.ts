@@ -636,6 +636,8 @@ describe("an account's offers on Ethereum", () => {
       await s.confirm();
       expect(chain.sent).toEqual([]);
       expect(s.snapshot()).toMatchObject({ waitsForAnother: { hash: null }, send: { kind: "failed", reason: "rejected" }, busy: false, mustStayOpen: false });
+      // Only a transfer says that another transaction goes first: a purchase keeps its own words.
+      expect(s.snapshot().send).not.toHaveProperty("cause");
       end();
       await new Promise((r) => setTimeout(r, 0));
       await s.refresh();

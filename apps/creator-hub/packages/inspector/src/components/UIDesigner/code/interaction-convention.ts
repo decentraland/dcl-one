@@ -6,6 +6,7 @@ import {
   setFieldsInObject,
   setObjectProperty,
 } from './emit-adapter';
+import { usesOfName } from './identifiers';
 
 interface AstNode {
   type: string;
@@ -14,7 +15,7 @@ interface AstNode {
   [k: string]: any;
 }
 
-const INTERACTION_HELPER = 'useInteraction';
+export const INTERACTION_HELPER = 'useInteraction';
 
 /** Interaction layers in precedence order (later wins); `active` is app-state-driven. */
 export const INTERACTION_STATES = ['base', 'hover', 'press', 'active'] as const;
@@ -217,8 +218,13 @@ export function wrapInInteractionEdits(args: {
   ];
 }
 
-/** Unwrap back to a plain element: the `base` layer's props return as JSX attributes and the call + spread are deleted (overrides dropped). */
-export function unwrapInteractionEdits(ast: InteractionAst, el: AstNode, source: string): Edit[] {
+/** Unwrap back to a plain element: the `base` layer's props return as JSX attributes and the call + spread are deleted (overrides dropped). The call stays while something else in the component `fnNode` uses it, such as a duplicate of the element. */
+export function unwrapInteractionEdits(
+  ast: InteractionAst,
+  el: AstNode,
+  source: string,
+  fnNode: AstNode,
+): Edit[] {
   const spread = soleSpreadAttribute(el);
   if (!spread) return [];
 
@@ -232,7 +238,13 @@ export function unwrapInteractionEdits(ast: InteractionAst, el: AstNode, source:
     });
 
   const edits: Edit[] = [{ start: spread.start, end: spread.end, text: attrs.join(' ') }];
-  if (ast.declaration) {
+  const within = (n: AstNode, outer: AstNode) => outer.start <= n.start && n.end <= outer.end;
+  const shared =
+    !!ast.name &&
+    usesOfName(fnNode, ast.name).some(
+      u => !within(u.node, spread) && !within(u.node, ast.declaration as AstNode),
+    );
+  if (ast.declaration && !shared) {
     edits.push({ start: ast.declaration.start, end: ast.declaration.end, text: '' });
   }
   return edits;

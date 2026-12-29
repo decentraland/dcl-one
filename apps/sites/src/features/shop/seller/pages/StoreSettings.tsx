@@ -8,13 +8,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation, useNavigate } from "react-router";
 
 import { ShopStoreSettingsForm, ShopStoreSettingsPage, type ShopStoreCover, type ShopStoreLinkField } from "@dcl/one-ui";
+import { invalidateShopQueries, keyOf } from "@shop/discovery/queryCache";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { EnsureQueryClient, LoadFailure, Loading, useWrite, WriteStatus } from "../../market/components/kit";
 import { useStore } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import "./sellerpages.css";
-import { draftFromStore, emptyStore, isValidLink, LINK_PREFIX, LINK_TYPES, type LinkType, type StoreDraft } from "@shop/market/creatorStore";
+import { draftFromStore, isValidLink, LINK_PREFIX, LINK_TYPES, type LinkType, type StoreDraft } from "@shop/market/creatorStore";
 import { saveStore, templateHash } from "../lib/store";
 
 const MAX_COVER_BYTES = 1_000_000;
@@ -53,6 +54,11 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
   const [uploadError, setUploadError] = useState<"type" | "read" | null>(null);
   const [templateHashes, setTemplateHashes] = useState<Record<string, string>>({});
   const write = useWrite(false, { flow: "store_settings" });
+  // A save leaves the store read before it out of date: in the Shop's own cache at once, for the creator and collection
+  // pages, and here once this page is gone, which would read it again otherwise. Dropped, not refreshed: if reading it
+  // again failed, the form would open with the store from before the save.
+  const saved = useRef(false);
+  useEffect(() => () => void (saved.current && qc.removeQueries({ queryKey: ["store", address.toLowerCase()] })), [qc, address]);
 
   useEffect(() => {
     let cancelled = false;
@@ -175,7 +181,8 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
         void write.run("Saving your store…", "Store saved.", async () => {
           await saveStore(address, draft, host.identity!);
           setBase(draft);
-          await qc.invalidateQueries({ queryKey: ["store", address.toLowerCase()] });
+          saved.current = true;
+          invalidateShopQueries(keyOf(["store", address.toLowerCase()]));
           navigate(shopPath("creator", { address }));
           return null;
         });
@@ -195,10 +202,11 @@ export function StoreSettingsView({ address }: { address: string }) {
     <ShopStoreSettingsPage backHref={backTo} onBack={onBack} guestHref={shopPath("creator", { address })}>
       {store.isPending ? (
         <Loading label="Loading your store…" />
-      ) : store.isError ? (
+      ) : store.data === undefined ? (
+        // Only without a store: a later read that fails leaves the open form, and what was typed in it, as they are.
         <LoadFailure error={store.error} what="Your store" onRetry={() => void store.refetch()} />
       ) : (
-        <StoreSettingsForm key={JSON.stringify(store.data)} address={address} initial={draftFromStore(store.data ?? emptyStore())} />
+        <StoreSettingsForm key={JSON.stringify(store.data)} address={address} initial={draftFromStore(store.data)} />
       )}
     </ShopStoreSettingsPage>
   );

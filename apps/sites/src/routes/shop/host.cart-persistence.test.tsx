@@ -17,8 +17,9 @@ function CartState() {
   return <output>{JSON.stringify([snapshot.account, snapshot.lines.map((line) => line.display.name), snapshot.checkout?.id])}</output>;
 }
 
-function frame(account: string) {
-  return <ShopProviders host={{ identity: testIdentity(account), walletKind: "managed" }}><CartState /></ShopProviders>;
+/** `null` is nobody signed in. */
+function frame(account: string | null) {
+  return <ShopProviders host={{ identity: account ? testIdentity(account) : null, walletKind: account ? "managed" : null }}><CartState /></ShopProviders>;
 }
 
 afterEach(() => {
@@ -43,4 +44,23 @@ it("restores each account's own cart and checkout across an account switch", asy
 
   view.rerender(frame(first));
   await waitFor(() => expect(JSON.parse(screen.getByRole("status").textContent!)).toEqual([first, ["Original"], "already-signed"]));
+});
+
+// Signing in again ends the old sign-in first, so the cart goes through nobody signed in.
+it.each([
+  ["the same account finds its cart as it left it", first, [first, ["Original"], "already-signed"]],
+  ["another account finds its own, and nothing of the first one's", second, [second, [], null]],
+] as const)("signing in again: %s", async (_who, account, expected) => {
+  const cart = JSON.stringify({ version: 1, lines: [{ id: "previous-line", asset: originalAsset, display: { name: "Original" }, quantity: 1, listing: {}, seen: null }] });
+  localStorage.setItem("dcl-shop-checkout:v1:" + first, JSON.stringify({ id: "already-signed", account: first, groups: [], createdAt: 1 }));
+  localStorage.setItem("dcl-shop-cart:v1:" + first, cart);
+  const says = () => JSON.parse(screen.getByRole("status").textContent!);
+  const view = render(frame(first));
+  await waitFor(() => expect(says()).toEqual([first, ["Original"], "already-signed"]));
+  view.rerender(frame(null));
+  await waitFor(() => expect(says()).toEqual([null, [], null]));
+  view.rerender(frame(account));
+  await waitFor(() => expect(says()).toEqual(expected));
+  // Whoever signed in, the first account's cart is still there for it.
+  expect(JSON.parse(localStorage.getItem("dcl-shop-cart:v1:" + first)!).lines).toHaveLength(1);
 });

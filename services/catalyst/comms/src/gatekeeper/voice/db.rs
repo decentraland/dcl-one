@@ -975,12 +975,17 @@ impl VoiceDb {
 
     /// Select the exact media target as part of removal. Even a participant
     /// missing from SQL can still need removal from the current provider room.
+    /// Fails after a second of waiting for the room, whose deletion can take
+    /// longer, so many removals do not keep the pool's connections.
     pub(super) async fn remove_community_user(
         &self,
         community_id: CommunityId,
         address: &str,
     ) -> sqlx::Result<String> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL lock_timeout = '1s'")
+            .execute(&mut *tx)
+            .await?;
         lock_community(&mut tx, community_id.as_uuid()).await?;
         let generation: Option<Uuid> = sqlx::query_scalar(
             "WITH removed AS (
@@ -1442,6 +1447,51 @@ mod tests {
             result,
             Err(sqlx::Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut
         ));
+    }
+
+    #[tokio::test]
+    async fn a_removal_from_a_busy_room_fails_soon_and_frees_its_connection() {
+        use sqlx::Connection as _;
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let db = VoiceDb::new(pool.clone(), VoiceDbConfig::default());
+        let member = Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let community = CommunityId::new();
+        sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES ($1,'test',$2)")
+            .bind(community)
+            .bind(&member)
+            .execute(&pool)
+            .await
+            .unwrap();
+        db.join_user_to_community_room(community, &member, false)
+            .await
+            .unwrap();
+        let mut other = sqlx::PgConnection::connect_with(&pool.connect_options())
+            .await
+            .unwrap();
+        let mut busy = other.begin().await.unwrap();
+        lock_community(&mut busy, community.as_uuid())
+            .await
+            .unwrap();
+        let removal = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            db.remove_community_user(community, member.as_str()),
+        )
+        .await
+        .expect("a removal must not wait until the room is free");
+        assert!(
+            matches!(&removal, Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03")),
+            "{removal:?}"
+        );
+        // The pool's only connection reads the seat, which is still there.
+        let without = || db.community_room_without(community, member.as_str());
+        assert!(without().await.unwrap().is_none());
+        busy.rollback().await.unwrap();
+        db.remove_community_user(community, member.as_str())
+            .await
+            .unwrap();
+        assert!(without().await.unwrap().is_some());
     }
 
     #[tokio::test]

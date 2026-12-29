@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landTokenId } from "@shop/land/contracts";
 import { isMyLand } from "@shop/land/my-land";
+import { patchManageCaches } from "@/features/shop/seller/lib/manage-cache";
 import { DAY, estateResult, parcelResult, rentalListing, saleOrder } from "@/features/shop/land/fixtures";
 import { FIXTURE_NOW } from "@/features/shop/market/fixtures";
 import { fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
@@ -58,13 +58,30 @@ describe("My items › LAND", () => {
     expect([query.get("isLand"), query.get("category"), query.get("sortBy")]).toEqual(["true", null, "newest"]);
   });
 
-  it("asks for the next LAND after the ones it shows", async () => {
-    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 }))), importable] });
+  /** 60 LANDs, and what was asked of them. */
+  const sixty = (path: string, route = nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 })))) => {
+    const m = mountShop({ path, who: "web3", routes: [route, rentals([rented]), running, importable] });
+    return { ...m, skips: () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip")) };
+  };
+  const pager = () => within(screen.getByRole("navigation", { name: "LAND pages" }));
+  const first = () => within(screen.getAllByTestId("land-card")[0]!).getAllByRole("link")[0];
+  const at = (x: number) => `/shop/token/${LAND}/${landTokenId(x, 1)}`;
+
+  it("shows the LAND by pages, as the catalogue, with the page in the address", async () => {
+    const m = sixty("/shop/my-items?section=land");
     expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(60));
-    expect(m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"))).toEqual(["0", "48"]);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    fireEvent.click(pager().getByRole("button", { name: "2" }));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(12));
+    expect(first()).toHaveAttribute("href", at(48));
+    expect([m.router.state.location.search, m.skips()]).toEqual(["?section=land&page=2", ["0", "48"]]);
+    // Rented has no pages, and My LANDs starts again from its first.
+    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
+    expect(await screen.findByTestId("rented-land")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "LAND pages" })).toBeNull();
+    expect(m.router.state.location.search).toBe("?section=land&tab=rented");
+    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
+    await waitFor(() => expect(first()).toHaveAttribute("href", at(0)));
   });
 
   it("opens Rented from its pill and keeps it in the address; another section leaves it", async () => {
@@ -131,192 +148,108 @@ describe("My items › LAND", () => {
     expect(await screen.findByTestId("rented-land")).toBeInTheDocument();
   });
 
-  it("keeps the LAND it shows when the next page can't be read, and asks for that page again", async () => {
+  it("says that a page of the LAND couldn't be read, and reads it again", async () => {
     let down = true;
     const all = nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 })));
-    const flaky: FakeRoute = { ...all, reply: (request) => (down && request.url.searchParams.get("skip") === "48" ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) };
-    mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [flaky, importable] });
-    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByText("We couldn't load more of your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
-    expect(screen.getAllByTestId("land-card")).toHaveLength(48);
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    sixty("/shop/my-items?section=land", { ...all, reply: (request) => (down && request.url.searchParams.get("skip") === "48" ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    await screen.findAllByTestId("land-card");
+    fireEvent.click(pager().getByRole("button", { name: "2" }));
+    expect(await screen.findByText("We couldn't load your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
     down = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    expect(screen.queryByText("We couldn't load more of your LAND.")).toBeNull();
-    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(60));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(12));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(within(screen.getAllByTestId("land-card")[48]!).getAllByRole("link")[0]).toHaveFocus();
   });
 
-  it("asks for the next LAND once the ones it shows are read again, when it is asked meanwhile", async () => {
-    let rows = Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 }));
-    let answer = () => {};
-    let held: Promise<void> | null = null;
-    const slow: FakeRoute = { ...nfts([]), reply: async (request) => (await held, nfts(rows).reply(request)) };
-    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [slow, importable] });
-    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
-    // It bought one, which comes first.
-    rows = [parcelResult({ x: 99, y: 9 }), ...rows];
-    held = new Promise((resolve) => (answer = resolve));
-    act(() => void m.client.invalidateQueries({ predicate: isMyLand }));
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    answer();
-    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(61));
-    expect(m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"))).toEqual(["0", "0", "48"]);
-    expect(within(screen.getAllByTestId("land-card")[0]!).getAllByRole("link")[0]).toHaveAttribute("href", `/shop/token/${LAND}/${landTokenId(99, 9)}`);
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  it("takes the keyboard from Try again to the first LAND once it is read", async () => {
+    let down = true;
+    const all = nfts([parcelResult({ x: 0, y: 1 })]);
+    sixty("/shop/my-items?section=land", { ...all, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+    retry.focus();
+    down = false;
+    fireEvent.click(retry, { detail: 0 });
+    await screen.findAllByTestId("land-card");
+    expect(first()).toHaveFocus();
   });
 
-  /** 60 LANDs shown up to the 48th, then one more bought, which comes first; `state` answers from then on. */
-  async function bought(state: { down: boolean }) {
-    let rows = Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 }));
-    const route: FakeRoute = { ...nfts([]), reply: (request) => (state.down ? { status: 500, body: { ok: false, message: "boom" } } : nfts(rows).reply(request)) };
-    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [route, importable] });
+  it("takes the keyboard from Try again to the first LAND of the page before, when the last one turns out to be empty", async () => {
+    let down = true;
+    const all = nfts(Array.from({ length: 48 }, (_, i) => parcelResult({ x: i, y: 1 })));
+    const m = sixty("/shop/my-items?section=land&page=2", { ...all, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+    retry.focus();
+    down = false;
+    fireEvent.click(retry, { detail: 0 });
     expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
-    rows = [parcelResult({ x: 99, y: 9 }), ...rows];
-    return { ...m, skips: () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip")) };
-  }
-  const links = () => screen.getAllByTestId("land-card").map((land) => within(land).getAllByRole("link")[0]!.getAttribute("href"));
-  const BOUGHT = `/shop/token/${LAND}/${landTokenId(99, 9)}`;
+    expect(m.router.state.location.search).toBe("?section=land");
+    expect(first()).toHaveFocus();
+  });
 
-  it("reads the LAND it shows again before the next, when the last read of it failed", async () => {
-    const state = { down: false };
-    const m = await bought(state);
-    state.down = true;
-    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    // Still down: the LAND shown stays, and what it was asked for says that it failed.
-    expect(await screen.findByText("We couldn't load more of your LAND.")).toBeInTheDocument();
-    expect(links()).toHaveLength(48);
-    state.down = false;
+  it("fills the page a LAND leaves with the next one of the list", async () => {
+    const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    const m = sixty("/shop/my-items?section=land", nfts(lands));
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    const [gone] = lands.splice(0, 1);
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: gone!.nft.tokenId }, { kind: "gone" }));
+    await waitFor(() => expect(m.skips()).toEqual(["0", "0"]));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(48));
+    expect(first()).toHaveAttribute("href", at(1));
+  });
+
+  it("says so under the LAND it still has when that page can't be read again, and reads the one that is missing", async () => {
+    const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1, order: i === 1 ? saleOrder(`${5n * 10n ** 18n}`) : null }));
+    const all = nfts(lands);
+    let down = false;
+    const m = sixty("/shop/my-items?section=land", { ...all, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    down = true;
+    const [gone] = lands.splice(0, 1);
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: gone!.nft.tokenId }, { kind: "gone" }));
+    expect(await screen.findByText("We couldn't load more of your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId("land-card")).toHaveLength(47);
+    expect(screen.queryByRole("navigation", { name: "LAND pages" })).toBeNull();
+    // Taking another off sale reads the page once more, and doesn't pass for having read it.
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: lands[0]!.nft.tokenId }, { kind: "removed" }));
+    expect(await screen.findByText("We couldn't load more of your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    down = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    await waitFor(() => expect(links()).toHaveLength(61));
-    expect(new Set(links()).size).toBe(61);
-    expect(links()[0]).toBe(BOUGHT);
-    expect(m.skips()).toEqual(["0", "0", "0", "0", "48"]);
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(48));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("asks for no next LAND by itself when the tab is opened again after that failed", async () => {
-    const state = { down: false };
-    const m = await bought(state);
-    state.down = true;
-    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await screen.findByText("We couldn't load more of your LAND.");
-    state.down = false;
-    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
-    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
-    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
-    expect(await screen.findByRole("button", { name: "Load more" })).toBeInTheDocument();
-    await act(() => new Promise((done) => setTimeout(done, 100)));
-    expect(links()).toHaveLength(48);
-    expect(m.skips()).not.toContain("48");
-    expect(screen.queryByRole("alert")).toBeNull();
+  it("doesn't bring back a LAND transferred while its page was being read", async () => {
+    const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    const all = nfts(lands);
+    let release = () => {};
+    let held: Promise<void> | undefined = new Promise((resolve) => (release = resolve));
+    const m = sixty("/shop/my-items?section=land&page=2", {
+      ...all,
+      reply: async (request) => {
+        const answer = await all.reply(request);
+        if (request.url.searchParams.get("skip") === "48") await held;
+        return answer;
+      },
+    });
+    await waitFor(() => expect(m.skips()).toEqual(["48"]));
+    held = undefined;
+    const [last] = lands.splice(48);
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: last!.nft.tokenId }, { kind: "gone" }));
+    release();
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    expect([m.router.state.location.search, m.skips()]).toEqual(["?section=land", ["48", "48", "0"]]);
+    expect(first()).toHaveAttribute("href", at(0));
   });
 
-  it("says that no next LAND is on its way when a list already paged is opened again offline", async () => {
-    onTestFinished(() => onlineManager.setOnline(true));
-    const rows = Array.from({ length: 160 }, (_, i) => parcelResult({ x: i, y: 1 }));
-    const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(rows), importable] });
-    const skips = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"));
+  it("says so too when only an earlier count says that the page is no more", async () => {
+    const all = nfts(Array.from({ length: 60 }, (_, i) => parcelResult({ x: i, y: 1 })));
+    const m = sixty("/shop/my-items?section=land", { ...all, reply: (request) => (request.url.searchParams.get("skip") === "48" ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
     await screen.findAllByTestId("land-card");
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(links()).toHaveLength(96));
-    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
-    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
-    onlineManager.setOnline(false);
-    await act(() => m.client.invalidateQueries({ predicate: isMyLand, refetchType: "none" }));
-    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
-    await screen.findAllByTestId("land-card");
-    await waitFor(() => expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.fetchStatus)).toContain("paused"));
-    expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
-    // Asked for now, it waits for that read, and comes after it.
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links()).toHaveLength(144));
-    expect(skips()).toEqual(["0", "48", "0", "48", "96"]);
-  });
-
-  it("stops saying that the next LAND failed once the list is read again by itself", async () => {
-    const state = { down: false };
-    const m = await bought(state);
-    state.down = true;
-    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await screen.findByText("We couldn't load more of your LAND.");
-    state.down = false;
-    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
-    await waitFor(() => expect(links()[0]).toBe(BOUGHT));
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
-    expect(links()).toHaveLength(48);
-    // A later read of the list that fails is of nothing asked for here.
-    state.down = true;
-    await act(() => m.client.invalidateQueries({ predicate: isMyLand }));
-    // The page is drawn again a moment after the read ends.
-    await act(() => new Promise((done) => setTimeout(done, 20)));
-    expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.status)).toEqual(["error"]);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
-  });
-
-  it("waits for a read that is paused while offline before asking for the next LAND", async () => {
-    onTestFinished(() => onlineManager.setOnline(true));
-    const m = await bought({ down: false });
-    onlineManager.setOnline(false);
-    act(() => void m.client.invalidateQueries({ predicate: isMyLand }));
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    expect(m.skips()).toEqual(["0"]);
-    act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links()).toHaveLength(61));
-    expect(links()[0]).toBe(BOUGHT);
-    expect(m.skips()).toEqual(["0", "0", "48"]);
-  });
-
-  it("keeps the next LAND on its way while it is paused offline, and asks for it once", async () => {
-    onTestFinished(() => onlineManager.setOnline(true));
-    const m = await bought({ down: false });
-    onlineManager.setOnline(false);
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(m.client.isFetching()).toBe(0));
-    expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.fetchStatus)).toEqual(["paused"]);
-    expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links().length).toBeGreaterThan(48));
-    expect(m.skips()).toEqual(["0", "48"]);
-    expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
-  });
-
-  it.each([
-    ["offline", false],
-    ["while it is read again offline", true],
-  ])("keeps the next LAND asked for %s on its way when the other tab is opened meanwhile, and asks for it once", async (_, reread) => {
-    onTestFinished(() => onlineManager.setOnline(true));
-    const m = await bought({ down: false });
-    onlineManager.setOnline(false);
-    if (reread) act(() => void m.client.invalidateQueries({ predicate: isMyLand }));
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await screen.findByRole("button", { name: "Loading…" });
-    fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
-    await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
-    fireEvent.click(screen.getByRole("tab", { name: "My LANDs" }));
-    expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links().length).toBeGreaterThan(48));
-    expect(m.skips().filter((skip) => skip === "48")).toEqual(["48"]);
-    // Read again first, the one it bought is there.
-    if (reread) expect([links().length, links()[0]]).toEqual([61, BOUGHT]);
+    const [owned] = m.client.getQueryCache().findAll({ predicate: isMyLand });
+    m.client.setQueryData([...owned!.queryKey.slice(0, -1), 1], { results: [], total: 48 }, { updatedAt: 1 });
+    fireEvent.click(pager().getByRole("button", { name: "2" }));
+    expect(await screen.findByText("We couldn't load your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(m.router.state.location.search).toBe("?section=land&page=2");
   });
 
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {

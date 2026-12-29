@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
+import { Alert, Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
 import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
@@ -36,8 +36,8 @@ const PERIODS: { key: StorePeriod; label: string }[] = [
 const SALES_PER_PAGE = 5;
 
 /** A total adds up both networks and takes Ethereum's mark; an amount on one network takes that one's. */
-function mana(wei: bigint, network: "ethereum" | "polygon" = "ethereum") {
-  return <ManaAmount wei={wei as ManaWei} network={network} />;
+function mana(wei: bigint, network: "ethereum" | "polygon" = "ethereum", tip?: boolean) {
+  return <ManaAmount wei={wei as ManaWei} network={network} tip={tip} />;
 }
 
 export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"]; period: StorePeriod }) {
@@ -53,9 +53,9 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
       <div className="mk-stat" data-testid="store-tile-earnings">
         <span className="mk-stat__label">Earnings</span>
         <span className="mk-stat__value">
-          {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
+          {mana(stats.earningsWei, "ethereum", false)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
-        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" /></>}</span>
+        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" tip={false} /></>}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
@@ -73,7 +73,7 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <div className="mk-stat">
           <span className="mk-stat__label">Resales of your items</span>
           <span className="mk-stat__value">{stats.royalties.resales}</span>
-          <span className="mk-stat__foot"><ShopManaText network="ethereum" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} /> traded</span>
+          <span className="mk-stat__foot"><ShopManaText network="ethereum" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} tip={false} /> traded</span>
         </div>
       ) : null}
     </div>
@@ -259,9 +259,7 @@ export function MyStoreView({ address }: { address: string }) {
         ))}
       </div>
       {data.needsSigner ? (
-        <p className="mk-note" role="status">
-          Your sign-in has expired. Sign in again to see your collections.
-        </p>
+        <Alert tone="warning">Your sign-in has expired. Sign in again to see your collections.</Alert>
       ) : data.isLoading ? (
         <Loading label="Loading your store…" />
       ) : data.error ? (
@@ -307,7 +305,7 @@ function OrderFromLink({ address }: { address: string }) {
   }, [address, orderId, navigate, access]);
   if (!state) return null;
   return (
-    <p className="mk-note" role="status" data-testid="shop-order-from-link">
+    <Alert tone={access === "off" || state === "failed" ? "warning" : "info"} data-testid="shop-order-from-link">
       {access === "off"
         ? "Resale listings can't be managed in the Shop right now."
         : state === "looking"
@@ -315,7 +313,7 @@ function OrderFromLink({ address }: { address: string }) {
         : state === "gone"
           ? "The listing from your link is no longer open, so there is nothing to cancel."
           : "We couldn't open the listing from your link. Find it in your items to cancel it."}
-    </p>
+    </Alert>
   );
 }
 
