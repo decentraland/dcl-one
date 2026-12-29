@@ -37,7 +37,7 @@ import { CatalystImg } from '../../components/CatalystImg'
 import { knownUserColor, useProfile } from '../session/profileStore'
 import { useItemCreator } from './itemCreatorStore'
 import { CategoryIcon } from './categoryIcons'
-import { AvatarDragSurface } from '../engine/AvatarDragSurface'
+import { AvatarDragSurface, previewFadeStyle } from '../engine/AvatarDragSurface'
 import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
@@ -698,7 +698,7 @@ export function BackpackPage({
       </MainMenuShell>
     )
   return shell(
-      <div ref={pageBox} className={`${styles.page} ${modal ? styles.inModal : ''}`.trim()}>
+      <div ref={pageBox} style={previewFadeStyle} className={`${styles.page} ${modal ? styles.inModal : ''}`.trim()}>
         <div className={`${styles.backdrop} ${previewReady ? '' : styles.backdropShut}`.trim()} aria-hidden="true" />
         <TitleBar
           variant="backpack"

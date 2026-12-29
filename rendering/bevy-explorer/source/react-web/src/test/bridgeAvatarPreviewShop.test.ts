@@ -160,6 +160,138 @@ describe('camera timing when a wearable changes', () => {
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
   const wide = { radius: 2.5, top: 4, bottom: -0.1 }
 
+  it.each(['eyes', 'hair', 'skin'])('keeps the zoom and pan through repeated %s colour changes', async (part) => {
+    const page = await dressed(null)
+    page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    page.frame(1)
+    page.emit({ kind: 'previewScroll', delta: 3 } as PageToScene)
+    settle(page)
+    page.emit({ kind: 'previewPan', dy: 40 } as PageToScene)
+    const close = [page.camera(), page.height()]
+    expect(close[0]).toBeLessThan(HEAD)
+    for (const red of [0.3, 0.8]) {
+      const previous = page.target()
+      draft.look = { ...draft.look, [part]: { r: red, g: 0, b: 0 } }
+      page.frame(1)
+      expect(page.target()).not.toBe(previous)
+      page.report(2, 4)
+      expect([page.camera(), page.height()]).toEqual(close)
+    }
+  })
+
+  it('keeps the Fit and turn measurement for a recolour, then holds the reset through another recolour', async () => {
+    const page = await dressed(null)
+    const measure = vi.fn().mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      requestFit(page)
+      await tick()
+      const fitted = page.camera()
+      draft.look = { ...draft.look, hair: { r: 0.7, g: 0, b: 0 } }
+      page.frame(1)
+      page.report(2, 4)
+      expect(page.camera()).toBe(fitted)
+      expect(page.send).not.toHaveBeenCalledWith(expect.objectContaining({ update: 'reset' }))
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledTimes(1)
+      draft.look = { ...draft.look, forceRender: ['hat'] }
+      page.frame(1)
+      draft.look = { ...draft.look, eyes: { r: 0.1, g: 0.3, b: 0.5 } }
+      page.frame(1)
+      expect(page.camera()).toBe(fitted)
+      page.report(3, 4)
+      expect(page.camera()).toBeCloseTo(BODY)
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledTimes(2)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it.each([
+    [null, false], [null, true], ['catalog', false], ['catalog', true]
+  ] as const)('drops a Fit made on the old avatar after the load deadline (stage %s, recolour %s)', async (stage, recolour) => {
+    const page = await dressed(stage)
+    const normal = page.camera()
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      page.wear('urn:slow')
+      for (let i = 0; i < 600; i++) page.frame(1 / 60)
+      requestFit(page)
+      await tick()
+      expect(page.camera()).toBeGreaterThan(normal)
+      if (recolour) {
+        draft.look = { ...draft.look, eyes: { r: 0.7, g: 0, b: 0 } }
+        page.frame(1)
+      }
+      page.report(recolour ? 3 : 2, 4)
+      expect(page.camera()).toBeCloseTo(normal)
+      expect(page.send).toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: 1, update: 'reset' })
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('cancels an old measurement when a recolour restarts an overdue replacement', async () => {
+    const page = await dressed(null)
+    let finish!: (bounds: typeof wide) => void
+    api.getAvatarTurnBounds = () => new Promise((resolve) => { finish = resolve })
+    try {
+      page.wear('urn:slow')
+      for (let i = 0; i < 600; i++) page.frame(1 / 60)
+      requestFit(page)
+      draft.look = { ...draft.look, hair: { r: 0.3, g: 0, b: 0 } }
+      page.frame(1)
+      page.report(3, 4)
+      finish(wide)
+      await tick()
+      expect(page.camera()).toBeCloseTo(BODY)
+      expect(page.send).toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: 1, cancelled: true })
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('fits the resized Shop panel when moving from Names to the catalogue', async () => {
+    const page = await dressed('names')
+    const small = { x: 100, y: 60, width: WINDOW.width / 2, height: WINDOW.height / 2 }
+    page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: small, dpr: 1 } as PageToScene)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      const fit = { requestId: 5, panel: small, inset: 16, button: { x: small.x + 250, y: 500 } }
+      page.emit({ kind: 'previewZoom', zoom: PREVIEW_MIN_ZOOM, anchor: 0.5, fit } as PageToScene)
+      await tick()
+      const fitted = page.camera()
+      page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, dpr: 1 } as PageToScene)
+      page.emit({ kind: 'previewStage', rect: STAGE, framing: 'catalog' } as PageToScene)
+      page.frame(1)
+      expect(page.camera()).toBeCloseTo(fitted)
+      requestFit(page)
+      await tick()
+      expect(page.camera()).toBeCloseTo(fitted)
+      expect(api.getAvatarTurnBounds).toHaveBeenCalledTimes(1)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('keeps manual camera input after a replacement when the equipped list arrives late', async () => {
+    const page = await dressed(null)
+    draft.look = { ...draft.look, wearables: ['urn:randomized'] }
+    page.frame(1)
+    page.report(2, 4)
+    page.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    settle(page)
+    page.emit({ kind: 'previewPan', dy: 40 } as PageToScene)
+    const close = [page.camera(), page.height()]
+    page.equipReset()
+    page.emit({ kind: 'previewFocus', focus: 'body', outfitChanged: true } as PageToScene)
+    page.frame(1)
+    expect([page.camera(), page.height()]).toEqual(close)
+  })
+
   it('keeps a pending Fit when the lobby underneath closes', async () => {
     const page = await dressed(null, true)
     api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)

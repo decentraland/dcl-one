@@ -23,7 +23,7 @@
     linear-gradient(
       to right,
       transparent var(--preview-left),
-      var(--black) calc(var(--preview-left) + 32px) calc(var(--preview-right) - 32px),
+      var(--black) calc(var(--preview-left) + var(--preview-fade)) calc(var(--preview-right) - var(--preview-fade)),
       transparent var(--preview-right)
     ) 0 calc(50% + 23px) / 100% 960px no-repeat;
   mask-composite: exclude;
@@ -205,7 +205,7 @@
 .avatarDrag .fitView {
   position: absolute;
   top: var(--bar-top);
-  right: 32px;
+  right: var(--preview-fade);
   z-index: 3;
   pointer-events: auto;
 }

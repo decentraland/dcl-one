@@ -92,6 +92,23 @@ export function panned(y: number, dy: number, fov: number, bounds: { min: number
   return Math.min(bounds.max, Math.max(bounds.min, y + dy * PAN_PER_PX))
 }
 
+type FitRequest = NonNullable<PreviewZoomRequest['fit']>
+
+/** Keep the Shop panel, corner and fade in the resized viewport's CSS pixels. */
+export function resizedFit(request: FitRequest, from: ScreenRect, to: ScreenRect): FitRequest {
+  if (!(from.width > 0 && from.height > 0 && to.width > 0 && to.height > 0)) return request
+  const width = to.width / from.width
+  const height = to.height / from.height
+  const point = ({ x, y }: { x: number; y: number }) => ({ x: to.x + (x - from.x) * width, y: to.y + (y - from.y) * height })
+  const { panel, button, inset } = request
+  return {
+    ...request,
+    panel: { ...point(panel), width: panel.width * width, height: panel.height * height },
+    button: button && point(button),
+    inset: inset * height
+  }
+}
+
 /** Size the entire turn about the current floor pivot. The camera texture can extend
  *  behind the card, so its centre and the middle of the visible panel can differ. */
 export function turnZoom(
@@ -100,7 +117,7 @@ export function turnZoom(
   pitchDegrees: number,
   viewport: ScreenRect,
   focus: { scale: number; centre: number },
-  { panel, inset, button }: NonNullable<PreviewZoomRequest['fit']>
+  { panel, inset, button }: FitRequest
 ): number | null {
   const { radius, top, bottom } = bounds
   if (!(radius > 0 && top > bottom && Number.isFinite(radius + top + bottom))) return null

@@ -1578,6 +1578,33 @@ describe('the bridge outfits domain', () => {
         expect(steps).toEqual(['shown urn:mine', 'pictured urn:mine'])
       })
 
+      it('watches the restored look before deployment and delays only the thumbnail', async () => {
+        const { request, sent } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        lookShown.mockClear()
+        captureAvatarThumbnail.mockClear()
+        let drawn!: () => void
+        lookShown.mockReturnValueOnce(new Promise<void>((resolve) => { drawn = resolve }))
+        const saving = request({ kind: 'saveOutfit', slot: 2 })
+        await vi.waitFor(() => expect(sent.at(-1)).toEqual({ kind: 'outfitBusy', slot: 2, action: 'save', busy: false }))
+        expect(lookShown).toHaveBeenCalledBefore(deployOutfits)
+        expect(saved(2)?.wearables).toEqual(['urn:mine'])
+        expect(captureAvatarThumbnail).not.toHaveBeenCalled()
+        drawn()
+        await saving
+        expect(captureAvatarThumbnail).toHaveBeenCalledTimes(1)
+      })
+
+      it('saves without a thumbnail if watching the restored avatar fails', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        captureAvatarThumbnail.mockClear()
+        lookShown.mockRejectedValueOnce(new Error('preview closed'))
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:mine'])
+        expect(captureAvatarThumbnail).not.toHaveBeenCalled()
+      })
+
       it('should save a look put on over the preview', async () => {
         const { request } = await bridge()
         await request({ kind: 'previewOutfit', slot: 0 })

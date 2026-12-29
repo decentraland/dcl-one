@@ -331,6 +331,9 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       zoom stays fixed. Equip another wearable and check that normal framing returns when the
       new look appears, even when the wings extend past the edges. In Backpack, changing categories
       or scrolling inward after fitting restores category framing. Closing the page resets the zoom.
+      Change eye, hair or skin colour with the camera close to the face and after fitting. The
+      camera should stay put. In Shop, fit on Names, enlarge the window and switch to Wearables.
+      Both wing tips should remain visible. Fitting again should give the same view.
       Fit uses the pose at the time of the click. An emote can extend outside that view.
       The Shop backdrop covers the preview until the engine signals readiness or the three-second fallback expires. Switching menu
       tabs must never reveal the world.

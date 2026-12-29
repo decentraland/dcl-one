@@ -473,6 +473,8 @@ export function registerOutfits(ctx: Ctx): void {
       const previewing = beforePreview != null && previewed != null && sameOutfit(currentOutfit(onShow), previewed)
       if (previewing) void restorePreview().catch((e: unknown) => console.error('[outfits] refresh equipped wearables', e))
       const outfit = currentOutfit(currentLook() ?? onShow)
+      // Start watching now. If the load finishes during deployment, a later watch misses the draw frames.
+      const drawn = previewing ? lookShown().then(() => true, () => false) : null
       return await serially(async () => {
         let changed = false
         const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
@@ -487,7 +489,7 @@ export function registerOutfits(ctx: Ctx): void {
         })
         if (next == null || !current()) return
         await emit(me.userId, next, changed ? { savedWearables: outfit.wearables.map(itemUrn) } : {})
-        return { me, outfit, current, previewing }
+        return { me, outfit, current, drawn }
       })
     })
     if (saved == null) return
@@ -497,7 +499,7 @@ export function registerOutfits(ctx: Ctx): void {
       const look = currentLook()
       return current() && look != null && sameOutfit(currentOutfit(look), outfit)
     }
-    if (saved.previewing) await lookShown()
+    if (saved.drawn != null && !(await saved.drawn)) return
     await pictureWorn(me, msg.slot, outfit, shows)
   })
 

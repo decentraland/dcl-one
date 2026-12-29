@@ -1,7 +1,7 @@
 // The avatar preview's view arithmetic (bridge-scene/src/domains/previewView): the Shop's framings, checked against
 // the design by where they draw the avatar in the preview's window, and how far a zoomed view moves.
 import { describe, expect, it } from 'vitest'
-import { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin, turnZoom, type Framing } from '../../bridge-scene/src/domains/previewView'
+import { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, resizedFit, scrolledFov, shiftWithin, turnZoom, type Framing } from '../../bridge-scene/src/domains/previewView'
 
 const PITCH = 12
 const ASPECT = 573 / 942
@@ -19,6 +19,16 @@ function windowPoint(x: number, y: number, f: Framing, zoom = 1, shift = 0): { x
 }
 
 describe("the Shop's avatar preview view", () => {
+  it('translates the Fit panel and button and scales the fade with the preview', () => {
+    const small = { x: 60, y: 20, width: 300, height: 500 }
+    const large = { x: 115, y: 75, width: 600, height: 1000 }
+    const request = { requestId: 3, panel: { x: 68, y: 25, width: 280, height: 480 }, button: { x: 325, y: 470 }, inset: 16 }
+    const resized = resizedFit(request, small, large)
+    expect(resized).toEqual({ requestId: 3, panel: { x: 131, y: 85, width: 560, height: 960 }, button: { x: 645, y: 975 }, inset: 32 })
+    expect(resizedFit(resized, large, small)).toEqual(request)
+    expect(resizedFit(request, small, { ...large, height: 0 })).toBe(request)
+  })
+
   it('shows the framing height at the middle of the window, and the view edges at its edges', () => {
     expect(windowPoint(0, SHOP_FRAMING.centerY, SHOP_FRAMING)).toEqual({ x: expect.closeTo(0.5, 9), y: expect.closeTo(0.5, 9) })
     expect(windowPoint(0, SHOP_FRAMING.centerY + SHOP_FRAMING.range / 2 / Math.cos(RAD), SHOP_FRAMING).y).toBeCloseTo(0, 9)

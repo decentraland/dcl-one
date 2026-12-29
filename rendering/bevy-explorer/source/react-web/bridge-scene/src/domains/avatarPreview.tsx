@@ -25,7 +25,7 @@ import { currentLook } from './avatarDraft'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
-import { FLAT_PREVIEW_AMBIENT, SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin, turnZoom } from './previewView'
+import { FLAT_PREVIEW_AMBIENT, SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, resizedFit, scrolledFov, shiftWithin, turnZoom } from './previewView'
 
 type Rect = { x: number; y: number; width: number; height: number }
 
@@ -328,7 +328,9 @@ function shapeOf(look: WornLook, override: string[] | null = null): ShapeData {
 }
 
 // A try-on can move an already worn item to the end of the list.
-const shapeKey = (shape: ShapeData): string => JSON.stringify({ ...shape, wearables: [...shape.wearables].sort(), forceRender: [...shape.forceRender].sort() })
+const geometryKey = (shape: { bodyShape?: string; wearables: readonly string[]; forceRender?: readonly string[] }): string =>
+  JSON.stringify([shape.bodyShape, [...shape.wearables].sort(), [...(shape.forceRender ?? [])].sort()])
+const shapeKey = (shape: ShapeData): string => JSON.stringify([geometryKey(shape), shape.eyeColor, shape.hairColor, shape.skinColor])
 
 function setShape(entity: Entity, shape: ShapeData): void {
   const mut = AvatarShape.getMutableOrNull(entity)
@@ -706,6 +708,15 @@ function prepareReplacement(current: Entity, key: string, shape: ShapeData): voi
   showLoad = { ...watchLoad(next), holdReset: showLoad?.holdReset || pendingFit != null }
 }
 
+function resetOutfitCamera(): void {
+  zoom = 1
+  zoomShift = 0
+  resetView(shopStage == null ? category : framingTo)
+  activeFit?.update('reset')
+  activeFit = null
+  if (!showLoad?.holdReset) applyFraming(framing)
+}
+
 function finishPreviewLoad(): void {
   if (showLoad == null || avatarEntity == null) return
   const timedOut = showLoad.done
@@ -721,8 +732,13 @@ function finishPreviewLoad(): void {
       return
     }
     if (state === LOADING_FINISHED) {
-      if (timedOut) cancelFit()
-      measuredTurn = null
+      // After the deadline a new Fit could have measured the still-visible avatar.
+      if (geometryKey(AvatarShape.get(avatarEntity)) !== geometryKey(AvatarShape.get(standbyEntity))) {
+        // A pending Fit before the deadline is still waiting for this replacement.
+        if (timedOut) cancelFit()
+        measuredTurn = null
+        if (activeFit) resetOutfitCamera()
+      }
       carryPreviewEmote(avatarEntity, standbyEntity)
       Transform.getMutable(standbyEntity).rotation = { ...Transform.get(avatarEntity).rotation }
       promoteStandby(avatarEntity, standbyEntity, [BACKPACK_LAYER, CAPTURE_LAYER])
@@ -744,24 +760,26 @@ export function syncShape(): void {
   const shape = shapeOf(current, previewUrns)
   const key = shapeKey(shape)
   if (key === lastShapeKey) return
-  measuredTurn = null
   lastShapeKey = key
   if (region === 'avatarPreview' && stage === 'backpack' && AvatarShape.has(avatarEntity)) {
+    // A recolour still needs a replacement, but changes neither its size nor the camera.
+    // Compare the last request, including a replacement still loading off screen.
+    const sameGeometry = geometryKey(AvatarShape.get(standbyEntity ?? avatarEntity)) === geometryKey(shape)
+    // A recolour can restart an overdue replacement while Fit is reading the old avatar.
+    if (sameGeometry && pendingFit && showLoad?.done && geometryKey(AvatarShape.get(avatarEntity)) !== geometryKey(shape)) cancelFit()
     prepareReplacement(avatarEntity, key, shape)
+    if (sameGeometry) return
+    measuredTurn = null
     cancelFit()
     // Saved outfits, randomize and history all change the draft before item definitions resolve.
     // Keep the visible avatar's camera until the replacement takes its place.
     if (shopStage == null && (activeFit || userView || zoom !== 1)) {
       if (shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
-      zoom = 1
-      zoomShift = 0
-      resetView(category)
-      activeFit?.update('reset')
-      if (!showLoad?.holdReset) applyFraming(framing)
-    }
-    activeFit = null
+      resetOutfitCamera()
+    } else activeFit = null
     return
   }
+  measuredTurn = null
   cancelFit()
   if (key === shownKey && stage === 'lobby' && AvatarShape.has(avatarEntity)) {
     // the look on show again (a change taken back before its swap): it turns back to the front
@@ -1025,6 +1043,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     }
     // the same region again (a page re-reporting its viewport) leaves the stage as it is
     const same = rect != null && rect.x === msg.rect.x && rect.y === msg.rect.y && rect.width === msg.rect.width && rect.height === msg.rect.height && dpr === (msg.dpr ?? 1)
+    if (!same && rect && activeFit && shopStage != null) activeFit.request = resizedFit(activeFit.request, rect, msg.rect)
     rect = msg.rect
     dpr = msg.dpr ?? 1
     if (stage === 'backpack') previewClip = msg.region === 'avatarPreview' ? (msg.clip ?? null) : null
@@ -1066,8 +1085,9 @@ export function registerAvatarPreview(ctx: Ctx): void {
     const to = FRAMING[msg.focus] ?? FRAMING.body
     if (msg.outfitChanged) {
       syncShape()
-      if (pendingFit || activeFit) return
-      if ((userView || to !== framingTo) && shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
+      // syncShape resets a manual view on a real equip. Any remaining input came later.
+      if (pendingFit || activeFit || userView) return
+      if (to !== framingTo && shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
     } else if (showLoad?.holdReset) {
       showLoad.holdReset = false
       applyFraming(framing)
@@ -1181,7 +1201,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     }
     if (next === 1 && msg.outfitChanged) {
       syncShape()
-      if (shopStage == null && (pendingFit || activeFit)) return
+      if (shopStage == null && (pendingFit || activeFit || userView)) return
       if (shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
       cancelFit()
     } else cancelReplacement()

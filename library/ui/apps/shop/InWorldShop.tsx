@@ -28,7 +28,7 @@ import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFr
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { splitName } from '@explorer-core/lib/identity'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
-import { AvatarDragSurface, type ZoomPreview } from '@hud/features/engine/AvatarDragSurface'
+import { AvatarDragSurface, previewFadeStyle, type ZoomPreview } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { ShopShell } from '@hud/features/shop/ShopShell'
 import type { ProfileState, ShopState, TravelOutcome } from '@hud/features/session/useEngineSession'
@@ -1241,7 +1241,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     ) : null
   return (
     <ShopShell profile={profile} onNavigate={onNavigate} onClose={shop.toggle} modal={modal}>
-      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page} data-theme={holidays ? 'holidays' : undefined}>
+      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page} style={previewFadeStyle} data-theme={holidays ? 'holidays' : undefined}>
         <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || !previewReady ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {holidays && (
           <div className={styles.snow}>

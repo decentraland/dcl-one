@@ -16,6 +16,8 @@ const ZOOM_PER_DELTA = 0.0015
 const WHEEL_PX_PER_NOTCH = 100
 const WHEEL_LINES_PER_NOTCH = 3
 const FIT_LABEL = 'Fit avatar in view'
+const FADE_PX = 32
+export const previewFadeStyle = { '--preview-fade': `${FADE_PX}px` } as React.CSSProperties
 
 const nextFrame = (run: () => void): number =>
   typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (setTimeout(run, 16) as unknown as number)
@@ -184,7 +186,7 @@ export function AvatarDragSurface({
     fitting.current = timer
     onZoom?.(scale, 0.5, {
       panel: { x: panel.left, y: top, width: panel.width, height: bottom - top },
-      inset: 32 * unit,
+      inset: FADE_PX * unit,
       button: { x: button.left, y: button.top },
       lastZoom: sent.current,
       updated: (value, update) => {

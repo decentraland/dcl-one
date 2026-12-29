@@ -39,7 +39,7 @@ describe("the in-world Shop's avatar stage", () => {
 
   it('fades both sides of the avatar window into the stage', () => {
     const cutout = blockOf(css, '.cutout')
-    expect(cutout).toContain('linear-gradient(to right, transparent, var(--black) 32px calc(100% - 32px), transparent)')
+    expect(cutout).toContain('linear-gradient(to right, transparent, var(--black) var(--preview-fade) calc(100% - var(--preview-fade)), transparent)')
     expect(cutout).toContain('mask-composite: exclude')
   })
 
