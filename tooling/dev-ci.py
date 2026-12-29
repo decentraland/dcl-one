@@ -12,6 +12,7 @@ source names; pushes to main always run them.
   python3 tooling/dev-ci.py --base SHA --head SHA   frontend unit selection (CI verifies PR_HEAD_SHA against GITHUB_SHA)
 """
 import argparse
+import hashlib
 import importlib.util
 import os
 import json
@@ -253,6 +254,45 @@ def frontend_backend_references(head):
     return references
 
 
+MARKET_PROOF = 'tooling/index-proof/sources.sha256'
+
+
+def market_proof_only(base, head, paths):
+    """Allow only digest updates for existing market sources changed in this PR."""
+    sources = paths - {MARKET_PROOF}
+    if not sources or not all(re.fullmatch(r'services/catalyst/shop/src/market/[a-zA-Z0-9_/-]+\.rs', p)
+                              and backend_source(p) for p in sources):
+        return False
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=ROOT, timeout=60)
+
+    def manifest(rev):
+        entries = git('ls-tree', '-z', rev, '--', *sorted(paths)).split(b'\0')[:-1]
+        if len(entries) != len(paths) or any(not e.startswith(b'100644 blob ') for e in entries):
+            raise ValueError('Market sources and proof must be regular files')
+        return git('show', f'{rev}:{MARKET_PROOF}')
+
+    def entry(rev, path):
+        digest = hashlib.sha256(git('show', f'{rev}:{path}')).hexdigest()
+        return f'{digest}  {path}\n'.encode()
+
+    expected = manifest(base).splitlines(keepends=True)
+    actual = manifest(head).splitlines(keepends=True)
+    for path in sources:
+        old = entry(base, path)
+        if expected.count(old) != 1:
+            return False
+        expected[expected.index(old)] = entry(head, path)
+    if expected != actual:
+        return False
+    # A frontend reader of the manifest itself needs both unit suites.
+    return subprocess.run(
+        ['git', 'grep', '-a', '-F', '-q', '-e', 'index-proof', '-e', 'sources.sha256', head, '--', *FRONTEND_ROOTS],
+        cwd=ROOT, timeout=60,
+    ).returncode == 1
+
+
 def web_plan(event, base, head, pr_head=None):
     if event != 'pull_request':
         return {'run-web-unit-tests': True, 'reason': 'Full frontend units outside pull requests'}
@@ -281,6 +321,8 @@ def web_plan(event, base, head, pr_head=None):
             return {'run-web-unit-tests': False,
                     'reason': 'Documentation-only changes' if changed else 'No changed files'}
         backend_only = all(backend_source(path) for path in paths)
+        if MARKET_PROOF in paths:
+            backend_only = market_proof_only(base, head, paths)
         if backend_only:
             references = frontend_backend_references(head)
             if any(path == reference or path.startswith(reference + '/')

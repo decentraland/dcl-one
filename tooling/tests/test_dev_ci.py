@@ -1,6 +1,7 @@
 """Pull requests run the Rust tests on Linux and get a notice for build, toolchain and dev-stack inputs. The
 workflow runs on every pull request and skips its jobs when nothing it tests changed, so its CI gate always reports."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import os
@@ -479,6 +480,73 @@ class FrontendSelectionTest(unittest.TestCase):
 
     def selected(self, head, base=None, event='pull_request'):
         return dev.web_plan(event, base or self.base, head)['run-web-unit-tests']
+
+    def test_market_proof_update_tracks_only_the_changed_rust_sources(self):
+        manifest = 'tooling/index-proof/sources.sha256'
+        market = 'services/catalyst/shop/src/market/nft_reads.rs'
+        other = 'services/catalyst/shop/src/market/items.rs'
+
+        def digest(path, value):
+            return f'{hashlib.sha256(value.encode()).hexdigest()}  {path}\n'
+
+        def revision(value, extra=''):
+            self.write(market, value)
+            self.write(manifest, digest(market, value) + digest(other, 'unrelated') + extra)
+            return self.commit()
+
+        self.write(other, 'unrelated')
+        start = revision('before')
+        end = revision('after')
+        self.assertFalse(self.selected(end, start))
+        self.assertTrue(self.selected(end, start, event='push'))
+        self.assertTrue(self.selected(end, start, event='workflow_dispatch'))
+        self.assertTrue(self.selected(end))  # Added file and manifest.
+        self.assertTrue(self.selected(revision('after', digest(other, 'unexpected')), start))
+        self.write(manifest, digest(market, 'stale') + digest(other, 'unrelated'))
+        self.assertTrue(self.selected(self.commit(), start))
+        self.assertTrue(self.selected(self.commit(), end))  # Digest alone.
+        self.write('apps/sites/src/example.ts', 'mixed')
+        self.assertTrue(self.selected(revision('after'), start))
+        self.write('apps/sites/src/example.ts', 'sites')
+        self.write('services/catalyst/shop/src/credits/order.rs', 'payment')
+        self.assertTrue(self.selected(revision('new'), start))
+
+    def test_market_proof_checks_multiple_sources_and_rejects_mode_changes(self):
+        manifest = 'tooling/index-proof/sources.sha256'
+        market = 'services/catalyst/shop/src/market/'
+        paths = [market + name for name in ('nft_reads.rs', 'orders.rs')]
+
+        def revision(value):
+            for path in paths:
+                self.write(path, value)
+            digest = hashlib.sha256(value.encode()).hexdigest()
+            self.write(manifest, ''.join(f'{digest}  {path}\n' for path in paths))
+            return self.commit()
+
+        before = revision('baseline')
+        after = revision('change')
+        self.assertFalse(self.selected(after, before))
+        self.git('update-index', '--chmod=+x', paths[0])
+        self.git('commit', '-qm', 'mode change')
+        self.assertTrue(self.selected(self.git('rev-parse', 'HEAD'), before))
+        (self.root / paths[0]).unlink()
+        (self.root / paths[0]).symlink_to('change')
+        self.assertTrue(self.selected(self.commit(), before))
+
+    def test_market_proof_still_checks_frontend_readers(self):
+        market = 'services/catalyst/shop/src/market/items.rs'
+        manifest = 'tooling/index-proof/sources.sha256'
+
+        def revision(value):
+            self.write(market, value)
+            self.write(manifest, f'{hashlib.sha256(value.encode()).hexdigest()}  {market}\n')
+            return self.commit()
+
+        for reference in (market, manifest, 'join("tooling", "index-proof", "sources.sha256")'):
+            with self.subTest(reference=reference):
+                self.write('apps/sites/src/example.ts', reference)
+                before = revision('before')
+                self.assertTrue(self.selected(revision('after'), before))
 
     def test_rust_sources_name_files_and_folders(self):
         self.write('services/catalyst/explore/src/posters.rs',
