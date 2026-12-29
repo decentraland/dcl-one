@@ -616,22 +616,22 @@ def external_targets():
 
 def inventory_targets(required=()):
     # Split presence checks only in the CI matrix. A standalone shard still checks everything.
-    shared = external_targets()
-    extra = {(name, "test") for name in required} - shared
+    targets = external_targets() | {(name, "test") for name in required}
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
             or os.environ.get("RUNNER_OS") != "Linux" or not os.environ.get(EXTERNAL_SHARD)):
-        return shared | extra
-    external_shard(os.environ)  # Validate both settings before slicing.
+        return targets
+    external_shard(os.environ)  # Validate the matrix before assigning any checks.
     index, total = map(int, (os.environ.get("CATALYST_TEST_SHARD") or "1/1").split("/"))
     if total != 3:
-        return shared | extra
+        return targets
     pinned = {(name, kind) for name, kind, _ in EXTERNAL}
-    selected = pinned.copy()
-    # Sort independently of the build output. Removing a mandatory executable must still
-    # make its owner fail. Manifest-only additions cannot move owners between the two phases.
-    for group in (shared - pinned, extra):
-        selected.update(sorted(group, key=lambda item: (item[1], item[0]))[index - 1::total])
-    return selected
+    # Prefer the shards that already build these harnesses with the checked-in durations.
+    # Use names, never observed artifacts. A missing target must still fail its owner.
+    # If the schedule moves, only the cost changes. New targets default to shard 3.
+    first = {("node_2", "test"), ("sockets_2", "test"), ("retry_keeps_the_record_until_written", "test")}
+    second = {("catalyst_jobs", "lib"), ("catalyst_worlds", "lib"), ("dcl_auth", "lib")}
+    assigned = (first, second, targets - first - second)
+    return pinned | (assigned[index - 1] & targets)
 
 
 def provisioned_selection():

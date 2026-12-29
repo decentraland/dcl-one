@@ -424,7 +424,10 @@ The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
 targets plus the required inventory checks. In the three Linux shards of a
 pull request, each mandatory test inventory has one owner, chosen by target
-kind and name before compilation. All three still check the two provisioned
+kind and name before compilation. Owners match the recorded runtime plan
+to avoid building a test harness twice. When the schedule changes, a stale
+assignment can add compilation but cannot drop a check. New targets use
+shard 3 until assigned. All three still check the two provisioned
 Archipelago targets. The assignment of tests to run stays the same. Other
 matrix sizes, macOS, pushes and local runs keep the full inventory on each
 shard. The build skips unassigned Catalyst library

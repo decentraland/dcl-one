@@ -1151,6 +1151,15 @@ class InventoryTests(unittest.TestCase):
             if total == 3:
                 self.assertCountEqual(seen, expected - pinned)
 
+    def test_normal_matrix_avoids_extra_integration_builds(self):
+        # On the measured plan node_2, sockets_2 and the retry test run on shard 1.
+        # Shard 3 runs sockets_1. Only sockets_3 is needed by all three.
+        expected = [{"node_2", "sockets_2", "retry_keeps_the_record_until_written"}, set(), {"sockets_1"}]
+        for index, names in enumerate(expected, 1):
+            with mock.patch.dict(os.environ, self.matrix_env(index), clear=True):
+                selected = guard.inventory_targets()
+                self.assertEqual({name for name, kind in selected if kind == "test"}, names | {"sockets_3"})
+
     def test_inventory_fallback_and_invalid_matrix(self):
         extra = {("future_integration", "test")}
         matrix = self.matrix_env(2)
