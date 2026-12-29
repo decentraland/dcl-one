@@ -580,8 +580,8 @@ export function DialogCtas({ stack = false, children }: { stack?: boolean; child
 type Variant = "primary" | "secondary";
 const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
-/** A dialog button: the design system's lg Button, larger on a phone. */
-export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+/** A dialog button: the design system's lg Button, larger on a phone. `loading` while it waits for what it needs. */
+export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label; loading?: boolean } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
   return (
     <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]}>
       {children}

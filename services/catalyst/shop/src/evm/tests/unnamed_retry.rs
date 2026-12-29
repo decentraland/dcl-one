@@ -71,6 +71,7 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         COLLECTION,
         now(),
         Some(&key),
+        &[],
     )
     .await
     .unwrap();
@@ -83,7 +84,8 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
             137,
             COLLECTION,
             now(),
-            Some(&key)
+            Some(&key),
+            &[],
         )
         .await
         .is_err()
@@ -111,6 +113,7 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         COLLECTION,
         now(),
         Some(&key),
+        &[],
     )
     .await
     .unwrap();
@@ -140,6 +143,7 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         COLLECTION,
         now(),
         Some(&key),
+        &[],
     )
     .await
     .unwrap();
@@ -448,9 +452,19 @@ async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertain
     let Admission::Validate(first) = begin().await.unwrap() else {
         panic!()
     };
-    tc.reserve(10, None, &sender, "queued", 137, MANA, now(), Some(&first))
-        .await
-        .unwrap();
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "queued",
+        137,
+        MANA,
+        now(),
+        Some(&first),
+        &[],
+    )
+    .await
+    .unwrap();
     let old: i64 = sqlx::query_scalar(
         "UPDATE economy.relay_requests SET retry_after=timezone('UTC',now()) - interval '1 second'
          RETURNING transaction_id",
@@ -469,9 +483,19 @@ async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertain
     let Admission::Validate(retry) = begin().await.unwrap() else {
         panic!()
     };
-    tc.reserve(10, None, &sender, "retry", 137, MANA, now(), Some(&retry))
-        .await
-        .unwrap();
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "retry",
+        137,
+        MANA,
+        now(),
+        Some(&retry),
+        &[],
+    )
+    .await
+    .unwrap();
     let result =
         super::super::replay::before_direct_send(&mut pool.acquire().await.unwrap(), old).await;
     assert!(matches!(result, Err(sqlx::Error::RowNotFound)));

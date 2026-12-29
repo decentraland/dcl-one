@@ -13,6 +13,7 @@
 )]
 
 mod cutover;
+mod moderation;
 mod nft_listings;
 mod owners;
 
@@ -4543,6 +4544,15 @@ async fn a_local_bid_notifies_the_item_creator_once() {
         trade
     };
 
+    // A bid taken while the item is flagged is stored, and told to nobody.
+    super::moderation::tests::flag(&pool, "matic", &contract, "item", "1").await;
+    let hidden = listings::create_trade(&pool, Some(&state), &bid("1"), &signer, *NOW_MS)
+        .await
+        .unwrap();
+    super::moderation::tests::clear(&pool, &contract).await;
+    assert!(bid_notifications(&pool, &creator).await.is_empty());
+    delete_trade(&pool, &hidden).await;
+
     let trade = bid("1");
     let id = listings::create_trade(&pool, Some(&state), &trade, &signer, *NOW_MS)
         .await
@@ -6255,10 +6265,12 @@ async fn admin_moderation_is_bearer_gated_audited_and_idempotent() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // A hash in capitals names the same target, and is kept in lower case.
+    let typed = format!("0x{}", hash[2..].to_uppercase());
     let (status, body) = call(
         app(),
         "POST",
-        &format!("/v1/admin/moderation/order/{hash}/flag"),
+        &format!("/v1/admin/moderation/order/{typed}/flag"),
         bearer("s3cr3t"),
         Some(json!({ "severity": "hide", "reason": "spam" })),
     )
@@ -6375,7 +6387,7 @@ async fn admin_moderation_is_bearer_gated_audited_and_idempotent() {
     let (status, body) = call(
         app(),
         "DELETE",
-        &format!("/v1/admin/moderation/order/{hash}/flag"),
+        &format!("/v1/admin/moderation/order/{typed}/flag"),
         bearer("s3cr3t"),
         None,
     )

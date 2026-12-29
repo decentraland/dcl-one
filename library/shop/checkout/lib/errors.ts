@@ -75,13 +75,14 @@ export function relayWaitText(e: unknown): string | undefined {
 }
 
 /**
- * A refusal of a token reported as stolen, or of an Estate whose parcels can't be checked now. Each of the node's routes
- * answers it in an envelope of its own, with the same sentence (services/catalyst/shop/src/reported.rs).
+ * A refusal of a token reported as stolen, of an Estate whose parcels can't be checked now, or of an item the node's
+ * operator took off sale. Each of the node's routes answers it in an envelope of its own, with the same sentence
+ * (services/catalyst/shop/src/reported.rs and market/moderation.rs).
  */
 export function reportedText(e: unknown): string | null {
   const err = e as (ErrLike & { body?: unknown }) | null;
   const said = [err?.message, (err?.body as { message?: unknown } | null | undefined)?.message];
-  return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown].find((line) => said.includes(line)) ?? null;
+  return [ERROR_COPY.reported, ERROR_COPY.reportedUnknown, ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown].find((line) => said.includes(line)) ?? null;
 }
 
 /** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
@@ -102,10 +103,14 @@ export const ERROR_COPY = {
   otherAccount: "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.",
   walletUnauthorized: "Your wallet did not allow this request. Unlock it, reconnect this site and try again.",
   insufficient: `You don't have enough ${CURRENCY.name} for this purchase.`,
+  noFundsForFee: "Your wallet doesn't have enough for the network fee: POL on Polygon, ETH on Ethereum. Add some and try again.",
   soldOrRemoved: "This listing was sold or removed.",
   cantBuyOwn: "You can't buy your own listing.",
   reported: "This item was reported as stolen, so this can't be completed.",
   reportedUnknown: "This Estate's parcels can't be checked right now. Try again in a few minutes.",
+  tooLowToRelay: "An item here is priced too low to pay in MANA with no network fee, so nothing was bought. A web3 wallet that pays the network fee can still buy it.",
+  unavailable: "This item is not available for purchase.",
+  unavailableUnknown: "This item can't be checked right now. Try again in a few minutes.",
 } as const;
 
 export function wrongNetworkText(current: number, required: number): string {
@@ -117,6 +122,7 @@ export function wrongNetworkText(current: number, required: number): string {
  * availability failures; anything unrecognised returns `fallback`.
  */
 export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean } = {}): string {
+  if ((e as Refused | null)?.refusal?.error === "sale_price_too_low") return ERROR_COPY.tooLowToRelay;
   if (isRejection(e)) return ERROR_COPY.rejected;
   const limit = relayLimitText(e);
   if (limit) return limit;
@@ -126,8 +132,10 @@ export function friendlyError(e: unknown, fallback: string, opts: { sale?: boole
   if ((e as ErrLike | null)?.name === "WalletAccountChangedError") return ERROR_COPY.otherAccount;
   if (isWalletUnauthorizedError(e)) return ERROR_COPY.walletUnauthorized;
   if (opts.sale) {
-    if (isInsufficient(e)) return ERROR_COPY.insufficient;
     const msg = ((e as ErrLike | null)?.message ?? "").toLowerCase();
+    // A wallet's or an RPC's words for a transaction whose fee it can't pay: not about the price.
+    if (!isShopApiError(e) && msg.includes("insufficient funds")) return ERROR_COPY.noFundsForFee;
+    if (isInsufficient(e)) return ERROR_COPY.insufficient;
     if (/not for sale|not found|no active listing|404/.test(msg) || (isShopApiError(e) && e.status === 404)) return ERROR_COPY.soldOrRemoved;
     if (msg.includes("your own listing")) return ERROR_COPY.cantBuyOwn;
   }

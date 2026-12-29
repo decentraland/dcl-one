@@ -4,8 +4,8 @@
 //       webapp/src/modules/translation/locales/en.json (list_page.*)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { infiniteQueryOptions, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useParams } from "react-router";
 
 import {
@@ -19,12 +19,14 @@ import {
   ShopFavoriteListPage,
   ShopFavoriteListState,
   ShopFavoritesGrid,
+  ShopLoadMore,
 } from "@dcl/one-ui";
 import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../../discovery/catalogue-document";
 import { shopPath } from "@shop/route-pages";
 import { MarketSignIn } from "../../seller/pages/SellerSignIn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useRefreshFailed } from "@/core/lib/query/useRefreshFailed";
 import { fetchCatalogByIds, type FavoriteItem } from "@shop/market/lib/catalog";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { bulkPick, canEditList, fetchListPicks, getList, ListNotAvailableError, listPath, type FavoriteList as List } from "@shop/market/lib/favorites";
@@ -66,6 +68,39 @@ type Refused = typeof REFUSED;
 const refusedRead = (data: unknown): data is Refused =>
   typeof data === "object" && data !== null && "refused" in data && (data as { refused: unknown }).refused === true;
 
+const ITEMS_PER_READ = 100;
+
+/** One read of a list: the items the catalogue knows, how many picks it took (where the next one starts) and the list's size. */
+type ItemsPage = { items: FavoriteItem[]; picks: number; total: number };
+
+/** A list's items, newest first. The key names the viewer: who may read a list depends on it. */
+export const listItemsQuery = (list: List, viewer: string | null) =>
+  infiniteQueryOptions({
+    queryKey: ["favorite-list-items", list.id, viewer] as const,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }): Promise<ItemsPage | Refused> => {
+      let picks: Awaited<ReturnType<typeof fetchListPicks>>;
+      try {
+        picks = await fetchListPicks(shopClient(), list, viewer, { first: ITEMS_PER_READ, skip: pageParam });
+      } catch (error) {
+        if (error instanceof ListNotAvailableError) return REFUSED;
+        throw error;
+      }
+      return { items: await fetchCatalogByIds(picks.results.map((p) => p.itemId), shopClient()), picks: picks.results.length, total: picks.total };
+    },
+    getNextPageParam: (last, pages) => {
+      if (refusedRead(last) || last.picks === 0) return undefined;
+      const read = pages.reduce((sum, page) => sum + (refusedRead(page) ? 0 : page.picks), 0);
+      return read < last.total ? read : undefined;
+    },
+  });
+
+/** The pages read, or null when the node refused one: then the whole list is refused. */
+function readPages(data: InfiniteData<ItemsPage | Refused> | undefined): ItemsPage[] | null {
+  const pages = data?.pages.filter((page): page is ItemsPage => !refusedRead(page)) ?? [];
+  return pages.length === data?.pages.length ? pages : null;
+}
+
 /** One item's removal from the list: running, or failed with its error (a successful one leaves no entry). */
 type Removal = { kind: "running"; name: string } | { kind: "failed"; name: string; error: unknown };
 
@@ -100,25 +135,19 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
-  const itemsKey = ["favorite-list-items", list.id, viewer] as const;
-  const items = useQuery({
-    queryKey: itemsKey,
-    queryFn: async (): Promise<FavoriteItem[] | Refused> => {
-      let picks: Awaited<ReturnType<typeof fetchListPicks>>;
-      try {
-        picks = await fetchListPicks(shopClient(), list, viewer, { first: 100 });
-      } catch (error) {
-        if (error instanceof ListNotAvailableError) return REFUSED;
-        throw error;
-      }
-      return fetchCatalogByIds(picks.results.map((p) => p.itemId), shopClient());
-    },
-  });
+  const query = listItemsQuery(list, viewer);
+  const items = useInfiniteQuery(query);
+  const refreshFailed = useRefreshFailed(items);
+  // One card per item: a pick that moved onto the next page between two reads comes twice.
+  const shown = useMemo(() => {
+    const pages = readPages(items.data);
+    return pages && [...new Map(pages.flatMap((page) => page.items).map((item) => [item.key, item])).values()];
+  }, [items.data]);
   // A refreshed list drops the failures of items it no longer holds (removed after all, or from elsewhere), so one that
   // comes back later shows no stale alert. A removal still running keeps its entry.
   // A failure that lands after such a refresh (the removal still running when the list stopped holding the item) is
   // reconciled the same way, so the effect also follows the removals.
-  const fresh = items.isSuccess && !refusedRead(items.data) ? items.data : null;
+  const fresh = items.isSuccess ? shown : null;
   useEffect(() => {
     if (!fresh) return;
     const held = new Set(fresh.map((item) => item.key));
@@ -133,7 +162,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   if (items.isPending) return <ShopFavoritesGrid loading loadingLabel="Loading the list…" />;
   // A list the node now refuses (private, deleted, or the session gone) hides what was read before, and its controls,
   // until a read succeeds again.
-  if (refusedRead(items.data))
+  if (items.data && !shown)
     return viewer ? (
       <ShopFavoriteListState icon={notFound} title="This list is private or doesn't exist." subtitle="Try with another list." testId="shop-list-unavailable" />
     ) : (
@@ -142,7 +171,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
       </div>
     );
   // Only a list that never loaded is an error page: a refresh that fails keeps the grid, with a notice.
-  if (items.isError && !items.data)
+  if (!shown)
     return (
       <ShopFavoriteListState
         icon={couldNotLoad}
@@ -172,7 +201,16 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
     }
     // Removed: off the grid now, whatever the reads below answer.
     // A refusal read meanwhile stays: a late success never brings the old items back.
-    qc.setQueryData<FavoriteItem[] | Refused>(itemsKey, (shown) => (shown && !refusedRead(shown) ? shown.filter((other) => other.key !== item.key) : shown));
+    qc.setQueryData(query.queryKey, (read) => {
+      const pages = readPages(read);
+      if (!read || !pages?.some((page) => page.items.some((other) => other.key === item.key))) return read;
+      // The picks after it moved up by one, so the next page starts one earlier.
+      const left = pages.map((page) => {
+        const kept = page.items.filter((other) => other.key !== item.key);
+        return { items: kept, picks: page.picks - (page.items.length - kept.length), total: page.total - 1 };
+      });
+      return { ...read, pages: left };
+    });
     settle(item.key, null);
     // The list's items and header ("Last updated"), and every lists read: My lists' counts and previews, and each
     // item's list memberships. A read that fails here keeps what is shown, with a notice; the removal is not sent again.
@@ -201,11 +239,11 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   );
   const notices = (
     <>
-      {items.isError ? <RefreshNotice onRetry={() => void items.refetch()} testId="shop-list-refresh-failed" /> : null}
+      {refreshFailed ? <RefreshNotice onRetry={() => void items.refetch()} testId="shop-list-refresh-failed" /> : null}
       {failures}
     </>
   );
-  if (items.data.length === 0)
+  if (shown.length === 0 && !items.hasNextPage)
     return (
       <>
         {notices}
@@ -230,7 +268,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
     <>
       {notices}
       <ShopFavoritesGrid>
-        {items.data.map((item) => (
+        {shown.map((item) => (
           <ItemCard
             key={item.key}
             item={item}
@@ -247,6 +285,8 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
           />
         ))}
       </ShopFavoritesGrid>
+      {/* Not while the pages are read again: the next one starts where they end. */}
+      <ShopLoadMore hasNextPage={items.hasNextPage} isFetching={items.isFetching} isError={items.isFetchNextPageError} onLoadMore={() => void items.fetchNextPage()} />
     </>
   );
 }
