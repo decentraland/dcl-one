@@ -297,7 +297,7 @@ commands they use and the shape of each answer:
 | `/connected_players`, `/get_user_data` | Text |
 | `/player_position` | World coordinates as `(x, y, z)` text |
 | `/movement_profile <wallet>`, `/foreign_movement` | `replication`: select a remote subject, then read `wallet` and whether there is a rendered `position` (Bevy coordinates: negate Z for world coordinates). The answer also has `count`, `timestamp`, `age` and the playback `timeline` |
-| `/live_record start [wallet]`, `drain [--max-lines n]`, `stop` | `replication`: JSON Lines (`header`; a frame's `t`, `dt`, `wz`, `player.pos` and `ghost`, absent while the other player is not drawn; `footer` with `frames` and `dropped`), drained until a reply is not full, and after `stop` until one is empty. Preview mode only. |
+| `/live_record start [wallet]`, `drain [--max-lines n]`, `stop` | `replication`: JSON Lines (`header`; a frame's `t`, `dt`, `wz`, `player.pos` and `ghost.pos`, `ghost` absent while the other player is not drawn; `footer` with `frames` and `dropped`), drained until a reply is not full, and after `stop` until one is empty. Preview mode only. |
 | `/session_graphics fps <n>`, `/teleport x y --wait`, `/changerealm <realm>`, `/current_scene_state` | `replication` on the web: the frame rate, and the way to the scene (`tick` over 0 once it runs) |
 | `/pulse_connection disconnect\|connect` | `replication` on the web: ends the Pulse session and begins a new one, before every case. Not in the headless explorer. |
 | `/room_diagnostics island\|scene`, `/room_connection island\|scene connect\|disconnect` | `replication` on the web: JSON with `room.state` (`connected`), and leaving and joining that LiveKit room. The observer keeps drawing a player it shares a room with. |

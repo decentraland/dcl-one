@@ -15,6 +15,18 @@ pub const UNSEEN_MAX_MS: f64 = 1000.0;
 /// The least a held direction key must move the sender, metres a second. A sender that the key did
 /// not reach stands still; one that walks against a moving platform makes half a metre a second.
 pub const HELD_MIN: f64 = 0.25;
+/// Each stretch of the sender's way that [`followed`] judges, milliseconds; one begins every half
+/// of it.
+pub const FOLLOW_SPAN_MS: f64 = 2000.0;
+/// How much later than the sender the observer may draw a stretch of its way, past what the case
+/// stops, milliseconds.
+pub const FOLLOW_LAG_MS: f64 = 1000.0;
+/// How much shorter the way the observer drew may be than the sender's own, as a share of it. On
+/// live loads the drawn way was never shorter: playback smooths the sender's turns without cutting
+/// its path.
+pub const FOLLOW_SHORTFALL: f64 = 0.25;
+/// The least way a stretch must have to be judged, metres: a sender that stands has none to follow.
+pub const FOLLOW_MIN_M: f64 = 1.0;
 
 /// How busy the machine is before a load, percent.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -151,6 +163,38 @@ pub fn drawn(unseen_ms: f64, stopped_ms: f64) -> Option<String> {
         let unseen = unseen_ms / 1000.0;
         format!("the observer did not draw the sender for {unseen:.1} s")
     })
+}
+
+/// Why the way the observer drew the sender refuses a case that ran from `from_ms` to `to_ms` and
+/// stops a hop for `stopped_ms` at most: over a stretch of the sender's way, `went`, the player the
+/// observer drew in that stretch and the lag after it, `drew`, went less. A drawn player that stands
+/// while the sender walks changes no velocity, so it would otherwise count as smooth.
+pub fn followed(
+    from_ms: f64,
+    to_ms: f64,
+    stopped_ms: f64,
+    went: impl Fn(f64, f64) -> f64,
+    drew: impl Fn(f64, f64) -> f64,
+) -> Option<String> {
+    let mut short = Vec::new();
+    let mut at = from_ms;
+    while at + FOLLOW_SPAN_MS <= to_ms {
+        let sent = went(at, at + FOLLOW_SPAN_MS);
+        if sent >= FOLLOW_MIN_M {
+            let seen = drew(at, at + FOLLOW_SPAN_MS + FOLLOW_LAG_MS + stopped_ms);
+            if seen < sent * (1.0 - FOLLOW_SHORTFALL) {
+                short.push((at, sent, seen));
+            }
+        }
+        at += FOLLOW_SPAN_MS / 2.0;
+    }
+    let (first, sent, seen) = *short.first()?;
+    Some(format!(
+        "the observer drew the sender go {seen:.1} m while it went {sent:.1} m, {:.1} s into the case, in {} stretches of {:.0} s",
+        (first - from_ms) / 1000.0,
+        short.len(),
+        FOLLOW_SPAN_MS / 1000.0
+    ))
 }
 
 /// Why the metres the sender went while each direction key was held refuse a case: a key that

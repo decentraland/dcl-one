@@ -667,10 +667,14 @@ impl Rig {
                 refusals.push(format!("{}: its marks are missing", record.label));
                 continue;
             };
-            let unseen = if goes_out_of_sight(&one.steps) {
-                None
+            let (unseen, followed) = if goes_out_of_sight(&one.steps) {
+                (None, None)
             } else {
-                gates::drawn(recordings.b.unseen(from, to), longest_stop(&one.case))
+                let stopped = longest_stop(&one.case);
+                (
+                    gates::drawn(recordings.b.unseen(from, to), stopped),
+                    follows(recordings, from, to, stopped),
+                )
             };
             let rate = sender_rate(&one.case);
             refusals.extend(
@@ -682,6 +686,7 @@ impl Rig {
                     gates::session("sender", &record.pulse.a),
                     gates::session("observer", &record.pulse.b),
                     unseen,
+                    followed,
                 ]
                 .into_iter()
                 .flatten()
@@ -691,6 +696,18 @@ impl Rig {
         meta.drawn = drawn;
         meta.refusals.extend(refusals);
     }
+}
+
+/// Why the way the observer drew the sender from `from` to `to` refuses a case that stops a hop
+/// for `stopped_ms` at most ([`gates::followed`]).
+fn follows(recordings: &Pair<Recording>, from: f64, to: f64, stopped_ms: f64) -> Option<String> {
+    gates::followed(
+        from,
+        to,
+        stopped_ms,
+        |from, to| recordings.a.travelled(from, to),
+        |from, to| recordings.b.followed(from, to),
+    )
 }
 
 /// How often `one` is played in a load: each time needs a connection of its own.
@@ -1575,7 +1592,7 @@ mod tests {
                 wall_ms: t * 1000.0,
                 took: usize_f64(every) / 60.0,
                 player: [0.0, 0.0, -speed * t],
-                ghost: true,
+                ghost: None,
             }
         });
         Recording {
@@ -1634,6 +1651,83 @@ mod tests {
         assert_eq!(gates::keys_moved(&[], |_| 0.0), None);
     }
 
+    /// Stands for a second, then goes eight four-second legs of 24 m at 6 m/s, there and back.
+    fn shuttle(t: f64) -> [f64; 3] {
+        let moving = (t - 1.0).clamp(0.0, 32.0);
+        let into = moving.rem_euclid(4.0);
+        let back = (moving / 8.0).fract() >= 0.5;
+        [0.0, 0.0, if back { 24.0 - 6.0 * into } else { 6.0 * into }]
+    }
+
+    /// The sender on the shuttle, and the observer drawing it where `drawn` says at each time.
+    fn shuttled(drawn: impl Fn(f64) -> [f64; 3]) -> Pair<Recording> {
+        let recording = |position: &dyn Fn(f64) -> [f64; 3], ghost: bool| {
+            let frames = (0..35 * 60).map(|index| {
+                let t = usize_f64(index) / 60.0;
+                Frame {
+                    wall_ms: t * 1000.0,
+                    took: 1.0 / 60.0,
+                    player: if ghost { [0.0; 3] } else { position(t) },
+                    ghost: ghost.then(|| position(t)),
+                }
+            });
+            Recording {
+                frames: frames.collect(),
+                ..Recording::default()
+            }
+        };
+        Pair {
+            a: recording(&shuttle, false),
+            b: recording(&drawn, true),
+        }
+    }
+
+    #[test]
+    fn a_sender_drawn_late_is_followed() {
+        for lag in [0.3, 0.9] {
+            let pair = shuttled(|t| shuttle(t - lag));
+            assert_eq!(follows(&pair, 0.0, 34_000.0, 0.0), None, "{lag}");
+        }
+    }
+
+    /// Standing still changes no velocity, so the frames alone would count it as smooth.
+    #[test]
+    fn a_drawn_player_that_stands_is_refused() {
+        let pair = shuttled(|_| shuttle(0.0));
+        let why = follows(&pair, 0.0, 34_000.0, 0.0).unwrap();
+        assert!(
+            why.contains("go 0.0 m while it went 6.0 m, 0.0 s into"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_drawn_player_that_stands_for_one_leg_is_refused() {
+        let pair = shuttled(|t| {
+            shuttle(if (17.3..21.3).contains(&t) {
+                17.0
+            } else {
+                t - 0.3
+            })
+        });
+        let why = follows(&pair, 0.0, 34_000.0, 0.0).unwrap();
+        assert!(why.contains("16.0 s into the case"), "{why}");
+    }
+
+    #[test]
+    fn a_hold_may_stop_the_drawn_player_for_its_length() {
+        let held = |t: f64| {
+            shuttle(if t < 10.0 {
+                t - 0.3
+            } else {
+                (t - 2.3).max(9.7)
+            })
+        };
+        let pair = shuttled(held);
+        assert_eq!(follows(&pair, 0.0, 34_000.0, 2000.0), None);
+        assert!(follows(&pair, 0.0, 34_000.0, 0.0).is_some());
+    }
+
     #[test]
     fn a_sender_is_judged_by_the_frames_drawn_outside_its_slow_span() {
         // two seconds at the full rate, eight at 15 from the command on, two at the full rate
@@ -1647,7 +1741,7 @@ mod tests {
                     wall_ms,
                     took,
                     player: [0.0; 3],
-                    ghost: true,
+                    ghost: None,
                 });
             }
         }

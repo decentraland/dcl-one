@@ -72,8 +72,8 @@ pub struct Frame {
     pub took: f64,
     /// The client's own player, metres; the third axis points south.
     pub player: [f64; 3],
-    /// Whether it drew the other player.
-    pub ghost: bool,
+    /// Where it drew the other player, metres, in the axes of `player`; absent while it did not.
+    pub ghost: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Default)]
@@ -127,7 +127,7 @@ impl Recording {
     /// The longest the client went without drawing the other player between two wall clock times,
     /// milliseconds.
     pub fn unseen(&self, from_ms: f64, to_ms: f64) -> f64 {
-        let drawn = self.frames.iter().filter(|frame| frame.ghost);
+        let drawn = self.frames.iter().filter(|frame| frame.ghost.is_some());
         let drawn = drawn.map(|frame| frame.wall_ms);
         let mut last = from_ms;
         let mut longest = 0.0_f64;
@@ -150,6 +150,21 @@ impl Recording {
             .sum()
     }
 
+    /// How far the client drew the other player go between two wall clock times, metres along
+    /// its way on the ground, from each frame that drew it to the next one that did.
+    pub fn followed(&self, from_ms: f64, to_ms: f64) -> f64 {
+        let drawn: Vec<(f64, [f64; 3])> = self
+            .frames
+            .iter()
+            .filter_map(|frame| Some((frame.wall_ms, frame.ghost?)))
+            .collect();
+        drawn
+            .windows(2)
+            .filter(|pair| from_ms < pair[1].0 && pair[0].0 < to_ms)
+            .map(|pair| ground(pair[0].1, pair[1].1))
+            .sum()
+    }
+
     /// The median horizontal speed of the client's player between two wall clock times, metres a
     /// second, and the number of frames it is of; frames it stands in do not count.
     pub fn speed(&self, from_ms: f64, to_ms: f64) -> (f64, usize) {
@@ -169,20 +184,32 @@ impl Recording {
 
 /// How far the player moved on the ground from the first frame of `pair` to the second, metres.
 fn stepped(pair: &[Frame]) -> f64 {
-    let (a, b) = (pair[0].player, pair[1].player);
+    ground(pair[0].player, pair[1].player)
+}
+
+/// How far apart two points are on the ground, metres.
+fn ground(a: [f64; 3], b: [f64; 3]) -> f64 {
     (b[0] - a[0]).hypot(b[2] - a[2])
 }
 
 fn frame(line: &Value) -> Option<Frame> {
-    let player = line["player"]["pos"].as_array()?;
-    let axis = |index: usize| player.get(index)?.as_f64();
+    let ghost = &line["ghost"];
     Some(Frame {
         // `wz` is the wall clock at the recording's zero, as this frame reads it
         wall_ms: (line["wz"].as_f64()? + line["t"].as_f64()?) * 1000.0,
         took: line["dt"].as_f64()?,
-        player: [axis(0)?, axis(1)?, axis(2)?],
-        ghost: line["ghost"].is_object(),
+        player: position(&line["player"]["pos"])?,
+        ghost: if ghost.is_object() {
+            Some(position(&ghost["pos"])?)
+        } else {
+            None
+        },
     })
+}
+
+fn position(pos: &Value) -> Option<[f64; 3]> {
+    let axis = |index: usize| pos.get(index)?.as_f64();
+    Some([axis(0)?, axis(1)?, axis(2)?])
 }
 
 #[cfg(test)]
@@ -275,7 +302,7 @@ mod tests {
                     took: 1.0 / 60.0,
                     // stands for the first second
                     player: [speed * (t - 1.0).max(0.0), 0.0, 0.0],
-                    ghost: true,
+                    ghost: Some([0.0; 3]),
                 }
             })
             .collect();
@@ -311,7 +338,7 @@ mod tests {
         let mut recording = walk(0.0);
         assert!(recording.unseen(0.0, 1983.0) < 20.0);
         for frame in &mut recording.frames[30..90] {
-            frame.ghost = false;
+            frame.ghost = None;
         }
         let unseen = recording.unseen(0.0, 1983.0);
         assert!((unseen - 61_000.0 / 60.0).abs() < 1e-6, "{unseen}");
@@ -330,6 +357,20 @@ mod tests {
         let late = recording.fps(|frame| frame.wall_ms > 980.0).unwrap();
         assert!((late - 60.0).abs() < 1e-6, "{late}");
         assert_eq!(recording.fps(|frame| frame.wall_ms > 1500.0), None);
+    }
+
+    #[test]
+    fn a_frame_keeps_where_it_drew_the_other_player() {
+        let text = concat!(
+            "{\"type\":\"header\"}\n",
+            "{\"t\":0,\"dt\":0.02,\"wz\":1,\"player\":{\"pos\":[0,0,0]},\"ghost\":{\"pos\":[1,2,3]}}\n",
+            "{\"t\":0.02,\"dt\":0.02,\"wz\":1,\"player\":{\"pos\":[0,0,0]},\"ghost\":{\"pos\":[4,2,7]}}\n",
+            "{\"t\":0.04,\"dt\":0.02,\"wz\":1,\"player\":{\"pos\":[0,0,0]}}\n",
+        );
+        let recording = Recording::parse(text).unwrap();
+        let ghosts: Vec<_> = recording.frames.iter().map(|frame| frame.ghost).collect();
+        assert_eq!(ghosts, [Some([1.0, 2.0, 3.0]), Some([4.0, 2.0, 7.0]), None]);
+        assert!((recording.followed(0.0, 2000.0) - 5.0).abs() < 1e-9);
     }
 
     #[test]
