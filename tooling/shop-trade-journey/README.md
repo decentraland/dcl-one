@@ -242,7 +242,7 @@ stopped before sending, or that it wasn't reached.
   around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
 - A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
   the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
-- Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
+- The signatures of staged listings, offers and relayed calls are real, so no trace is kept of a window with one. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
   browser, and an account by email loses what its browser keeps to sign with. No step of theirs expects a signature or a transaction.
@@ -268,8 +268,9 @@ The run types the code that is mailed to the account, which it reads from an inb
 
 It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
 or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
-and again in each case that is about signing in, one at a time. It holds nothing, so what it holds is staged, and these cases send
-nothing with `--spend-gas` either: they are left out of it.
+and again in each case that is about signing in, one at a time. It holds no coins or tokens, and only the
+Credits that the use cases by card bought for it, so what it holds is staged, whatever it has. These cases send nothing with
+`--spend-gas` either: they are left out of it.
 
 ### Sending
 
