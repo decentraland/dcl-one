@@ -191,6 +191,7 @@ export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoti
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
 export {
   ShopEthereumSend,
+  shopEthereumWaits,
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,

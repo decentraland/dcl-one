@@ -181,10 +181,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   64 a frame, for the reflections, the ambient and the stars' cloud cover: its refresh smears
   scrolling cloud and its texels soften the disc's edge, which those uses do not show. The
   strips ship at 1024 by 128, a quarter of their authored 4096 by 512 (about 2.8
-  texels a degree around the sky, against 11): the wasm build resizes any image over 1024 to fit
-  (`reduce_image_sizes`), so larger files would only add to the download and to startup, and
-  the clouds look right at that size on web. Native uses the same files; it is not released, so
-  its sharper strips are not worth a second set.
+  texels a degree around the sky, against 11). The clouds look right at that size on web,
+  and larger strips would add to the download and startup time. Native uses the same files.
+  It is unreleased, so the sharper strips are not worth a second set.
 - **The stylized sky is the sky for every scene, `PBSkybox` ones included.** Unity switches a
   sky that a scene controls (any `PBSun`, `PBSkybox` or fog) to its Legacy look; here the
   scene's values override the StylizedV1 lookup instead, and a scene with none sees the preset.
@@ -940,15 +939,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
   shows no mark: it has its blocking notice. The text is not adapted for preview and local
   scenes, which are exempt from unloading.
+- **Pending realm changes.** The realm system accepts the newest request before applying
+  queued results. Each request carries its own parcel and spawn point until its realm is
+  published, so an earlier result cannot place the player at the next destination. A later
+  teleport within the current realm keeps its own landing through a pending realm change.
+  A login change supersedes a pending World request even when the worker has queued its
+  result, because admission and the comms secret belong to that login. A superseded request
+  keeps the previous realm available, leaves any lobby hold in place and reports a refusal.
+  Boot loads its initial realm separately.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
-  (`common::platform_ban`) and, while a platform ban is known, refuses every request ("You are
-  banned from Decentraland"), so the lobby's pick, a link held for the
-  terms and an in-world realm change all stay where they are and nothing loads or connects. A ban
-  learnt while a change waits on world access (a world's password prompt) stops it with the same
-  answer; one learnt after the realm's own fetch has started does not stop that change. The
-  HUD reads the same ban from one stream: before the world it covers the lobby, welcome page,
-  picker or loader with a blocking notice that a sign-out or a "not banned" answer closes, and a
-  ban answered during the first entry keeps it open over the world (B1); a refused in-world
+  (`common::platform_ban`) and refuses every request while a platform ban is known
+  ("You are banned from Decentraland"). Learning of a ban before publication also refuses
+  a pending request, whether it is waiting for a World password, fetching the destination
+  or waiting for the engine to apply its result. This covers lobby picks, links held for
+  the terms and in-world travel. The HUD reads the same ban from one stream.
+  Before first entry the HUD covers the lobby, welcome page, picker or loader with a
+  blocking notice that a sign-out or a "not banned" answer closes. If the ban arrives
+  before the first realm change is applied, the hold stays in place. If the change already
+  landed, the notice can stay over the world during first entry (B1). A refused in-world
   travel shows the same notice, dismissible, and the player stays put (B5). A ban learnt after the
   first world entry opens nothing until a travel is refused or the player clicks the ban's
   notification: the click has the engine check again, and the blocking notice opens only while
@@ -2560,8 +2568,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     climbing it (next bullet; `slideResync` in `vertical.ts`).
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
-    frame: the velocity it applied and the one the avatar moved at, since the transform the
-    scene is sent misses a slow move on most ticks (`updateSlope` in `slope.ts`). A stuck
+    frame: the velocity it applied and the one the avatar moved at (`updateSlope` in
+    `slope.ts`). A stuck
     avatar presses down the face at 0.3 m/s, so it slides again once the faces let it go.
     unity-explorer counts a move of at most 3.2 mm in a frame, which depends on the frame rate,
     and its gravity always asks for a frame of speed down the face. Here a slide the faces hold
