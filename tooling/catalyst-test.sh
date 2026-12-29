@@ -109,8 +109,8 @@ raw_rows = [line.rstrip("\n").split("\t", 2) for line in sys.stdin]
 rows = []
 for row in raw_rows:
     count = slices_of.get((row[0], row[1]), 1)
-    if total == 6 and (row[0], row[1]) == ("shop/src/lib.rs", "lib") and count == 2:
-        count = 3
+    if total == 8 and (row[0], row[1]) == ("shop/src/lib.rs", "lib") and count == 2:
+        count = 4
     if total > 1 and count > 1:
         if re.search("/sockets_[^/]*$", row[2]) is not None:
             sys.exit(f"catalyst-test: socket test binary cannot be sliced: {row[0]}")
@@ -132,11 +132,14 @@ if total > 1:
             extra[int(val) - 1] += secs
 SLOTS = 2  # effective concurrent slots on 4-core runners (each binary runs 4 test threads + shared Postgres)
 def cost(shard, shard_index):
-    if total == 6:
+    if total == 8:
         # Account for per-target link work, CPU sharing and the separate socket phase.
         combined = sum(time(row) or 1 for row in shard) + extra[shard_index]
         serial = sum(time(row) or 1 for row in shard if socket(row)) + extra[shard_index]
-        return (combined + 6 * len(shard) + serial // 2, combined)
+        # Across two six-shard trials the first build on runners with Shop
+        # took a median 249s vs 145s elsewhere. Reserve that difference once.
+        build = 100 if any(row[:2] == ("shop/src/lib.rs", "lib") for row in shard) else 0
+        return (combined + build + 6 * len(shard) + serial // 2, combined)
     slots = [0] * SLOTS
     work = 0
     for row in order(shard):

@@ -1024,12 +1024,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/2" for p in range(1, 3)])
         self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0, 1, 1])
 
-        # The same table yields three disjoint parts of Shop on six shards.
-        shards = [cut_lines(rows, f"{index}/6", real_table) for index in range(1, 7)]
-        self.assertEqual([c for c, _, _ in shards], [0] * 6)
+        # The same table yields four disjoint parts of Shop on eight shards.
+        shards = [cut_lines(rows, f"{index}/8", real_table) for index in range(1, 9)]
+        self.assertEqual([c for c, _, _ in shards], [0] * 8)
         shop_slices = [line for _, lines, _ in shards for line in lines if line.startswith("/deps/catalyst_shop\tslice=")]
-        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/3" for p in range(1, 4)])
-        self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0] * 3 + [1] * 3)
+        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/4" for p in range(1, 5)])
+        self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0] * 4 + [1] * 4)
+        remaining = [line for _, lines, _ in shards for line in lines if line not in shop_slices]
+        self.assertCountEqual(remaining, [path for _, _, path in rows[1:]])
 
     def test_binary_runner_slices_partition_all_tests_disjointly_and_fail_closed(self):
         with tempfile.TemporaryDirectory(prefix="sliced-binary-") as temporary:
@@ -1137,7 +1139,7 @@ class InventoryTests(unittest.TestCase):
         required = set(manifest["catalyst"])
         pinned = {(name, kind) for name, kind, _ in guard.EXTERNAL}
         expected = guard.external_targets() | {(name, "test") for name in required}
-        for total in (1, 2, 3, 6, 9):
+        for total in (1, 2, 3, 6, 8, 9):
             seen = []
             for index in range(1, total + 1):
                 env = {"CATALYST_TEST_SHARD": f"{index}/{total}", guard.EXTERNAL_SHARD: "1",
@@ -1146,12 +1148,12 @@ class InventoryTests(unittest.TestCase):
                     selected = guard.inventory_targets(required)
                     self.assertLessEqual(pinned, selected)
                     self.assertEqual(selected & guard.external_targets(), guard.inventory_targets())
-                    if total == 6:
+                    if total == 8:
                         seen.extend(selected - pinned)
                         self.assertLess(len(selected), len(expected))
                     else:
                         self.assertEqual(selected, expected)
-            if total == 6:
+            if total == 8:
                 self.assertCountEqual(seen, expected - pinned)
 
     def test_inventory_fallback_and_invalid_matrix(self):
@@ -1169,8 +1171,8 @@ class InventoryTests(unittest.TestCase):
         for failure, normal, ignored in [("ignored", "needed: test\n", "needed: test\n"),
                                          ("absent", "renamed: test\n", "")]:
             checked = []
-            for index in range(1, 7):
-                env = {"CATALYST_TEST_SHARD": f"{index}/6", guard.EXTERNAL_SHARD: "1", "GITHUB_ACTIONS": "true"}
+            for index in range(1, 9):
+                env = {"CATALYST_TEST_SHARD": f"{index}/8", guard.EXTERNAL_SHARD: "1", "GITHUB_ACTIONS": "true"}
                 with mock.patch.dict(os.environ, env, clear=True), \
                         mock.patch.object(guard, "regression_targets", return_value={"sample": "fixture"}), \
                         mock.patch.object(guard, "run", side_effect=[normal, ignored]):
