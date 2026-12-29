@@ -16,8 +16,8 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* An exact MANA amount can be longer than its card or panel is wide (a copy resold for a few wei has 18 decimals): it
-   goes on over more lines rather than past the edge, every digit kept, the mark before it at its own size. */
+/* A MANA amount under 0.01 keeps its digits, so a copy resold for one wei is wider than its card or panel: it goes on
+   over more lines rather than past the edge, the mark before it at its own size. */
 .amount {
   overflow-wrap: anywhere;
 }

@@ -1,7 +1,8 @@
 // @vitest-environment node
-// An exact MANA price can be longer than the in-world Shop's card is wide: a copy resold for one wei shows 18 decimals.
-// Such a price goes on over more lines inside its card, its item panel and its NAME card, every digit kept, never past
-// their edge into the next card or over the item's name. jsdom has no layout, so this drives Chrome or Chromium.
+// The in-world Shop shows a MANA price with two decimals at most, rounded up, on one line; an amount under 0.01 keeps
+// its digits, so a copy resold for one wei shows 18 decimals, longer than its card is wide. Such a price goes on over
+// more lines inside its card, its item panel and its NAME card, never past their edge into the next card or over the
+// item's name. jsdom has no layout, so this drives Chrome or Chromium.
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "../../../../../sites/src/features/test-utils/browser/harness";
@@ -19,7 +20,9 @@ const { evaluate } = page;
 const APP = "document.querySelector('iframe')?.contentDocument";
 /** The prices the page's fixtures resell for, as the Shop shows them. */
 const ONE_WEI = "0.000000000000000001";
+/** 1.123456789123456789 MANA, rounded up to two decimals; the exact amount stays in the title. */
 const ALL_DECIMALS = "1.123456789123456789";
+const ROUNDED = "1.13";
 const ORDINARY = "1,250";
 /** The insets of an item card's info (space/16), of the item panel's (24px) and of a NAME card's (11px). */
 const CARD_INSET = 16;
@@ -27,7 +30,7 @@ const PANEL_INSET = 24;
 const NAME_CARD_INSET = 11;
 
 type Box = { left: number; right: number; top: number; bottom: number };
-type Price = { text: string; lines: Box[]; mark: Box | null };
+type Price = { text: string; title: string; lines: Box[]; mark: Box | null };
 
 /** Waits up to `ms` for the expression to be true in the page, then for two frames. Asked from here: one question to
  * the browser may take at most 30 s. */
@@ -57,7 +60,7 @@ const HELPERS = `
       return acc;
     }, []);
     const mark = el.querySelector('svg');
-    return { text: el.textContent, lines, mark: mark ? box(mark) : null };
+    return { text: el.textContent, title: el.title, lines, mark: mark ? box(mark) : null };
   };
   const button = (label) => [...${APP}.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent).trim() === label);
 `;
@@ -143,31 +146,38 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(page.close);
 
-describe("an exact MANA price longer than its place in the in-world Shop", () => {
-  it.each([
-    ["Penny Hat", ONE_WEI],
-    ["Long Cape", ALL_DECIMALS],
-  ])("goes on over more lines inside %s's card, clear of the cards beside it", async (name, figure) => {
-    const { card: c, price, others } = await card(name);
-    expect(price.text).toBe(figure);
+describe("a MANA price in the in-world Shop", () => {
+  it("under 0.01 keeps its digits, going on over more lines inside its card, clear of the cards beside it", async () => {
+    const { card: c, price, others } = await card("Penny Hat");
+    expect(price.text).toBe(ONE_WEI);
     expect(price.lines.length).toBeGreaterThan(1);
     expectWithin(price, 16, c.left + CARD_INSET, c.right - CARD_INSET);
     expect(others.length, "cards beside it").toBeGreaterThan(0);
     for (const left of others.filter((l) => l > c.left)) for (const line of price.lines) expect(line.right).toBeLessThan(left);
   });
 
-  it("keeps an ordinary price on one line", async () => {
-    const { price } = await card("Dragon Helmet");
-    expect(price.text).toBe(ORDINARY);
+  it.each([
+    ["Long Cape", ROUNDED, ALL_DECIMALS],
+    ["Dragon Helmet", ORDINARY, ORDINARY],
+  ])("shows two decimals at most on %s's card, on one line, the exact amount in its title", async (name, figure, exact) => {
+    const { card: c, price } = await card(name);
+    expect(price.text).toBe(figure);
+    expect(price.title).toBe(`${exact} MANA`);
     expect(price.lines).toHaveLength(1);
+    expectWithin(price, 16, c.left + CARD_INSET, c.right - CARD_INSET);
   });
 
-  it.each([
-    ["Penny Hat", ONE_WEI],
-    ["Long Cape", ALL_DECIMALS],
-  ])("goes on over more lines inside %s's panel, beside the item's name", async (name, figure) => {
+  it("shows two decimals at most in the item panel, on one line", async () => {
+    const seen = await panel("Long Cape");
+    expect(seen.price.text).toBe(ROUNDED);
+    expect(seen.price.lines).toHaveLength(1);
+    expectWithin(seen.price, 24, seen.panel.left + PANEL_INSET, seen.panel.right - PANEL_INSET);
+  });
+
+  it("under 0.01 goes on over more lines inside the item panel, beside the item's name", async () => {
+    const name = "Penny Hat";
     const seen = await panel(name);
-    expect(seen.price.text).toBe(figure);
+    expect(seen.price.text).toBe(ONE_WEI);
     expect(seen.price.lines.length).toBeGreaterThan(1);
     expectWithin(seen.price, 24, seen.panel.left + PANEL_INSET, seen.panel.right - PANEL_INSET);
     // the price takes 60% of the row at most: the name keeps the rest, breaking between its words only, clear of it
@@ -186,22 +196,23 @@ describe("an exact MANA price longer than its place in the in-world Shop", () =>
       await until(`[...${APP}.querySelectorAll('button[aria-label$=".dcl.eth"]')].length === 3`);
     }, 60_000);
 
-    it.each([
-      ["penny", ONE_WEI],
-      ["longcape", ALL_DECIMALS],
-    ])("goes on over more lines inside the card of %s, clear of the cards beside it", async (name, figure) => {
-      const { card: c, price, others } = await nameCard(name);
-      expect(price.text).toBe(figure);
+    it("under 0.01 goes on over more lines inside its card, clear of the cards beside it", async () => {
+      const { card: c, price, others } = await nameCard("penny");
+      expect(price.text).toBe(ONE_WEI);
       expect(price.lines.length).toBeGreaterThan(1);
       expectWithin(price, 16, c.left + NAME_CARD_INSET, c.right - NAME_CARD_INSET);
       expect(others.length, "cards beside it").toBeGreaterThan(0);
       for (const left of others.filter((l) => l > c.left)) for (const line of price.lines) expect(line.right).toBeLessThan(left);
     });
 
-    it("keeps an ordinary price on one line", async () => {
-      const { price } = await nameCard("mojito");
-      expect(price.text).toBe(ORDINARY);
+    it.each([
+      ["longcape", ROUNDED],
+      ["mojito", ORDINARY],
+    ])("shows two decimals at most on the card of %s, on one line", async (name, figure) => {
+      const { card: c, price } = await nameCard(name);
+      expect(price.text).toBe(figure);
       expect(price.lines).toHaveLength(1);
+      expectWithin(price, 16, c.left + NAME_CARD_INSET, c.right - NAME_CARD_INSET);
     });
   });
 });

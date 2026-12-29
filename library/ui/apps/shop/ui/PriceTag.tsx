@@ -7,7 +7,7 @@ import { ShopManaMark } from '@dcl/one-ui'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
-import { formatMana } from '@shop/model/money'
+import { formatMana, formatManaCardPrice } from '@shop/model/money'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import styles from './PriceTag.module.css'
 
@@ -38,12 +38,12 @@ export function PriceTag({
         </span>
       )
     case 'mana': {
-      // The exact amount, grouped, as the web Shop's card shows it: a cut figure would show 0.001 MANA as 0.
-      const exact = formatMana(price.mana, { group: true })
+      // Two decimals at most, rounded up, and an amount under 0.01 by its first two digits, so 1.239 reads 1.24 and
+      // 0.001 MANA is not free; the exact amount stays in the title.
       return (
-        <span className={styles.amount} title={`${exact} MANA`}>
+        <span className={styles.amount} title={`${formatMana(price.mana, { group: true })} MANA`}>
           {manaMark}
-          {exact}
+          {formatManaCardPrice(price.mana)}
         </span>
       )
     }

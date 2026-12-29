@@ -2290,7 +2290,7 @@ describe('in-world shop', () => {
       expect(calls(f, '/v2/catalog')).toHaveLength(1)
     })
 
-    it('reads the copies of every item on Ethereum on the page in one request, and shows each its own exact price, never cut', async () => {
+    it('reads the copies of every item on Ethereum on the page in one request, and shows each its own price, two decimals at most and rounded up', async () => {
       const copper = (): Record<string, unknown> => listingRow({ itemId: '4', name: 'Copper Armor', chainId: 1, network: 'ETHEREUM', priceCredits: 0 })
       // In the other order than the cards: each price is matched by its item, not by its place.
       const f = serve({
@@ -2302,16 +2302,17 @@ describe('in-world shop', () => {
       await openTab('Wearables')
       const bronzeCard = await cardOf('Bronze Armor')
       const copperCard = await cardOf('Copper Armor')
-      // 0.001 MANA is not free, and 1.239 is not 1.23.
+      // 0.001 MANA is not free, and 1.239 reads 1.24, never 1.23.
       expect(await within(bronzeCard).findByText('0.001')).toBeInTheDocument()
-      expect(within(copperCard).getByText('1.239')).toBeInTheDocument()
+      expect(within(copperCard).getByText('1.24')).toBeInTheDocument()
+      expect(within(copperCard).getByTitle('1.239 MANA')).toBeInTheDocument()
       const asked = calls(f, '/v2/catalog')
       expect(asked).toHaveLength(1)
       expect(asked[0]!.searchParams.getAll('id').sort()).toEqual([`${CONTRACT}-3`, `${CONTRACT}-4`])
       await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
       expect(within(panel('Bronze Armor')).getByText('0.001')).toBeInTheDocument()
       await userEvent.click(screen.getByRole('button', { name: 'Copper Armor' }))
-      expect(within(panel('Copper Armor')).getByText('1.239')).toBeInTheDocument()
+      expect(within(panel('Copper Armor')).getByText('1.24')).toBeInTheDocument()
       expect(calls(f, '/v2/catalog')).toHaveLength(1)
     })
 

@@ -1,6 +1,6 @@
 // A page for test/browser/inWorldShopLongPrices.browser.test.ts: the in-world Shop, in the app's iframe, laid out in a
-// real browser, with MANA amounts as long as an exact price gets: copies of items on Ethereum and NAMEs resold for a
-// wei, or for a figure with all 18 decimals, beside ordinary ones. This page is the shell: it answers who the buyer is.
+// real browser: copies of items on Ethereum and NAMEs resold for one wei (the longest amount the Shop shows) or for a
+// figure with all 18 decimals (shown with two), beside ordinary ones. This page is the shell: it answers who the buyer is.
 // The frame is the app: the Shop's own reads are faked there.
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
