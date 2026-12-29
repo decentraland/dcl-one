@@ -1342,6 +1342,27 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when a purchase the network lost after its authorization went is tried again", () => {
+    it("should keep the authorization that went, with its fee, when the read ends in a refusal", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: `0x${"04".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      // The network never got the registration: its nonce is free.
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      // Someone else registered it since: it can't be bought, and the authorization still cost its fee.
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "waiting" }] });
+    });
+  });
+
   describe("when the account signs out or changes between two steps", () => {
     it("should write nothing to its records once its store ended, even what it had already read", async () => {
       const step: SendRecord = { purchase: purchaseKey(NAME, TEST_CHAIN), step: "buy", attempt: "a1", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock };

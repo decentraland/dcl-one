@@ -1034,6 +1034,20 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull()
   })
 
+  it("should wait on a failed screen's Check again while it reads again whether the other send ended", () => {
+    const onCheckAgain = vi.fn()
+    const behind = { kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [{ step: 'record', state: 'confirmed', fee: micro(100) }, { step: 'transfer', state: 'waiting' }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={behind} txUrl="https://etherscan.io/tx/0xe" waits onCheckAgain={onCheckAgain} onClose={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    rerender(<ShopEthereumSend purpose="transfer" state={behind} txUrl="https://etherscan.io/tx/0xe" waits busy onCheckAgain={onCheckAgain} onClose={noop} />)
+    const button = screen.getByRole('button', { name: 'Check again' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(button)
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    expect(screen.getByRole('link', { name: /View on Etherscan/ })).toHaveAttribute('href', 'https://etherscan.io/tx/0xe')
+  })
+
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
     const onTryAgain = vi.fn()
     const { rerender } = render(

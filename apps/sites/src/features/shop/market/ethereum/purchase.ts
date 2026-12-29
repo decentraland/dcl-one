@@ -383,11 +383,12 @@ export class EthereumPurchaseStore {
   /**
    * The steps of the try on screen that reached Ethereum, the rest as not sent, when one did: a failure read again keeps
    * them, so it never says that nothing was sent or charged after a NAME's record or an approval went, a step was turned
-   * down (its fee paid), or an authorization was cleared and not replaced.
+   * down (its fee paid), or an authorization was cleared and not replaced. A try the network lost shows no steps: they are
+   * the ones its records gave (`fromRecords`), as it was tried again over them.
    */
   private confirmedOnScreen(): ShopEthereumSentStep[] {
     const send = this.view.send;
-    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : [];
+    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : send?.kind === "unconfirmed" ? this.screenSteps(false) : [];
     const went = (step: ShopEthereumSentStep) => step.state === "confirmed" || step.state === "failed" || step.cleared === true;
     return steps.some(went) ? steps.map((step) => (went(step) ? step : { step: step.step, state: "waiting" as const })) : [];
   }

@@ -470,6 +470,28 @@ describe("a rent on Ethereum", () => {
     });
   });
 
+  it("should keep the authorization that went, with its fee, when Try again over a rent the network lost ends in a refusal", async () => {
+    allowance = 0n;
+    const listing = rent({}, { expiration: Number(chain.time + 600n) * 1000 });
+    const s = store(listing);
+    await s.refresh();
+    const broadcast = chain.broadcast;
+    // The authorization is mined; the network never gets the rent.
+    chain.broadcast = (raw) => {
+      fate = isApprove(raw) ? "mined" : "lost";
+      return broadcast(raw);
+    };
+    await s.confirm();
+    chain.broadcast = broadcast;
+    fate = "mined";
+    expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+    clock += LOST_AFTER_MS;
+    // The listing ended since: it can't be rented, and the authorization still cost its fee.
+    later(3_600n);
+    await s.refresh();
+    expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "listing-ended", steps: [{ step: "approve", state: "confirmed", fee: expect.any(BigInt) }, { state: "waiting" }] });
+  });
+
   it("should put the try on an edited listing in the place of a lost rent of the first, at its nonce", async () => {
     allowance = 7n * PER_DAY;
     fate = "lost";

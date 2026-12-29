@@ -918,6 +918,32 @@ describe("an email account's transfer on Ethereum", () => {
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
     });
+
+    it("should keep the link and a busy Check again while Check again reads over a NAME's rest refused for another send", async () => {
+      const refused = { kind: "failed", reason: "rejected", cause: "another-pending", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }] } as const;
+      const halfway = { stillHeld: true, stillGiven: true, halfway: true, txUrl: "https://etherscan.io/tx/0x4ec0" } as const;
+      show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, ...halfway });
+      const dialog = open();
+      await toAddress();
+      expect(await screen.findByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      // Check again: the store reads with no wait known until it answers.
+      show({ review: null, send: refused, waitsForAnother: null, busy: true, ...halfway });
+      dialog.rerender();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // The same send still goes first.
+      show({ review: null, send: refused, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, busy: false, ...halfway });
+      dialog.rerender();
+      expect(screen.getByRole("button", { name: "Check again" })).not.toHaveAttribute("aria-busy", "true");
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      // A read that can't tell any more: it only stopped, and a new try is offered. The link is this try's own, its record.
+      show({ review: null, send: { kind: "failed", reason: "rejected", steps: refused.steps }, waitsForAnother: null, busy: false, ...halfway });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0x4ec0");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    });
   });
 
   describe("once it went", () => {

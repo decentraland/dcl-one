@@ -705,7 +705,8 @@ function Body({
               Try again
             </Button>
           ) : onCheckAgain ? (
-            <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+            // The same while it reads again whether the other send ended.
+            <Button size="lg" className={dialog.wide} onClick={onCheckAgain} loading={busy}>
               Check again
             </Button>
           ) : null}
