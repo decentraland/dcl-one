@@ -1,0 +1,101 @@
+// A used NAME an email account just bought: its ENS record still says where it points, for whoever controlled it before, so
+// taking it over goes right after, with what the account confirmed for it. The NAME is the account's either way: what doesn't
+// go through stays offered here, and on the NAME's page (TakeRecordDialog).
+import { useEffect, useRef, useState } from "react";
+
+import { ShopEthereumSend, shopEthereumChecks, type ShopEthereumItem, type ShopEthereumSendState, type ShopEthereumSentStep, type ShopEthereumUsd } from "@dcl/one-ui";
+import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { TakeRecordByEmail, useTakeRecord } from "../../market/components/TakeRecordDialog";
+import type { EthereumWallet } from "../../market/ethereum/capability";
+import { useEthereumPurchase, type EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
+import { useNameRecord } from "../lib/useNameRecord";
+
+/** The node that answers next may not have the purchase's block yet, and still see the NAME with its seller. */
+const LOOKS = { times: 5, everyMs: 3_000 };
+
+type Props = {
+  bought: Extract<ShopEthereumSendState, { kind: "complete" }>;
+  txUrl: string | null;
+  usd: ShopEthereumUsd;
+  token: { chainId: number; contractAddress: string; tokenId: string };
+  account: string;
+  item: ShopEthereumItem;
+  /** The most ETH wei confirmed for the record, with the purchase, and the wallet it was confirmed with; null when nothing was: it is asked for here. */
+  confirmed: bigint | null;
+  wallet: EthereumWallet | null;
+  onMyItems?(): void;
+  onClose(): void;
+  env?: EthereumPurchaseEnv;
+};
+
+export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed, wallet, onMyItems, onClose, env }: Props) {
+  const purchase = useTakeRecord(token, account, item);
+  const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
+  const { record, checking, check, took } = useNameRecord(token, account);
+  // `next`: it goes on by itself, as confirmed with the purchase, until it is sent or can't be.
+  const [next, setNext] = useState(confirmed !== null && wallet !== null);
+  const [asked, setAsked] = useState(false);
+  const looks = useRef(0);
+  const { send, review, busy, done } = view;
+  const unseen = send?.kind === "failed" && send.reason === "rejected" && send.cause === "moved";
+  const looksAgain = unseen && looks.current < LOOKS.times;
+  const read = !busy && view.funds !== "checking";
+  useEffect(() => {
+    if (!looksAgain || busy) return;
+    const timer = setTimeout(() => {
+      looks.current += 1;
+      void view.refresh();
+    }, LOOKS.everyMs);
+    return () => clearTimeout(timer);
+  }, [looksAgain, busy, view]);
+  useEffect(() => {
+    if (!next || looksAgain || !(done || send || read)) return;
+    setNext(false);
+    // Only up to what was confirmed: a fee past it is asked for again.
+    if (!done && !send && review && review.fee.max <= confirmed! && view.funds !== "checking" && shopEthereumChecks(view.funds).eth.state === "ready") void view.confirmWith(wallet, review);
+  }, [next, looksAgain, done, send, read, review, confirmed, wallet, view]);
+  const failed = send?.kind === "failed" && !unseen;
+  useEffect(() => {
+    if (failed) check();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per failure
+  }, [failed]);
+  useEffect(() => {
+    if (done) took();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it ends
+  }, [done !== null]);
+
+  const going = next || looksAgain || send?.kind === "sending";
+  // Once it is sent it goes on without this dialog, as the purchase did.
+  const held = next || looksAgain || view.mustStayOpen;
+  useLeaveHold(held);
+  const close = () => {
+    if (!held) onClose();
+  };
+  if (going && (next || send?.kind === "sending")) {
+    const own: readonly ShopEthereumSentStep[] = send?.kind === "sending" ? send.steps : [{ step: "take-record", state: "waiting" }];
+    return <ShopEthereumSend state={{ kind: "sending", steps: [...bought.steps, ...own] }} txUrl={view.txUrl ?? txUrl} usd={usd} onClose={close} />;
+  }
+  // One asked for here, or whose send ended in something to decide: its own dialog says it. One that failed is told on this one.
+  const stopped = view.waitsForAnother !== null || view.historyBlocked;
+  if (!done && (send?.kind === "fee-moved" || send?.kind === "unconfirmed" || (asked && (!failed || stopped))))
+    return <TakeRecordByEmail token={token} item={item} account={account} onClose={onClose} env={env} />;
+  const shown = done ? "taken" : record;
+  const step = done?.steps.at(-1) ?? (failed ? (send.steps.at(-1) ?? { step: "take-record" as const, state: "waiting" as const }) : undefined);
+  return (
+    <ShopEthereumSend
+      state={bought}
+      txUrl={view.txUrl ?? txUrl}
+      usd={usd}
+      record={shown}
+      recordStep={step}
+      busy={checking || busy}
+      onTakeRecord={() => {
+        setAsked(true);
+        if (failed) void view.refresh();
+      }}
+      onCheckRecord={check}
+      onMyItems={onMyItems}
+      onClose={close}
+    />
+  );
+}

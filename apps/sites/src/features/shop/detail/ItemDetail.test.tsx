@@ -106,6 +106,9 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
 }
 
 const capability = vi.hoisted(() => ({ on: false }));
+const ensRecord = vi.hoisted(() => ({ now: "taken", asked: [] as unknown[] }));
+vi.mock("./lib/useNameRecord", () => ({ useNameRecord: (name: unknown) => (ensRecord.asked.push(name), { record: name ? ensRecord.now : "reading", checking: false, check: () => {}, took: () => {} }) }));
+vi.mock("../market/components/TakeRecordDialog", () => ({ default: ({ item }: { item: { name: string } }) => <div data-testid="take-record">{item.name}</div> }));
 const ethereumPay = vi.hoisted(() => ({ props: null as object | null }));
 vi.mock("./components/EthereumPay", () => ({
   default: (props: { open: boolean }) => {
@@ -1471,7 +1474,7 @@ describe("the token route (one existing copy)", () => {
     });
 
     /** The token page of one sale on `chain`, and everything the page asks for. */
-    const visit = async ({ holds = false, sends = true, chain = ETHEREUM, nft = {}, tradeId = null, price = ORDER_PRICE.toString(), onSale = true }: { onSale?: boolean; holds?: boolean; sends?: boolean; chain?: { chainId: number; network: string }; nft?: object; tradeId?: string | null; price?: string } = {}) => {
+    const visit = async ({ holds = false, sends = true, chain = ETHEREUM, nft = {}, tradeId = null, price = ORDER_PRICE.toString(), onSale = true, contract = COLLECTION }: { contract?: string; onSale?: boolean; holds?: boolean; sends?: boolean; chain?: { chainId: number; network: string }; nft?: object; tradeId?: string | null; price?: string } = {}) => {
       capability.on = sends;
       invalidateShopQueries();
       const asked = new Set<string>();
@@ -1489,7 +1492,7 @@ describe("the token route (one existing copy)", () => {
       });
       const view = render(
         <ShopManaHeldContext.Provider value={holds}>
-          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" client={client} offers={offers}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${contract}/${TOKEN_ID}`} session="web2" client={client} offers={offers}>
             <ItemDetailRoute />
           </ShopHarness>
         </ShopManaHeldContext.Provider>,
@@ -1570,6 +1573,15 @@ describe("the token route (one existing copy)", () => {
       await screen.findByLabelText("Offer amount");
       const dialog = screen.getByRole("dialog", { name: "Make an offer" });
       expect(within(dialog).getByText(/Offers last 7 days unless you pick another date/)).toBeInTheDocument();
+    });
+
+    it("sells it a used NAME, with no offer to make on it and no wallet to connect", async () => {
+      const REGISTRAR = BOOK.registrar.contract.toLowerCase();
+      const { view } = await visit({ contract: REGISTRAR, nft: { category: "ens", contractAddress: REGISTRAR, itemId: null, data: { ens: { subdomain: "nacho" } } } });
+      fireEvent.click(await screen.findByTestId("cta-buy-ethereum"));
+      await waitFor(() => expect(ethereumPay.props).toMatchObject({ open: true, subject: "This NAME", item: { name: "Nacho Hat.dcl.eth", kind: "NAME" }, listing: { contractAddress: REGISTRAR, price: ORDER_PRICE } }));
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
+      expect(view.container).not.toHaveTextContent(/wallet/i);
     });
 
     it("offers a token sold by a signed trade, which no resale list names", async () => {
@@ -1913,6 +1925,36 @@ describe("the token route (one existing copy)", () => {
       const looks = within(manage).getAllByRole("link").map((link) => link.dataset.variant);
       expect(new Set(looks).size).toBe(looks.length);
       expect(manage).not.toHaveTextContent("You own this copy.");
+    });
+
+    it.each([
+      ["a wallet", "web3", false],
+      ["an email account that sends on Ethereum", "web2", true],
+    ] as const)("%s: takes over its ENS record while another account has it", async (_, session, sends) => {
+      capability.on = sends;
+      ensRecord.now = "open";
+      onTestFinished(() => void Object.assign(ensRecord, { now: "taken" }, (capability.on = false)));
+      tokenPage({ session, host: fixtureHost(session, RESELLER), contract: REGISTRAR, overrides: nameOf(RESELLER, false) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(await within(manage).findByText("Another account decides where this NAME points.")).toBeInTheDocument();
+      fireEvent.click(within(manage).getByRole("button", { name: "Take over ENS record" }));
+      expect(await screen.findByTestId("take-record")).toHaveTextContent("Nacho Hat.dcl.eth");
+    });
+
+    it.each([
+      ["it is the account's", "web3", false, "taken"],
+      ["it couldn't be read", "web3", false, "unread"],
+      ["the account can't send on Ethereum", "web2", false, "open"],
+    ] as const)("says nothing of its ENS record when %s", async (_, session, sends, record) => {
+      capability.on = sends;
+      ensRecord.now = record;
+      ensRecord.asked = [];
+      onTestFinished(() => void Object.assign(ensRecord, { now: "taken" }, (capability.on = false)));
+      tokenPage({ session, host: fixtureHost(session, RESELLER), contract: REGISTRAR, overrides: nameOf(RESELLER, false) });
+      const manage = await screen.findByTestId("manage-actions");
+      await within(manage).findByText("Manage in Creator Hub");
+      expect(within(manage).queryByRole("button", { name: "Take over ENS record" })).toBeNull();
+      if (session === "web2") expect(ensRecord.asked.filter(Boolean)).toEqual([]);
     });
 
     it("its actions show together once the Marketplace's switch is read, and none before", async () => {

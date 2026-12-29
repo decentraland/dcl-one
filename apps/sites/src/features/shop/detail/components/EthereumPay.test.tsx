@@ -18,7 +18,10 @@ import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
 const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {} }));
-vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
+const PRESSED = vi.hoisted(() => ({ wallet: "of the press" }));
+vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable, ethereumWalletNow: () => PRESSED }));
+const boughtName = vi.hoisted(() => vi.fn());
+vi.mock("./BoughtName", () => ({ BoughtName: (props: object) => (boughtName(props), (<div data-testid="bought-name" />)) }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
   useEthereumPurchase: (purchase: unknown, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
     hook.seen.push(purchase);
@@ -116,6 +119,24 @@ describe("EthereumPay", () => {
     did = acts();
     invalidateAfterPurchase.mockClear();
     show();
+  });
+
+  it.each([
+    ["with what was confirmed for its ENS record, and the wallet it was confirmed with", true, 9n],
+    ["with neither, found again after a reload", false, null],
+  ])("should hand a used NAME that was bought over %s", (_how, pressed, recordMax) => {
+    boughtName.mockClear();
+    const token = { ...base.token, contractAddress: net.nameRegistrar };
+    const { update } = mount({ token, listing: { ...LISTING, contractAddress: net.nameRegistrar } });
+    if (pressed) {
+      toReview();
+      fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
+    }
+    const send = { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed" }] } as const;
+    show({ send, recordMax });
+    update();
+    expect(screen.getByTestId("bought-name")).toBeInTheDocument();
+    expect(boughtName.mock.lastCall![0]).toMatchObject({ bought: send, confirmed: recordMax, wallet: pressed ? PRESSED : null, account: ACCOUNT, token });
   });
 
   it("should check the balances, then review, and only then confirm", () => {

@@ -196,6 +196,7 @@ export {
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumNameRecord,
   type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,

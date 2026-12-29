@@ -748,6 +748,53 @@ describe('ShopEthereumSend', () => {
     }
   })
 
+  it("should draw a NAME as its card does, which has no picture of its own, on the confirmation and at the end", () => {
+    const item = { name: 'nacho.dcl.eth', kind: 'NAME' }
+    const steps = [{ step: 'buy', state: 'confirmed' }] as const
+    const { unmount } = render(<ShopEthereumReview item={item} spender="the Marketplace" price={MANA} fee={{ likely: micro(1200), max: micro(3800) }} steps={['buy', 'take-record']} onConfirm={noop} onClose={noop} />)
+    expect(screen.getByTestId('name-card-art').textContent).toBe('nachoDCL.ETH')
+    unmount()
+    render(<ShopEthereumSend state={{ kind: 'complete', item, steps }} onClose={noop} />)
+    expect(screen.getByTestId('name-card-art').textContent).toBe('nachoDCL.ETH')
+  })
+
+  describe('when a used NAME was bought', () => {
+    const bought = { kind: 'complete', item: { name: 'nacho.dcl.eth', kind: 'NAME' }, steps: [{ step: 'buy', state: 'confirmed' }] } as const
+    const said = () => screen.getByTestId('ethereum-send').textContent
+
+    it('should say that the account decides where it points once its ENS record was taken over', () => {
+      render(<ShopEthereumSend state={bought} record="taken" recordStep={{ step: 'take-record', state: 'confirmed' }} onMyItems={noop} onClose={noop} />)
+      expect(said()).toContain('nacho.dcl.eth is yours, and you decide where it points.')
+      expect(said()).toContain('ENS record taken over')
+      expect(screen.getByRole('button', { name: 'My items' })).toBeInTheDocument()
+    })
+
+    it.each([
+      ['Take over ENS record', undefined, false],
+      ['Try again', { step: 'take-record', state: 'waiting' } as const, false],
+      ['Try again', { step: 'take-record', state: 'failed' } as const, true]
+    ])('should leave it to do while another account has it: %s', (label, recordStep, paid) => {
+      const onTakeRecord = vi.fn()
+      render(<ShopEthereumSend state={bought} record="open" recordStep={recordStep} onTakeRecord={onTakeRecord} onMyItems={noop} onClose={noop} />)
+      expect(said()).toContain('nacho.dcl.eth is yours.')
+      expect(said()).toContain('Another account still decides where it points. Take over its ENS record to decide it yourself.')
+      expect(said()?.includes('On Ethereum the fee is paid even when a step fails.')).toBe(paid)
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(onTakeRecord).toHaveBeenCalledOnce()
+    })
+
+    it('should offer to read again who has it when that is not known, and say nothing while it is read', () => {
+      const onCheckRecord = vi.fn()
+      const { rerender } = render(<ShopEthereumSend state={bought} record="unread" onTakeRecord={noop} onCheckRecord={onCheckRecord} onClose={noop} />)
+      expect(said()).toContain("We couldn't check who decides where it points.")
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+      expect(onCheckRecord).toHaveBeenCalledOnce()
+      rerender(<ShopEthereumSend state={bought} record="reading" onTakeRecord={noop} onClose={noop} />)
+      expect(said()).not.toMatch(/decides|check/)
+      expect(screen.queryByRole('button', { name: 'Take over ENS record' })).toBeNull()
+    })
+  })
+
   it('should end on the purchase complete as the other purchases do: the item, what each step cost, My items and Continue shopping', () => {
     const onClose = vi.fn()
     const onMyItems = vi.fn()

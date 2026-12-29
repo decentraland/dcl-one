@@ -20,7 +20,7 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   item on Ethereum, takes its own listings down there, older ones included, and on the manage page of a LAND it rents out removes its rental listing and
   claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
   one for sale, each after allowing the marketplace on its collection, and lists its LAND for rent from its manage page, after
-  allowing the Rentals contract. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. An email account can only transfer a NAME it holds, or take down its listing. Behind
+  allowing the Rentals contract. It buys a used NAME too, and then takes over the NAME's ENS record, which says who decides where it points; the NAME's page offers any owner that step while another account has the record. An email account makes no offers on NAMEs and doesn't list its own for sale. Behind
   `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
   takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below

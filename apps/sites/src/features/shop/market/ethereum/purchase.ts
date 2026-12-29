@@ -8,7 +8,7 @@
 import { stringify, type Hex } from "viem";
 
 import type { ShopEthereumFunds, ShopEthereumRefusal, ShopEthereumSendState, ShopEthereumSentStep, ShopEthereumStep } from "@dcl/one-ui";
-import { actionGasCeiling } from "@shop/market/lib/ethereumActions";
+import { actionGasCeiling, ETHEREUM_ACTIONS } from "@shop/market/lib/ethereumActions";
 import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvider } from "@shop/market/lib/intentProvider";
 import {
   checkEthereumPurchaseIntent,
@@ -61,6 +61,11 @@ const BUY_GAS_MEASURED = { legacy: 230_766n, estate: 273_081n, landTrade: 296_87
  */
 export const APPROVE_GAS_CEILING = 80_000n;
 const APPROVE_FROM_ZERO_GAS = 46_448n;
+/**
+ * What taking over a used NAME's ENS record takes, a send of its own once the NAME is bought: it can't be estimated before.
+ * Measured on mainnet over 24 NAMEs, and the most its action may take.
+ */
+const RECORD_GAS = { measured: 44_266n, ceiling: ETHEREUM_ACTIONS.takeRecord.gasCeiling } as const;
 /** The margin over an estimate a step's gas limit gets. */
 export const GAS_MARGIN_PCT = 120n;
 /** How long a sent step is watched before it reads as unconfirmed (it may still be mined). */
@@ -96,7 +101,8 @@ const inTwoBlocks = (baseFee: bigint) => (baseFee * 81n + 63n) / 64n;
  * What the review shows and what confirming binds. `allowanceLeft`: what a purchase by a trade leaves of the allowance the
  * account's offers count on, 0n for a price in USD (its allowance is its cap); null when it doesn't touch that one.
  * `transfer`: a transfer's alone. `replaces`: an offer's acceptance that takes the place of another send of the token, which
- * the network lost and which can still be the one that goes through.
+ * the network lost and which can still be the one that goes through. A used NAME's `fee` and `steps` count taking over its ENS
+ * record, which another action sends after it (`takeRecord`), unless the account controls it already.
  */
 export type Review = {
   spender: string;
@@ -149,6 +155,8 @@ type Plan = {
   gas: { approve: bigint | null; buy: bigint };
   terms: FeeTerms;
   review: Review;
+  /** Whether the NAME bought leaves its ENS record to take over. */
+  record: boolean;
   ethBalance: bigint | null;
   clock: EthereumPurchaseIntent["clock"];
 };
@@ -196,6 +204,11 @@ export type PurchaseView = {
   stillGiven: boolean | null;
   /** Whether it is such a transfer, left halfway: so it is said, even when neither of the two above could be read. */
   halfway: boolean;
+  /**
+   * A used NAME bought here: the most ETH wei confirmed, with its purchase, for taking over its ENS record. Null when nothing was
+   * confirmed for it: another purchase, a NAME whose record is the account's already, or one found again after a reload.
+   */
+  recordMax: bigint | null;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -218,7 +231,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, recordMax: null, mustStayOpen: false, busy: false };
 
 /** What a read says of the other send it waits for, where the token went and what a try left, before it answers. */
 const UNREAD_LEFT = { waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false } satisfies Partial<PurchaseView>;
@@ -509,6 +522,7 @@ export class EthereumPurchaseStore {
     this.steps = stepsOf(plan).map((step) => ({ step, state: "waiting" as const }));
     const intent = this.intentFor(plan, plan.approve);
     if (intent) {
+      this.set({ recordMax: recordMaxOf(plan) });
       // Confirmed on the press and held to its wallet: not to the one there once the account's turn comes.
       const confirmed = this.confirmed(intent, wallet);
       await this.inTurn(() => this.send(confirmed, plan, holds));
@@ -551,6 +565,7 @@ export class EthereumPurchaseStore {
     const intent = this.intentFor(next, approve, venue);
     if (intent) {
       this.pendingFee = null;
+      this.set({ recordMax: recordMaxOf(next) });
       const confirmed = this.confirmed(intent, wallet);
       await this.inTurn(() => this.send(confirmed, next, holds));
     } else this.fail("rejected", null);
@@ -761,7 +776,8 @@ export class EthereumPurchaseStore {
     const mana = ethereumMana(chainId);
     const { now, sleep } = this.deps;
     const device = now();
-    const [manaBalance, ethBalance, allowance, terms, state, code, onPolygon] = await Promise.all([
+    const usedName = asked.kind === "legacy" ? { contract: asked.nft, tokenId: asked.tokenId } : asked.kind === "trade" ? asked.nft : null;
+    const [manaBalance, ethBalance, allowance, terms, state, code, onPolygon, recorded] = await Promise.all([
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "balanceOf", args: [account] }), sleep).then((v) => v as bigint).catch(() => null),
       onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
       onceBlockIsThere(() => callAt(chainId, block, { address: mana, abi: ERC20_ABI, functionName: "allowance", args: [account, spender] }), sleep).then((v) => v as bigint).catch(() => null),
@@ -769,7 +785,10 @@ export class EthereumPurchaseStore {
       venueState(asked, account, chainId, block, sleep, this.rentFacts()),
       elsewhere !== null ? onceBlockIsThere(() => codeAt(chainId, elsewhere, block), sleep).catch(() => null) : "0x",
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
+      usedName?.contract === landNetwork(chainId).nameRegistrar.toLowerCase() ? recordIsWith(usedName.contract, usedName.tokenId, account, chainId, block, sleep) : true,
     ]);
+    // One that can't be read is counted: what is confirmed then covers it.
+    const record = recorded !== true;
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
     const venue = handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked;
     // An offer takes its own MANA, not the open ones': they are promises the account may not cover all at once.
@@ -826,9 +845,9 @@ export class EthereumPurchaseStore {
       if (buyEstimate > ceiling) return { kind: "ended", cause: null, funds: noFee };
       gas.buy = minOf(gas.buy, ceiling);
     }
-    const { likely, max } = stepFees(gas, approveEstimate, buyEstimate, approve, terms);
+    const { likely, max } = withRecordFee(stepFees(gas, approveEstimate, buyEstimate, approve, terms), record, terms);
     const price = this.priceOf(purchase, venue);
-    const steps: ShopEthereumStep[] = [...(gas.approve !== null ? [screenStep(purchase, "approve")] : []), ...(hasCall(venue) ? [screenStep(purchase, "buy")] : [])];
+    const steps: ShopEthereumStep[] = [...(gas.approve !== null ? [screenStep(purchase, "approve")] : []), ...(hasCall(venue) ? [screenStep(purchase, "buy")] : []), ...(record ? ["take-record" as const] : [])];
     const shared = venue.kind === "trade" && venue.marketplace === latestOffChainMarketplace(chainId).address.toLowerCase();
     const allowanceLeft = !shared ? null : approve || isUsdPegged(venue) ? 0n : allowance - needed;
     const transfer = venue.kind === "transfer" ? { transfer: { to: venue.to, contract: isContractCode(code), onPolygon: code === "0x" ? onPolygon : false, earlier: [...new Set(transfersOf(this.othersLost(), chainId, venue.contract, venue.tokenId.toString()).filter(({ record }) => record.step === "buy").reverse().map((lost) => lost.to))], acceptances: new Set(this.othersLost().filter((r) => transferredToken(r.purchase) === null).map((r) => r.purchase)).size } } : {};
@@ -836,7 +855,7 @@ export class EthereumPurchaseStore {
     const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps, allowanceLeft, ...transfer, ...rent, ...(this.replacesAnother() ? { replaces: true as const } : {}) };
     return {
       kind: "plan",
-      plan: { venue, approve, gas, terms, review, ethBalance, clock: state.time === undefined ? null : { chain: state.time, device } },
+      plan: { venue, approve, gas, terms, review, record, ethBalance, clock: state.time === undefined ? null : { chain: state.time, device } },
       funds: { mana: manaNeed, eth: { likelyFee: likely, maxFee: max, balance: ethBalance } },
     };
   }
@@ -864,7 +883,14 @@ export class EthereumPurchaseStore {
       }
       shown.push({ step: screenStep(this.purchase, s.step), state: at(s), ...(s.fee !== undefined ? { fee: s.fee } : {}) });
     }
+    if (this.view.recordMax !== null) shown.push({ step: "take-record", state: "waiting" });
     return shown;
+  }
+
+  /** The steps this store sends itself: the ENS record of a used NAME bought here is taken over by another action. */
+  private sentSteps(): ShopEthereumSentStep[] {
+    const steps = this.screenSteps();
+    return this.view.recordMax === null ? steps : steps.filter(({ step }) => step !== "take-record");
   }
 
   private fail(reason: "rejected" | "reverted" | "dropped", cause: ShopEthereumRefusal | null): void {
@@ -1018,7 +1044,7 @@ export class EthereumPurchaseStore {
   }
 
   private async complete(plan: Plan, another: boolean): Promise<void> {
-    const done = this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const }));
+    const done = this.sentSteps().map((s) => ({ ...s, state: "confirmed" as const }));
     if (this.purchase.kind === "offer") return this.readAfter(done);
     const kind = doneKindOf(this.purchase);
     if (kind) return this.set({ send: null, done: { kind, steps: done, ...(another ? { another: true as const } : {}) }, mustStayOpen: false, busy: false });
@@ -1129,13 +1155,13 @@ export class EthereumPurchaseStore {
   private feeMoved(intent: EthereumPurchaseIntent, next: Plan): void {
     const left = this.steps.filter((s) => s.state !== "confirmed");
     const gasOf = (s: Step, gas: Plan["gas"] | EthereumPurchaseIntent["fee"]["gas"]) => (s.step === "buy" ? gas.buy : (gas.approve ?? 0n));
-    const confirmedMax = left.reduce((sum, s) => sum + gasOf(s, intent.fee.gas), 0n) * intent.fee.maxFeePerGas;
-    const max = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n) * next.terms.maxFeePerGas;
-    const likely = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n) * (next.terms.baseFeePerGas + next.terms.maxPriorityFeePerGas);
+    const confirmedMax = left.reduce((sum, s) => sum + gasOf(s, intent.fee.gas), 0n) * intent.fee.maxFeePerGas + (this.view.recordMax ?? 0n);
+    const nextGas = left.reduce((sum, s) => sum + gasOf(s, next.gas), 0n);
+    const fee = withRecordFee({ likely: nextGas * (next.terms.baseFeePerGas + next.terms.maxPriorityFeePerGas), max: nextGas * next.terms.maxFeePerGas }, next.record, next.terms);
     this.pendingFee = next;
     const steps = this.screenSteps(false).map((s) => ({ ...s, state: s.state === "confirmed" ? ("confirmed" as const) : ("waiting" as const) }));
     this.set({
-      send: { kind: "fee-moved", steps, confirmedMax, fee: { likely, max }, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother(next.terms) ? { replaces: true as const } : {}) },
+      send: { kind: "fee-moved", steps, confirmedMax, fee, ethBalance: next.ethBalance ?? 0n, ...(this.replacesAnother(next.terms) ? { replaces: true as const } : {}) },
       stillOut: this.stillOut(),
       mustStayOpen: false,
       busy: false,
@@ -1271,7 +1297,7 @@ export class EthereumPurchaseStore {
     }
     if (buy?.outcome === "success") {
       const price = buy.price !== undefined ? BigInt(buy.price) : this.askedPrice();
-      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
+      this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.sentSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
     const halfway = await this.halfway();
@@ -1393,6 +1419,13 @@ export async function readEthereumHeld(account: string, chainId: EthereumChainId
   if (code === null) return null;
   return code === "0x" ? balance : "not-its-own";
 }
+
+/** A purchase's fee with what taking over a used NAME's ENS record adds, when it has to be (`record`). */
+const withRecordFee = ({ likely, max }: { likely: bigint; max: bigint }, record: boolean, terms: FeeTerms): { likely: bigint; max: bigint } =>
+  record ? { likely: likely + RECORD_GAS.measured * (terms.baseFeePerGas + terms.maxPriorityFeePerGas), max: max + RECORD_GAS.ceiling * terms.maxFeePerGas } : { likely, max };
+
+/** The most `plan` lets taking over the NAME's ENS record cost; null when it has nothing to take over. */
+const recordMaxOf = ({ record, terms }: Plan): bigint | null => (record ? RECORD_GAS.ceiling * terms.maxFeePerGas : null);
 
 /** What a legacy order's purchase or a trade was measured to take (`BUY_GAS_MEASURED`); the ceiling for anything else. */
 function measuredFor(venue: EthereumVenue, chainId: EthereumChainId): bigint {
