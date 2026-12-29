@@ -880,7 +880,8 @@ mod tests {
         }
     }
 
-    /// Ten days is long enough to show the bound and short enough to end without it.
+    /// Ten days is long enough to show the bound and short enough to end without it. At one stall
+    /// a second, a day is 86,400 stalls, short of `MAX_STALLS`, so the day alone stops them.
     #[test]
     fn a_ten_day_hold_places_no_stall_past_a_day() {
         let mut path = Path::new(7);
@@ -890,7 +891,7 @@ mod tests {
                 stall: Some(Stall {
                     ms: 500.0,
                     at_ms: Some(0.0),
-                    every_ms: Some(600.0),
+                    every_ms: Some(1000.0),
                     spread_ms: 0.0,
                 }),
                 ..LinkProfile::default()
