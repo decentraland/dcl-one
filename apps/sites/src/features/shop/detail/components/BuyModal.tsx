@@ -76,6 +76,7 @@ const TEXT = {
   stillConfirming: "Your purchase is still being confirmed. It can take a few minutes; nothing is charged twice.",
   checkAgain: "Check again",
   connectWallet: "Connect wallet",
+  signIn: "Sign in",
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
   success: "Your purchase was successful! You can find it in My Items.",
@@ -414,6 +415,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
   // its own line.
   const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
+  // An email account whose sign-in can't sign: signing in again takes the place of Buy.
+  const signInAgain = held?.kind === "reconnect" && co.session.kind === "web2" && !changed ? co.wallet.host?.onSignIn : undefined;
   const pay = () => {
     if (changed) return;
     if (reviewRepriced) {
@@ -618,9 +621,15 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               <DialogButton variant="secondary" onClick={close}>
                 {TEXT.cancel}
               </DialogButton>
-              <DialogButton variant="primary" onClick={pay} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
-                {TEXT.buy}
-              </DialogButton>
+              {signInAgain ? (
+                <DialogButton variant="primary" onClick={() => signInAgain()} data-testid="buy-modal-sign-in">
+                  {TEXT.signIn}
+                </DialogButton>
+              ) : (
+                <DialogButton variant="primary" onClick={pay} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
+                  {TEXT.buy}
+                </DialogButton>
+              )}
             </DialogCtas>
           </DialogBody>
         ) : null}

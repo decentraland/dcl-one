@@ -1583,6 +1583,20 @@ describe("Buy now's dialog", () => {
     expect(connects).toBe(1);
   });
 
+  it("an email account that can't sign: it says why, and Sign in takes the place of Buy, never a wallet", async () => {
+    const onSignIn = vi.fn();
+    renderBuy({ session: "web2", noSigner: true }, { tweak: (d) => (d.host.onSignIn = onSignIn) });
+    const dialog = await settledDialog();
+    const held = await within(dialog).findByTestId("buy-modal-held");
+    expect(held).toHaveTextContent("Your sign-in can't confirm purchases right now. Sign in again to continue.");
+    expect(within(held).queryByRole("button")).toBeNull();
+    expect(within(dialog).queryByTestId("buy-modal-buy")).toBeNull();
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent).filter(Boolean)).toEqual(["Cancel", "Sign in"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(onSignIn).toHaveBeenCalledWith();
+  });
+
   it("back from a top-up at a higher price with the wallet gone: both the new price and why Buy waits are said", async () => {
     renderBuy({ session: "web3", noSigner: true }, { resume: { credits: 10 } });
     const dialog = await settledDialog();

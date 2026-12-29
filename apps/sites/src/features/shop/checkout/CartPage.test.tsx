@@ -2310,12 +2310,29 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("pay-with-mana-disabled")).toBeNull();
   });
 
-  it("web2 with nothing to sign: the blocker asks to sign in again, never for a web3 wallet", async () => {
-    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], noSigner: true });
+  it("web2 with nothing to sign: the blocker asks to sign in again, with its button, never for a web3 wallet", async () => {
+    const onSignIn = vi.fn();
+    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], noSigner: true }, (d) => {
+      d.host.onSignIn = onSignIn;
+    });
     const blockers = await screen.findByRole("list", { name: "Why you can't confirm yet" });
     await waitFor(() => expect(blockers.textContent).toContain("Your sign-in can't confirm purchases right now. Sign in again to continue."));
     expect(blockers.textContent).not.toMatch(/wallet/i);
     expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(blockers.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    // It comes back to the cart as it is: no purchase starts by itself.
+    expect(onSignIn).toHaveBeenCalledWith();
+    expect(screen.getByRole("article", { name: "Rainbow Hat" })).toBeTruthy();
+  });
+
+  it.each([
+    ["a wallet to connect again", { session: "web3", noSigner: true }],
+    ["an email account that can sign", { session: "web2" }],
+  ] as const)("%s is offered no Sign in", async (_who, who) => {
+    renderCart({ session: who.session, noSigner: "noSigner" in who, lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+    await waitFor(() => ("noSigner" in who ? expect(screen.getByText("Connect your wallet again to sign the purchase.")).toBeTruthy() : expect(confirmButton()).toBeEnabled()));
+    expect(screen.queryByTestId("cart-sign-in-again")).toBeNull();
   });
 
   it("insufficient credits: upstream's checkout dialog with the shortfall, the cart's lines and the packs that close the gap", async () => {
