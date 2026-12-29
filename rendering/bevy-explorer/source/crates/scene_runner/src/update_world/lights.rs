@@ -855,8 +855,10 @@ fn manage_shadow_casters(
         read_lights
             .iter()
             .map(|(entity, gt, light, parent, is_spot, layers)| {
-                // a lamp out of an isolated view takes no place among the lit ones
+                // a lamp out of an isolated view takes no place among the lit ones; those in it get
+                // their layer later on the frame the view changes
                 let in_view = !isolated.shown
+                    || isolated.is_changed()
                     || layers.is_some_and(|layers| layers.intersects(&ISOLATED_RENDERLAYER));
                 let enabled = light.enabled
                     && in_view
@@ -947,6 +949,7 @@ fn manage_shadow_casters(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
     use dcl_component::proto_components::common::{Color3, Color4, ColorKey};
 
     fn gradient(keys: &[(f32, f32)]) -> ColorGradient {
@@ -1056,6 +1059,61 @@ mod tests {
             true,
         );
         assert_eq!(slots, vec![e(2), e(3)]);
+    }
+
+    #[test]
+    fn a_lamp_in_an_isolated_view_stays_lit_from_the_first_frame() {
+        let mut app = App::new();
+        app.init_resource::<IsolatedView>()
+            .init_resource::<AppConfig>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .insert_resource(LightSwitches {
+                lights: true,
+                shadows: true,
+                point_shadows: false,
+            })
+            .add_systems(Update, manage_shadow_casters);
+        app.world_mut()
+            .spawn((PrimaryUser::default(), GlobalTransform::default()));
+        let scene = app
+            .world_mut()
+            .spawn((GlobalTransform::default(), InheritedVisibility::VISIBLE))
+            .id();
+        let [shown, hidden] = [(); 2].map(|()| {
+            let lamp = LightEntity {
+                scene,
+                enabled: true,
+                shadows_enabled: false,
+                range: 10.0,
+            };
+            app.world_mut()
+                .spawn((
+                    lamp,
+                    PointLight::default(),
+                    GlobalTransform::from_xyz(1.0, 0.0, 0.0),
+                    ChildOf(scene),
+                ))
+                .id()
+        });
+        let lit = |app: &mut App| {
+            app.update();
+            [shown, hidden].map(|lamp| app.world().get::<Visibility>(lamp).copied())
+        };
+        let (on, off) = (Some(Visibility::Visible), Some(Visibility::Hidden));
+        assert_eq!(lit(&mut app), [on, on]);
+
+        // the lamps in view get their layer after this system
+        app.world_mut().resource_mut::<IsolatedView>().shown = true;
+        assert_eq!(lit(&mut app)[0], on);
+        app.world_mut()
+            .entity_mut(shown)
+            .insert(ISOLATED_RENDERLAYER);
+        assert_eq!(lit(&mut app), [on, off]);
+
+        app.world_mut().resource_mut::<IsolatedView>().shown = false;
+        assert_eq!(lit(&mut app), [on, on]);
     }
 
     #[test]
