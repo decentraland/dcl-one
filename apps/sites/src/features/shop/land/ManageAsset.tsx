@@ -2,17 +2,16 @@
 // IconButton/IconButton}.tsx, webapp/src/components/LandLockedPopup/LandLockedPopup.tsx,
 // catalyrst-v2 ui3/src/marketplace/pages/MkManageAssetPage.tsx (moved here)
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Link, useParams } from "react-router";
 
 import { Alert, Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { sameAddress } from "@shop/model/address";
+import { sameAddress, shortAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
-import { landCategoryOf } from "@shop/land/contracts";
 import { dateText, epochMs, Mana, relativeText } from "./format";
 import {
   EstateParcels,
@@ -100,8 +99,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   const tokenId = props.tokenId ?? params.tokenId ?? "";
   const wallet = useLandWallet();
   const asset = useResource((signal) => fetchNftResult(contractAddress, tokenId, { client: props.client ?? shopClient(), signal }), [contractAddress, tokenId, props.client, wallet.revision]);
-  const land = useMemo(() => landCategoryOf(contractAddress), [contractAddress]);
-  const tiles = useResource<TilesResult>(land ? (signal) => (props.loadTiles ? props.loadTiles(signal) : fetchTiles({ signal })) : null, [!!land]);
+  const tiles = useResource<TilesResult>((signal) => (props.loadTiles ? props.loadTiles(signal) : fetchTiles({ signal })), []);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const dialogOpener = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -120,7 +118,7 @@ export default function ManageAsset(props: ManageAssetProps) {
     if (!canTransact) setDialog(null);
   }, [canTransact]);
   const sent = useSentRental(asset.data?.rental?.id);
-  const waiting = land && sent && asset.data && wallet.account ? awaited(sent, asset.data, wallet.account, now) : null;
+  const waiting = sent && asset.data && wallet.account ? awaited(sent, asset.data, wallet.account, now) : null;
   // Shown as done, it is let go: a rental listed again before its claim keeps its id, and is claimed again later.
   useEffect(() => {
     if (sent && asset.data && isDone(sent, asset.data)) dropSentRental(sent.rental.id, sent.txHash);
@@ -161,7 +159,7 @@ export default function ManageAsset(props: ManageAssetProps) {
 
   const tokenHref = `/shop/token/${contractAddress}/${tokenId}`;
 
-  if (land && !wallet.account) return <ManageSignIn onSignIn={wallet.host?.onSignIn} />;
+  if (!wallet.account) return <ManageSignIn onSignIn={wallet.host?.onSignIn} />;
   if (asset.status === "loading" && !asset.data) {
     return (
       <div className="shop-land-page" aria-busy="true">
@@ -174,13 +172,10 @@ export default function ManageAsset(props: ManageAssetProps) {
   if (asset.status === "error" && !(shown?.tokenId === tokenId && shown.contractAddress.toLowerCase() === contractAddress)) {
     const outage = indexOutage(asset.error);
     return (
-      <div className="shop-land-page">
-        <div className={`shop-land-note ${outage ? "shop-land-note--warn" : "shop-land-note--error"}`} role="alert">
-          <p>{outage ? `This asset cannot be shown right now: ${outage.message}` : "This asset could not be loaded."}</p>
-          <Button size="sm" variant="secondary" onClick={asset.reload}>
-            Try again
-          </Button>
-        </div>
+      <div className="shop-land-page shop-land-page--notice">
+        <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={asset.reload}>Try again</Button>}>
+          {outage ? "This asset cannot be shown right now. This is a delay in our index." : "This asset could not be loaded."}
+        </Alert>
       </div>
     );
   }
@@ -193,35 +188,35 @@ export default function ManageAsset(props: ManageAssetProps) {
     );
   }
 
-  if (!land) return <NonLandManage result={result} tokenHref={tokenHref} reported={reported} />;
-
   const owner = { chainId: result.nft.chainId, contractAddress, tokenId, owner: result.nft.owner };
   const account = wallet.account;
   // A LAND back in its account after its rental ended was claimed: the rental can show as claimed a moment later.
   const claimedBack = isRentalExecuted(result.rental) && !!result.rental && hasRentalEnded(result.rental, now) && sameAddress(owner.owner, account);
   const rental = claimedBack ? null : result.rental;
-  if (!account) return <ManageSignIn onSignIn={wallet.host?.onSignIn} />;
   // No rental says whose it is: one claimed back shows as claimed a moment before the LAND shows back in its account.
   if (!rental && isHeldByRentals(owner)) {
     return (
-      <div className="shop-land-page">
-        <div className="shop-land-note" role="status">
-          <p>{result.nft.name} is still in the Rentals contract. If you just claimed it back, it can take a few minutes to show here.</p>
-          <Button size="sm" variant="secondary" onClick={asset.reload}>
-            Check again
-          </Button>
-          <Link to={tokenHref}>View {result.nft.name}</Link>
-        </div>
+      <div className="shop-land-page shop-land-page--notice">
+        <Alert
+          tone="info"
+          action={<Link to={tokenHref}>View {result.nft.name}</Link>}
+          actions={
+            <Button size="sm" variant="secondary" onClick={asset.reload}>
+              Check again
+            </Button>
+          }
+        >
+          {result.nft.name} is still in the Rentals contract. If you just claimed it back, it can take a few minutes to show here.
+        </Alert>
       </div>
     );
   }
   if (!isOwnedBy(owner, account, rental)) {
     return (
-      <div className="shop-land-page">
-        <div className="shop-land-note shop-land-note--error" role="alert">
-          <p>You are not the owner of {result.nft.name}, so you cannot manage it.</p>
-          <Link to={tokenHref}>View {result.nft.name}</Link>
-        </div>
+      <div className="shop-land-page shop-land-page--notice">
+        <Alert tone="warning" role="alert" action={<Link to={tokenHref}>View {result.nft.name}</Link>}>
+          You are not the owner of {result.nft.name}, so you cannot manage it.
+        </Alert>
       </div>
     );
   }
@@ -278,58 +273,56 @@ export default function ManageAsset(props: ManageAssetProps) {
       </Link>
 
       {asset.status === "error" ? (
-        <div className="shop-land-note shop-land-note--warn" role="alert">
-          <p>We couldn&apos;t update this page, so it may show old details.</p>
-          <Button size="sm" variant="secondary" onClick={asset.reload}>
-            Try again
-          </Button>
-        </div>
+        <Alert tone="warning" role="alert" actions={<Button size="sm" variant="secondary" onClick={asset.reload}>Try again</Button>}>
+          We couldn&apos;t update this page, so it may show old details.
+        </Alert>
       ) : null}
 
-      {notice ? (
-        <div className="shop-land-note" role="status">
-          <p>{notice}</p>
-        </div>
-      ) : null}
+      {notice ? <Alert tone="info">{notice}</Alert> : null}
 
       {waiting && !dialog && !notice ? (
-        <div className="shop-land-note" role="status">
-          <p>
-            Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If you cancelled it in your wallet, reload the page to try again.
-          </p>
-          <Button size="sm" variant="secondary" href={txHref(chainId, waiting.txHash)} target="_blank" rel="noreferrer">
-            View transaction
-          </Button>
-        </div>
+        <Alert
+          tone="info"
+          actions={
+            <Button size="sm" variant="secondary" href={txHref(chainId, waiting.txHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </Button>
+          }
+        >
+          Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If you cancelled it in your wallet, reload the page to try again.
+        </Alert>
       ) : null}
 
       {tradesHere ? null : sendsHere ? (
-        <div className="shop-land-note" role="note">
-          <p>
-            You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account. Listing it for rent or for sale needs a web3 wallet.
-          </p>
-        </div>
+        <Alert tone="info" role="note">
+          You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account. Listing it for rent or for sale needs a web3 wallet.
+        </Alert>
       ) : !canTransact ? (
-        <div className="shop-land-note shop-land-note--warn" role="note">
-          <p>
-            Listing, renting out, claiming and transferring LAND are {chainLabel(chainId)} transactions: they need a web3 wallet for {account} with some{" "}
-            {gasTokenSymbol(chainId)} to pay the network fees.
-          </p>
-          {wallet.host?.onConnectWallet ? (
-            <Button size="sm" onClick={() => wallet.host?.onConnectWallet?.()}>
-              Connect the wallet
-            </Button>
-          ) : null}
-        </div>
+        <Alert
+          tone="warning"
+          role="note"
+          actions={
+            wallet.host?.onConnectWallet ? (
+              <Button size="sm" onClick={() => wallet.host?.onConnectWallet?.()}>
+                Connect the wallet
+              </Button>
+            ) : undefined
+          }
+        >
+          Listing, renting out, claiming and transferring LAND are {chainLabel(chainId)} transactions: they need a web3 wallet for {account} with some{" "}
+          {gasTokenSymbol(chainId)} to pay the network fees.
+        </Alert>
       ) : wrongNetwork ? (
-        <div className="shop-land-note shop-land-note--warn" role="status">
-          <p>
-            Your wallet is on {wallet.chainId ? chainLabel(wallet.chainId) : "another network"}. Managing this {assetWord.toLowerCase()} runs on {chainLabel(chainId)}.
-          </p>
-          <Button size="sm" variant="secondary" disabled={wallet.pendingChainId !== null} onClick={() => void wallet.switchTo(chainId)}>
-            {wallet.pendingChainId !== null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
-          </Button>
-        </div>
+        <Alert
+          tone="warning"
+          actions={
+            <Button size="sm" variant="secondary" disabled={wallet.pendingChainId !== null} onClick={() => void wallet.switchTo(chainId)}>
+              {wallet.pendingChainId !== null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
+            </Button>
+          }
+        >
+          Your wallet is on {wallet.chainId ? chainLabel(wallet.chainId) : "another network"}. Managing this {assetWord.toLowerCase()} runs on {chainLabel(chainId)}.
+        </Alert>
       ) : null}
 
       {reported ? <ReportedNote /> : null}
@@ -563,25 +556,29 @@ function RentBox({
       {earlier ? <p className="shop-land-page__sub">An earlier owner listed it for rent. Nobody can rent it from that listing while it&apos;s yours, and it will stop showing here by itself.</p> : null}
       {rental && executed && !ended && end ? (
         <p>
-          Rented until {dateText(end.getTime())} by {rental.tenant}
+          Rented until {dateText(end.getTime())} by {shortAddress(rental.tenant ?? "")}
         </p>
       ) : null}
       {rental && claimable ? (
-        <div className="shop-land-note" role="status">
-          <p>
-            {ended && rental.tenant
-              ? `Rented period over! You can claim your ${assetWord.toLowerCase()} back from ${rental.tenant}.`
-              : `You have an active listing, but the ${assetWord.toLowerCase()} is still unclaimed. Claim it back to sell or transfer it.`}
-          </p>
-          <Button size="sm" onClick={onClaim} disabled={disabled}>
-            Claim {assetWord}
-          </Button>
-          {!open && lists ? (
-            <Button size="sm" variant="secondary" onClick={onList} disabled={disabled}>
-              List for rent again
-            </Button>
-          ) : null}
-        </div>
+        <Alert
+          tone="info"
+          actions={
+            <>
+              <Button size="sm" onClick={onClaim} disabled={disabled}>
+                Claim {assetWord}
+              </Button>
+              {!open && lists ? (
+                <Button size="sm" variant="secondary" onClick={onList} disabled={disabled}>
+                  List for rent again
+                </Button>
+              ) : null}
+            </>
+          }
+        >
+          {ended && rental.tenant
+            ? `Rented period over! You can claim your ${assetWord.toLowerCase()} back from ${shortAddress(rental.tenant)}.`
+            : `You have an active listing, but the ${assetWord.toLowerCase()} is still unclaimed. Claim it back to sell or transfer it.`}
+        </Alert>
       ) : null}
       {rental && (open || (!claimable && !isRentalCancelled(rental))) ? (
         <div className="shop-land-box__cols">
@@ -627,51 +624,5 @@ function ReportedNote() {
     <Alert tone="warning" data-testid="token-reported">
       {REPORTED_LINE}
     </Alert>
-  );
-}
-
-function NonLandManage({ result, tokenHref, reported }: { result: NftResult; tokenHref: string; reported: boolean }) {
-  const d = landData(result);
-  return (
-    <div className="shop-land-page">
-      <Link className="shop-land-back" to={tokenHref}>
-        ← Back to {result.nft.name}
-      </Link>
-      {reported ? <ReportedNote /> : null}
-      <section className="shop-land-box">
-        <h1>{result.nft.name}</h1>
-        {d.kind === "name" ? (
-          <>
-            <p className="shop-land-page__sub">
-              A NAME's World, its scenes and the LAND it points to are managed in the Creator Hub. You can {reported ? "" : "sell or "}transfer it from the Shop.
-            </p>
-            <div className="shop-land-actions">
-              <Button size="md" href={CREATOR_HUB_HREF}>
-                Open in Creator Hub
-              </Button>
-              {reported ? null : (
-                <Button size="md" variant="secondary" href={`${tokenHref}/sell`}>
-                  Sell
-                </Button>
-              )}
-              <Button size="md" variant="secondary" href={`${tokenHref}/transfer`}>
-                Transfer
-              </Button>
-            </div>
-          </>
-        ) : (
-          <div className="shop-land-actions">
-            {reported ? null : (
-              <Button size="md" href={`${tokenHref}/sell`}>
-                Sell
-              </Button>
-            )}
-            <Button size="md" variant="secondary" href={`${tokenHref}/transfer`}>
-              Transfer
-            </Button>
-          </div>
-        )}
-      </section>
-    </div>
   );
 }

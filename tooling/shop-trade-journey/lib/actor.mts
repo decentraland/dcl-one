@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Page, Request as PageRequest } from "play
 import type { Hex } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { guarded } from "./browser.mts";
+import { issued } from "./credits.mts";
 import { givesCode, signsByEmail, type EmailAccount, type Mail } from "./email.mts";
 import { untraced, type StepTools } from "./evidence.mts";
 import { maskAddresses } from "./report.mts";
@@ -20,8 +21,9 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
   return null;
 }
 /** `mail`: it signs in by email, with no wallet. `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
- * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. */
-export type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail };
+ * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. `losesWallet`: from the
+ * next page that it opens, its browser has no wallet, and keeps the rest. */
+export type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail; losesWallet?: () => Promise<void> };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
@@ -57,6 +59,8 @@ export function leaked(actors: Pick<Actor, "name" | "wallet" | "cut">[]): string
 /** Where a signed call goes to the relay, what a wallet signs goes to the Shop, a purchase or a publication takes its Credits,
  * and a pack of them is ordered. */
 const SENDS = /\/(transactions|trades|rentals-listings|coupons|pack-orders|credit-authorizations(\/(batch|publication))?|credits\/(authorize(\/batch)?|authorize-publication))$/;
+/** Where a page asks the site for the credit of a purchase. */
+const GIVES_CREDIT = /^\/(shop-api\/v1\/credit-authorizations|credits\/credits\/authorize)(\/batch)?$/;
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
@@ -72,6 +76,7 @@ export async function openActor(
   const context = await browser.newContext({ viewport: VIEWPORT, ...(account && opts.signedIn ? { storageState: account.storage } : {}), ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: VIEWPORT } } : {}) });
   context.setDefaultNavigationTimeout(90_000);
   const cut: string[] = [];
+  let losesWallet: Actor["losesWallet"];
   if (mail) await signsByEmail(context, wallet, cut);
   else {
     // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
@@ -80,7 +85,8 @@ export async function openActor(
       if (origin !== new URL(sites).origin) return answer(wallet, req, origin);
       return answer(wallet, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
     });
-    await context.addInitScript(PAGE_PROVIDER);
+    const provider = await context.addInitScript(PAGE_PROVIDER);
+    losesWallet = () => provider.dispose();
   }
   // With nothing signed there is nothing to send: this is the second lock, for a page that would try.
   if (opts.holds) {
@@ -100,7 +106,14 @@ export async function openActor(
   const relay: RelayAnswer[] = [];
   const relayed: Promise<Relayed>[] = [];
   const answers = new Map<PageRequest, (r: Relayed) => void>();
+  // Each with the credits of the step that it was asked in: its answer can come once another one has begun.
+  const credits = new Map<PageRequest, TestnetWallet["credits"]>();
   page.on("request", (request) => {
+    // A stand-in for the site tells the wallet itself of the ones that it makes up.
+    if (!wallet.holds && request.method() === "POST") {
+      const { origin, pathname } = new URL(request.url());
+      if (origin === new URL(sites).origin && GIVES_CREDIT.test(pathname) && request.frame() === page.mainFrame()) credits.set(request, wallet.credits);
+    }
     // What a stand-in gets reaches no relay.
     if (wallet.standIn || request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/transactions")) return;
     relayed.push(new Promise((resolve) => answers.set(request, resolve)));
@@ -108,7 +121,9 @@ export async function openActor(
   // The relay may have got one that failed on its way back.
   page.on("requestfailed", (request) => answers.get(request)?.(null));
   page.on("response", (response) => {
-    const tell = answers.get(response.request());
+    const request = response.request();
+    if (response.status() < 300) credits.get(request)?.push(response.json().then((body) => issued(request.postDataJSON(), body)).catch(() => null));
+    const tell = answers.get(request);
     if (!tell) return;
     const add = (body: unknown) => {
       const { txHash: hash, message, code, not_sent } = (body ?? {}) as { txHash?: unknown; message?: unknown; code?: unknown; not_sent?: unknown };
@@ -120,20 +135,28 @@ export async function openActor(
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, cut, filmedFrom, ...(mail ? { mail } : {}) };
+  return { name, wallet, context, page, relay, relayed, cut, filmedFrom, ...(mail ? { mail } : {}), ...(losesWallet ? { losesWallet } : {}) };
 }
 
 /** The person moves their wallet to another network, and the wallet tells the page. */
 export const switchNetwork = (a: Actor, chainId: number): Promise<unknown> => a.wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${chainId.toString(16)}` }] });
-/** The person switches their wallet to another account, or back, and the wallet tells the page. */
-export async function switchAccount(a: Actor, to?: Hex): Promise<void> {
+/** The person switches their wallet to another account, or back, and the wallet tells the page. `signsIn`: the site may ask
+ * the other account to sign in by itself, once. */
+export async function switchAccount(a: Actor, to?: Hex, { signsIn = true } = {}): Promise<void> {
   if (to) a.wallet.switchedTo = to;
   else delete a.wallet.switchedTo;
-  // The site may ask the other account to sign in by itself, once.
-  if (to) a.wallet.signsIn = true;
+  // Before the page is told, which may ask right then.
+  if (to && signsIn) a.wallet.signsIn = true;
   else delete a.wallet.signsIn;
-  await a.page.evaluate((accounts) => (window as never as { __e2eWalletEmit: (e: string, v: string[]) => void }).__e2eWalletEmit("accountsChanged", accounts), [to ?? a.wallet.address]);
+  await namesNow(a, [to ?? a.wallet.address]);
 }
+/** The wallet locks, and tells the page that it names no account. */
+export async function lockWallet(a: Pick<Actor, "wallet" | "page">): Promise<void> {
+  a.wallet.locked = true;
+  await namesNow(a, []);
+}
+const namesNow = (a: Pick<Actor, "page">, to: string[]): Promise<void> =>
+  a.page.evaluate((accounts) => (window as never as { __e2eWalletEmit: (e: string, v: string[]) => void }).__e2eWalletEmit("accountsChanged", accounts), to);
 
 /** Signs in the way a MetaMask user does, on the real login page, and ends on the Shop with the account's avatar in the top
  * bar. `see`: pictures each screen on the way. */

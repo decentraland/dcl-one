@@ -43,7 +43,7 @@ function onIdle(run: () => void): () => void {
  * `show` keeps the answer's first rows, as a read of that size returns them. `nextCartItem` is what this page's Add
  * to cart puts in the cart: once this read settles, the answer with it in the cart is read on idle, so the rail does
  * not reload behind the cart drawer. While the answer to another cart or other exclusions is read, `result` is the last one
- * the same visitor had, without what is excluded now.
+ * the same visitor had, without what is excluded now, however few are left; or nothing, if the rail was hidden for it.
  */
 export function useSuggestedForYou(first: number, { exclude, show, nextCartItem }: { exclude?: string[]; show?: number; nextCartItem?: SeedItem | null } = {}) {
   const enabled = useRemoteFlag(REMOTE_FLAG.suggestedForYou);
@@ -58,9 +58,7 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
   const fetchFor = (s: string[]) => (signal: AbortSignal) => fetchSuggestedItems({ address: account ?? undefined, seeds: s, exclude, first }, shopReads(signal));
   const key = enabled && hasSignal ? keyFor(seeds) : null;
   const query = useShopQuery(key, fetchFor(seeds), { staleMs: STALE_MS, keepPrevious: true });
-  const answered = useRef(account);
-  if (query.data !== undefined && !query.isPlaceholder) answered.current = account;
-  const answer = query.isPlaceholder && answered.current !== account ? undefined : query.data;
+  const answer = query.data;
 
   const nextSeeds = useMemo(() => (nextCartItem ? buildSuggestionSeeds({ cart: [...cart, nextCartItem], recentlyViewed }) : null), [cart, nextCartItem, recentlyViewed]);
   const settled = !query.isLoading;
@@ -76,7 +74,7 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
   // A resale is the Marketplace's (market/access.tsx): without it the rail keeps creators' primary sales only. The
   // suggestions route reads no listing type, so the rows are narrowed here.
   const marketplace = useMarketplace("mana");
-  const result = useMemo(() => {
+  const rail = useMemo(() => {
     if (!answer) return undefined;
     // Only the rows the rail can explain: the pages that show their own row in its place count these, too.
     const excluded = new Set(excludeKey.split(","));
@@ -84,6 +82,13 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
     const rows = show === undefined ? explained : explained.slice(0, show);
     return { ...answer, data: marketplace ? rows : rows.filter((s) => !isResale(s)) };
   }, [answer, excludeKey, marketplace, show]);
+  // Whose the last answer was, if the rail showed for it.
+  const shownFor = useRef<string | null | undefined>(undefined);
+  if (rail && !query.isPlaceholder) {
+    const hidden = suggestedHiddenReason({ enabled, hasSignal, isLoading: false, isError: false, personalized: rail.personalized, rowCount: rail.data.length });
+    shownFor.current = hidden === null ? account : undefined;
+  }
+  const result = query.isPlaceholder && shownFor.current !== account ? undefined : rail;
   return { result, isLoading: query.isLoading, isError: !!query.error, enabled, hasSignal };
 }
 

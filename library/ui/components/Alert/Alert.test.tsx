@@ -126,6 +126,7 @@ describe('Alert', () => {
         expect(message).not.toContainElement(button)
         expect(message.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       }
+      expect(alert).toHaveAttribute('data-actions')
       expect(alert).not.toHaveAttribute('data-control')
       expect(alert.querySelector('[aria-hidden="true"]')?.nextElementSibling).toContainElement(message)
     })

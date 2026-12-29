@@ -15,6 +15,28 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class TargetPlanTests(unittest.TestCase):
+    def test_local_batches_keep_the_original_assignment_even_for_partial_last_batches(self):
+        planner = runpy.run_path(str(ROOT / "tooling/catalyst-test-targets.py"))
+        batches = planner["batches"]
+        binary = "/deps/catalyst_shop-012abc"
+        for target in ("/deps/sockets_1-abc", "/deps/unknown-abc", "/deps/catalyst_shop_worker-abc"):
+            self.assertEqual(list(batches(target)), [target])
+        for size in (0, 1, 31, 67, 3317):
+            tests = list(range(size))
+            for part, total in ((1, 1), (1, 2), (2, 2), (3, 5)):
+                line = binary if total == 1 else f"{binary}\tslice={part}/{total}"
+                for _ in range(2):
+                    entries = list(batches(line))
+                    self.assertGreater(len(entries), 1)
+                    ran = []
+                    for entry in entries:
+                        path, spec = entry.split("\tslice=")
+                        self.assertEqual(path, binary)
+                        i, n = map(int, spec.split("/"))
+                        ran.extend(tests[i - 1::n])
+                    self.assertEqual(sorted(ran), tests[part - 1::total])
+
+
     def test_feature_owners_remain_selected(self):
         planner = runpy.run_path(str(ROOT / "tooling/catalyst-test-targets.py"))
         packages = [{"name": f"catalyst-{name}", "targets": [{"name": name, "kind": ["lib"]}]}

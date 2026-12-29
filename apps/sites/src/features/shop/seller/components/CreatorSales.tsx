@@ -176,7 +176,7 @@ export function SellerDiscountModal({
         return published.id;
       } catch (e) {
         const outage = dataUnavailable(e);
-        if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.", { cause: e });
+        if (outage) throw new Error("Discounts are not available right now. Nothing was published.", { cause: e });
         throw e;
       }
     });

@@ -136,7 +136,14 @@ async function exportSceneToCrdt(options: Options, project: SceneProject, maxSte
 
   // Step 4: generate composite and crdt files (with updated asset paths and names)
   printProgressStep(logger, 'Generating composite and crdt files', currentStep++, maxSteps)
-  await generateCompositeFiles(options.components, engine, compositeFilePath, crdtFilePath, entityNamesFilePath)
+  await generateCompositeFiles(
+    options.components,
+    engine,
+    project.workingDirectory,
+    compositeFilePath,
+    crdtFilePath,
+    entityNamesFilePath
+  )
   printProgressInfo(logger, `Generated main.composite ✅ (${compositeFilePath})`)
   printProgressInfo(logger, `Generated main.crdt ✅ (${crdtFilePath})`)
   printProgressInfo(logger, `Generated entity-names.ts ✅ (${entityNamesFilePath})`)

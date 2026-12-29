@@ -10,9 +10,8 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { setShopClient } from "@shop/api/document-client";
 import { primeShopQuery } from "@shop/discovery/queryCache";
-import type { UnifiedListing } from "@shop/discovery/api";
 import { catalogClient } from "../../discovery/fixtures";
-import ItemActivity, { type ActivityTab } from "./ItemActivity";
+import ItemActivity, { useItemListings, type ActivityTab } from "./ItemActivity";
 import { LatestSales } from "./TradeHistory";
 
 const COLLECTION = "0x00000000000000000000000000000000000c0113";
@@ -20,10 +19,9 @@ const SELLER = "0x00000000000000000000000000000000000a11ce";
 const avatar = "data:image/svg+xml;utf8," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' fill='#ff4bed'/><circle cx='12' cy='10' r='5' fill='#f6c9a8'/></svg>");
 primeShopQuery(["profiles", SELLER], { [SELLER]: { name: "MAMATRAX", picture: avatar, claimed: true } });
 
-const listing = (i: number): UnifiedListing =>
-  ({ tradeId: `t-${i}`, tokenId: String(100 + i), issuedId: "1", seller: SELLER, manaWei: "15000000000000000000", priceCredits: 0, listingType: "secondary", contractAddress: COLLECTION, chainId: 137 }) as unknown as UnifiedListing;
-// A listing the feed has no figure for: it is priced when it is bought.
-const unpriced: UnifiedListing = { ...listing(0), tradeId: "t-unpriced", manaWei: undefined } as unknown as UnifiedListing;
+const listing = (i: number) => ({
+  source: "trade", listingId: `t-${i}`, tokenId: String(100 + i), issuedId: "1", seller: SELLER, manaWei: "15000000000000000000", expiresAt: null,
+});
 const BIDDER = "0x0000000000000000000000000000000000b1dde7";
 const offer = { id: "b-0", bidder: BIDDER, price: "3000000000000000000", expiresAt: Date.now() + 7 * 86_400_000 };
 primeShopQuery(["profiles", BIDDER], { [BIDDER]: { name: "Bidder", picture: avatar, claimed: true } });
@@ -35,6 +33,13 @@ const sales = Array.from({ length: 9 }, (_, i) => ({ id: `s-${i}`, itemId: "7", 
 
 setShopClient(
   catalogClient("ok", {
+    "/v3/catalog/item-listings": (url: URL) => {
+      const id = url.searchParams.get("itemId");
+      if (id === "9") return { data: [], total: 0, singleCopy: null, soleSeller: null };
+      if (id === "8") return { data: [{ ...listing(0), manaWei: null }], total: 1, singleCopy: true, soleSeller: SELLER };
+      const offset = Number(url.searchParams.get("skip"));
+      return { data: Array.from({ length: Math.min(5, 9 - offset) }, (_, i) => listing(offset + i)), total: 9, singleCopy: false, soleSeller: SELLER };
+    },
     "/v1/owners": (url: URL) => {
       // Item 9 has no listing and no owner: the empty tabs.
       if (url.searchParams.get("itemId") === "9") return { data: [], total: 0 };
@@ -49,16 +54,15 @@ setShopClient(
   }),
 );
 
-function Block({ initial, id = `frame-${initial}`, itemId = "7", resales = Array.from({ length: 9 }, (_, i) => listing(i)), trades }: { initial: ActivityTab; id?: string; itemId?: string; resales?: UnifiedListing[]; trades?: boolean }) {
+function Block({ initial, id = `frame-${initial}`, itemId = "7", trades }: { initial: ActivityTab; id?: string; itemId?: string; trades?: boolean }) {
+  const listings = useItemListings(trades === false ? null : [COLLECTION, itemId, "MATIC"]);
   const [tab, setTab] = useState<ActivityTab>(initial);
   return (
     <div id={id} style={{ background: "#43404a", fontFamily: "Inter, sans-serif", marginBottom: 40 }}>
       <ItemActivity
         contractAddress={COLLECTION}
         itemId={itemId}
-        resales={resales}
-        classic={[]}
-        listingsRead={{ loaded: true, failed: null }}
+        listings={id === "frame-pending" ? { ...listings, rows: [], loaded: false, page: 207, total: 1040 } : listings}
         network="polygon"
         viewer={null}
         bidHref="/shop/item/x/7/bid"
@@ -78,10 +82,11 @@ function Host() {
       <Block initial="owners" />
       <Block initial="offers" />
       <Block initial="owners" id="frame-owners-alone" trades={false} />
-      <Block initial="listings" id="frame-unpriced" itemId="8" resales={[unpriced]} />
-      <Block initial="offers" id="frame-offer" itemId="8" resales={[]} />
-      <Block initial="listings" id="frame-empty-listings" itemId="9" resales={[]} />
-      <Block initial="owners" id="frame-empty-owners" itemId="9" resales={[]} />
+      <Block initial="listings" id="frame-unpriced" itemId="8" />
+      <Block initial="offers" id="frame-offer" itemId="8" />
+      <Block initial="listings" id="frame-empty-listings" itemId="9" />
+      <Block initial="owners" id="frame-empty-owners" itemId="9" />
+      <Block initial="listings" id="frame-pending" />
       <div id="frame-sales" style={{ background: "#43404a", fontFamily: "Inter, sans-serif" }}>
         <LatestSales contractAddress={COLLECTION} itemId="7" />
       </div>

@@ -257,6 +257,27 @@ describe("the collectibles grid", () => {
       expect(await screen.findByTestId(testId)).toHaveTextContent(said);
     });
 
+    it("asks for what each costs under All, where the list can leave a listing out", async () => {
+      const rows = (mana: number | null) => ({ data: [ethereumRow("15", "Pumpkin Mouth", mana)], total: 1 });
+      const client = catalogClient("ok", { "/v2/catalog": (url: URL) => rows(url.searchParams.has("id") ? 60 : null) });
+      items("/shop/items?network=ethereum&status=all", { client, marketplace: true });
+      expect(await screen.findByTestId("card")).toHaveTextContent("Pumpkin Mouth");
+      expect(screen.queryByTestId("card-nfs")).toBeNull();
+      expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+      expect(client.calls.filter((c) => new URL(c.url).searchParams.has("id"))).toHaveLength(1);
+    });
+
+    it("takes no range before it knows what it is in, and drops none when the network changes", async () => {
+      // An email account whose MANA isn't read yet.
+      items("/shop/items?network=ethereum&priceMin=50", { client: resold(), marketplace: true, session: "web2", manaHeld: null });
+      expect(screen.queryByRole("button", { name: "Price" })).toBeNull();
+      expect(screen.queryByRole("spinbutton")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      expect(await screen.findByRole("spinbutton", { name: "Minimum price in Credits" })).toHaveValue(50);
+      expect(screen.getByTestId("where")).toHaveTextContent("priceMin=50");
+    });
+
     it("asks for the range in MANA, and drops it when the network's money changes", async () => {
       const client = resold();
       items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });

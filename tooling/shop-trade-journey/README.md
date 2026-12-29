@@ -231,12 +231,26 @@ stopped before sending, or that it wasn't reached.
   the chain, theirs and their wallets' (`seesOnChain` in `lib/stage.mts`). The checks of the harness read the chain itself.
 - The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
+- A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
+  that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
+  some from the site's mock card first, at no charge.
+- The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
+  (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
+  for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
+  once, and nothing is typed, pressed or pictured there. Stripe's page shows the address of the receipts, so these use cases
+  leave no video or trace, and no picture of it. When Stripe asks for a person, the use case is blocked: nothing here gets
+  around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
+- A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
+  the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
+- For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
+  browser, and an account by email loses what its browser keeps to sign with. No step of theirs expects a signature or a transaction.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
-They leave nothing behind, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most. Those that buy a pack
+of Credits for the email account go one by one.
 
 ### Accounts that sign in by email
 
@@ -254,7 +268,7 @@ The run types the code that is mailed to the account, which it reads from an inb
 
 It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
 or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
-and once more on the page in the case that is about it. It holds nothing, so what it holds is staged, and these cases send
+and again in each case that is about signing in, one at a time. It holds nothing, so what it holds is staged, and these cases send
 nothing with `--spend-gas` either: they are left out of it.
 
 ### Sending
@@ -294,7 +308,7 @@ fails: check the permissions by hand.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
-together take about 26 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
+together take about 29 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
 for `all`.
 
 Each checks its result on chain and in the Shop, and that A and B get the notifications it should cause, and no other up to

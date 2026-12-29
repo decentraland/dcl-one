@@ -15,6 +15,13 @@
   color: var(--pdp-soft);
   font-family: var(--shop-sans, "Inter", system-ui, sans-serif);
 }
+.shop-pdp-error {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1760px;
+  margin: 0 auto;
+  padding: 28px var(--shop-gutter, 54px) 80px;
+}
 .shop-pdp *,
 .shop-pdp *::before,
 .shop-pdp *::after {

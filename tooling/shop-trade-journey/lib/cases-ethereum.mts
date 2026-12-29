@@ -3,7 +3,7 @@
 import { encodeFunctionData, formatEther, parseEther } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
-import { byEmail, INBOX, later, manaPermission, MOCK_CARD, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
+import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { permitMana } from "./direct.mts";
@@ -824,6 +824,8 @@ const opensNames = async (c: Context, x: Person) => {
   await x.page.goto(`${c.sites}/shop/names`);
   await nameField(x).waitFor({ timeout: PAGE_MS });
 };
+/** What a NAME paid with Credits waits for. */
+const CREDITS_THERE = "a way to pay with Credits on Sepolia";
 const freeName = () => `e2e${Date.now().toString(36)}`.slice(0, 15);
 /** Why nobody can register a NAME on the site, when the site says so of one that nobody has. */
 async function namesOff(sites: string): Promise<string | null> {
@@ -863,7 +865,7 @@ const NAMES = [
       return {
         v, roles: { a: "registers the NAME" }, pending: namesOff,
         title: v === "a" ? "with MANA" : v === "b" ? "with Credits" : "short of Credits, so it buys a pack on the way",
-        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : v === "b" ? "a way to pay with Credits on Sepolia" : `a way to pay with Credits on Sepolia, and ${MOCK_CARD}`,
+        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : CREDITS_THERE,
         steps: (c) => [
           typesFreeName(c, c.a, (n) => (name = n)),
           claims(c.a),
@@ -988,31 +990,7 @@ const NAMES = [
   ]),
   ...variants("UC-33", "Buy, sell and transfer a used NAME", [
     waits("a", "sell it, and buy it", NAME, "B has a NAME on sale", "A buys it", "A owns it on chain", { a: "buys the NAME" }),
-    {
-      v: "b", title: "an email account opens one that is on sale", roles: { a: "looks at a NAME with an email account" }, email: true,
-      steps: (c) => [
-        {
-          name: "A opens a NAME that is on sale, sees its price, and is told that it takes a web3 wallet", part: "then",
-          actor: "A",
-          async run(s) {
-            const [row] = (await shopApi<{ data?: ResaleRow[] }>(c.sites, "nfts?category=ens&isOnSale=true&first=1"))?.data ?? [];
-            if (!row) throw new Error("the site has no NAME on sale today");
-            const { page } = c.a;
-            await page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId: row.nft.tokenId }));
-            const price = page.getByTestId("item-price").first();
-            await appears(page, s, price);
-            await s.shot("the NAME, on sale");
-            if (await page.getByRole("button", { name: /^Buy with MANA$/i }).count()) throw new Error("the page offers to buy it");
-            const wanted = Number(formatEther(BigInt(row.order!.price)));
-            const [said, main] = [await price.innerText(), await page.locator("main").innerText()].map((t) => t.replace(/\s+/g, " ").trim()) as [string, string];
-            if (Number(said.replaceAll(",", "").match(/\d+(\.\d+)?/)?.[0]) !== wanted) throw new Error(`it is on sale for ${wanted} MANA, and the page says “${said}”`);
-            const why = "Buying a used NAME needs a web3 wallet.";
-            if (!main.includes(why)) throw new Error(`the page shows its price, and doesn't say “${why}”`);
-            return `“${row.nft.name}”, for ${wanted} MANA: the Shop says “${why}”`;
-          },
-        },
-      ],
-    },
+    byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
     waits("c", "transfer it", NAME, "A owns a NAME", "A transfers it to B", "B owns it on chain", { a: "owns the NAME" }),
     byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
     waits("e", "change its price, and take it down", NAME, "A has a NAME on sale", "A changes its price, and then takes it down", "It can't be bought any more", { a: "owns the NAME" }),
@@ -1052,7 +1030,7 @@ const NAMES = [
 ];
 
 const MORE_NAMES = variants("UC-32", "Register a new NAME", [
-  byEmail("g", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
+  byEmail("g", "an email account, with Credits", CREDITS_THERE, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
   waits("h", "and use it as the avatar's name", NAME, "A owns a NAME", "A assigns it to its avatar from My items", "A's profile has that name", { a: "owns the NAME" }),
 ]);
 

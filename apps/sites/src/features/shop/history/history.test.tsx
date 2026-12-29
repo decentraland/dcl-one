@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "../checkout/demo";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { BOOK } from "@shop/payment/fixtures";
+import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takePressedCart, takeTopUpReturn } from "../credits/returns";
 import ActivityPage from "./ActivityPage";
 import BuyStatusPage from "./BuyStatusPage";
@@ -569,16 +572,33 @@ describe("the activity page", () => {
 
     describe("with two of them", () => {
       const stripe = (id: string) => `https://checkout.stripe.com/c/pay/${id}`;
+      /** Reads the orders again, as a purchase settled elsewhere on the page does. */
+      function ReadAgain() {
+        const qc = useQueryClient();
+        return <button onClick={() => void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] })}>Read again</button>;
+      }
       /** Both orders, each Continue answered when the test says so. */
       async function twoOrders() {
         const openExternal = vi.fn();
         const answers: Record<string, (answer: unknown) => void> = {};
-        const status = { "o-a": "initiated", "o-b": "initiated" };
+        /** What the server says of each from now on; one with no status is listed no more. */
+        const status: Record<"o-a" | "o-b", string | undefined> = { "o-a": "initiated", "o-b": "initiated" };
+        /** What the next read of them waits for, which may answer in its place. */
+        let listing: Promise<unknown> | undefined;
+        const listOrders = vi.fn(async () => {
+          const held = await listing;
+          const orders = [
+            { id: "o-b", credits: 260, usdCents: 2999, status: status["o-b"], createdAt: 5 },
+            { id: "o-a", credits: 100, usdCents: 1199, status: status["o-a"], createdAt: 4 },
+          ].filter((order) => order.status);
+          return held ?? { orders, total: orders.length };
+        });
         const { signInAs } = renderAt(
           <>
             <Link to="/shop/items">Leave</Link>
             <Link to="/shop/activity?section=listings">Listings</Link>
             <Link to="/shop/activity">Activity</Link>
+            <ReadAgain />
             <ActivityPage />
           </>,
           {
@@ -586,13 +606,7 @@ describe("the activity page", () => {
             openExternal,
             handlers: {
               userPurchases: () => ({ purchases: [], total: 0 }),
-              userCreditOrders: () => ({
-                orders: [
-                  { id: "o-b", credits: 260, usdCents: 2999, status: status["o-b"], createdAt: 5 },
-                  { id: "o-a", credits: 100, usdCents: 1199, status: status["o-a"], createdAt: 4 },
-                ],
-                total: 2,
-              }),
+              userCreditOrders: listOrders,
               resumePackOrder: ({ params }) => new Promise((resolve) => (answers[params.orderId!] = resolve)),
               sales: () => ({ data: [], total: 0 }),
             },
@@ -602,10 +616,21 @@ describe("the activity page", () => {
         const card = (id: "o-a" | "o-b") => screen.getAllByTestId("credit-order")[id === "o-b" ? 0 : 1]!;
         return {
           openExternal,
+          listOrders,
           signInAs,
           status,
           card,
+          /** Holds the orders' next reads until released, as they are by then or with `answer`. */
+          holdList() {
+            let release!: (answer?: unknown) => void;
+            listing = new Promise((resolve) => (release = resolve));
+            return async (answer?: unknown) => {
+              await act(async () => release(answer));
+              await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+            };
+          },
           async press(id: "o-a" | "o-b") {
+            delete answers[id];
             await act(async () => fireEvent.click(within(card(id)).getByRole("button", { name: "Continue" })));
             await waitFor(() => expect(answers[id]).toBeDefined());
           },
@@ -675,6 +700,159 @@ describe("the activity page", () => {
         expect(page.openExternal.mock.calls).toEqual([[stripe("o-a")]]);
         expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).toBeNull();
         expect(backOfB()).toBeUndefined();
+      });
+
+      it("once one opens, no other can be pressed until the browser's Back", async () => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.answer("o-a");
+        expect(within(page.card("o-a")).getByRole("button", { name: "Opening…" })).toBeDisabled();
+        expect(within(page.card("o-a")).queryByRole("status")).toBeNull();
+        expect(within(page.card("o-b")).getByRole("button", { name: "Continue" })).toBeDisabled();
+        await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+        for (const id of ["o-a", "o-b"] as const) expect(within(page.card(id)).getByRole("button", { name: "Continue" })).toBeEnabled();
+      });
+
+      it("one overtaken by another says nothing when it turns out to be paid, but the orders are read again", async () => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.press("o-b");
+        const reads = page.listOrders.mock.calls.length;
+        await page.answer("o-a", { status: 409, body: { status: "credited" } });
+        await waitFor(() => expect(page.listOrders.mock.calls.length).toBeGreaterThan(reads));
+        expect(page.card("o-a")).not.toHaveTextContent("Already paid");
+        expect(within(page.card("o-b")).getByRole("button", { name: "Opening…" })).toBeDisabled();
+      });
+
+      it.each([
+        ["paid", "credited"],
+        ["paid and on its way", "crediting"],
+        ["being processed", "processing"],
+        ["gone", undefined],
+      ])("a late link opens nothing once the orders were read again with it %s, and no way back is dropped", async (_, status) => {
+        // A third purchase's way back, which only a checkout that opens may drop.
+        stashTopUpReturn("/shop/cart");
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.press("o-b");
+        page.status["o-b"] = status;
+        await page.answer("o-a", { status: 502, body: { error: "stripe" } });
+        await waitFor(() => expect(screen.getAllByTestId("resume-order")).toHaveLength(1));
+        await page.answer("o-b");
+        expect(page.openExternal).not.toHaveBeenCalled();
+        expect(takeTopUpReturn()?.path).toBe("/shop/cart");
+        expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+        // Unpaid again by the next read, it can be continued: nothing was left waiting on it.
+        page.status["o-b"] = "initiated";
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "Read again" })));
+        await waitFor(() => expect(screen.getAllByTestId("resume-order")).toHaveLength(2));
+        for (const id of ["o-a", "o-b"] as const) expect(within(page.card(id)).getByRole("button", { name: "Continue" })).toBeEnabled();
+      });
+
+      it.each([
+        ["paid", "credited", []],
+        ["still unpaid", "initiated", [[stripe("o-b")]]],
+      ])("a link that comes while the orders are read again waits for them: %s", async (_, status, opened) => {
+        const page = await twoOrders();
+        const release = page.holdList();
+        await page.press("o-a");
+        await page.press("o-b");
+        await page.answer("o-a", { status: 502, body: { error: "stripe" } });
+        page.status["o-b"] = status;
+        await page.answer("o-b");
+        expect(page.openExternal).not.toHaveBeenCalled();
+        await release();
+        await waitFor(() => expect(screen.queryAllByRole("button", { name: "Continue" })).toHaveLength(1));
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+        expect(page.openExternal.mock.calls).toEqual(opened);
+      });
+
+      it("a link that waits for the orders waits too for a read that takes the place of the one under way", async () => {
+        const page = await twoOrders();
+        const readAgain = () => act(async () => fireEvent.click(screen.getByRole("button", { name: "Read again" })));
+        page.holdList();
+        await readAgain();
+        await page.press("o-b");
+        await page.answer("o-b");
+        const release = page.holdList();
+        await readAgain();
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+        expect(page.openExternal).not.toHaveBeenCalled();
+        page.status["o-b"] = "credited";
+        await release();
+        await waitFor(() => expect(screen.getAllByTestId("resume-order")).toHaveLength(1));
+        expect(page.openExternal).not.toHaveBeenCalled();
+      });
+
+      it("a link that waits for the orders gives way to another Continue pressed meanwhile", async () => {
+        leaveB();
+        const page = await twoOrders();
+        const release = page.holdList();
+        await page.press("o-a");
+        await page.press("o-b");
+        await page.answer("o-a", { status: 502, body: { error: "stripe" } });
+        await page.answer("o-b");
+        await page.press("o-a");
+        await release();
+        expect(page.openExternal).not.toHaveBeenCalled();
+        expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).not.toBeNull();
+        await page.answer("o-a");
+        expect(page.openExternal.mock.calls).toEqual([[stripe("o-a")]]);
+      });
+
+      it("a link that waits for orders that can't be read opens, as they were last read", async () => {
+        const page = await twoOrders();
+        const release = page.holdList();
+        await page.press("o-a");
+        await page.press("o-b");
+        await page.answer("o-a", { status: 502, body: { error: "stripe" } });
+        await page.answer("o-b");
+        expect(page.openExternal).not.toHaveBeenCalled();
+        await release({ status: 502, body: { error: "database" } });
+        expect(page.openExternal.mock.calls).toEqual([[stripe("o-b")]]);
+      });
+
+      it("a link never waits for good: orders that don't answer leave it to them as last read", async () => {
+        const page = await twoOrders();
+        page.holdList();
+        await page.press("o-a");
+        await page.press("o-b");
+        await page.answer("o-a", { status: 502, body: { error: "stripe" } });
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        onTestFinished(() => void vi.useRealTimers());
+        await page.answer("o-b");
+        await act(async () => void (await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1_000)));
+        expect(page.openExternal).not.toHaveBeenCalled();
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+        expect(page.openExternal.mock.calls).toEqual([[stripe("o-b")]]);
+      });
+
+      it("a link that waits for the orders opens nothing once the browser's Back ended its press", async () => {
+        leaveB();
+        const page = await twoOrders();
+        const release = page.holdList();
+        await page.press("o-b");
+        await page.press("o-a");
+        await page.answer("o-b", { status: 502, body: { error: "stripe" } });
+        await page.answer("o-a");
+        await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+        await release();
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+        expect(page.openExternal).not.toHaveBeenCalled();
+        expect(backOfB()).toBe(ITEM);
+        for (const id of ["o-a", "o-b"] as const) expect(within(page.card(id)).getByRole("button", { name: "Continue" })).toBeEnabled();
+      });
+
+      it("only a Stripe page opens", async () => {
+        leaveB();
+        const page = await twoOrders();
+        for (const url of ["https://example.com/pay", "https://checkout.stripe.com.example.com/pay", "http://checkout.stripe.com/pay"]) {
+          await page.press("o-a");
+          await page.answer("o-a", { url });
+          expect(page.card("o-a")).toHaveTextContent("Couldn't reopen it right now.");
+        }
+        expect(page.openExternal).not.toHaveBeenCalled();
+        expect(backOfB()).toBe(ITEM);
       });
 
       it.each([

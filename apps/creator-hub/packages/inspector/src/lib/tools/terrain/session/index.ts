@@ -9,6 +9,7 @@ import { installLoad } from './load';
 import { installPreview } from './preview';
 import { installScatter } from './scatter';
 import { installSave } from './save';
+import { installEdits } from './edits';
 import { installCursor } from './cursor';
 import { installStroke } from './stroke';
 import { installInput } from './input';
@@ -62,6 +63,7 @@ export async function startTerrainSession(
   installPreview(shared);
   installScatter(shared);
   installSave(shared);
+  installEdits(shared);
   installCursor(shared);
   installStroke(shared);
   installInput(shared);

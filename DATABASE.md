@@ -2897,7 +2897,9 @@ intents, and the object pass recreates the changed due/creator indexes.
 Event notification delivery is owned by Social in
 `social.event_notification_intents`. Explore inserts an event transition snapshot
 through qualified SQL in the same transaction as the event change; Social owns
-recipient progress and completion. This shared-database edge has no reverse Rust
+recipient progress and completion. Moderation and community rows queued before the
+snapshot kept the event's `world` flag lack it, and so do their notices; reminders
+and starts read the current event. This shared-database edge has no reverse Rust
 dependency or internal HTTP transport. No event foreign key is used: committed
 host notices must survive removal of a mirrored catalogue row.
 
@@ -4349,7 +4351,7 @@ and, through `chain_index::curations` ("Committee curations"),
 and the `collections` cursor of `shop.chain_cursor` (`indexer`, `network`,
 `chain_id`, for the chain that read is bound to; the readiness columns are
 "Builder chain state workload"'s). Changing a column it reads updates this
-section and root `AGENTS.md`'s builder paragraph in the same change.
+section and `docs/ownership/builder.md` in the same change.
 
 One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
 source's readiness and published fold, the catalogue's rows and their
@@ -7051,7 +7053,7 @@ never waits for a connection; one that finds every routing slot taken is dropped
 
 Inputs are a community uuid from the packet topic and the sender's LiveKit identity, lowercased
 (member addresses are stored lowercase). No table, index or column is added. Changing a column
-either query reads updates this section and the root `AGENTS.md` comms ownership in the same
+either query reads updates this section and `docs/ownership/comms.md` in the same
 change.
 
 ## Profile image jobs workload
@@ -7177,7 +7179,7 @@ Invariants:
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
   another schema's table: changing `entity_type`, `entity_id`, `entity_pointers` or
-  `entity_timestamp` there updates the trigger, this section and the root `AGENTS.md` ownership
+  `entity_timestamp` there updates the trigger, this section and `docs/ownership/social.md`
   in the same change.
 
 The two tables, the four indexes, the two functions and the trigger are new objects: an
@@ -7801,9 +7803,9 @@ transaction that clears its block. Balance, stream and progress requests combine
 a flag lookup with the operator block by wallet. Only the boolean and a generic
 message are public to that wallet. The admin listing retains the evidence.
 Spending and reservation check the operator's
-block alone, so a flag never holds credits a wallet has. Other readers are a studio's grant
-(`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
-studio's own checks) and the admin list
+block alone, so a flag never holds credits a wallet has. A studio's grant
+(`studio_grants.rs`) and a scene's reward (`scene_rewards.rs`) read both under the
+studio's lock, after their own checks. The other reader is the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
@@ -7826,8 +7828,8 @@ INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
 
-Invariants. A flag sets the wallet's claim block indicator and
-refuses a studio's grant to the wallet. The admin's unflag
+Invariants. A flag sets the wallet's claim block indicator and, as the operator's
+block does, refuses a studio's grant or a scene's reward to the wallet. The admin's unflag
 or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,
@@ -8823,7 +8825,7 @@ Social crate. It writes nothing there. The shared notification path
 (`shared::notifications`) does not carry the receipt: its delivery rows hang
 off an inbox entry, go only to that account email under its opt-outs, and
 render Social's one template. Changing those columns updates this section and
-`AGENTS.md`.
+`docs/ownership/shop.md`.
 
 Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's
@@ -11849,9 +11851,16 @@ Invariants:
   still counts in the duplicate-listing refusal: it may still execute, or
   be verified later. The routes that list, price or report
   the status of trades refuse with the `trade-events-index` envelope until
-  the index is current on both networks. `/v1/trades` and
-  `/v1/trades/{id}` serve the stored records, which carry no status, so
-  they wait for the trades mirror only.
+  the index is current on both networks. `/v1/trades` serves the stored
+  records, which carry no status, and `/v1/trades/{id}` serves one with its
+  status, so they wait for the trades mirror only.
+- A single trade's status (`trade_events::status_of`) is one statement by the
+  trade's key: `sold` or `cancelled` from a published verdict, `open` when the
+  open-listing reads would list it (their same predicate), else `unknown`.
+  `/v1/trades/{id}` returns it. A Credits authorization or price for a named
+  trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
+  left for the chain to check. `POST /v1/purchase-offers` refuses the same two
+  from the verdict it already reads.
 
 ## Shop open-trade listing legs
 
@@ -18778,7 +18787,16 @@ secondary trades by trade ID, in the feed's cheapest-first order. A token
 page can exclude that token from the trade leg alone. Distinct orders
 on the same token count separately. The two legs share no listings.
 
-The count and ordered window read the same eligible keys. Price and
+The count and ordered window read the same eligible keys. The count also
+returns `soleSeller` when all rows have the same known seller. Equal
+minimum and maximum token IDs in a nonempty book mean a single copy,
+even with orders in both sources. The field `singleCopy` is false for
+multiple token IDs and null for no rows or an unknown token. These
+summaries keep the buyer action
+independent of which five rows are shown. Neither
+read takes a viewer address. The catalogue, order, NFT and trade event
+checks use the requested network. The trades mirror is shared.
+Price and
 issue sorts compare numeric values, with unknown values last. Ties
 keep trades first and then each source's original price and identifier
 order. A later request can see later publications. A token's own trade

@@ -2,14 +2,14 @@
 // Putting a token on Ethereum up for sale as an email account: from its page's form to the listing published, over the real
 // in-app wallet, signer and check. The permission's own send is tested over a chain in market/ethereum/actions.test.ts.
 import "@/features/shop/test-setup";
-import { cleanup, act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { privateKeyToAccount } from "viem/accounts";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { landNetwork } from "@shop/land/contracts";
 import { resetShopQueries } from "@shop/discovery/queryCache";
-import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
@@ -346,6 +346,44 @@ describe("when an email account sells its token on Ethereum", () => {
     await press();
     expect(await screen.findByText(said)).toBeInTheDocument();
     expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  describe("and the Shop still sees an older listing of it", () => {
+    const ORDER = `0x${"7a".repeat(32)}`;
+    const stale = { status: 409, body: { ok: false, code: "legacy_order_open", legacyOrder: { orderId: ORDER, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address } } };
+    const sell = async (cancelled: string[]) => {
+      const { client } = mount();
+      client.setQueryData(["cancelled-listings"], cancelled);
+      await fill();
+      await screen.findByTestId("shop-sell-confirm");
+      // Past the three seconds it waits before the second try.
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.now() });
+      onTestFinished(() => void vi.useRealTimers());
+      await press();
+      await waitFor(() => expect(posted).toHaveLength(1));
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+    };
+
+    it("should publish it on a second try, signed once, when the page just took that one down", async () => {
+      answer = () => (posted.length === 1 ? stale : { body: { ok: true, data: { ...posted.at(-1), id: "new-1", contract: MARKET } } });
+      await sell([ORDER.toUpperCase().replace("0X", "0x")]);
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect([sign.mock.calls.length, posted.length]).toEqual([1, 2]);
+    });
+
+    it("should say that the Shop is still updating when it sees it for longer", async () => {
+      answer = () => stale;
+      await sell([ORDER]);
+      expect(await screen.findByText("The earlier listing was removed. The Shop is still updating. Try again in a minute.")).toBeInTheDocument();
+      expect(posted).toHaveLength(2);
+    });
+
+    it("should not try again over one the page didn't take down", async () => {
+      answer = () => stale;
+      await sell([`0x${"8b".repeat(32)}`]);
+      expect(await screen.findByText("This item still has an on-chain listing. Nothing was listed.")).toBeInTheDocument();
+      expect(posted).toHaveLength(1);
+    });
   });
 
   it("should send a token already on sale to its removal first", async () => {

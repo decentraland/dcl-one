@@ -4,14 +4,14 @@ import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type 
 import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
-import { creditsOf, mockCardProblem, readCreditsProblem } from "./credits.mts";
+import { cents, creditsOf, creditsOff } from "./credits.mts";
 import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
 import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
 import { placeOf, type Place } from "./places.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
-import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCartWithMana, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCart, priceIn, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Priced, type Token } from "./shop.mts";
 import { signedPost } from "./signed.mts";
 import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
 
@@ -62,6 +62,10 @@ export type Scenario = {
   email?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
+  /** What no other use case that names it can use at the same time. */
+  shares?: string;
+  /** Its windows leave no video: they go through a page that shows a private address. */
+  unfilmed?: true;
   /** What it waits for. Its steps go as far as they can without it. */
   blocked?: string;
   /** What it leaves out or stands in for, on its report. */
@@ -123,6 +127,12 @@ export async function purchase(c: Context, s: StepTools, count: number, buy: () 
   return { minted, spent };
 }
 
+/** Throws unless `minted` is each of `items`, as many times as it is there. */
+export function eachOf(minted: Pick<Minted, "contract" | "itemId">[], items: Item[]): void {
+  const [got, wanted] = [minted, items].map((list) => list.map((i) => `${i.contract.toLowerCase()}:${i.itemId}`).sort().join());
+  if (got !== wanted) throw new Error(`the purchase minted items ${minted.map((t) => t.itemId).join(", ")}, and it was of ${items.map((i) => i.itemId).join(", ")}`);
+}
+
 type Buy = () => Promise<void>;
 /** `x`'s top bar through a purchase in MANA: `during` watches it while the purchase is made, and `step`, right after it, judges. */
 export function topBar(c: Context, x: Person): { during(buy: Buy): Promise<void>; step: Step } {
@@ -155,12 +165,12 @@ export function topBar(c: Context, x: Person): { during(buy: Buy): Promise<void>
   };
 }
 
-export async function buyOne(c: Context, s: StepTools, method: Method, during = (buy: Buy) => buy(), who = c.a, item = c.item): Promise<{ token: Minted; amount: string; detail: string }> {
+export async function buyOne(c: Context, s: StepTools, method: Method, during = (buy: Buy) => buy(), who = c.a, item = c.item, priced?: Priced): Promise<{ token: Minted; amount: string; detail: string }> {
   const price = parseEther(c.price);
   const asked = await priceOf(c.sites, item);
   if (asked !== price) throw new Error(`the item is on sale for ${asked === undefined ? "an unknown price" : mana(asked)}, not for ${c.price} MANA`);
   let amount!: string;
-  const { minted: [token], spent } = await purchase(c, s, 1, () => during(async () => void (amount = await buyItem(who.page, c.sites, item, method, s))), who, item.contract);
+  const { minted: [token], spent } = await purchase(c, s, 1, () => during(async () => void (amount = await buyItem(who.page, c.sites, item, method, s, priced))), who, item.contract);
   if (token!.itemId !== item.itemId) throw new Error(`the purchase minted item ${token!.itemId}, not ${item.itemId}`);
   if (spent !== (method === "credits" ? 0n : price)) throw new Error(`the purchase was made with ${method === "credits" ? "Credits" : `a price of ${c.price} MANA`}, and ${who.name}'s MANA went down by ${formatEther(spent)}`);
   return { token: token!, amount, detail: `Paid ${method === "credits" ? `${amount} Credits` : mana(spent)} for token ${issued(token!)}` };
@@ -259,12 +269,13 @@ export async function landNotForSale(x: Person): Promise<void> {
   if (await x.page.getByTestId("land-buy").isVisible()) throw new Error(`the LAND's page still offers ${x.name} to buy it`);
 }
 
-/** The shelf of My items for what isn't an item's copy. */
+/** The shelf of My items for what isn't a wearable, which is what it opens on. */
+export const EMOTES = "?section=emotes";
 const shelfOf = (t: Token) => (isLand(t) ? "?section=land" : lower(t.contract) === SEPOLIA_NAMES ? "?section=names" : "");
-export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
+export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[], shelf = shelfOf(tokens[0]!)): Promise<void> {
   const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
   await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
-    await x.page.goto(`${c.sites}/shop/my-items${shelfOf(tokens[0]!)}`);
+    await x.page.goto(`${c.sites}/shop/my-items${shelf}`);
     return Promise.all(tiles.map((t) => t.waitFor({ timeout: 20_000 }))).then(() => true as const, () => undefined);
   }, INDEXED_MS);
   await tiles[0]!.scrollIntoViewIfNeeded();
@@ -452,32 +463,50 @@ const resale = (first: boolean): Scenario => ({
   },
 });
 
+/** `x` has Credits to spend: the site's mock card gives it some, at no charge, when it has few. */
+export const hasCredits = (c: Context, x: Person, got: (credits: number) => void = () => {}): Step => ({
+  name: `${x.name} has test Credits`, part: "given",
+  actor: x.name,
+  async run(s) {
+    const balance = () => creditsOf(x.key, x.address, c.sites);
+    let credits = await balance();
+    if (credits < Number(c.topup) / 2) {
+      await signedPost(x.key, `${c.sites}/credits/topup/mock-card`, { credits: c.topup });
+      s.note(`The mock card gave ${x.name} ${c.topup} Credits`);
+      credits = await balance();
+    }
+    got(credits);
+    await x.page.goto(itemUrl(c.sites, c.item));
+    await x.page.getByTestId("navbar-credits").first().waitFor({ timeout: PAGE_MS });
+    return `${x.name} holds ${credits} Credits`;
+  },
+});
+/** The Credits of `x` went down from what it `had` by exactly the `price`. */
+export const creditsDown = (c: Context, x: Person, had: () => number, price: () => number): Step => ({
+  name: `${x.name}'s Credits went down by the price`, part: "then",
+  actor: x.name,
+  async run(s) {
+    const { left } = await s.wait(`${x.name}'s Credits to go down`, async () => {
+      const left = await creditsOf(x.key, x.address, c.sites).catch(() => had());
+      return left < had() ? { left } : undefined;
+    }, INDEXED_MS);
+    if (cents(had()) - cents(left) !== cents(price())) throw new Error(`${x.name}'s Credits went from ${had()} to ${left}, and the price was ${price()}`);
+    return `From ${had()} to ${left}`;
+  },
+});
+
 const credits: Scenario = {
   id: "credits-purchase",
   uc: "J-03",
   title: "Item bought from its creator with Credits",
   roles: { a: "buys with Credits", b: "watches" },
   missing: CREATOR_NOTICE,
-  pending: async (sites) => (await readCreditsProblem(sites)) ?? (await mockCardProblem(sites)),
+  pending: creditsOff,
   steps(c) {
-    let before = 0;
+    let had = NaN;
     let bought!: Awaited<ReturnType<typeof buyOne>>;
-    const balance = () => creditsOf(c.a.key, c.a.address, c.sites);
     return [
-      {
-        name: "A has test Credits", part: "given",
-        actor: "A",
-        async run(s) {
-          before = await balance();
-          if (before < Number(c.topup) / 2) {
-            await signedPost(c.a.key, `${c.sites}/credits/topup/mock-card`, { credits: c.topup });
-            s.note(`The mock card gave A ${c.topup} Credits`);
-            before = await balance();
-          }
-          await c.a.page.goto(itemUrl(c.sites, c.item));
-          return `A holds ${before} Credits`;
-        },
-      },
+      hasCredits(c, c.a, (n) => (had = n)),
       {
         name: "A buys an item from its creator with Credits", part: "when",
         actor: "A",
@@ -486,19 +515,7 @@ const credits: Scenario = {
           return bought.detail;
         },
       },
-      {
-        name: "A's Credits went down by the price", part: "then",
-        actor: "A",
-        async run(s) {
-          const price = Number(bought.amount.match(/\d[\d.,]*/)?.[0]?.replace(/,/g, ""));
-          const now = await s.wait("A's Credits to go down", async () => {
-            const left = await balance().catch(() => before);
-            return left < before ? { left } : undefined;
-          }, INDEXED_MS);
-          if (!(Math.abs(before - now.left - price) <= 0.01)) throw new Error(`A's Credits went from ${before} to ${now.left}, and the price was ${price}`);
-          return `From ${before} to ${now.left}`;
-        },
-      },
+      creditsDown(c, c.a, () => had, () => priceIn(bought.amount)),
       { name: "A sees it in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, [bought.token]) },
     ];
   },
@@ -647,11 +664,11 @@ const cart: Scenario = {
         name: "A pays for all of them at once", part: "when",
         actor: "A",
         async run(s) {
-          const bought = await purchase(c, s, CART_ITEMS, () => paid.during(() => payCartWithMana(c.a.page, s)));
+          const bought = await purchase(c, s, CART_ITEMS, () => paid.during(async () => void (await payCart(c.a.page, "mana", s))));
           minted = bought.minted;
           const total = parseEther(c.price) * BigInt(CART_ITEMS);
           if (new Set(minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
-          if (minted.map((t) => t.itemId).sort().join() !== items.map((i) => i.itemId).sort().join()) throw new Error(`the purchase minted items ${minted.map((t) => t.itemId).join(", ")}, not the cart's`);
+          eachOf(minted, items);
           if (bought.spent !== total) throw new Error(`A paid ${mana(bought.spent)}, not ${formatEther(total)}`);
           return `Paid ${mana(bought.spent)} in one transaction`;
         },

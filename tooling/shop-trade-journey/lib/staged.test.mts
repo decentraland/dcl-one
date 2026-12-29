@@ -5,9 +5,9 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeRelay, realRelay, restage, seesOwner, stage } from "./stage.mts";
+import { fakeCredits, fakeRelay, realRelay, restage, seesCredits, seesOwner, stage } from "./stage.mts";
 import { AMOY } from "./places.mts";
-import { AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
+import { AMOY_CREDITS_MANAGER, AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
 import { showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
 
@@ -94,7 +94,7 @@ describe("a listing that only the run's windows see", () => {
     assert.ok(s.expiresAt < Date.now());
     assert.equal(s.owner, "0x01");
   });
-  it("shows on its token, in its owner's listings and by its id, until it is taken away", async () => {
+  it("shows on its token, in its owner's listings and by its id, and once it is taken away only by its id", async () => {
     const { page, ask } = fakePage(EMPTY);
     const s = await stagedTrade(c, "listing", x, token, "1");
     const off = await showStaged(page, s);
@@ -103,10 +103,13 @@ describe("a listing that only the run's windows see", () => {
     assert.equal(rows[0].order.issuedId, "12");
     assert.equal(rows[1].order, null, "another token isn't on sale");
     assert.deepEqual([(await ask(`/shop-api/v1/orders?owner=${s.by}`)).total, (await ask("/shop-api/v1/orders?owner=0x02")).total], ["1", "0"]);
-    assert.equal((await ask(`/shop-api/v1/trades/${s.id}`)).data.id, s.id);
+    const byId = async () => (({ id, status }) => [id, status])((await ask(`/shop-api/v1/trades/${s.id}`)).data);
+    assert.deepEqual(await byId(), [s.id, "open"]);
     assert.equal((await ask("/shop-api/v1/bids")).data.total, 0, "a listing is no offer");
     await off();
     assert.equal((await ask("/shop-api/v1/nfts?first=50")).data[0].order, null);
+    assert.equal((await ask(`/shop-api/v1/orders?owner=${s.by}`)).total, "0");
+    assert.deepEqual(await byId(), [s.id, "cancelled"], "the site still answers for it by its id");
   });
   it("can be bought at its price, and changes nothing about the rest of the cart", async () => {
     const { page, ask } = fakePage(EMPTY);
@@ -241,6 +244,51 @@ describe("a stand-in for the relay", () => {
     await realRelay(sends.x);
     assert.deepEqual([await sends.ask("/transactions", CALL), sends.x.wallet.standIn, holds.x.wallet.standIn?.got], ["the site's own relay", undefined, []]);
   });
+});
+
+describe("Credits that only the run's window sees", () => {
+  const PRICE = 10n ** 18n;
+  let has = 0;
+  const window = (holds = true) => {
+    const { page, ask } = fakePage((url) => (url.pathname.endsWith("/credits") ? { usd: { balanceCents: has }, more: 1 } : "the site's own"));
+    return { x: { name: "A", address: x.address, page, wallet: { holds, credits: [] } } as unknown as Person, ask };
+  };
+  it("are what that account has, and nobody else", async () => {
+    const { x: a, ask } = window();
+    await seesCredits(a, 3, true);
+    const own = `/shop-api/v1/users/${x.address.toLowerCase()}/credits`;
+    has = 700;
+    assert.deepEqual(await ask(own), { usd: { balanceCents: 30 }, more: 1 });
+    assert.deepEqual(await ask(`/shop-api/v1/users/0x0b/credits`), { usd: { balanceCents: 700 }, more: 1 });
+    has = 1200;
+    assert.deepEqual(await ask(own), { usd: { balanceCents: 530 }, more: 1 }, "and what it gets later");
+  });
+  it("stay the same whatever the account gets, unless they are to grow", async () => {
+    const { x: a, ask } = window();
+    await seesCredits(a, 1);
+    for (has of [0, 700]) assert.deepEqual(await ask(`/shop-api/v1/users/${x.address.toLowerCase()}/credits`), { usd: { balanceCents: 10 }, more: 1 });
+  });
+  it("are given for the whole price of each item, or for the part that they pay", async () => {
+    const { x: a, ask } = window();
+    await fakeCredits(a, PRICE);
+    const told = async () => (await Promise.all(a.wallet.credits)).map((g) => [g!.salt, g!.value, g!.most, g!.cents, g!.items]);
+    const given = async (path: string, body: object) => {
+      const { credit, maxCreditedValue, usdCents } = await ask(`/shop-api/v1/credit-authorizations${path}`, body);
+      assert.deepEqual([credit.contract, credit.amount, credit.availableAmount], [AMOY_CREDITS_MANAGER, maxCreditedValue, maxCreditedValue]);
+      assert.match(credit.id, /^0x[0-9a-f]{64}$/);
+      // The wallet knows of each one, to tell it from any other.
+      assert.deepEqual((await told()).at(-1)!.slice(0, 4), [credit.id, BigInt(credit.amount), BigInt(maxCreditedValue), usdCents]);
+      return [maxCreditedValue, usdCents];
+    };
+    assert.deepEqual(await given("", { usdPriceCents: 30 }), [String(PRICE), 30]);
+    assert.deepEqual(await given("", { usdPriceCents: 184, contractAddress: "0xAA", itemId: "1" }), [String(PRICE), 190]);
+    assert.deepEqual((await told()).at(-1)!.at(-1), ["0xaa:1"]);
+    assert.deepEqual(await given("/batch", { items: [{ usdPriceCents: 30 }, { usdPriceCents: 30 }] }), [String(2n * PRICE), 60]);
+    assert.deepEqual(await given("/batch", { items: [{ usdPriceCents: 30, creditsCents: 10 }] }), [String(PRICE / 3n), 10]);
+    assert.deepEqual(await ask("/shop-api/v1/credit-authorizations/cancel", { salts: ["0x01"] }), { released: 1, retired: 0, spendableAtSeconds: null });
+    assert.equal(await ask("/shop-api/v1/purchase-offers", {}), "the site's own");
+  });
+  it("are never made up for a wallet that sends", () => assert.rejects(fakeCredits(window(false).x, PRICE), /nobody signed its Credits/));
 });
 
 describe("an item that changes while someone is buying it", () => {
