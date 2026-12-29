@@ -213,6 +213,14 @@ pub const CREDIT_PATHS: &[CreditPath] = &[
     credit(
         "GET",
         &[
+            "/shop-api/v3/catalog/token-resale",
+            "/marketplace-api/v3/catalog/token-resale",
+        ],
+        CATALOG_FEED,
+    ),
+    credit(
+        "GET",
+        &[
             "/shop-api/v3/catalog/unified",
             "/marketplace-api/v3/catalog/unified",
         ],

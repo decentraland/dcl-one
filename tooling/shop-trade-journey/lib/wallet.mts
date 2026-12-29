@@ -5,7 +5,7 @@
 // It refuses any chain but Amoy and Sepolia, typed data whose domain (chainId or salt) names another
 // chain or none, transactions for a chain other than the current one, and transactions to a contract
 // outside `allowedTo`.
-import { BaseError, createPublicClient, createWalletClient, hexToString, http, HttpRequestError, TimeoutError, type Chain, type Hex, type Transport } from "viem";
+import { BaseError, createPublicClient, createWalletClient, hexToString, http, HttpRequestError, TimeoutError, zeroAddress, type Chain, type Hex, type Transport } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { getTransactionError } from "viem/utils";
@@ -58,8 +58,9 @@ const cappedGas = (gas: bigint): bigint => {
 export type TestnetWallet = {
   address: Hex;
   chainId: () => number;
-  /** `stranger`: where the request comes from, when that isn't the Shop's page. It is refused, and written down like any other. */
-  request: (req: Request, stranger?: string) => Promise<unknown>;
+  /** `stranger`: where the request comes from, when that isn't the Shop's page. It is refused, and written down like any other.
+   * `sign`: signs what it asks for, once the wallet agrees, for an account whose key isn't here. */
+  request: (req: Request, stranger?: string, sign?: () => Promise<Hex>) => Promise<unknown>;
   /** Sends a transaction of the harness's own, which no page asked for: no step has to expect it, and nothing is pictured. */
   sendOwn: (tx: { to: string; data: Hex }, chainId?: number) => Promise<Hex>;
   /** Hashes of the transactions this wallet broadcast, in order. */
@@ -124,7 +125,10 @@ export function domainChain(domain: { chainId?: unknown; salt?: unknown }): numb
 }
 
 export function testnetWallet(opts: {
-  key: Hex;
+  /** Without one, it is an account whose key the site keeps: it sends nothing by itself, and each signature comes with its `sign`. */
+  key?: Hex;
+  /** That account's address, once it is known. Until then it takes the one that signs in. */
+  address?: Hex;
   chainId?: number;
   transport?: (chainId: number) => Transport;
   /** The contracts transactions may go to (any case) on the chain it starts on, or on each; unset, any. */
@@ -132,7 +136,7 @@ export function testnetWallet(opts: {
   /** It signs in, and declines anything that would send a transaction or leave a listing, an offer or a permission. */
   holds?: boolean;
 }): TestnetWallet {
-  const account = privateKeyToAccount(opts.key);
+  const account = opts.key ? privateKeyToAccount(opts.key) : null;
   const transport = opts.transport ?? ((id: number) => http(DEFAULT_RPC[id]));
   let current = testnet(opts.chainId ?? polygonAmoy.id).id;
   const allowed = Array.isArray(opts.allowedTo) ? { [current]: opts.allowedTo } : opts.allowedTo;
@@ -142,13 +146,13 @@ export function testnetWallet(opts: {
     let c = clients.get(id);
     if (!c) {
       const chain = testnet(id);
-      c = { pub: createPublicClient({ chain, transport: transport(id) }), wallet: createWalletClient({ account, chain, transport: transport(id) }) };
+      c = { pub: createPublicClient({ chain, transport: transport(id) }), wallet: createWalletClient({ ...(account ? { account } : {}), chain, transport: transport(id) }) };
       clients.set(id, c);
     }
     return c;
   };
   const own = (from: unknown) => {
-    if (wallet.switchedTo || (typeof from === "string" && from.toLowerCase() !== account.address.toLowerCase())) throw new WalletRefusal(`refused: asked to act for ${from}`);
+    if (wallet.switchedTo || (typeof from === "string" && from.toLowerCase() !== wallet.address.toLowerCase())) throw new WalletRefusal(`refused: asked to act for ${from}`);
   };
 
   // Like a person's wallet, it names its account only to a site it was connected to.
@@ -192,6 +196,7 @@ export function testnetWallet(opts: {
     }
   };
   const broadcast = async (tx: Tx, on: number): Promise<Hex> => {
+    if (!account) throw new WalletRefusal("refused: this account's key isn't here, so it sends nothing by itself");
     const { wallet: w, pub } = client(on);
     const fees = await feesFor(on, pub);
     // A page that names no gas leaves it to the node, which has the same limit.
@@ -209,7 +214,7 @@ export function testnetWallet(opts: {
   };
 
   const wallet: TestnetWallet = {
-    address: account.address,
+    address: account?.address ?? opts.address ?? zeroAddress,
     chainId: () => current,
     sent: [],
     lost: 0,
@@ -226,10 +231,10 @@ export function testnetWallet(opts: {
       check(tx, on);
       return broadcast(tx, on);
     },
-    request({ method, params = [] }, stranger) {
+    request({ method, params = [] }, stranger, sign) {
       const respond = async (one?: Wanted) => {
         if (stranger) throw new WalletRefusal(`refused: ${stranger} is not the Shop's page`, 4100);
-        return handle(method, params, one);
+        return handle(method, params, one, sign);
       };
       if (QUIET.includes(method)) return respond();
       const unread: Asked = { what: `for ${method}` };
@@ -245,13 +250,13 @@ export function testnetWallet(opts: {
     },
   };
   /** `one`: what a signature or a transaction was written down as. */
-  async function handle(method: string, params: unknown[], one?: Wanted): Promise<unknown> {
+  async function handle(method: string, params: unknown[], one?: Wanted, sign = (): Promise<Hex> => Promise.reject(new WalletRefusal("refused: this account's key isn't here"))): Promise<unknown> {
     switch (method) {
       case "eth_accounts":
-        return connected ? [wallet.switchedTo ?? account.address] : [];
+        return connected ? [wallet.switchedTo ?? wallet.address] : [];
       case "eth_requestAccounts":
         await connect();
-        return [wallet.switchedTo ?? account.address];
+        return [wallet.switchedTo ?? wallet.address];
       case "eth_chainId":
         return `0x${current.toString(16)}`;
       case "net_version":
@@ -276,24 +281,25 @@ export function testnetWallet(opts: {
         // The site may ask the account it switched to to sign in. Its key isn't here, so the person says no.
         const login = words === LOGIN;
         const another = login && wallet.switchedTo !== undefined && from.toLowerCase() === wallet.switchedTo.toLowerCase();
-        if (!another) own(from);
         const awaited = login && wallet.signsIn;
+        if (awaited && !account && wallet.address === zeroAddress) wallet.address = from as Hex;
+        if (!another) own(from);
         if (login) delete wallet.signsIn;
         await ask(one!, { what: `to sign “${words}”` }, !login, !awaited);
         if (another) throw rejected();
-        return account.signMessage({ message: { raw: message } });
+        return account ? account.signMessage({ message: { raw: message } }) : sign();
       }
       case "eth_signTypedData_v4": {
         const [from, json] = params as [string, string];
         own(from);
         const data = asSigned(JSON.parse(json) as TypedData);
-        const by = { from: account.address, chain: domainChain(data.domain) };
+        const by = { from: wallet.address, chain: domainChain(data.domain) };
         const { EIP712Domain: _domain, ...types } = data.types;
         const toStandIn = data.primaryType === "MetaTransaction" ? wallet.standIn : undefined;
         const asked = askedToSign(data, by);
         // One that sends can still be made to pay for what it signs for a stand-in.
         await ask(one!, asked, !(toStandIn && wallet.holds), true);
-        const signature = await account.signTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never);
+        const signature = account ? await account.signTypedData({ domain: data.domain, types, primaryType: data.primaryType, message: data.message } as never) : await sign();
         toStandIn?.signed.push(signature);
         if (asked.trade) wallet.signed.push({ what: asked.what, contract: data.domain.verifyingContract as Hex, signature, message: data.message });
         if (asked.rental) wallet.rentals.push({ what: asked.what, contract: asked.rental.contract as Hex, tokenId: asked.rental.tokenId, index: String((data.message.indexes as unknown[])[2]) });
@@ -308,7 +314,7 @@ export function testnetWallet(opts: {
         check(tx);
         // The page can switch the wallet to the other chain before the person answers.
         const chain = current;
-        await ask(one!, askedToSend(tx, { from: account.address, chain }), true);
+        await ask(one!, askedToSend(tx, { from: wallet.address, chain }), true);
         return broadcast(tx, chain);
       }
       default:
@@ -358,9 +364,9 @@ export const PAGE_PROVIDER = String.raw`(() => {
 })();`;
 
 /** The binding's answer: a result, or an error the page rethrows with its EIP-1193 code. */
-export async function answer(wallet: TestnetWallet, req: Request, stranger?: string): Promise<{ result?: unknown; error?: { code: number; message: string } }> {
+export async function answer(wallet: TestnetWallet, req: Request, stranger?: string, sign?: () => Promise<Hex>): Promise<{ result?: unknown; error?: { code: number; message: string } }> {
   try {
-    return { result: await wallet.request(req, stranger) };
+    return { result: await wallet.request(req, stranger, sign) };
   } catch (e) {
     const err = e as { code?: number; shortMessage?: string; message?: string };
     return { error: { code: typeof err.code === "number" ? err.code : -32603, message: err.shortMessage ?? err.message ?? String(e) } };

@@ -4,10 +4,15 @@ version.workspace = true
 edition = "2024"
 description = "End-to-end scenarios against a running comms stack: protocol bots, a fault link and the headless explorer"
 publish = false
+default-run = "comms-e2e"
 
 [[bin]]
 name = "comms-e2e"
 path = "src/main.rs"
+
+[[bin]]
+name = "replication_stack"
+path = "src/replication_stack.rs"
 
 [dependencies]
 catalyst-comms = { path = "../comms", features = ["test-support"] }
@@ -17,6 +22,7 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+axum.workspace = true
 clap.workspace = true
 futures.workspace = true
 prost.workspace = true
@@ -39,7 +45,6 @@ rand_chacha = "0.3.1"
 
 [dev-dependencies]
 uuid.workspace = true
-axum.workspace = true
 # a visiting bot's profile through the content server's own validation
 catalyst-content = { path = "../content" }
 async-trait.workspace = true

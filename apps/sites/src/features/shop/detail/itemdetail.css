@@ -365,11 +365,12 @@
 .shop-pdp__make-offer > button {
   width: 100%;
 }
-.shop-pdp__make-offer > p {
-  margin: var(--dcl-space-8) 0 0;
-  font-size: var(--dcl-font-size-body-sm);
-  line-height: 20px;
-  color: var(--dcl-text-secondary);
+/* Buy resale's place, until its reads say whether it is drawn. */
+.shop-pdp__resale-wait {
+  display: block;
+  width: 100%;
+  height: 48px;
+  border-radius: var(--dcl-radius-md);
 }
 /* Under a purchase's buttons; the not-for-sale section spaces its own. */
 .shop-pdp__make-offer {
