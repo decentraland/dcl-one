@@ -18682,6 +18682,28 @@ counts 5,000 open ones; in the synthetic data 98% of the open orders' tokens
 had moved or had no owner row, so it read all 130,050. Production row counts are
 unmeasured.
 
+### Item detail listings
+
+The item page requests up to five resales at a time for one network,
+collection and item. It needs the exact total even for an empty page.
+Each request reads the published order and NFT folds, catalogue and
+trades on one read-only snapshot with a single clock and conversion rate.
+An external order book cannot supply that snapshot.
+
+The classic leg uses the open order reader's predicates, including the
+Polygon token range or the Ethereum NFT's wearable and collection URN.
+Classic identity is order ID plus token ID. The unified leg takes eligible
+secondary trades by trade ID, in the feed's cheapest-first order. A token
+page can exclude that token from the trade leg alone. Distinct orders
+on the same token count separately. The two legs share no listings.
+
+The count and ordered window read the same eligible keys. Price and
+issue sorts compare numeric values, with unknown values last. Ties
+keep trades first and then each source's original price and identifier
+order. A later request can see later publications. A token's own trade
+is read separately by full item key and token ID, with the unified
+listing fields. The five display rows never determine purchase identity.
+
 ## Internal signed request replay workload
 
 The gatekeeper consumes nonces after verifying the dedicated HMAC signature for

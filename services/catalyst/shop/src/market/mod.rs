@@ -1466,6 +1466,8 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v2/catalog", get(catalog::get_catalog_v2))
         .route("/v3/catalog/shop", get(shop::get_shop_catalog))
         .route("/v3/catalog/legacy", get(shop::get_legacy_catalog))
+        .route("/v3/catalog/item-listings", get(shop::get_item_listings))
+        .route("/v3/catalog/token-resale", get(shop::get_token_resale))
         .route("/v3/catalog/unified", get(shop::get_unified_catalog))
         .route("/v3/catalog/items", get(items::get_catalog_items))
         .route("/v3/catalog/related", get(shop::get_related_catalog))
