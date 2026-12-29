@@ -613,8 +613,23 @@ def external_shard(environ):
     return index == int(chosen), f"{int(chosen)}/{total}"
 
 
+def mandatory_inventory():
+    shard = os.environ.get("CATALYST_TEST_SHARD")
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+            or os.environ.get("RUNNER_OS") != "Linux" or not os.environ.get(EXTERNAL_SHARD)
+            or shard not in ("1/3", "2/3", "3/3")):
+        return MANDATORY_ARCHIPELAGO
+
+    # These shards already build the four library test harnesses in the broad run.
+    # Keep ownership independent of Cargo output so a missing harness still fails.
+    # A new cut may cost an extra build, but cannot drop an inventory check.
+    owners = {("catalyst_jobs", "lib"): "2/3", ("catalyst_worlds", "lib"): "2/3",
+              ("catalyst_config", "lib"): "3/3", ("catalyst_storage", "lib"): "3/3"}
+    return {target: names for target, names in MANDATORY_ARCHIPELAGO.items() if owners.get(target, shard) == shard}
+
+
 def external_targets():
-    return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
+    return set(mandatory_inventory()) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
 def provisioned_selection():
@@ -645,7 +660,7 @@ def check_external():
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
-    for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
+    for (target, kind), names in mandatory_inventory().items():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")

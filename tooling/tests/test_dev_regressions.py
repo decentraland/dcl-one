@@ -423,6 +423,48 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(environment=environment), self.assertRaises(ValueError):
                 guard.external_shard(environment)
 
+    def test_linux_pr_inventory_builds_four_libraries_only_on_the_shards_running_their_tests(self):
+        import json
+        owners = {("catalyst_worlds", "lib"): 2, ("catalyst_jobs", "lib"): 2,
+                  ("catalyst_storage", "lib"): 3, ("catalyst_config", "lib"): 3}
+        all_targets = set(guard.MANDATORY_ARCHIPELAGO) | {(name, kind) for name, kind, _ in guard.EXTERNAL}
+        self.assertTrue(owners.keys() <= all_targets)
+        for shard in (1, 2, 3):
+            expected = {target for target in all_targets if owners.get(target, shard) == shard}
+            env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_OS": "Linux",
+                   guard.EXTERNAL_SHARD: "1", "CATALYST_TEST_SHARD": f"{shard}/3"}
+            artifacts = [json.dumps({"reason": "compiler-artifact", "executable": name,
+                                     "profile": {"test": True}, "target": {"name": name, "kind": [kind]}})
+                         for name, kind in sorted(expected)]
+            with self.subTest(shard=shard), mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
+                 mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats")), \
+                 mock.patch.object(guard, "run", side_effect=["", "\n".join(artifacts)]) as calls, \
+                 mock.patch.object(guard, "check_executable") as checked, \
+                 mock.patch.object(guard, "external_inventory") as listed, \
+                 mock.patch.object(guard, "run_external") as executed:
+                guard.check_external()
+                planner = calls.call_args_list[0].args[0]
+                self.assertEqual(set(planner[planner.index("--") + 1:]), {f"{k}/{n}" for n, k in expected})
+                self.assertEqual([call.args[0] for call in checked.call_args_list],
+                                 [names for target, names in guard.MANDATORY_ARCHIPELAGO.items() if target in expected])
+                self.assertEqual((executed.call_count, listed.call_count), (2, 0) if shard == 1 else (0, 2))
+                for (name, _), owner in owners.items():
+                    if owner == shard:
+                        calls.side_effect = ["", "\n".join(a for a in artifacts if json.loads(a)["executable"] != name)]
+                        with self.assertRaisesRegex(ValueError, "missing provisioned lib target"):
+                            guard.check_external()
+
+    def test_inventory_keeps_full_coverage_outside_the_three_linux_pr_shards(self):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_OS": "Linux",
+               guard.EXTERNAL_SHARD: "1", "CATALYST_TEST_SHARD": "1/3"}
+        for override in ({"GITHUB_ACTIONS": ""}, {"GITHUB_EVENT_NAME": "push"}, {"RUNNER_OS": "macOS"},
+                         {"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"CATALYST_TEST_SHARD": "1/1"},
+                         {"CATALYST_TEST_SHARD": "1/6"}, {guard.EXTERNAL_SHARD: ""}):
+            with self.subTest(override=override), mock.patch.dict(os.environ, {**env, **override}, clear=True):
+                self.assertEqual(guard.external_targets(), set(guard.MANDATORY_ARCHIPELAGO) |
+                                 {(name, kind) for name, kind, _ in guard.EXTERNAL})
+
     def test_the_other_shards_check_the_provisioned_tests_and_do_not_run_them(self):
         import json
         artifacts = [{"reason": "compiler-artifact", "executable": executable, "profile": {"test": True},
@@ -1126,12 +1168,13 @@ class InventoryTests(unittest.TestCase):
                                           selected={"required"}, kind="test")
 
     def test_provisioned_build_keeps_every_required_target(self):
-        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}, clear=True), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
             self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
+        expected = set(guard.MANDATORY_ARCHIPELAGO) | {(name, kind) for name, kind, _ in guard.EXTERNAL}
         command = planner.call_args.args[0]
         self.assertEqual(set(command[command.index("--") + 1:]),
-                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
+                         {f"{kind}/{name}" for name, kind in expected} | {"lib/dcl_auth"})
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
