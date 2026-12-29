@@ -650,7 +650,8 @@ jobs:
     name: CI gate
     needs: [changes, rust, clippy, smoke, tooling, web, index-verification]
     if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
-    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    # This shell-only check runs after the PR's x86 jobs. Changes stays on x86 to measure the Web queue.
+    runs-on: ${{ github.event_name == 'pull_request' && (vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm') || (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04') }}
     timeout-minutes: 5
     steps:
       - name: Require the Changes, Rust, clippy, smoke, tooling and web jobs to pass or be skipped
