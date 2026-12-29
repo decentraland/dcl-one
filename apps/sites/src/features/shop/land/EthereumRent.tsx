@@ -13,9 +13,9 @@ import type { RentalListing } from "@shop/land/rentalTerms";
 import { DialogWarning, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { readsAgainOnOpen } from "../detail/lib/ethereumPay";
 import { useEthereumFunding } from "../mana/useEthereumFunding";
-import type { KeptRent } from "../market/ethereum/persisted";
+import { rentSent, type KeptRent } from "../market/ethereum/persisted";
 import { useEthereumPurchase, type EthereumPurchaseEnv } from "../market/ethereum/useEthereumPurchase";
-import type { EthereumPurchase } from "../market/ethereum/venue";
+import { rentKey, type EthereumPurchase } from "../market/ethereum/venue";
 import { AddressCard } from "../market/components/tokenDialog";
 import { otherChain } from "../market/purchase/recipient";
 import { RentOperator } from "./RentOperator";
@@ -28,8 +28,11 @@ export type EthereumRentProps = {
   /** The rent to review, or one this browser kept and only follows (`keptRent`). */
   rent: { rental: RentalListing; index: number; estate: { parcels: readonly { x: number; y: number }[] } | null } | KeptRent;
   item: ShopEthereumItem;
-  /** The rent went through: the page shows the LAND rented, with its transaction and the days it was rented for, if known. */
-  onRented(txUrl: string | null, days: number | null): void;
+  /**
+   * The rent went through: the page shows the LAND rented, with its transaction, the days it was rented for and when it was
+   * sent (epoch ms), if known.
+   */
+  onRented(txUrl: string | null, days: number | null, since: number | null): void;
   onClose(): void;
   env?: EthereumPurchaseEnv;
 };
@@ -59,6 +62,9 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
   const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
   useLeaveHold(view.mustStayOpen);
   const [reviewing, setReviewing] = useState(false);
+  // Whether this dialog sent its own rent: until then, a rent it shows on its way was sent earlier (another period, or
+  // operator, of the same LAND, which the store goes on following), and the screen says so.
+  const [confirmed, setConfirmed] = useState(false);
   const opened = useRef(false);
   useLayoutEffect(() => {
     if (opened.current || purchase === null) return;
@@ -81,13 +87,17 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
     void view.dismiss?.().then(onClose, () => setNotPutAway(true));
   };
   const rented = view.done?.kind === "rented";
-  const days = asked ? (asked.rental.periods[asked.index]?.maxDays ?? null) : (kept?.days ?? null);
+  // The days of the rent that went through, which the account's records name: a rent the dialog followed may not be the
+  // period the page has chosen since. The chosen period's, or a kept rent's, only when no record says.
+  const key = kept ? kept.key : asked ? rentKey(asked.rental.chainId, asked.rental.contractAddress, asked.rental.tokenId) : null;
+  const sent = rented && account && key ? rentSent(account, key, env?.records) : null;
+  const days = sent?.days ?? (asked ? (asked.rental.periods[asked.index]?.maxDays ?? null) : (kept?.days ?? null));
   const told = useRef(false);
   useLayoutEffect(() => {
     if (!rented || told.current) return;
     told.current = true;
-    onRented(view.txUrl, days);
-  }, [rented, onRented, view.txUrl, days]);
+    onRented(view.txUrl, days, sent?.sentAt ?? null);
+  }, [rented, onRented, view.txUrl, days, sent?.sentAt]);
 
   if (rented) return null;
   if (asked && operator === null && account) return <RentOperator account={account} subject={item.name} onContinue={setOperator} onClose={onClose} />;
@@ -115,6 +125,7 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
         onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
         onDismiss={canPutAway ? putAway : undefined}
         dismissFailed={notPutAway}
+        earlier={asked !== null && !confirmed && (view.send.kind === "sending" || view.send.kind === "unconfirmed")}
         onClose={close}
       />
     );
@@ -129,7 +140,10 @@ export function EthereumRent({ rent, item, onRented, onClose, env }: EthereumRen
         usd={view.usd}
         blocked={view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={() => void view.confirm()}
+        onConfirm={() => {
+          setConfirmed(true);
+          void view.confirm();
+        }}
         onClose={close}
       />
     );

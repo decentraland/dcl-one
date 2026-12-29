@@ -44,6 +44,8 @@ export type CatalogItem = {
   coupon?: ShopCoupon;
   saleUnitsLeft?: number;
   onSale?: boolean;
+  /** What the cheapest of its owners' copies on sale costs, in MANA: null when none is, absent on a row that doesn't say. */
+  resaleFromWei?: string | null;
   /** The creator's profile when the feed carries it: the card then asks for none. */
   creatorProfile?: CreatorProfile;
 };

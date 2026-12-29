@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { QueryClient, QueryClientProvider, type InfiniteData } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -966,15 +966,15 @@ describe("an email account's transfer on Ethereum", () => {
       const itemsKey = ["my-assets", account, "land"];
       const landKey = myLandKey(account, "owned");
       dialog.client.setQueryData(ownedKey, asset);
-      dialog.client.setQueryData(itemsKey, { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
-      dialog.client.setQueryData(landKey, { pages: [{ results: [row], total: 1 }], pageParams: [0] }, { updatedAt: 1 });
-      const lands = () => dialog.client.getQueryData<InfiniteData<{ results: unknown[] }>>(landKey)!.pages[0]!.results;
+      dialog.client.setQueryData(itemsKey, { items: [asset], total: 1 });
+      dialog.client.setQueryData(landKey, { results: [row], total: 1 }, { updatedAt: 1 });
+      const lands = () => dialog.client.getQueryData<{ results: unknown[] }>(landKey)!.results;
       await toAddress();
       expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
       await waitFor(() => expect(did.refresh).toHaveBeenCalled());
       expect(marked.gone).toBe(0);
       expect(dialog.client.getQueryData(ownedKey)).toEqual(asset);
-      expect(dialog.client.getQueryData<InfiniteData<{ items: MyAsset[] }>>(itemsKey)!.pages[0]!.items).toEqual([asset]);
+      expect(dialog.client.getQueryData<{ items: MyAsset[] }>(itemsKey)!.items).toEqual([asset]);
       expect([lands(), dialog.client.getQueryState(landKey)!.dataUpdatedAt]).toEqual([[row], 1]);
       // Read again, it went: now the caches say so.
       show({ review: null, send: null, done: { kind: "transferred", steps: [] } });
@@ -996,8 +996,8 @@ describe("an email account's transfer on Ethereum", () => {
       const itemsKey = ["my-assets", account, "land"];
       const landKey = myLandKey(account, "owned");
       dialog.client.setQueryData(ownedKey, asset);
-      dialog.client.setQueryData(itemsKey, { pages: [{ items: [asset], total: 1 }], pageParams: [0] });
-      dialog.client.setQueryData(landKey, { pages: [{ results: [row], total: 1 }], pageParams: [0] });
+      dialog.client.setQueryData(itemsKey, { items: [asset], total: 1 });
+      dialog.client.setQueryData(landKey, { results: [row], total: 1 });
       await toReview();
       // After the reload, the account's records say that the transfer went through, while who holds the parcel now couldn't
       // be read: the store restores it, unverified, once the dialog is open.
@@ -1007,8 +1007,8 @@ describe("an email account's transfer on Ethereum", () => {
       await waitFor(() => expect(dialog.client.getQueryState(landKey)!.isInvalidated).toBe(true));
       expect(marked.gone).toBe(0);
       expect(dialog.client.getQueryData(ownedKey)).toEqual(asset);
-      expect(dialog.client.getQueryData<InfiniteData<{ items: MyAsset[] }>>(itemsKey)!.pages[0]!.items).toEqual([asset]);
-      expect(dialog.client.getQueryData<InfiniteData<{ results: unknown[] }>>(landKey)!.pages[0]!.results).toEqual([row]);
+      expect(dialog.client.getQueryData<{ items: MyAsset[] }>(itemsKey)!.items).toEqual([asset]);
+      expect(dialog.client.getQueryData<{ results: unknown[] }>(landKey)!.results).toEqual([row]);
       expect([ownedKey, itemsKey].map((key) => dialog.client.getQueryState(key)!.isInvalidated)).toEqual([true, true]);
     });
 

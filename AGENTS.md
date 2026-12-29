@@ -194,14 +194,15 @@ Code that serves none of these deliverables is removed, not kept for reference:
   alone. One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
-- Credits are the main payment option, and a card shows only its Credits price; logged-in web3 wallets can also
-  pay in MANA, offered on the item page and at checkout, and so can a web2 (managed) account while it holds MANA on
-  Polygon, where its in-app signer signs the relayed payment with no gas (`Session::pays_mana_on` in
-  `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in `library/shop/model/settlement.ts` for what a buyer is
-  shown, the same in the web Shop and the in-world Shop). The relay takes no sale under `MIN_SALE_VALUE_IN_WEI`, a
-  dollar price weighed as the MANA it settles for: below it only a web3 wallet that pays its own gas is offered MANA
-  alone (`Authoritative::with_relay_minimum`; a client reads it from the offer's `mana.nativeGasRequired`), so not in
-  the in-world Shop. Credits and MANA together stay a web3 wallet's.
+- Credits are the main payment option, and a card shows only its Credits price, except on the web Shop for an item on
+  Ethereum, which only its owners sell: it shows what the cheapest copy on sale costs, in MANA, to whoever its page
+  shows those copies to. Logged-in web3 wallets can also pay in MANA, offered on the item page and at checkout, and so
+  can a web2 (managed) account while it holds MANA on Polygon, where its in-app signer signs the relayed payment with
+  no gas (`Session::pays_mana_on` in `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in
+  `library/shop/model/settlement.ts` for what a buyer is shown, the same in the web Shop and the in-world Shop). The
+  relay takes no sale under `MIN_SALE_VALUE_IN_WEI`, a dollar price weighed as the MANA it settles for: below it only a
+  web3 wallet that pays its own gas is offered MANA alone (`Authoritative::with_relay_minimum`; a client reads it from
+  the offer's `mana.nativeGasRequired`), so not in the in-world Shop. Credits and MANA together stay a web3 wallet's.
 - LAND and every secondary sale are MANA-only, and priced in MANA: `POST /v1/trades` refuses a resale or bid priced
   in dollars (USD-pegged MANA), which only a creator's item order may be. A web2 account may pay such a line too
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it

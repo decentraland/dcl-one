@@ -622,12 +622,33 @@ describe("the success page (receipt)", () => {
     expect(credits).toHaveTextContent("100 Credits Added to your account");
     expect(within(fox!).getByRole("link", { name: "Asian Fox" })).toHaveAttribute("href", "/shop/item/0xabc/1");
     expect(fox!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
-    expect(fox!.querySelector('[data-size="lg"]')).not.toBeNull();
+    // The card's own size: its amount has one too.
+    expect(fox!.querySelector("[data-size]")).toHaveAttribute("data-size", "lg");
     await waitFor(() => expect(fox!.querySelector(`a[href="/shop/items/creator/${BOOK.reseller}"]`)?.parentElement).toHaveTextContent(/^by \S/));
     expect(fox).toHaveTextContent("50");
     // A receipt stored before the page kept the rarity and category still shows.
     expect(old).toHaveTextContent("Old Receipt");
     expect(old).toHaveTextContent("24");
+  });
+
+  it("links an item's creator once their name is known: a link with no name says nothing", async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      await answered;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    });
+    onTestFinished(() => read.mockRestore());
+    saveReceipt({ ...RECEIPT, items: [{ name: "Asian Fox", quantity: 1, method: "credits", credits: 50, creator: `0x${"c7".repeat(20)}` }] });
+    renderAt(<SuccessPage />, { path: "/shop/success" });
+    await act(async () => {});
+    const done = screen.getByTestId("success-done");
+    const links = () => within(done).queryAllByRole("link").filter((a) => a.getAttribute("href")!.startsWith("/shop/items/creator/"));
+    expect(done).toHaveTextContent("Asian Fox");
+    expect(links()).toEqual([]);
+    await act(async () => answer());
+    await waitFor(() => expect(links()).toHaveLength(1));
+    expect(links()[0]).toHaveAccessibleName(/\S/);
   });
 
   it("a managed wallet sees no explorer jargon", () => {

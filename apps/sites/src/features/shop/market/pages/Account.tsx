@@ -7,7 +7,7 @@
 // section, the status, the rarities, the search and the sort are its parameters.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
 import {
@@ -52,6 +52,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import AssetCard from "../../discovery/components/AssetCard";
 import CreatorHero from "../../discovery/pages/creator/CreatorHero";
 import { EnsureQueryClient, LoadFailure } from "../components/kit";
+import { useTypedSearch } from "../components/useTypedSearch";
 import NftCard from "./account/NftCard";
 import searchEmptyIllustration from "../../discovery/pages/creator/search-empty.svg?url";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
@@ -124,20 +125,6 @@ function useAccountBrowse(address: string, b: Browse) {
       return loaded < last.total && last.items.length > 0 ? loaded : undefined;
     },
   });
-}
-
-/** The search as it is typed, sent on once it rests. A search changed elsewhere (Clear all, Back) replaces it. */
-function useTypedSearch(value: string, onChange: (value: string) => void) {
-  const [text, setText] = useState(value);
-  const change = useRef(onChange);
-  change.current = onChange;
-  useEffect(() => setText(value), [value]);
-  useEffect(() => {
-    if (text.trim() === value) return;
-    const id = setTimeout(() => change.current(text.trim()), 400);
-    return () => clearTimeout(id);
-  }, [text, value]);
-  return [text, setText] as const;
 }
 
 function AccountFilters({ browse: b, onSection, onRarity, onStatus }: { browse: Browse; onSection: (section: Section) => void; onRarity: (rarity: string) => void; onStatus: (status: FilterStatus) => void }) {

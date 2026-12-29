@@ -72,9 +72,12 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
 /** Only told apart, not secret: `crypto` is a host global, which this library compiles without. */
 const newAttemptId = (): string => Math.random().toString(36).slice(2);
 
+/** When `group` changes now: always after its last change, even within one tick of the clock, so its newer copy can be told. */
+const changedAt = (group: GroupProgress, now: number): number => Math.max(now, group.updatedAt + 1);
+
 export function transition(group: GroupProgress, event: GroupEvent, now: number = Date.now()): GroupProgress {
   if (!canTransition(group, event)) throw new InvalidTransition(group.status, event.type);
-  const base = { ...group, updatedAt: now };
+  const base = { ...group, updatedAt: changedAt(group, now) };
   switch (event.type) {
     case "authorize":
       return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
@@ -122,6 +125,11 @@ export function groupInFlight(group: Pick<GroupProgress, "status">): boolean {
 }
 
 const sentOrBought = (g: GroupProgress): boolean => groupInFlight(g) || g.status === "confirmed";
+
+/** Whether the group's purchase left the buyer for sure: handed off is not enough, the wallet may still decline until there is a hash. */
+export function groupSent(group: Pick<GroupProgress, "status" | "txHash">): boolean {
+  return group.status === "pending" || group.status === "confirmed" || (group.status === "submitted" && group.txHash !== null);
+}
 
 /** Whether the group is being paid or was: its buyer is authorizing it, it was sent, or it was bought. */
 export function groupUnderWay(group: GroupProgress): boolean {
@@ -196,7 +204,7 @@ export function prepareResume(state: PurchaseState, now: number = Date.now()): P
   return {
     ...state,
     groups: state.groups.map((g) =>
-      g.status === "authorizing" ? { ...g, status: "idle" as const, creditIds: [], updatedAt: now } : g,
+      g.status === "authorizing" ? { ...g, status: "idle" as const, creditIds: [], updatedAt: changedAt(g, now) } : g,
     ),
   };
 }
