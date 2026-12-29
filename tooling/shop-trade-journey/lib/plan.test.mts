@@ -9,7 +9,7 @@ import { AMOY, SEPOLIA } from "./places.mts";
 import { costBy, planOf, relayCalls, SENDS, shortOf, type Price, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 
-const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, ended: 1, allows: {}, ...more });
+const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, estates: 1, ended: 1, allows: {}, ...more });
 const both = (a: Partial<Wallet> = {}, b: Partial<Wallet> = {}): Start => ({ Amoy: { A: wallet(a), B: wallet(b) }, Sepolia: { A: wallet(a), B: wallet(b) } });
 const TARGET = { Amoy: { gas: parseEther("0.15"), mana: parseEther("3") }, Sepolia: { gas: parseEther("0.05"), mana: parseEther("3") } };
 const casesOf = (ids: string) => ids.split(" ").map((id) => CASES.find((s) => s.id === id)!);
@@ -96,6 +96,17 @@ describe("the plan", () => {
     assert.deepEqual(sent("UC-30a UC-30b"), ["UC-30a use case: A, claim"]);
     // The one that was claimed can be used again.
     assert.deepEqual(sent("UC-30a UC-31a", both({ tokens: 0 }, { tokens: 0 })), ["UC-30a use case: A, claim", "UC-31a use case: A, transfer a LAND"]);
+  });
+  it("counts the Estate that the other wallet has to give, and starts nothing when neither has one", () => {
+    const estates = (a: number, b: number) => both({ estates: a }, { estates: b });
+    for (const id of ["UC-44d", "UC-44e"]) {
+      const own = sent(id, estates(1, 0));
+      assert.deepEqual(sent(id, estates(0, 1)), [`${id} setup: B, transfer a LAND`, ...own], id);
+      assert.deepEqual([sent(id, estates(0, 0)), !!plan(id, estates(0, 0))[0]!.cant], [[], true], id);
+    }
+    // It comes back in UC-44e, and is B's after UC-25b.
+    assert.equal(sent("UC-44e UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 0);
+    assert.equal(sent("UC-25b UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 1);
   });
   it("starts nothing, and tops nobody up, for what waits for a LAND that no other frees", () => {
     const poor = both({ gas: 0, mana: 0, tokens: 0, ended: 0 }, { gas: 0, mana: 0, tokens: 0 });

@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
 import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -306,5 +306,44 @@ describe("cancelLeftOpen, with a rental", () => {
     wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" });
     wallet.sendOwn = async () => { throw new Error("no funds for gas"); };
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: ["what A was asked to rent it may still be open: no funds for gas"] });
+  });
+});
+
+describe("givenBack", () => {
+  const [A, B, OTHER] = ["a1", "b2", "c3"].map((x) => `0x${x.repeat(20)}` as Hex) as [Hex, Hex, Hex];
+  const token = { contract: SEPOLIA_ESTATES, tokenId: "7" };
+  /** `owner` at each block, where the first one is before what A sent, in block 5. `mined`: whether it is. */
+  const asks = async (before: Hex, after: Hex, { sent = true, mined = true } = {}) => {
+    const moves: { from: string; to: string }[] = [];
+    const reads: (bigint | undefined)[] = [];
+    const person = (name: string, address: Hex, hashes: string[]) => ({
+      name, address, relayed: [],
+      wallet: { sent: hashes, lost: 0, wanted: [], sendOwn: async ({ to }: { to: string }) => (moves.push({ from: name, to }), "0xback") },
+    }) as unknown as Person;
+    const c = { chain: {
+      chain: sepolia,
+      waitForTransactionReceipt: async ({ hash }: { hash: string }) => {
+        if (hash === "0xgone" && !mined) throw new Error("Timed out");
+        return { status: "success", blockNumber: 5n };
+      },
+      readContract: async ({ blockNumber }: { blockNumber?: bigint }) => {
+        reads.push(blockNumber);
+        // A node that is behind doesn't have the block the first time.
+        if (blockNumber && reads.length === 1) throw new Error("header not found");
+        return blockNumber ? after : before;
+      },
+    } } as unknown as Context;
+    const s = { wait: async <T,>(_: string, read: () => Promise<T | undefined>) => (await read()) ?? (await read())! } as unknown as Parameters<typeof givenBack>[1];
+    const said = await givenBack(c, s, person("A", A, sent ? ["0xgone"] : []), person("B", B, []), token).catch((e: Error) => `fails: ${e.message}`);
+    return { said, moves };
+  };
+  it("sends it back only when the other one has it, once what was sent is mined", async () => {
+    assert.deepEqual(await asks(A, B), { said: "B had it, and gives it back", moves: [{ from: "B", to: SEPOLIA_ESTATES }] });
+    assert.deepEqual(await asks(B, A), { said: "A has it", moves: [] });
+    assert.deepEqual(await asks(A, B, { sent: false }), { said: "A has it", moves: [] });
+  });
+  it("says so when it may still move, or when neither has it", async () => {
+    assert.match((await asks(A, B, { mined: false })).said, /^fails: A has it, and something that was sent isn't mined yet/);
+    assert.deepEqual(await asks(OTHER, OTHER), { said: "fails: neither A nor B has it", moves: [] });
   });
 });

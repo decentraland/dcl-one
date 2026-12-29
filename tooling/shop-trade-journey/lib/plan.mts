@@ -38,8 +38,8 @@ const CALLED: Record<Allowed, string> = {
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
 };
 /** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
- * `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
-export type Wallet = { gas: number; mana: number; tokens: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
+ * `estates`: how many Estates it could sell. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
+export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
 export type Allows = boolean | "partly";
 /** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
 const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { does: string; gas: Gas }[] => {
@@ -124,11 +124,12 @@ class Pages {
     else this.relayed(x, does, "relayed: disallow", "Nothing: it turns a permission off.");
     this.#at[x].allows[what] = false;
   }
-  has(x: Who) {
-    if (this.#at[x].tokens > 0) return;
-    if (this.#at[other(x)].tokens < 1) throw new Cant(`${x} needs a token, and neither wallet has one left`);
-    this.send("setup", other(x), `Gives ${x} a token, since it has none left`, this.entry.on === "Amoy" ? "transfer" : "transfer a LAND");
-    this.gives(other(x));
+  has(x: Who, what: "tokens" | "estates" = "tokens") {
+    const called = what === "tokens" ? "a token" : "an Estate";
+    if ((this.#at[x][what] ?? 0) > 0) return;
+    if ((this.#at[other(x)][what] ?? 0) < 1) throw new Cant(`${x} needs ${called}, and neither wallet has one left`);
+    this.send("setup", other(x), `Gives ${x} ${called}, since it has none left`, this.entry.on === "Amoy" ? "transfer" : "transfer a LAND");
+    this.gives(other(x), what);
   }
   /** A has a LAND whose rental is over. */
   wasRented() {
@@ -140,9 +141,9 @@ class Pages {
     this.#at.A.ended!--;
     this.#at.A.tokens++;
   }
-  gives(x: Who) {
-    this.#at[x].tokens--;
-    this.#at[other(x)].tokens++;
+  gives(x: Who, what: "tokens" | "estates" = "tokens") {
+    this.#at[x][what] = (this.#at[x][what] ?? 0) - 1;
+    this.#at[other(x)][what] = (this.#at[other(x)][what] ?? 0) + 1;
   }
   pays(from: Who, to: string, mana: number) {
     this.entry.moves.push({ from, to, mana });
@@ -407,6 +408,8 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.buysLand("B");
   }),
   "UC-25b": (p) => {
+    p.has("A", "estates");
+    p.gives("A", "estates");
     p.entry.notCounted = "B buys an Estate for 1 MANA, and this plan doesn't know yet what that takes";
   },
   "UC-21g": (p) => {
@@ -464,14 +467,15 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "A", "Transfers a LAND to B", "transfer a LAND");
     p.gives("A");
   },
-  // The Estate isn't one of the tokens that the plan follows: the run says so, if A has none.
   "UC-44d": (p) => {
+    p.has("A", "estates");
     p.send("use case", "A", "Lets the Rentals contract hold its Estates", "allow items");
     p.rental();
     p.endsRental();
     p.send("cleanup", "A", "Stops letting the Rentals contract hold its Estates", "disallow");
   },
   "UC-44e": (p) => {
+    p.has("A", "estates");
     p.send("use case", "A", "Transfers its Estate to B", "transfer a LAND");
     p.send("use case", "B", "Sends the Estate back to A", "transfer a LAND");
   },

@@ -4,7 +4,7 @@ import { formatEther, type Hex } from "viem";
 import { permissionsOf } from "./direct.mts";
 import { gweiLimit, gweiNow } from "./fees.mts";
 import { fundsOf, TREASURY_GAS, type ChainClient, type Funds } from "./funding.mts";
-import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { overRentals } from "./land.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
 import { LEAST_RELAY_POL, relayShort, tooDear } from "./mode.mts";
@@ -27,7 +27,12 @@ const number = ({ gas, mana }: Funds) => ({ gas: Number(formatEther(gas)), mana:
 async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex): Promise<Wallet> {
   const { chain } = at[place.name];
   const of = place === AMOY ? item.contract.toLowerCase() : SEPOLIA_LAND;
-  const [funds, idle, on, ended] = await Promise.all([fundsOf(chain, address), idleTokens(origin, of, address), permissionsOf({ chain, item }, { address }), place === SEPOLIA ? overRentals(origin, address) : []]);
+  // One with an open offer is left alone, as the use cases do.
+  const free = async (contract: string) => {
+    const offers = await Promise.all((await idleTokens(origin, contract, address)).map((t) => offersOn(origin, t)));
+    return offers.filter((o) => o?.length === 0).length;
+  };
+  const [funds, tokens, estates, on, ended] = await Promise.all([fundsOf(chain, address), free(of), place === SEPOLIA ? free(SEPOLIA_ESTATES) : 0, permissionsOf({ chain, item }, { address }), place === SEPOLIA ? overRentals(origin, address) : []]);
   const allowed = (what: "MANA" | "items", spender: string): Allows => {
     const p = on.find((q) => q.what === what && q.for === spender && (what === "MANA" || (q.of ?? of) === of));
     return p?.partly ? "partly" : !!p;
@@ -36,9 +41,7 @@ async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex
     market: allowed("MANA", place.marketplace), items: allowed("items", place.marketplace),
     ...(place === AMOY ? { store: allowed("MANA", STORE) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS) }),
   };
-  // One with an open offer is left alone, as the use cases do.
-  const offers = await Promise.all(idle.map((t) => offersOn(origin, t)));
-  return { ...number(funds), tokens: offers.filter((o) => o?.length === 0).length, ended: ended.length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
+  return { ...number(funds), tokens, estates, ended: ended.length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
 }
 
 const NOTHING: Wallet = { gas: 0, mana: 0, tokens: 0, allows: {} };

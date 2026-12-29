@@ -6,7 +6,7 @@ import { passLogin, switchNetwork } from "./actor.mts";
 import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { permitMana } from "./direct.mts";
+import { givenBack, permitMana } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
@@ -1098,31 +1098,38 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
   {
     v: "e", title: "transfer it", roles: { a: "owns the Estate", b: "gets it, and sends it back" }, sends: "both",
     steps(c) {
-      let estate!: Token;
+      let estate: Token | undefined;
+      const its = () => estate!;
       const sends = (from: Person, to: Person) => async (s: StepTools) => {
-        await opensTransfer(c, from, estate, s);
+        await opensTransfer(c, from, its(), s);
         await sendTo(from.page, to.address, s);
         await finishSending(from.page, s);
       };
       return [
         ownsEstate(c, c.a, (t) => (estate = t)),
-        ...withParcels(c, () => estate, [
+        ...withParcels(c, its, [
           {
             name: "A transfers it to B's address, and pays the fee", part: "when",
             actor: "A",
-            stops: (asked) => transfers(estate, c.a.address, c.b.address, true, SEPOLIA)(asked),
+            stops: (asked) => transfers(its(), c.a.address, c.b.address, true, SEPOLIA)(asked),
             run: sends(c.a, c.b),
           },
-          ...ownedAfter(c, () => estate, { from: c.a, to: c.b }),
-          landReceived(c, c.b, () => estate),
+          ...ownedAfter(c, its, { from: c.a, to: c.b }),
+          landReceived(c, c.b, its),
         ]),
         {
           name: "B sends it back to A, which the other use cases need to own one", part: "when",
           actor: "B",
-          stops: (asked) => transfers(estate, c.b.address, c.a.address, true, SEPOLIA)(asked),
+          stops: (asked) => transfers(its(), c.b.address, c.a.address, true, SEPOLIA)(asked),
           run: sends(c.b, c.a),
         },
-        ...ownedAfter(c, () => estate, { from: c.b, to: c.a }).slice(0, 1),
+        ...ownedAfter(c, its, { from: c.b, to: c.a }).slice(0, 1),
+        ...(c.gas ? [{
+          name: "A has its Estate back", part: "after", always: true,
+          actor: "Chain",
+          onFailure: "goes on",
+          run: async (s) => (estate ? givenBack(c, s, c.a, c.b, estate) : "It had none to send"),
+        } satisfies Step] : []),
       ];
     },
   },

@@ -1,10 +1,12 @@
 // What the tests do on chain by themselves, from a wallet and with no page: the state a use case starts from when it sends
 // for real, and the tidying after it.
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, type Hex } from "viem";
+import { allSent } from "./actor.mts";
 import { CALLS, contractName } from "./asked.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
 import { placeOf, SEPOLIA } from "./places.mts";
 import { plainError } from "./report.mts";
+import type { StepTools } from "./evidence.mts";
 import type { Context, Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 import type { SignedTrade } from "./wallet.mts";
@@ -106,6 +108,23 @@ export async function putBack(wallets: { chain: Pick<Chain["chain"], "waitForTra
 
 export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise<void> =>
   call(c, x, token.contract, encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address, address, uint256)"]), args: [x.address, to, BigInt(token.tokenId)] }));
+/** Gives `x` its token back when `other` has it, however far the use case got. What they sent is mined first, since the owner is
+ * read as of then: a transfer on its way would be missed. */
+export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Person, other: Person, token: Token): Promise<string> {
+  const sent = (await Promise.all([x, other].map((p) => allSent(p, LATE_MS)))).flat();
+  const mined = await Promise.all(sent.map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
+  const blockNumber = mined.reduce((last, r) => (r && r.blockNumber > last ? r.blockNumber : last), 0n);
+  const owner = await s.wait("the chain to say who owns it", () =>
+    c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)], ...(blockNumber ? { blockNumber } : {}) }).catch(() => undefined), LATE_MS);
+  const isOf = (p: Person) => owner.toLowerCase() === p.address.toLowerCase();
+  if (isOf(other)) {
+    await moveToken(c, other, token, x.address);
+    return `${other.name} had it, and gives it back`;
+  }
+  if (!isOf(x)) throw new Error(`neither ${x.name} nor ${other.name} has it`);
+  if (mined.some((r) => !r)) throw new Error(`${x.name} has it, and something that was sent isn't mined yet: it may still move`);
+  return `${x.name} has it`;
+}
 export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<void> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
 
 type Side = { assetType: string; contractAddress: Hex; value: string; extra: Hex; beneficiary?: Hex };
