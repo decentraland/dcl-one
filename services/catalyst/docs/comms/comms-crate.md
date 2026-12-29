@@ -1,7 +1,7 @@
 # catalyst-comms: as-built boundaries
 
 `services/catalyst/comms` (`catalyst-comms`, layer 8) owns comms and multiplayer.
-The ownership boundary is the [root AGENTS.md "Ownership → comms" bullet](../../../../AGENTS.md#ownership);
+The ownership boundary is [`docs/ownership/comms.md`](../../../../docs/ownership/comms.md);
 this file adds modules, interfaces and channel contracts. Decisions, findings and acceptance evidence live in the task report; use the [record workflow](README.md).
 
 The serve exporter calls `comms::metrics::ServeSample` on each metrics scrape once the connector is ready.
