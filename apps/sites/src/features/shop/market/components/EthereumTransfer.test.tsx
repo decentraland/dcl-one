@@ -884,9 +884,11 @@ describe("an email account's transfer on Ethereum", () => {
       });
       open();
       await toAddress();
-      const status = await screen.findByRole("status");
+      const [status, wait] = await screen.findAllByRole("status");
       expect(status).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/);
       expect(status).not.toHaveTextContent(/Nothing was sent|Trying again/);
+      // Why there is no new try: another transaction goes first.
+      expect(wait).toHaveTextContent("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.");
       // No new try while it waits: it is read again instead.
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -943,6 +945,32 @@ describe("an email account's transfer on Ethereum", () => {
       expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0x4ec0");
       expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    });
+
+    it("should link the other send, and keep it with a busy Check again while Check again reads, once Try again over a reverted transfer meets it", async () => {
+      const reverted = { kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "failed", fee: 10n ** 14n }] } as const;
+      // The transfer that reverted: this screen's own link once nothing goes first.
+      const own = { stillHeld: true, stillGiven: true, txUrl: "https://etherscan.io/tx/0x4ec0" } as const;
+      show({ review: null, send: reverted, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xe", earlierTransfer: false }, ...own });
+      const dialog = open();
+      await toAddress();
+      expect(await screen.findByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // Check again: the store reads with no wait known until it answers.
+      show({ review: null, send: reverted, waitsForAnother: null, busy: true, ...own });
+      dialog.rerender();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0xe");
+      expect(screen.getByText(/Another transaction from your account is on its way/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // The other send ended: a new try is offered, and the link is the reverted transfer's again.
+      show({ review: null, send: reverted, waitsForAnother: null, busy: false, ...own });
+      dialog.rerender();
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /View on Etherscan/ })).toHaveAttribute("href", "https://etherscan.io/tx/0x4ec0");
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      expect(screen.queryByText(/Another transaction from your account is on its way/)).toBeNull();
     });
   });
 

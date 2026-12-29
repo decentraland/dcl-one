@@ -1361,6 +1361,55 @@ describe("an email account's Ethereum purchase", () => {
       await s.refresh();
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "waiting" }] });
     });
+
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    /** What a lost try had sent, in order, and what landed: the network never got the last one, and its nonce is free. */
+    const tries = [
+      ["its authorization landed and the purchase was lost", [["approve", "7"], ["buy"]], [{ step: "approve", state: "confirmed", fee: 7n }, { state: "waiting" }]],
+      ["the reset landed and the authorization after it was lost", [["reset", "8"], ["approve"]], [{ step: "approve", state: "waiting", fee: 8n, cleared: true }, { state: "waiting" }]],
+      ["the reset and the authorization landed and the purchase was lost", [["reset", "8"], ["approve", "7"], ["buy"]], [{ step: "approve", state: "confirmed", fee: 15n }, { state: "waiting" }]],
+      ["the reset was lost", [["reset"]], []],
+      ["the authorization was lost", [["approve"]], []],
+    ] as const;
+    /** How each purchase is refused when it is read again: a NAME someone registered, a LAND listing past its end. */
+    const refusals = [
+      ["a NAME", "name-taken", "register", (): EthereumPurchase => NAME, () => scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false), () => {}],
+      [
+        "a LAND on an order",
+        "listing-ended",
+        "buy",
+        (): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } }),
+        () => {
+          scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
+          scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+        },
+        () => void (chain.time += 3_600n),
+      ],
+    ] as const;
+
+    describe.each(refusals)("and %s is refused when read again", (_, cause, buyStep, purchase, listed, refuse) => {
+      it.each(tries)("should keep what went, with its fee, when %s", async (_, sent, kept) => {
+        listed();
+        const key = purchaseKey(purchase(), TEST_CHAIN);
+        const at = 4;
+        records.write(
+          signer.address,
+          sent.map(([step, fee], i) => ({
+            purchase: key, maxFee: "1", attempt: "a1", step, hash: `0x${(i + 1).toString(16).padStart(2, "0").repeat(32)}`, nonce: at + i, sentAt: clock - LOST_AFTER_MS - 4000 + i,
+            ...(fee ? { outcome: "success" as const, block: "91", fee, settledAt: clock - LOST_AFTER_MS - 3500 + i } : {}),
+          })),
+        );
+        chain.pendingNonce = at + sent.length - 1;
+        chain.minedNonce = BigInt(at + sent.length - 1);
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause, steps: kept.map((step) => ("step" in step ? step : { step: buyStep, ...step })) });
+      });
+    });
   });
 
   describe("when the account signs out or changes between two steps", () => {

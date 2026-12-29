@@ -246,18 +246,19 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
   };
   const failed = view.send?.kind === "failed" ? view.send : null;
   // Not while it waits for another send, which a new try would meet too: it is read again instead (Check again).
-  // Check again over a new fee, or over a refusal because another send goes first (after a NAME's record went), reads with no
-  // wait known until it answers (above): the screen keeps the last one meanwhile, with its link and a busy Check again.
+  // Check again over a new fee, or over a failed transfer behind another send (a refusal because that send goes first, or a
+  // new try of a failed one that met it), reads with no wait known until it answers (above): the screen keeps the last one
+  // meanwhile, with its link and a busy Check again.
   const behindRefused = failed?.reason === "rejected" && failed.cause === "another-pending";
-  const wait = (view.send?.kind === "fee-moved" || behindRefused) && view.busy ? lastWait : view.waitsForAnother;
+  const wait = (view.send?.kind === "fee-moved" || failed !== null) && view.busy ? lastWait : view.waitsForAnother;
   const waiting = wait !== null;
   const retryable = failed !== null && !waiting && !(failed.reason === "rejected" && failed.cause && NO_NEW_TRY.has(failed.cause)) && view.stillHeld !== false && view.wentTo === null;
   // A new fee whose balance the last read couldn't tell, as after Buy ETH, or that is being read: it can be read again until
   // the balance is known (the screen offers that in place of the fee while the ETH it last read is short).
   const feeUnread = view.send?.kind === "fee-moved" && (view.funds === "checking" || view.funds.eth === null);
-  // Refused because another transaction goes first, or a new fee behind one: the link is that one's, or none while its hash
-  // isn't known. Not this try's, a NAME's record, which went.
-  const behindAnother = behindRefused || (view.send?.kind === "fee-moved" && waiting);
+  // Refused because another transaction goes first, or a failed transfer or a new fee behind one: the link is that one's, or
+  // none while its hash isn't known. Not this try's (a NAME's record, which went, or the transfer that failed).
+  const behindAnother = behindRefused || ((view.send?.kind === "fee-moved" || failed !== null) && waiting);
   if (view.send && !feeHeld)
     return (
       <ShopEthereumSend

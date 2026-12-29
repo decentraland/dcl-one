@@ -1048,6 +1048,22 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.getByRole('link', { name: /View on Etherscan/ })).toHaveAttribute('href', 'https://etherscan.io/tx/0xe')
   })
 
+  it('should say in a warning box that another transaction goes first when a failed transfer waits for it, unless its lead says so', () => {
+    const WAIT = "Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends."
+    const reverted = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(100) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0xe" waits onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByText(WAIT).closest('[data-tone="warning"]')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    // Refused for that transaction: the lead already says it goes first.
+    const behind = { kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [{ step: 'transfer', state: 'waiting' }] } as const
+    rerender(<ShopEthereumSend purpose="transfer" state={behind} txUrl="https://etherscan.io/tx/0xe" waits onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getAllByText(/Another transaction from your account is on its way/)).toHaveLength(1)
+    expect(screen.queryByText(WAIT)).toBeNull()
+    // Waiting for nobody: a new try is offered, and nothing is said about another transaction.
+    rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} onClose={noop} />)
+    expect(screen.queryByText(WAIT)).toBeNull()
+  })
+
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
     const onTryAgain = vi.fn()
     const { rerender } = render(

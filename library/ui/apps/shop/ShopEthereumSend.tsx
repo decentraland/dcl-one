@@ -130,8 +130,9 @@ export type ShopEthereumSendProps = {
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
   /**
-   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. Over a
-   * new fee, with `onCheckAgain`, the screen says so, links that send (`txUrl`) and reads again in place of the fee.
+   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. With
+   * `onCheckAgain`, over a new fee or a failure, the screen says so, links that send (`txUrl`) and reads again in place of
+   * the fee or of a new try.
    */
   waits?: boolean
   /** `fee-moved` only: confirm the new fee. */
@@ -683,6 +684,8 @@ function Body({
     const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
       .filter(Boolean)
       .join(' ')
+    // Behind another send of the account's, which its link opens: why a new try waits for it, unless the lead already says so.
+    const behind = waits && onCheckAgain !== undefined && !(state.reason === 'rejected' && state.cause === 'another-pending')
     return (
       <>
         <Status art={<Illustration src={illustrationError} />}>
@@ -695,7 +698,15 @@ function Body({
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         {/* Why a new try can't go yet, or at all, in the same warning box as a lost transfer's; the note under it only explains. */}
-        {onRetry && retryNote ? <Alert tone="warning">{retryNote}</Alert> : !onRetry && whyNoNewTry ? <Alert tone="warning">{whyNoNewTry}</Alert> : null}
+        {behind ? (
+          <Alert tone="warning" role="status">
+            Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.
+          </Alert>
+        ) : onRetry && retryNote ? (
+          <Alert tone="warning">{retryNote}</Alert>
+        ) : !onRetry && whyNoNewTry ? (
+          <Alert tone="warning">{whyNoNewTry}</Alert>
+        ) : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
