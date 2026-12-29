@@ -11,6 +11,7 @@ import { polygonAmoy, sepolia } from "viem/chains";
 import { getTransactionError } from "viem/utils";
 import { asSigned, askedToSend, askedToSign, type Asked, type TypedData } from "./asked.mts";
 import { feesFor } from "./fees.mts";
+import type { Issued } from "./credits.mts";
 
 export const TESTNETS: Record<number, Chain> = { [polygonAmoy.id]: polygonAmoy, [sepolia.id]: sepolia };
 
@@ -77,6 +78,8 @@ export type TestnetWallet = {
   signed: SignedTrade[];
   /** The rental listings it signed. `index`: the count that the Rentals contract keeps of the LAND, which ends them as it grows. */
   rentals: { what: string; contract: Hex; tokenId: string; index: string }[];
+  /** The credits that the site gave its page in this step, each once its answer is read, or null for one that can't be. */
+  credits: Promise<Issued | null>[];
   /** Whether it declines whatever binds: see `testnetWallet`. */
   holds: boolean;
   /** The person says no to whatever it is asked, or to what this one says: set by a step about that. */
@@ -88,6 +91,8 @@ export type TestnetWallet = {
   signsIn?: boolean;
   /** The account the person switched it to, which it only names: it never signs for it. */
   switchedTo?: Hex;
+  /** It is locked, and nobody unlocks it: it names no account, and signs and sends nothing. */
+  locked?: boolean;
   /** The relay is a stand-in, so a call signed for it reaches nobody: a wallet that `holds` signs those. The signatures,
    * and the data of the calls that the stand-in got: a signature in none of them went somewhere else. */
   standIn?: { signed: Hex[]; got: string[] };
@@ -152,13 +157,23 @@ export function testnetWallet(opts: {
     return c;
   };
   const own = (from: unknown) => {
+    if (wallet.locked) throw new WalletRefusal("refused: to sign or send while it is locked", 4100);
     if (wallet.switchedTo || (typeof from === "string" && from.toLowerCase() !== wallet.address.toLowerCase())) throw new WalletRefusal(`refused: asked to act for ${from}`);
   };
 
   // Like a person's wallet, it names its account only to a site it was connected to.
   let connected = false;
   const rejected = () => new WalletRefusal("User rejected the request.");
+  /** `what` needs the person when the wallet is locked, or on another account that isn't signing in. No step expects it. */
+  const undisturbed = async (what: string) => {
+    const asked = wallet.locked ? "to be unlocked" : wallet.switchedTo && !wallet.signsIn ? what : null;
+    if (!asked) return;
+    wallet.wanted.push({ asked: { what: asked }, declined: true, why: `the wallet was asked ${asked}, which this step does not expect`, answered: Promise.resolve() });
+    await wallet.onAsked?.(asked);
+    throw rejected();
+  };
   const connect = async () => {
+    await undisturbed("to connect its other account");
     if (!connected) await wallet.onAsked?.("to connect to the site");
     if (!connected && wallet.refuses === true) throw rejected();
     connected = true;
@@ -168,8 +183,9 @@ export function testnetWallet(opts: {
   const ask = async (one: Wanted, asked: Asked, binds: boolean, judged = binds) => {
     one.asked = asked;
     // As it is when the request comes: another step can start before the answer.
-    const { allows } = wallet;
+    const { allows, credits } = wallet;
     await wallet.onAsked?.(asked.what);
+    if (asked.call?.name === "useCredits") asked.credits = await Promise.all(credits);
     const no = typeof wallet.refuses === "function" ? wallet.refuses(asked) : wallet.refuses === true;
     // A person who says no was still asked for something, which has to be what the step expects.
     if (judged && (no || !binds || !wallet.holds)) {
@@ -222,6 +238,7 @@ export function testnetWallet(opts: {
     bound: [],
     signed: [],
     rentals: [],
+    credits: [],
     reads: [],
     holds: opts.holds ?? false,
     async sendOwn({ to, data }, chainId = polygonAmoy.id) {
@@ -253,7 +270,7 @@ export function testnetWallet(opts: {
   async function handle(method: string, params: unknown[], one?: Wanted, sign = (): Promise<Hex> => Promise.reject(new WalletRefusal("refused: this account's key isn't here"))): Promise<unknown> {
     switch (method) {
       case "eth_accounts":
-        return connected ? [wallet.switchedTo ?? wallet.address] : [];
+        return connected && !wallet.locked ? [wallet.switchedTo ?? wallet.address] : [];
       case "eth_requestAccounts":
         await connect();
         return [wallet.switchedTo ?? wallet.address];
@@ -263,6 +280,7 @@ export function testnetWallet(opts: {
         return String(current);
       case "wallet_switchEthereumChain": {
         const [{ chainId }] = params as [{ chainId: string }];
+        await undisturbed("to change its network");
         current = testnet(Number.parseInt(chainId, 16)).id;
         wallet.onChainChanged?.(current);
         return null;

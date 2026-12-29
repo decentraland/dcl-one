@@ -1,3 +1,5 @@
+import type { Edit } from './emit-adapter';
+
 interface AstNode {
   type: string;
   start: number;
@@ -69,6 +71,15 @@ export function usesOfName(program: AstNode | undefined, name: string): NameUse[
   return out;
 }
 
+/** Give the module's own `name` another one everywhere, its declaration and exports included. */
+export function renameOwnName(program: AstNode | undefined, name: string, next: string): Edit[] {
+  return usesOfName(program, name).map(({ node, shorthand }) => ({
+    start: node.start,
+    end: node.end,
+    text: shorthand === 'property' ? `${name}: ${next}` : next,
+  }));
+}
+
 /** Whether an import of the module binds `name`, type-only imports included. */
 export function importsName(program: AstNode | undefined, name: string): boolean {
   return ((program?.body ?? []) as AstNode[]).some(
@@ -95,6 +106,66 @@ export function bindsName(program: AstNode | undefined, name: string): boolean {
       ((decl.declarations ?? []) as AstNode[]).some(d => d.id?.name === name)
     );
   });
+}
+
+/** Whether a declaration's pattern, such as `name` or `{ name = 1, ...rest }`, binds `name`. */
+function patternBinds(pattern: AstNode | null | undefined, name: string): boolean {
+  switch (pattern?.type) {
+    case 'Identifier':
+      return pattern.name === name;
+    case 'ObjectPattern':
+      return (pattern.properties as AstNode[]).some(p => patternBinds(p.value ?? p.argument, name));
+    case 'ArrayPattern':
+      return (pattern.elements as (AstNode | null)[]).some(e => patternBinds(e, name));
+    case 'AssignmentPattern':
+      return patternBinds(pattern.left, name);
+    case 'RestElement':
+      return patternBinds(pattern.argument, name);
+    default:
+      return false;
+  }
+}
+
+const NAMED_DECLARATIONS = new Set([
+  'FunctionDeclaration',
+  'ClassDeclaration',
+  'TSInterfaceDeclaration',
+  'TSTypeAliasDeclaration',
+  'TSEnumDeclaration',
+  'TSModuleDeclaration',
+]);
+
+function declarationBinds(node: AstNode | null | undefined, name: string): boolean {
+  if (!node) return false;
+  if (node.type === 'VariableDeclaration') {
+    return (node.declarations as AstNode[]).some(d => patternBinds(d.id, name));
+  }
+  return NAMED_DECLARATIONS.has(node.type) && node.id?.name === name;
+}
+
+/** Whether the module imports or declares `name` at its top level, as a value or a type. */
+export function isModuleName(program: AstNode | undefined, name: string): boolean {
+  return (
+    importsName(program, name) ||
+    ((program?.body ?? []) as AstNode[]).some(stmt =>
+      declarationBinds(
+        stmt.type.startsWith('Export') && stmt.declaration ? stmt.declaration : stmt,
+        name,
+      ),
+    )
+  );
+}
+
+/** Whether something inside `node` declares `name` for itself: a local, or a parameter at any depth. */
+export function declaresInside(node: any, name: string): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(n => declaresInside(n, name));
+  if (declarationBinds(node, name)) return true;
+  if (Array.isArray(node.params) && node.params.some((p: AstNode) => patternBinds(p, name))) {
+    return true;
+  }
+  if (node.type === 'CatchClause' && patternBinds(node.param, name)) return true;
+  return Object.keys(node).some(key => declaresInside(node[key], name));
 }
 
 /** Whether `name` already means something in the module, at any depth. A `<Name />` alone says nothing: it needs an import or a declaration to mean anything. */

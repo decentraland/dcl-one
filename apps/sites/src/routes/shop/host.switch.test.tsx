@@ -75,6 +75,32 @@ describe("signing in while an account is signed in", () => {
     expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }]]);
   });
 
+  it("waits for the same sign-out when it is pressed again, though the account is gone by then", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "managed");
+    auth.disconnect.mockImplementationOnce(() => {
+      auth.identity = null;
+      return new Promise<void>((resolve) => (auth.finish = resolve));
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/shop/cart"]}>{children}</MemoryRouter>;
+    const { result, rerender } = renderHook(() => useSitesShopHost(), { wrapper });
+    act(() => result.current.onSignIn?.());
+    rerender();
+    expect(result.current.identity).toBeNull();
+    act(() => {
+      result.current.onSignIn?.();
+      result.current.onConnectWallet?.();
+      result.current.onSwitchAccount?.();
+    });
+    expect(auth.disconnect).toHaveBeenCalledOnce();
+    expect(auth.openSignIn).not.toHaveBeenCalled();
+    await act(async () => auth.finish!());
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }]]);
+    // A page that kept the visitor (a draft to save) can send them again.
+    act(() => result.current.onSignIn?.());
+    expect(auth.openSignIn).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps where its opener asks to come back to", async () => {
     signedInAs();
     recordSignIn(ACCOUNT, "managed");
@@ -82,6 +108,31 @@ describe("signing in while an account is signed in", () => {
     const host = open();
     await act(async () => host.onSignIn?.({ returnTo: "/shop/cart#checkout" }));
     expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart#checkout" }]]);
+  });
+
+  it("ends the sign-in of an account whose wallet isn't here before it connects another", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "web3");
+    auth.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => (auth.finish = resolve)));
+    const host = open();
+    expect(host.signerAway?.()).toBe("web3");
+    act(() => host.onConnectWallet?.());
+    expect(auth.disconnect).toHaveBeenCalledOnce();
+    expect(auth.openSignIn).not.toHaveBeenCalled();
+    await act(async () => auth.finish!());
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/my-store?tab=items" }]]);
+  });
+
+  it("connects a wallet over any other sign-in without ending it", () => {
+    open().onConnectWallet?.();
+    signedInAs();
+    // Nobody recorded how this one came in.
+    expect(open().signerAway?.()).toBeNull();
+    open().onConnectWallet?.();
+    recordSignIn(ACCOUNT, "managed");
+    open().onConnectWallet?.();
+    expect(auth.disconnect).not.toHaveBeenCalled();
+    expect(auth.openSignIn).toHaveBeenCalledTimes(3);
   });
 
   it("leaves a sign-in alone while its signer is here, and a wallet's", async () => {

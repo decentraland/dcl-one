@@ -4351,7 +4351,7 @@ and, through `chain_index::curations` ("Committee curations"),
 and the `collections` cursor of `shop.chain_cursor` (`indexer`, `network`,
 `chain_id`, for the chain that read is bound to; the readiness columns are
 "Builder chain state workload"'s). Changing a column it reads updates this
-section and root `AGENTS.md`'s builder paragraph in the same change.
+section and `docs/ownership/builder.md` in the same change.
 
 One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
 source's readiness and published fold, the catalogue's rows and their
@@ -7053,7 +7053,7 @@ never waits for a connection; one that finds every routing slot taken is dropped
 
 Inputs are a community uuid from the packet topic and the sender's LiveKit identity, lowercased
 (member addresses are stored lowercase). No table, index or column is added. Changing a column
-either query reads updates this section and the root `AGENTS.md` comms ownership in the same
+either query reads updates this section and `docs/ownership/comms.md` in the same
 change.
 
 ## Profile image jobs workload
@@ -7179,7 +7179,7 @@ Invariants:
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
   another schema's table: changing `entity_type`, `entity_id`, `entity_pointers` or
-  `entity_timestamp` there updates the trigger, this section and the root `AGENTS.md` ownership
+  `entity_timestamp` there updates the trigger, this section and `docs/ownership/social.md`
   in the same change.
 
 The two tables, the four indexes, the two functions and the trigger are new objects: an
@@ -8825,7 +8825,7 @@ Social crate. It writes nothing there. The shared notification path
 (`shared::notifications`) does not carry the receipt: its delivery rows hang
 off an inbox entry, go only to that account email under its opt-outs, and
 render Social's one template. Changing those columns updates this section and
-`AGENTS.md`.
+`docs/ownership/shop.md`.
 
 Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's
@@ -11851,9 +11851,16 @@ Invariants:
   still counts in the duplicate-listing refusal: it may still execute, or
   be verified later. The routes that list, price or report
   the status of trades refuse with the `trade-events-index` envelope until
-  the index is current on both networks. `/v1/trades` and
-  `/v1/trades/{id}` serve the stored records, which carry no status, so
-  they wait for the trades mirror only.
+  the index is current on both networks. `/v1/trades` serves the stored
+  records, which carry no status, and `/v1/trades/{id}` serves one with its
+  status, so they wait for the trades mirror only.
+- A single trade's status (`trade_events::status_of`) is one statement by the
+  trade's key: `sold` or `cancelled` from a published verdict, `open` when the
+  open-listing reads would list it (their same predicate), else `unknown`.
+  `/v1/trades/{id}` returns it. A Credits authorization or price for a named
+  trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
+  left for the chain to check. `POST /v1/purchase-offers` refuses the same two
+  from the verdict it already reads.
 
 ## Shop open-trade listing legs
 

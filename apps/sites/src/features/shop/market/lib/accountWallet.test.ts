@@ -520,7 +520,7 @@ describe("a wallet read right before a call", () => {
   const gone = () => Promise.reject(Object.assign(new Error("Disconnected."), { code: 4900 }));
 
   it.each<[string, Partial<Record<string, () => unknown>>, number | undefined, object]>([
-    ["is locked", { eth_accounts: () => [] }, undefined, { message: "Connect your wallet to continue." }],
+    ["is locked", { eth_accounts: () => [] }, undefined, { message: "Connect your wallet to continue.", code: 4100 }],
     ["doesn't answer in time", { eth_chainId: never }, 10, { name: "ReadTimeoutError" }],
     ["is on another network", { eth_chainId: () => "0x1" }, undefined, { name: "WrongNetworkError", current: 1, required: 137 }],
     ["disconnected before it said its network", { eth_chainId: gone }, undefined, { name: "WalletUnreadError", code: 4100 }],

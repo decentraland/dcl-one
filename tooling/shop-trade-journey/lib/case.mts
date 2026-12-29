@@ -10,7 +10,6 @@ import { appears, catalogue, text, type Item, type ItemRow, type Token } from ".
 import { seesAllowance, seesMana } from "./stage.mts";
 
 export const INBOX = "its steps for an account that signs in by email";
-export const MOCK_CARD = "the site's mock card, so test accounts can have Credits";
 export const STRIPE = "Stripe in test mode, with the card flag on";
 export const TRANSAK = "Transak, which the site has no settings for";
 export const SALES = "the site's list of sales, which is turned off there";
