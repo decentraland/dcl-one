@@ -20481,7 +20481,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
-      "sha256": "763d44709f3f4470200005c563cb84f04a45d8eeeaa5b59986e75b3ac9f4643d"
+      "sha256": "4e8ec3dde660c64b953a81a12cc55dd77a4d35de33db141a9dc2f0822b3ccc70"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
