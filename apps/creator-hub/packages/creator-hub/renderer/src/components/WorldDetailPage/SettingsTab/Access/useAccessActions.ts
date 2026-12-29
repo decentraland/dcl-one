@@ -7,7 +7,9 @@ import {
 } from '/@/lib/worlds';
 import {
   addAddressPermission,
+  addToAccessList,
   removeAddressPermission,
+  removeFromAccessList,
   updateWorldPermissions,
 } from '/@/modules/store/management/slice';
 
@@ -16,22 +18,12 @@ type Access = WorldPermissions['access'] | undefined;
 const allowList = (access: Access): AllowListPermissionSetting | null =>
   access?.type === WorldPermissionType.AllowList ? access : null;
 
-/** The World's access writes, each sent at once. */
+/** The World's access writes, each sent at once. An invite is added or removed on its own: the list read here can be old. */
 export function useAccessActions(worldName: string, access: Access) {
   const dispatch = useDispatch();
   const list = allowList(access);
   const wallets = list?.wallets ?? [];
   const communities = list?.communities ?? [];
-
-  const writeList = (next: { wallets: string[]; communities: string[] }) =>
-    dispatch(
-      updateWorldPermissions({
-        worldName,
-        worldPermissionName: WorldPermissionName.Access,
-        worldPermissionType: WorldPermissionType.AllowList,
-        options: next,
-      }),
-    ).unwrap();
 
   return {
     changeType: (type: WorldPermissionType) =>
@@ -62,19 +54,20 @@ export function useAccessActions(worldName: string, access: Access) {
         }),
       ).unwrap();
     },
-    addCommunity: (id: string) => {
+    addCommunity: (id: string, name: string) => {
       if (!list || communities.includes(id)) return;
-      return writeList({ wallets, communities: [...communities, id] });
+      return dispatch(
+        addToAccessList({ worldName, wallets: [], communities: [id], names: { [id]: name } }),
+      ).unwrap();
     },
     addCsv: (data: { addresses: string[]; communityIds: string[] }) => {
       if (!list) return;
       const newWallets = data.addresses.filter(wallet => !wallets.includes(wallet));
       const newCommunities = data.communityIds.filter(id => !communities.includes(id));
       if (!newWallets.length && !newCommunities.length) return;
-      return writeList({
-        wallets: [...wallets, ...newWallets],
-        communities: [...communities, ...newCommunities],
-      });
+      return dispatch(
+        addToAccessList({ worldName, wallets: newWallets, communities: newCommunities }),
+      ).unwrap();
     },
     remove: (removed: { wallets: string[]; communities: string[] }) =>
       removed.wallets.length === 1 && !removed.communities.length
@@ -85,9 +78,6 @@ export function useAccessActions(worldName: string, access: Access) {
               walletAddress: removed.wallets[0],
             }),
           ).unwrap()
-        : writeList({
-            wallets: wallets.filter(wallet => !removed.wallets.includes(wallet)),
-            communities: communities.filter(id => !removed.communities.includes(id)),
-          }),
+        : dispatch(removeFromAccessList({ worldName, ...removed })).unwrap(),
   };
 }

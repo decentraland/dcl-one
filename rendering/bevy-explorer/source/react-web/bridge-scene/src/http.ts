@@ -76,12 +76,13 @@ export async function signedBody<T>(url: string, method: Method = 'GET', body?: 
 export async function signedBodyWithState<T>(
   url: string,
   method: Method = 'GET',
-  body?: object
+  body?: object,
+  headers?: Record<string, string>
 ): Promise<{ body: T | undefined; population: PopulationState | null }> {
   const result = await BevyApi.kernelFetch({
     url,
     init: {
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       method,
       ...(body != null ? { body: JSON.stringify(body) } : {})
     },
@@ -94,17 +95,18 @@ export async function signedBodyWithState<T>(
 }
 
 /** A signed JSON request; the answer's `data` when it has one, else the whole body. */
-export async function signed<T>(url: string, method: Method = 'GET', body?: object): Promise<T | undefined> {
-  return (await signedWithState<T>(url, method, body)).data
+export async function signed<T>(url: string, method: Method = 'GET', body?: object, headers?: Record<string, string>): Promise<T | undefined> {
+  return (await signedWithState<T>(url, method, body, headers)).data
 }
 
 /** `signed` that also returns the population state of the answer. */
 export async function signedWithState<T>(
   url: string,
   method: Method = 'GET',
-  body?: object
+  body?: object,
+  headers?: Record<string, string>
 ): Promise<{ data: T | undefined; population: PopulationState | null }> {
-  const { body: parsed, population } = await signedBodyWithState<{ data?: T } & T>(url, method, body)
+  const { body: parsed, population } = await signedBodyWithState<{ data?: T } & T>(url, method, body, headers)
   if (parsed == null) return { data: undefined, population }
   return { data: parsed.data ?? parsed, population }
 }

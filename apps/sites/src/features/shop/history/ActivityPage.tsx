@@ -20,6 +20,7 @@ import { fetchUserActivity, fetchUserSales } from "@shop/market/activityReads";
 import { fetchAssetDisplay, fetchTradeDisplay } from "@shop/checkout/lib/api";
 import { formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
+import { keepHandoffsOf } from "../credits/returns";
 import { AccountName } from "../components/AccountName";
 import { creditOrderPill, fetchUserCreditOrders, fetchUserPurchases, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
 import { buildActivityFeed, completeFeed, filterActivity, type ActivityEntry, type ActivityFilter } from "@shop/market/activity";
@@ -195,6 +196,9 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
   const pill = creditOrderPill(order.status);
   async function resume() {
     setState("busy");
+    // An older order finishes nothing a later purchase left behind, only what its own top-up left: Buy now's at the price
+    // the buyer confirmed, the cart's waiting for a press.
+    keepHandoffsOf(order.id);
     const r = await resumeCreditOrder(order.id, client);
     if (r.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(r.url)) {
       openExternal(r.url);

@@ -3,7 +3,7 @@
 // the detail, so a reminder set in one shows in all.
 
 import type { EventData, EventPlace } from '@explorer-core/engine/protocol'
-import { addDays, eventStart, sameDay, startOfDay } from './eventFormat'
+import { addDays, eventOn, eventStart, sameDay } from './eventFormat'
 
 export type EventsQuery = 'range' | 'live' | 'highlighted' | 'day' | 'lobby'
 export type QueryStatus = 'idle' | 'loading' | 'loaded' | 'failed'
@@ -11,6 +11,8 @@ export type QueryStatus = 'idle' | 'loading' | 'loaded' | 'failed'
 export interface EventsQueryState {
   status: QueryStatus
   ids: string[]
+  /** Each repeating event's dates as this list read them: another list can give fewer. */
+  dates?: Record<string, string[]>
 }
 
 export interface EventsStore {
@@ -64,7 +66,8 @@ export function eventsReducer(store: EventsStore, action: EventsAction): EventsS
       }
       const read = new Set(action.events.map((e) => e.id))
       const remindedWhenRead = [...store.remindedWhenRead.filter((id) => !read.has(id)), ...action.events.filter((e) => e.attending).map((e) => e.id)]
-      return { ...store, byId, remindedWhenRead, queries: { ...store.queries, [action.query]: { status: 'loaded', ids: action.events.map((e) => e.id) } } }
+      const dates = Object.fromEntries(action.events.filter((e) => e.recurrent).map((e) => [e.id, e.recurrent_dates]))
+      return { ...store, byId, remindedWhenRead, queries: { ...store.queries, [action.query]: { status: 'loaded', ids: action.events.map((e) => e.id), dates } } }
     }
     case 'failed':
       return { ...store, queries: { ...store.queries, [action.query]: { status: 'failed', ids: action.query === 'lobby' ? store.queries.lobby.ids : [] } } }
@@ -130,30 +133,36 @@ function keepLobby(store: EventsStore): EventsStore {
 const events = (store: EventsStore, query: EventsQuery): EventData[] => store.queries[query].ids.flatMap((id) => (store.byId[id] != null ? [store.byId[id]] : []))
 
 export const highlightedEvents = (store: EventsStore): EventData[] => events(store, 'highlighted')
-export const dayEvents = (store: EventsStore): EventData[] => events(store, 'day')
 export const lobbyEvents = (store: EventsStore): EventData[] => events(store, 'lobby')
 export const communityEvents = (store: EventsStore): EventData[] => store.community.flatMap((id) => (store.byId[id] != null ? [store.byId[id]] : []))
 
-/** The calendar's columns: the range's events under the local day each next starts on, from
- *  `startDay` for `days` days. When the calendar starts today, events live since an earlier day
- *  join today's column, after the live events that started today. */
-export function calendarColumns(store: EventsStore, startDay: Date, days: number, now: Date = new Date()): EventData[][] {
+/** The events of `query` under each local day they start on, from `startDay` for `days` days, in start order: a
+ *  repeating event once for each of its dates, as it is on that date. When the first day is today, the `ongoing`
+ *  events live since an earlier day join it, after the live events that started today. */
+function eventsByDay(store: EventsStore, query: EventsQuery, ongoing: EventsQuery, startDay: Date, days: number, now: Date): EventData[][] {
+  const midnights = Array.from({ length: days + 1 }, (_, i) => addDays(startDay, i).getTime())
   const columns: EventData[][] = Array.from({ length: days }, () => [])
-  for (const event of events(store, 'range')) {
-    const start = eventStart(event)
-    if (start == null) continue
-    const index = columns.findIndex((_, i) => sameDay(start, addDays(startDay, i)))
-    if (index >= 0) columns[index].push(event)
-  }
-  if (sameDay(startDay, startOfDay(now)) && days > 0) {
-    let at = columns[0].filter((e) => e.live).length
-    for (const event of events(store, 'live')) {
-      const start = eventStart(event)
-      if (start != null && start.getTime() < startDay.getTime()) columns[0].splice(at++, 0, event)
+  for (const event of events(store, query)) {
+    const next = eventStart(event)
+    if (next == null) continue
+    // the service can put the series' first start before the next ones
+    const later = (store.queries[query].dates?.[event.id] ?? []).map((d) => new Date(d)).filter((d) => d > next)
+    for (const start of [next, ...later]) {
+      const index = midnights.findIndex((midnight, i) => start.getTime() >= midnight && start.getTime() < midnights[i + 1])
+      if (index >= 0) columns[index].push(eventOn(event, start, now))
     }
+  }
+  const startOf = (event: EventData): number => Date.parse(event.next_start_at ?? '')
+  for (const column of columns) column.sort((a, b) => startOf(a) - startOf(b))
+  if (sameDay(startDay, now) && days > 0) {
+    const since = events(store, ongoing).filter((e) => e.live && startOf(e) < midnights[0])
+    columns[0].splice(columns[0].filter((e) => e.live).length, 0, ...since)
   }
   return columns
 }
+
+export const calendarColumns = (store: EventsStore, startDay: Date, days: number, now: Date = new Date()): EventData[][] => eventsByDay(store, 'range', 'live', startDay, days, now)
+export const dayEvents = (store: EventsStore, day: Date, now: Date = new Date()): EventData[] => eventsByDay(store, 'day', 'day', day, 1, now)[0]
 
 export function placeIds(list: EventData[]): string[] {
   return [...new Set(list.flatMap((e) => (e.place_id != null && e.place_id !== '' ? [e.place_id] : [])))]

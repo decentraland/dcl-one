@@ -31,8 +31,9 @@ use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
+use crate::market::moderation;
 use crate::shared::auth_relays::recovery::{Pending, Providers};
-use crate::types::is_hex_address;
+use crate::types::{AssetId, is_hex_address};
 
 #[derive(Debug, Clone)]
 pub struct TransactionData {
@@ -496,6 +497,7 @@ impl TransactionComponent {
             contract_address,
             now,
             None,
+            &[],
         )
         .await
     }
@@ -550,6 +552,7 @@ impl TransactionComponent {
             contract_address,
             now,
             None,
+            &[],
         )
         .await
     }
@@ -568,6 +571,7 @@ impl TransactionComponent {
         contract_address: &str,
         now: NaiveDateTime,
         replay: Option<&SignedCall>,
+        settles: &[AssetId],
     ) -> Result<(), ApiError> {
         let user_address = sender.as_str();
         if !is_hex_address(user_address) || !is_session_id(session_id) {
@@ -652,6 +656,16 @@ impl TransactionComponent {
             return Err(ApiError::RelayUnknown(
                 "A matching signed call was already reserved.".into(),
             ));
+        }
+        if let Err(refusal) = moderation::refuse(&mut tx, settles.iter().copied()).await {
+            tx.rollback().await?;
+            return Err(match refusal {
+                moderation::Refusal::Flagged => {
+                    super::metrics::validation("moderated_asset");
+                    ApiError::Forbidden(refusal.to_string())
+                }
+                moderation::Refusal::Unchecked(error) => error.into(),
+            });
         }
         tx.commit().await?;
         Ok(())
@@ -1194,6 +1208,20 @@ fn check_reported_tokens(settings: &Settings, tx: &TransactionData) -> Result<()
             Err(ApiError::InvalidTransaction(undecodable.to_string()))
         }
     }
+}
+
+/// The assets the relayed call settles a sale of, which
+/// [`Transactions::reserve`] checks (`crate::market::moderation`).
+pub(super) fn settled_assets(
+    settings: &Settings,
+    tx: &TransactionData,
+) -> Result<Vec<AssetId>, ApiError> {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return Ok(Vec::new());
+    };
+    let full_data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
+    crate::reported::relayed_assets(settings.collections_chain_id, contract, &full_data)
+        .map_err(|undecodable| ApiError::InvalidTransaction(undecodable.to_string()))
 }
 
 /// The minimum sale price, on every registered sale target of the relay's
