@@ -1,26 +1,41 @@
 From 0000000000000000000000000000000000000000
-Subject: Skip parallel material specialization batches when no mesh changed
+Subject: Collect material specialization changes serially (Bevy #26984)
 Date: 1980-01-01T00:00:00+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/material.rs b/crates/bevy_pbr/src/material.rs
-index 700cc8a97a14216fefaeafae879a6389915755dd..9024757d6f1721a2dfe0eb0b3fbc27ad910a6d65 100644
+index 700cc8a97a14216fefaeafae879a6389915755dd..5dab1b267f45a30836c9eeacec0fb3a693f3dd4d 100644
 --- a/crates/bevy_pbr/src/material.rs
 +++ b/crates/bevy_pbr/src/material.rs
-@@ -1257,6 +1257,12 @@ pub fn check_entities_needing_specialization<M>(
+@@ -53,7 +53,6 @@ use bevy_render::{
+ };
+ use bevy_render::{mesh::allocator::MeshAllocator, sync_world::MainEntityHashMap};
+ use bevy_render::{texture::FallbackImage, view::RenderVisibleEntities};
+-use bevy_utils::Parallel;
+ use core::{hash::Hash, marker::PhantomData};
+ use tracing::error;
+ 
+@@ -1250,18 +1249,12 @@ pub fn check_entities_needing_specialization<M>(
+             With<MeshMaterial3d<M>>,
+         ),
+     >,
+-    mut par_local: Local<Parallel<Vec<Entity>>>,
+     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
+ ) where
+     M: Material,
  {
      entities_needing_specialization.clear();
+-
+-    needs_specialization
+-        .par_iter()
+-        .for_each(|entity| par_local.borrow_local_mut().push(entity));
+-
+-    par_local.drain_into(&mut entities_needing_specialization);
++    entities_needing_specialization.extend(needs_specialization.iter());
+ }
  
-+    // Most material types have no changes in a frame. Avoid scheduling parallel
-+    // batches for them, but always clear the previous frame's entities first.
-+    if needs_specialization.is_empty() {
-+        return;
-+    }
-+
-     needs_specialization
-         .par_iter()
-         .for_each(|entity| par_local.borrow_local_mut().push(entity));
-@@ -2131,6 +2137,30 @@ mod specialization_tests {
+ pub fn specialize_material_meshes<M: Material>(
+@@ -2131,6 +2124,30 @@ mod specialization_tests {
      use super::*;
      use bevy_render::MainWorld;
  

@@ -8,12 +8,16 @@ import { CELL_HAND, CELL_LOCK } from './field';
 import { setHeights } from './brush';
 import { decodePngGrey } from './heightmap';
 import {
+  OPEN_WATER_DEPTH,
   bakeWater,
   floodRegion,
+  keepWet,
   levelFromSpill,
+  openWaterLevel,
   spillLevel,
   spillMap,
   vertexAt,
+  waterBorder,
   waterMesh,
   waterOutline,
 } from './water';
@@ -271,6 +275,87 @@ describe('water', () => {
       if (one === null) expect(all).toBeNull();
       else expect(all).toBeCloseTo(one);
     }
+  });
+
+  it('floods open ground a little over the clicked point, up to the border', () => {
+    const f = field();
+    // A hill in the middle stays dry.
+    f.heights[f.index(16, 16)] = 3;
+    const level = openWaterLevel(f, vertexAt(f, 2, 2))!;
+    expect(level).toBeCloseTo(OPEN_WATER_DEPTH);
+    const body: WaterBody = { id: 'sea', x: 2, z: 2, level, style: 'lake' };
+    const region = floodRegion(f, body);
+    expect(region[f.index(16, 16)]).toBe(0);
+    expect(region.filter(wet => wet === 0)).toHaveLength(1);
+    const mesh = waterMesh(f, body)!;
+    const xs = [...mesh.positions].filter((_, i) => i % 3 === 0).map(x => x + mesh.origin.x);
+    expect(Math.min(...xs)).toBeCloseTo(f.xOf(0));
+    expect(Math.max(...xs)).toBeCloseTo(f.xOf(f.columns - 1));
+  });
+
+  it('puts no open water where the height limit leaves no room, or off the scene', () => {
+    const f = new TerrainField({
+      base: { x: 0, y: 0 },
+      parcels: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0, y: 1 },
+      ],
+    });
+    expect(openWaterLevel(f, vertexAt(f, 24, 24))).toBeNull();
+    f.heights.fill(f.maxHeight);
+    expect(openWaterLevel(f, vertexAt(f, 8, 8))).toBeNull();
+  });
+
+  it('moves the point of a body only when the ground rises over it, and within its water', () => {
+    const f = field();
+    const level = 0.5;
+    const spot = { x: 8, z: 8, level };
+    const before = f.clone();
+    f.heights[vertexAt(f, 2, 2)] = 3;
+    expect(keepWet(f, spot, before)).toBe(spot);
+    f.heights[vertexAt(f, 8, 8)] = 3;
+    const moved = keepWet(f, spot, before);
+    expect(floodRegion(f, spot).some(wet => wet === 1)).toBe(false);
+    expect(floodRegion(f, moved).filter(wet => wet === 0)).toHaveLength(2);
+    // Again, where it went.
+    const between = f.clone();
+    f.heights[vertexAt(f, moved.x, moved.z)] = 3;
+    const again = keepWet(f, moved, between);
+    expect(floodRegion(f, again).filter(wet => wet === 0)).toHaveLength(3);
+  });
+
+  it('leaves the point of a filled-in pond, rather than flood the ground around it', () => {
+    // A pond at 2 m on a plateau; the scene around the plateau lies lower than the pond.
+    const f = field();
+    f.heights.fill(0);
+    for (let row = 8; row <= 24; row++) {
+      for (let col = 8; col <= 24; col++) f.heights[f.index(col, row)] = 3;
+    }
+    f.heights[f.index(16, 16)] = 1;
+    const pond = { x: f.xOf(16), z: f.zOf(16), level: 2 };
+    const before = f.clone();
+    f.heights[f.index(16, 16)] = 3;
+    expect(keepWet(f, pond, before)).toBe(pond);
+  });
+
+  it('draws the border of an L-shaped scene where the water meets it', () => {
+    const f = new TerrainField({
+      base: { x: 0, y: 0 },
+      parcels: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0, y: 1 },
+      ],
+    });
+    const region = floodRegion(f, { x: 8, z: 8, level: 0.5 });
+    const length = (lines: { x: number; z: number }[][]) =>
+      lines.reduce((sum, [a, b]) => sum + Math.hypot(b.x - a.x, b.z - a.z), 0);
+    // Eight outer sides of 16 m.
+    expect(length(waterBorder(f, region))).toBeCloseTo(8 * 16);
+    // A dry stretch of the border is left out.
+    region.fill(0, 0, f.index(5, 0));
+    expect(length(waterBorder(f, region))).toBeLessThan(8 * 16);
   });
 
   it('outlines the shore where the side of the bowl rises through the level', () => {

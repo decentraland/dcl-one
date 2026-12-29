@@ -107,10 +107,11 @@ across workers:
   keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
-- `check_entities_needing_specialization` clears the previous frame's matches before
-  checking for changes. An empty query skips the parallel batches for that material type.
-  With changes, the parallel scan still visits every match, including the first one.
-  The check can scan the unchanged prefix twice when the first match comes late.
+- **Throwaway** ([upstream #26984](https://github.com/bevyengine/bevy/pull/26984)).
+  `check_entities_needing_specialization` collects changed meshes in one serial pass
+  so that each material type avoids scheduling parallel work on idle frames.
+  Drop this patch when upgrading to a version that includes the upstream change.
+  Bevy 0.19.0 still uses parallel collection. Keep its removal handling intact.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
   replaces `EntitySpecializationTicks` for 3D materials.
   A mesh can become visible with a material added after the `PostUpdate` specialization
@@ -240,7 +241,7 @@ across workers:
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation
   -p bevy_transform -p bevy_text --lib --features
-  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
+  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes`,
   and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for skinning and material grouping.
   For grouping alone, run `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib
@@ -277,8 +278,17 @@ across workers:
   normal label: headless servers keep geometry without pixels.
 - `Rgba16Unorm` textures are converted to 8-bit, preserving sampler and sRGB (the web can't
   sample 16-bit).
-- `reduce_image_sizes` feature: textures over a per-dimension cap are resized at load
-  (1024 on wasm, 8192 on native).
+- `reduce_image_sizes` feature: standalone images enter the CPU resizer above 1024 pixels
+  per dimension on wasm or 8192 on native. Embedded glTF images enter above 4 MiB of decoded
+  data on either platform. Both loaders use `Image::resize_for_load`, which scales the target
+  by the pixel stride. The glTF feature also enables the image loader feature.
+- Before either resize decision, `Image::check_compressed_dimensions` rejects a compressed
+  image with a side over `Image::MAX_LOAD_DIMENSION` (8192 pixels). Explorer checks the same
+  limit in its BC KTX2 variant reader before unpacking. An oversized compressed image embedded
+  in a glTF fails the entire model load even below 4 MiB. Explorer retries a failed converted
+  GLB variant with the original model.
+  Accepted blocks keep their dimensions and full GPU cost even on wasm. An 8192 × 8192 BC7
+  level occupies 64 MiB before smaller mip levels.
 - Smaller: glTF textures load sequentially rather than in parallel; non-embedded textures honour
   `render_asset_usages`; samplers survive downsizing; unique mesh names; default image format
   guessing.
