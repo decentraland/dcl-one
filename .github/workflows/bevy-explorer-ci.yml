@@ -476,8 +476,10 @@ jobs:
           # Reports belong to this run, including when an older target was restored.
           rm -rf target/cargo-timings
           # Build both the sidecar and its tests with the embedded runtime on Linux.
+          test_runner=()
           runtime_features=()
           if [ "$RUNNER_OS" = Linux ]; then
+            test_runner=(python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" --parallel-avatar target/cargo-messages/native-tests.jsonl)
             runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)
           fi
           # The dcl_deno_ipc integration test makes Cargo build the sidecar in this invocation.
@@ -487,7 +489,7 @@ jobs:
             cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
           fi
           python3 "$GITHUB_WORKSPACE/tooling/dev-regressions.py" --bevy-artifacts target/cargo-messages/native-tests.jsonl
-          cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
+          "${test_runner[@]}" cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1
       - name: Test environment and shadow shader pipelines
         if: runner.os == 'Linux'
         env:

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -77,6 +78,53 @@ class BevyTestBinTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing on disk'):
             mod.resolve_lib_test(self.log, 'common')
 
+    def parallel_run(self, script, avatar_status=0):
+        self.write_messages(self.artifact(name='avatar'))
+        if avatar_status:
+            with self.bin.open('a') as f:
+                f.write(f'raise SystemExit({avatar_status})\n')
+        return subprocess.run(
+            [sys.executable, str(ROOT / 'tooling/bevy-test-bin.py'), '--parallel-avatar', str(self.log),
+             'bash', '-ec', 'runner="$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"\n' + script],
+            capture_output=True, text=True, timeout=15,
+        )
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash runner')
+    def test_parallel_avatar_runs_once_and_passes_other_commands_through(self):
+        # A pipe rendezvous completes only if both processes are running.
+        pipe = self.crate_dir / 'ready'
+        os.mkfifo(pipe)
+        with self.bin.open('a') as f:
+            f.write("with open('ready', 'w') as pipe: print('started', file=pipe)\n")
+        result = self.parallel_run(f'''
+            "$runner" "$AVATAR_TEST" --test-threads=1
+            read -r state < "{pipe}"
+            test "$state" = started
+            "$runner" /bin/echo "workspace test" --test-threads=1
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('workspace test --test-threads=1', result.stdout)
+        avatar, = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+        self.assertEqual(Path(avatar['cwd']).resolve(), self.crate_dir)
+        self.assertEqual(Path(avatar['manifest_dir']).resolve(), self.crate_dir)
+        self.assertEqual(avatar['argv'], ['--test-threads=1'])
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash runner')
+    def test_parallel_avatar_rejects_missing_duplicate_or_filtered_invocations(self):
+        claim = '"$runner" "$AVATAR_TEST" --test-threads=1'
+        for script in ['true', claim + '\n' + claim, claim + ' --ignored']:
+            with self.subTest(script=script):
+                self.assertNotEqual(self.parallel_run(script).returncode, 0)
+
+    @unittest.skipUnless(os.name == 'posix', 'Bash runner')
+    def test_parallel_avatar_propagates_either_failure(self):
+        claim = '"$runner" "$AVATAR_TEST" --test-threads=1'
+        result = self.parallel_run(claim, avatar_status=23)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertIn('--test-threads=1', result.stdout)
+        result = self.parallel_run(claim + '\n"$runner" /bin/bash -c "exit 24"')
+        self.assertEqual(result.returncode, 24, result.stderr)
+
     def test_main_runs_binary_in_manifest_dir_and_strips_cargo_separator(self):
         if os.name == 'nt':
             self.skipTest('POSIX shebang fixture')
@@ -84,7 +132,6 @@ class BevyTestBinTests(unittest.TestCase):
         import io
         from unittest.mock import patch
         # Capture via subprocess directly so we see the child's stdout.
-        import subprocess
         result = subprocess.run(
             [sys.executable, str(ROOT / 'tooling/bevy-test-bin.py'), str(self.log), 'common',
              'gateway::gateway_tests::gateway_routes_match_deployment', '--', '--ignored', '--exact'],
