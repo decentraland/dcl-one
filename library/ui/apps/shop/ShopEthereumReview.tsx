@@ -11,7 +11,7 @@ import { ManaAmount } from '../../components/ManaAmount/ManaAmount'
 import { Modal } from '../../components/Modal/Modal'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { formatMana, type ManaWei } from '../../../shop/model/money'
-import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { ethFigureWei, formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
 import { ShopManaText } from './ShopManaText'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
@@ -140,7 +140,8 @@ export function ShopEthereumReview({
   const shownPrice = formatMana(price as ManaWei, { group: true })
   const cap = approve != null && approve !== price ? formatMana(approve as ManaWei, { group: true }) : null
   const priceUsd = formatUsdAbout(price, usd?.mana)
-  const feeUsd = formatUsdAbout(fee.likely, usd?.eth)
+  // From the figure as it reads (rounded up), so the two never read cents apart.
+  const feeUsd = formatUsdAbout(ethFigureWei(fee.likely, 'up'), usd?.eth)
   const final = steps.includes('register') ? 'register' : steps.includes('rent') ? 'rent' : 'buy'
   const approves = steps.includes('approve')
   const action = approves ? `Authorize and ${final}` : final === 'register' ? 'Register' : final === 'rent' ? 'Rent' : 'Buy'

@@ -1873,9 +1873,9 @@ async fn mirrored_rows_never_overwrite_a_local_trade_and_the_routes_serve_them()
         trade["received"],
         json!([{ "assetType": 1, "contractAddress": "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "extra": "", "amount": "150000000000000000000", "beneficiary": "0x747c6f502272129bf1ba872a1903045b837ee86c" }])
     );
-    assert!(
-        trade.get("status").is_none(),
-        "no mv_trades in v2: no status"
+    assert_eq!(
+        trade["status"], "unknown",
+        "no published verdict settles it yet"
     );
 
     let (status, body) = get_json(

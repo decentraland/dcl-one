@@ -1037,7 +1037,8 @@ of the contract.
   invalid directive rejects the whole string. The debug panel's Log levels section shows both
   filters, applies directives and resets. The filter applies to every layer, so a filter that
   drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
-  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+  the profiler's spans, and one that drops `autopilot`, `perf_summary`, `scene_timing` or `perf`
+  drops benchmark log lines.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.

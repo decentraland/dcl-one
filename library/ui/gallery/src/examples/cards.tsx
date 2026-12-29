@@ -1194,6 +1194,29 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'price-bottom',
+        title: 'Prices on one line across a row',
+        note: 'priceAlign="bottom", as the catalogue draws what an item is resold for on Ethereum: one long price drops under its tags on a wide window, and the cards beside it keep theirs at the same height.',
+        render: () => (
+          <div className={layout.cards}>
+            {['60', '1,250,000.5', '95'].map((amount) => (
+              <ShopCard
+                key={amount}
+                variant="catalogue"
+                name="Pumpkin Mouth"
+                rarity="legendary"
+                image={covers.wearable}
+                categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+                creator={people.ada}
+                price={<ShopCardPrice kind="mana" amount={amount} network="ethereum" />}
+                priceAlign="bottom"
+                href="#item"
+              />
+            ))}
+          </div>
+        )
+      },
+      {
         id: 'large-flap-status',
         title: 'Large flap and a status price',
         note: 'flapSize="large" and priceStatus, as the in-world Shop grid draws its 187px cards: the 74px flap, and a status beside the tags, on two lines beside the widest.',

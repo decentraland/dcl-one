@@ -19,7 +19,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     sets::PostUpdateSets,
-    structs::{scaled_bloom, CameraLook, CameraOverride, PrimaryCamera},
+    structs::{scaled_bloom, CameraLook, CameraOverride, IsolatedView, PrimaryCamera},
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -447,6 +447,7 @@ fn show_primary(
     changed_settings: Query<(), Changed<PostProcessing>>,
     mut removed_settings: RemovedComponents<PostProcessing>,
     contexts: Query<&RendererSceneContext>,
+    isolated: Res<IsolatedView>,
     settings: Query<&PostProcessing>,
     virtual_cameras: Query<(), With<VirtualCamera>>,
     mut camera: Query<(
@@ -481,13 +482,19 @@ fn show_primary(
             on_camera(scene).is_some()
         })
         .unwrap_or(state.scene);
-    let base_settings = scene.and_then(on_camera).unwrap_or_default();
+    // no scene's look on an isolated view
+    let base_settings = scene
+        .filter(|_| !isolated.shown)
+        .and_then(on_camera)
+        .unwrap_or_default();
 
-    // a virtual camera's own settings, while the camera's last move went to it
+    // a virtual camera's own settings, while the camera's last move went to it; a scene's too, so
+    // not on an isolated view
     let camera_move = primary.last_move.as_ref();
     let virtual_camera = match camera_move.and_then(|camera_move| camera_move.to.as_ref()) {
         Some(CameraOverride::Cinematic(cinematic))
-            if virtual_cameras.contains(cinematic.origin)
+            if !isolated.shown
+                && virtual_cameras.contains(cinematic.origin)
                 && settings.contains(cinematic.origin) =>
         {
             Some(cinematic.origin)
@@ -520,6 +527,9 @@ fn show_primary(
         state.virtual_camera = virtual_camera;
     }
 
+    if isolated.shown {
+        state.duration = 0.0;
+    }
     let progress = if state.duration <= 0.0 {
         1.0
     } else {
@@ -926,6 +936,7 @@ mod app_tests {
                 .insert_resource(pointers)
                 .init_resource::<LiveScenes>()
                 .init_resource::<PortableScenes>()
+                .init_resource::<IsolatedView>()
                 .register_required_components::<PrimaryCamera, PrimaryBlend>()
                 .add_systems(PostUpdate, (show_primary, show_other_cameras));
             let player = app.world_mut().spawn(GlobalTransform::default()).id();
@@ -1067,6 +1078,69 @@ mod app_tests {
                 .unwrap()
                 .last_move = Some(CameraMove { to, time, started });
         }
+    }
+
+    #[test]
+    fn an_isolated_view_has_no_scenes_look() {
+        let mut test = Test::new();
+        test.scene_on(IVec2::ZERO, Some(exposure(1.0)));
+        test.stand_on(IVec2::ZERO);
+        test.step(SETTLE);
+        for (isolated, shown) in [(true, 0.0), (false, 1.0)] {
+            test.app.world_mut().resource_mut::<IsolatedView>().shown = isolated;
+            test.step(1);
+            assert_eq!(test.exposure(), shown);
+        }
+
+        let virtual_camera = test
+            .app
+            .world_mut()
+            .spawn((VirtualCamera(PbVirtualCamera::default()), exposure(3.0)))
+            .id();
+        test.move_camera(Some(virtual_camera), 0.0);
+        test.step(SETTLE);
+        for (isolated, shown) in [(true, 0.0), (false, 3.0)] {
+            test.app.world_mut().resource_mut::<IsolatedView>().shown = isolated;
+            test.step(1);
+            assert_eq!(test.exposure(), shown);
+        }
+    }
+
+    #[test]
+    fn a_blend_ends_where_an_isolated_view_starts() {
+        let mut test = Test::new();
+        let camera = test.scene_on(IVec2::ZERO, Some(exposure(2.0)));
+        test.stand_on(IVec2::ZERO);
+        test.step(SETTLE);
+        let isolate = |test: &mut Test, shown: bool| {
+            test.app.world_mut().resource_mut::<IsolatedView>().shown = shown;
+            test.step(1);
+            test.exposure()
+        };
+
+        // half way out of the scene's look
+        test.app
+            .world_mut()
+            .entity_mut(camera)
+            .remove::<PostProcessing>();
+        test.step(5);
+        let mid = test.exposure();
+        assert!(0.0 < mid && mid < 2.0, "half way: {mid}");
+        assert_eq!(isolate(&mut test, true), 0.0);
+        assert_eq!(isolate(&mut test, false), 0.0);
+
+        // half way into it, and back to it whole
+        test.app
+            .world_mut()
+            .entity_mut(camera)
+            .insert(exposure(2.0));
+        test.step(5);
+        let mid = test.exposure();
+        assert!(0.0 < mid && mid < 2.0, "half way: {mid}");
+        assert_eq!(isolate(&mut test, true), 0.0);
+        assert_eq!(isolate(&mut test, false), 2.0);
+        test.step(1);
+        assert_eq!(test.exposure(), 2.0);
     }
 
     /// Walking into another scene blends over a second, and walking on mid-way blends on from
