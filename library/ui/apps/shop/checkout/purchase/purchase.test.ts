@@ -57,7 +57,7 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { RefusedBeforeWallet } from "../chain/wallet";
 import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { ChainReader } from "../chain/rpc";
-import { noteMined } from "../../../../../web-core/shop-rpc";
+import { noteMined, resetHeadsForTests } from "../../../../../web-core/shop-rpc";
 import { requireContracts } from "../chain/contracts";
 import { AuthorizationKind, type ShopAuthorization } from "../lib/authorizations";
 import { directGrantKey, exactGrantLock } from "@shop/checkout/persistenceKeys";
@@ -89,6 +89,7 @@ const noop = () => {};
 // on: these tests cover it as it runs once it is offered.
 let undoSplit: () => void = () => {};
 beforeEach(() => {
+  resetHeadsForTests();
   undoSplit = setSplitPaymentForTests(true);
 });
 afterEach(() => undoSplit());

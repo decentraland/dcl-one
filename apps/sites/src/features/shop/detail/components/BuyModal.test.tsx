@@ -251,16 +251,38 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(demo.relay.posts).toHaveLength(0);
   });
 
-  it.each(["web2", "web3"] as const)("whose seller stops selling it at the Authorize step: pressing it signs nothing (%s)", async (session) => {
+  const ends = [
+    ["their permission is off", (chain: ReturnType<typeof createDemo>["chain"]) => void chain.approvals.set(PERMISSION, false), "The seller isn't selling this item right now, so nothing was bought."],
+    ["somebody else holds it", (chain: ReturnType<typeof createDemo>["chain"]) => void vi.spyOn(chain.owners, "get").mockReturnValue(`0x${"e".repeat(40)}`), "This item is no longer available, so nothing was bought."],
+  ] as const;
+  it.each((["web2", "web3"] as const).flatMap((session) => ends.map((end) => [session, ...end] as const)))("that ends at the Authorize step: only Close is left, and nothing is signed (%s, %s)", async (session, _, end, message) => {
     const { demo } = buyResale(session, 10n ** 21n);
     await pressBuy(await settledDialog());
     const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
-    demo.chain.approvals.set(PERMISSION, false);
+    end(demo.chain);
     await act(async () => fireEvent.click(approve));
-    await waitFor(() => expect(document.body).toHaveTextContent(/The seller isn't selling this item right now/), { timeout: 5000 });
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(await screen.findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent(message);
+    for (const name of ["Authorize", "Buy", "Try again", "Cancel"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    // The payment's lock and its waiting step went with it.
+    await act(async () => fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!));
+    await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
     expect(signed(demo)).toEqual([]);
     expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it.each(["web2", "web3"] as const)("that can't be checked at the Authorize step: Authorize tries again (%s)", async (session) => {
+    const { demo } = buyResale(session, 10n ** 21n);
+    await pressBuy(await settledDialog());
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    const callAt = demo.chain.callAt!;
+    demo.chain.callAt = () => Promise.reject(new Error("offline"));
+    await act(async () => fireEvent.click(approve));
+    expect(await screen.findByTestId("authorize-step-error", undefined, { timeout: 8000 })).toHaveTextContent("We couldn't check this listing, so nothing was bought. Try again in a moment.");
+    expect(signed(demo)).toEqual([]);
+    expect(demo.relay.posts).toHaveLength(0);
+    demo.chain.callAt = callAt;
+    await act(async () => fireEvent.click(screen.getByTestId("authorize-step-action")));
+    await waitFor(() => expect(signed(demo).length).toBeGreaterThan(0), { timeout: 5000 });
   });
 
   it("whose seller can't be read once Buy is pressed: it can be tried again", async () => {

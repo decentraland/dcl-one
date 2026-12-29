@@ -152,6 +152,9 @@ describe("LegacyOrderBuy", () => {
       expect(lookAtPurchase).toHaveBeenCalledWith({ kind: "pending", txHash: SALE }, { chainId: 137, buyer: buyerOf, price: PRICE, token: { contractAddress: BOOK.collection, tokenId: "42" }, spender: LEGACY_MARKETPLACE[137]!.address });
       // It was sent once: checking asks nothing of the wallet.
       expect(executeLegacyOrder).toHaveBeenCalledOnce();
+      // What the dialog's own check found on chain is what the purchase is held to.
+      expect(vi.mocked(executeLegacyOrder).mock.lastCall![0].found).toBe(vi.mocked(orderSellerPermission).mock.lastCall![0].found);
+      expect(vi.mocked(executeLegacyOrder).mock.lastCall![0].found).toBeDefined();
     });
 
     it("the token leaves the cart it was saved in once the sale is sent, so closing the dialog before it confirms leaves nothing behind", async () => {

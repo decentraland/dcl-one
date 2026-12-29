@@ -2,6 +2,7 @@
 // typed-data signatures recover to its address, as a wallet's would), recording every transaction it is
 // asked to send, and an in-memory JSON-RPC answering the reads and receipts those flows make.
 
+import { resetHeadsForTests } from "@web-core/shop-rpc";
 import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, type Abi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -173,14 +174,15 @@ export function fakeChain(opts: {
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
   /** The token's chain, when `code` is only that chain's. */
   chainId?: ChainId;
-  /** The newest block of the node that answers each time (100 by default), and the block its receipts say they mined in; without it they name none. */
-  head?: () => number;
+  /** The newest block of the node that answers each time (100 by default; anything but a number is answered as it is), and the block its receipts say they mined in; without it they name none. */
+  head?: () => unknown;
   minedIn?: number;
   /** What each transaction logged, by its hash; without it, nothing. */
   logs?: (hash: string) => ReceiptLog[];
   /** The newest block's time, in seconds; without it nobody answers what time it is. */
   time?: number;
 }): () => void {
+  resetHeadsForTests();
   const contracts = Object.fromEntries(Object.entries(opts.contracts ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const sender = opts.sender ?? "0x00000000000000000000000000000000000000aa";
   for (const hash of opts.nonces?.keys() ?? []) noteSent(hash, sender);
@@ -215,7 +217,10 @@ export function fakeChain(opts: {
       const nonce = opts.nonces.get(hash);
       return nonce === undefined ? null : { hash, from: sender, nonce: `0x${nonce.toString(16)}` };
     }
-    if (method === "eth_blockNumber") return `0x${(opts.head?.() ?? 100).toString(16)}`;
+    if (method === "eth_blockNumber") {
+      const head = opts.head ? opts.head() : 100;
+      return typeof head === "number" ? `0x${head.toString(16)}` : head;
+    }
     if (method === "eth_getBlockByNumber" && opts.time !== undefined) return { timestamp: `0x${opts.time.toString(16)}` };
     const tag = (params as [string, string])[1];
     if (method === "eth_getTransactionCount" && opts.counts && (tag === "latest" || tag === "pending")) return `0x${opts.counts[tag].toString(16)}`;

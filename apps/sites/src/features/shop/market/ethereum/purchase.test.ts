@@ -623,6 +623,43 @@ describe("an email account's Ethereum purchase", () => {
     });
   });
 
+  describe("when another order takes the place of the one on the page, at the same price", () => {
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    const [A, B] = [`0x${"0a".repeat(32)}`, `0x${"0b".repeat(32)}`] as const;
+    const listed = (id: string | null): EthereumPurchase => ({ kind: "legacy", order: { id, contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } });
+    const onSale = (id: string) => scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [id as Hex, SELLER, net.land as Hex, 5n, 4_000_000_000n]);
+
+    beforeEach(() => scriptSeller(chain, net.land, SELLER));
+
+    it("should review nothing on a page that still shows the first one", async () => {
+      onSale(B);
+      const s = store(listed(A));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] } });
+    });
+
+    it.each([["the marketplace's ID", A], ["that ID in capitals", A.toUpperCase().replace("0X", "0x")], ["only the catalog's name for it", "order-1"], ["no ID", null]])("should buy the one it reviewed: %s", async (_, id) => {
+      onSale(A);
+      const s = store(listed(id));
+      await s.refresh();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send?.kind).toBe("complete");
+      expect(chain.sent).toHaveLength(2);
+    });
+
+    it.each([["the marketplace's ID", A], ["only the catalog's name for it", "order-1"], ["no ID", null]])("should send nothing of the one that came after the review: %s", async (_, id) => {
+      onSale(A);
+      const s = store(listed(id));
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ price: 5n });
+      onSale(B);
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", cause: "listing-ended" });
+      expect(chain.sent).toEqual([]);
+    });
+  });
+
   describe("when a wallet's fee for an order or a trade is read", () => {
     const SELLER = `0x${"b2".repeat(20)}`;
     const MARKET = latestOffChainMarketplace(TEST_CHAIN).address;

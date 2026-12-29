@@ -21,7 +21,7 @@ import { acceptTrade, ListingMismatchError, plainListing, postingWith, TRADE_ASS
 import { bounded, declined, ListingEndedError, READ_TIMEOUT_MS, SellerPermissionOffError, SellerPermissionUnreadError, sendCall, waitForMined, waitForReceipt, walletAccount, WalletAccountChangedError, walletSilent, type WaitOptions } from "../lib/tx";
 import { refuseEndedOrder, refuseEndedTrade } from "./listingEnded";
 import { cancelOrderCall, removedOrder } from "./ownListing";
-import { orderSellerPermission, requireSellable, tradeSellerPermission } from "./sellerPermission";
+import { orderSellerPermission, requireSellable, tradeSellerPermission, type OrderFound } from "./sellerPermission";
 
 /**
  * `checking`: whether the marketplace may already take the MANA, with nothing asked of the wallet yet. `approving` comes only
@@ -156,6 +156,8 @@ export async function executeLegacyOrder(opts: {
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "contractAddress" | "tokenId" | "price" | "chainId" | "marketplaceAddress"> & Partial<Pick<Order, "id">>;
+  /** The order the buyer's review found on chain, if it did: this purchase takes no other. */
+  found?: OrderFound;
   /** An Estate's registry fingerprint, read when the buyer reviewed it. */
   fingerprint?: `0x${string}`;
   onPhase?: (phase: OrderPhase) => void;
@@ -172,8 +174,9 @@ export async function executeLegacyOrder(opts: {
   opts.onPhase?.("checking");
   const buyer = await buyerOf(opts);
   const reviewed = { chainId, marketplace: venue, contractAddress, tokenId, price };
+  const found = opts.found ?? {};
   const refuseEnded = async () => {
-    const sellable = orderSellerPermission({ ...reviewed, id: opts.order.id }, opts.wait);
+    const sellable = orderSellerPermission({ ...reviewed, id: opts.order.id, found }, opts.wait);
     await refuseEndedOrder({ ...reviewed, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);
     await requireSellable(sellable);
   };

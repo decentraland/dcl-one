@@ -4,7 +4,7 @@
 
 import { ERC721_ABI } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
-import { minedThrough } from "@web-core/shop-rpc";
+import { noteHead, seenThrough } from "@web-core/shop-rpc";
 import { decodeFunctionResult, encodeFunctionData, isAddress, zeroAddress, type Hex } from "viem";
 
 /**
@@ -27,6 +27,8 @@ const CHECK_MS = 6_000;
 /** A node may not have the block another one named yet: it is read again, this many times in all. */
 const TRIES = 3;
 const GAP_MS = 500;
+/** How many times a node behind the newest block seen is passed over: about as many as fit in `CHECK_MS`. */
+const STALE_TRIES = 12;
 /** How many tokens of a bundle are read at a time. */
 const AT_ONCE = 4;
 
@@ -41,7 +43,8 @@ function together(answers: readonly SellerPermission[]): SellerPermission {
 }
 
 /**
- * Whether every one of `tokens` can be sold, as of one block that is no older than any this page saw a transaction mined in.
+ * Whether every one of `tokens` can be sold, as of one block that is no older than any this page saw, in an earlier check or
+ * try too: a node that lags would tell a permission from before it was turned off.
  * Either permission will do, the seller's over the whole collection or over that token, and only both read as missing say
  * that it is off. No answer is kept: the next check reads the chain again. `tokens` may itself be read as of that block, for
  * an order kept on chain, which says who sells it: "moved" when the one reviewed isn't there any more.
@@ -77,10 +80,16 @@ export async function readSellerPermission<Chain extends number>(
 
   try {
     let answer: SellerPermission = "unread";
-    for (let tries = 0; tries < TRIES && answer === "unread" && !over.signal.aborted; tries++) {
-      if (tries > 0) await Promise.race([sleep(GAP_MS), late]);
+    for (let tries = 0, stale = 0; tries < TRIES && stale < STALE_TRIES && answer === "unread" && !over.signal.aborted; ) {
+      if (tries + stale > 0) await Promise.race([sleep(GAP_MS), late]);
       const block = await said(reader.blockNumber(chainId, over.signal));
-      if (block === null || block < (minedThrough(chainId) ?? 0n)) continue;
+      if (block !== null && block < seenThrough(chainId)) {
+        stale++;
+        continue;
+      }
+      tries++;
+      if (block === null) continue;
+      noteHead(chainId, block);
       const listed = typeof tokens === "function" ? await said(tokens((to, data) => reader.callAt!(chainId, to, data, block, over.signal))) : tokens;
       if (listed === "moved") return "moved";
       if (!listed || !sellable(listed)) continue;
@@ -88,6 +97,8 @@ export async function readSellerPermission<Chain extends number>(
       const answers: SellerPermission[] = [];
       for (let from = 0; from < unique.length && !over.signal.aborted; from += AT_ONCE) answers.push(...(await Promise.all(unique.slice(from, from + AT_ONCE).map((token) => read(token, block)))));
       answer = answers.length === unique.length ? together(answers) : together([...answers, "unread"]);
+      // A newer block was seen while these were read: what they allowed may be over.
+      if (answer === "on" && block < seenThrough(chainId)) answer = "unread";
     }
     return answer;
   } finally {

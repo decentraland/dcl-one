@@ -14,10 +14,10 @@ import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
-import { orderSellerPermission } from "../../market/purchase/sellerPermission";
+import { orderSellerPermission, type OrderFound } from "../../market/purchase/sellerPermission";
 import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -116,8 +116,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     : wallet.accountMismatch
       ? WALLET_ON_ANOTHER_ACCOUNT
       : estate.blocked;
-  const seller = useSellerPermission([chainId, order.marketplaceAddress.toLowerCase(), contractAddress.toLowerCase(), tokenId, order.price, order.id], () =>
-    orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id }),
+  const listing = [chainId, order.marketplaceAddress.toLowerCase(), contractAddress.toLowerCase(), tokenId, order.price, order.id];
+  // The order this dialog found on chain, held to by its purchase: another one may take its place at the same price.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- one for each listing the page shows
+  const found = useMemo<OrderFound>(() => ({}), [listing.join("|")]);
+  const seller = useSellerPermission(listing, () =>
+    orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id, found }),
   );
   const stopped = changed || blocked ? null : seller.stop;
   const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
@@ -163,6 +167,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         account: wallet.account,
         review: attempts.begin(),
         order: { id: order.id, contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
+        found,
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {

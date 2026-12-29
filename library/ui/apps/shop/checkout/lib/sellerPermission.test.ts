@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { ERC721_ABI } from "@shop/market/lib/contracts";
-import { minedThrough, noteMined } from "@web-core/shop-rpc";
+import { minedThrough, noteMined, resetHeadsForTests } from "@web-core/shop-rpc";
 import { readSellerPermission, type ListedToken, type PermissionReader } from "./sellerPermission";
 
 const at = (n: string) => `0x${n.repeat(40)}`;
@@ -31,7 +31,10 @@ const now = { sleep: async () => {} };
 const said = (chain: Chain, tokens = [token]) => readSellerPermission(137, tokens, node(chain).reader, now);
 const down = new Error("down");
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  resetHeadsForTests({ receipts: true });
+});
 
 describe("whether a listed token can be sold", () => {
   it.each<[string, Chain, string]>([
@@ -103,6 +106,44 @@ describe("whether a listed token can be sold", () => {
     expect(minedThrough(80002)).toBe(200n);
     expect(await readSellerPermission(80002, [token], node({ all: true, block: 199n }, 80002).reader, now)).toBe("unread");
     expect(await readSellerPermission(80002, [token], node({ all: true, block: 200n }, 80002).reader, now)).toBe("on");
+  });
+
+  /** A node whose head is each of `blocks` in turn, then the last; the seller turned the permission off at 201. */
+  const lagging = (blocks: bigint[], during: (block: bigint) => void = () => {}) => {
+    const at = node({ all: true });
+    at.reader.blockNumber.mockImplementation(async () => (blocks.length > 1 ? blocks.shift()! : blocks[0]!));
+    const answer = at.reader.callAt.getMockImplementation()!;
+    at.reader.callAt.mockImplementation(async (...args) => {
+      during(args[3]);
+      const off = args[3] === 201n && decodeFunctionData({ abi: ERC721_ABI, data: args[2] }).functionName === "isApprovedForAll";
+      return off ? (encodeFunctionResult({ abi: ERC721_ABI, functionName: "isApprovedForAll", result: false }) as Hex) : answer(...args);
+    });
+    return at;
+  };
+
+  it("takes no yes from an older block after one it couldn't read whole", async () => {
+    let failed = false;
+    const { reader } = lagging([201n, 200n], (block) => {
+      if (block === 201n && !failed) {
+        failed = true;
+        throw down;
+      }
+    });
+    expect(await readSellerPermission(137, [token], reader, now)).toBe("unread");
+    expect(reader.callAt.mock.calls.every(([, , , block]) => block === 201n)).toBe(true);
+  });
+
+  it("nor in a later check, until a node that is up to date answers", async () => {
+    expect(await readSellerPermission(137, [token], lagging([201n]).reader, now)).toBe("off");
+    expect(await readSellerPermission(137, [token], lagging([200n]).reader, now)).toBe("unread");
+    expect(await readSellerPermission(137, [token], lagging([200n, 200n, 200n, 200n, 202n]).reader, now)).toBe("on");
+    // Another chain's blocks say nothing of this one's.
+    expect(await readSellerPermission(80002, [token], node({ all: true, block: 5n }, 80002).reader, now)).toBe("on");
+  });
+
+  it("takes no yes from before a transaction seen mined while it was read", async () => {
+    const { reader } = lagging([200n], () => noteMined(137, 201n));
+    expect(await readSellerPermission(137, [token], reader, now)).toBe("unread");
   });
 
   it("ends at its deadline when the node never answers, and lets the reads go", async () => {

@@ -190,8 +190,6 @@ async function decideApproval(
   opts.onShort?.();
   const mana = manaToken(opts.chainId);
   if (isPolygon(opts.chainId)) {
-    await opts.beforeAsk?.();
-    opts.onStep?.("approve");
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the approval can never run.
     const nonce = await bounded(readNonce(mana, owner), ms);
     const hash = await sendMetaTransaction({
@@ -203,6 +201,10 @@ async function decideApproval(
       account: owner,
       readTimeoutMs: ms,
       review: opts.review,
+      beforeSign: async () => {
+        await opts.beforeAsk?.();
+        opts.onStep?.("approve");
+      },
       beforePost: opts.beforeAsk,
     });
     return settled(opts, key, { hash, allows: opts.amount, nonce }, release);

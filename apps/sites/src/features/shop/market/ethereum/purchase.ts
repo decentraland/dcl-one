@@ -40,7 +40,7 @@ import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, ri
 import { actionAgain, actionDone, removalOf, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
+import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
 
 /**
  * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
@@ -610,7 +610,7 @@ export class EthereumPurchaseStore {
   /** The head, no older than the account's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
-    return headAtLeast(chainId, minedFloor(records.show(account), chainId), sleep);
+    return headAtLeast(chainId, saleFloor(this.purchase.kind, chainId, minedFloor(records.show(account), chainId)), sleep);
   }
 
   /** The account's records, with what the chain says of the unresolved ones read again and kept. A failed read keeps them. */
@@ -771,7 +771,9 @@ export class EthereumPurchaseStore {
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
     ]);
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
-    const venue = handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked;
+    // An order is bought as this review found it: every step has to find that one still.
+    const venue =
+      handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked.kind === "legacy" && state.kind === "live" && state.order ? { ...asked, order: state.order } : asked;
     // An offer takes its own MANA, not the open ones': they are promises the account may not cover all at once.
     const manaNeed = { needed: venue.kind === "offer" ? venue.price : needed, balance: manaBalance };
     const noFee = { mana: manaNeed, eth: null };

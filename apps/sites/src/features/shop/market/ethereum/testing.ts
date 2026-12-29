@@ -5,6 +5,7 @@ import { encodeFunctionResult, keccak256, parseAbi, toFunctionSelector, type Abi
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
+import { resetHeadsForTests } from "@web-core/shop-rpc";
 import { RpcError, setRpcTransport } from "../lib/rpc";
 import type { ReceiptLog } from "../lib/tx";
 import { TurnTakenError, type Turn } from "./lock";
@@ -70,6 +71,7 @@ const hex = (value: bigint | number) => `0x${value.toString(16)}`;
 
 /** Installs `chain` as the RPC; the returned function restores the previous transport. */
 export function installChain(chain: FakeChain): () => void {
+  resetHeadsForTests({ receipts: true });
   return setRpcTransport(async (chainId, method, params) => {
     chain.asked.push(method);
     if (chain.delay) await new Promise((r) => setTimeout(r, chain.delay));

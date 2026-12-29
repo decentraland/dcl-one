@@ -28,6 +28,7 @@ import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/
 import { grantDirect } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
+import { SellerStoppedError } from "@dcl/one-ui/apps/shop/checkout/purchase/sellerCheck";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
 import { unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
@@ -643,11 +644,22 @@ export function useCheckout(
   // The approval step for the run of `ctx`: its grant reads that run's token, before the wallet is asked and once it signed.
   const requestApproval = useCallback(
     (request: ApprovalRequest, ctx: RailContext) =>
-      new Promise<boolean>((answer) => {
-        const resolve = (granted: boolean) => {
+      new Promise<boolean>((answer, refuse) => {
+        const over = () => {
           unanswered.current = null;
           setApproval(null);
+        };
+        const resolve = (granted: boolean) => {
+          over();
           answer(granted);
+        };
+        // A listing that can't be bought any more ends the run with its own reason: there is nothing left to authorize for.
+        const ended = (e: unknown): never => {
+          if (e instanceof SellerStoppedError && e.stop !== "unread") {
+            over();
+            refuse(e);
+          }
+          throw e;
         };
         unanswered.current = resolve;
         setApproval({
@@ -657,8 +669,8 @@ export function useCheckout(
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
-            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait });
-            await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });
+            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait }).catch(ended);
+            await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl }).catch(ended);
             await request.inEffect?.();
           },
           resolve,

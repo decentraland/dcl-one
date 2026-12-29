@@ -95,7 +95,8 @@ export type OnChainTrade = {
 
 export type EthereumVenue =
   /** A legacy order. `fingerprint`: an Estate's, read when the account confirmed; null for anything else. */
-  | { kind: "legacy"; marketplace: string; nft: string; tokenId: bigint; price: bigint; fingerprint: Hex | null }
+  /** `order`: the one the review found on the marketplace, which every step has to find there still; the page's `id` alone before it. */
+  | { kind: "legacy"; marketplace: string; nft: string; tokenId: bigint; price: bigint; fingerprint: Hex | null; order?: { id: Hex; seller?: string } }
   /** A signed trade. `manaCap`: its MANA leg, or for a USD-pegged one the most MANA the review showed it may take. */
   | { kind: "trade"; marketplace: string; nft: { contract: string; tokenId: bigint }; trade: OnChainTrade; manaCap: bigint }
   | { kind: "name"; controller: string; name: string }
@@ -401,6 +402,9 @@ function checkRent(venue: Extract<EthereumVenue, { kind: "rent" }>, chainId: Eth
   } else if (BigInt(venue.fingerprint) !== 0n || venue.parcels !== 0n || !WORD.test(venue.fingerprint)) mismatch("intent");
 }
 
+/** The ID a marketplace gave its order, in lowercase; null for anything else a page may call it by. */
+export const orderIdOf = (id: string | null | undefined): Hex | null => (id && WORD.test(id) && BigInt(id) !== 0n ? (id.toLowerCase() as Hex) : null);
+
 function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId: EthereumChainId, account: string): void {
   const book = LEGACY_MARKETPLACE[chainId];
   if (!book || !sameAddress(venue.marketplace, book.address)) mismatch("venue");
@@ -408,6 +412,8 @@ function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId:
   const land = landNetwork(chainId);
   const nft = venue.nft.toLowerCase();
   if (venue.tokenId < 0n || venue.price <= 0n) mismatch("intent");
+  // Another order may take its place at the same price: only the one reviewed is bought.
+  if (!venue.order || orderIdOf(venue.order.id) === null || !venue.order.seller || !ADDRESS.test(venue.order.seller)) mismatch("intent");
   // An Estate is bought only against the composition the account reviewed; nothing else carries a fingerprint.
   const estate = nft === land.estate.toLowerCase();
   if (estate !== (venue.fingerprint !== null)) mismatch("intent");

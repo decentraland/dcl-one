@@ -15,17 +15,19 @@ import { ASSET_TYPE, ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { ensRegistryAbi, nameRecordOf, registrarAbi } from "@shop/names/name";
 import { actionCall, type EthereumAction, type RentedAsset } from "@shop/market/lib/ethereumActions";
-import { OFFERS_CEILING, rentAmount, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
+import { OFFERS_CEILING, orderIdOf, rentAmount, type EthereumChainId, type EthereumPurchaseIntent, type EthereumVenue, type OnChainTrade } from "@shop/market/lib/sendIntent";
 import { tradeSignatureKeys } from "../lib/tradeSignatureKeys";
+import { seenThrough } from "@web-core/shop-rpc";
 import { onChainTrade, TRADE_ASSET, type Trade } from "../lib/trades";
 import { actionKey, actionProves, actionState, actionStep, isActionAlone } from "./actions";
-import { blockTime, callAt, codeAt, isRevert, onceBlockIsThere, type Sleep } from "./chain";
+import { blockTime, callAt, codeAt, isRevert, onceBlockIsThere, RPC_DEADLINE_MS, type Sleep } from "./chain";
+import { DeadlineError, withDeadline } from "./deadline";
 import { onChain, type SendRecord } from "./records";
 
 export { tradeSignatureKeys };
 
-/** A legacy order as the item page holds it. */
-export type LegacyOrderInput = { contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
+/** A legacy order as the item page holds it. `id`: its marketplace's, or only a name the catalog gives it. */
+export type LegacyOrderInput = { id?: string | null; contractAddress: string; tokenId: string; price: string; chainId: number; marketplaceAddress?: string | null };
 
 export type EthereumPurchase =
   /** `fingerprint`: an Estate's, read when its dialog opened (`readEstateAsShown`); none for anything else. */
@@ -246,6 +248,18 @@ export function spenderLabel(purchase: EthereumPurchase): string {
 /** The MANA a USD-pegged trade may take: the node's quote with the cap headroom the browser-wallet path allows. */
 export const USD_PEGGED_HEADROOM_PCT = 105;
 
+/** Whether a purchase of this kind buys a token from whoever has it on sale. */
+export const sellsToken = (kind: EthereumPurchase["kind"] | EthereumVenue["kind"]): boolean => kind === "legacy" || kind === "trade";
+
+/**
+ * The oldest block a purchase may be read at, `floor` for most. A sale is read at none older than any this page saw: a node
+ * that lags would tell what the seller allowed before they turned it off.
+ */
+export const saleFloor = (kind: EthereumPurchase["kind"] | EthereumVenue["kind"], chainId: EthereumChainId, floor: bigint): bigint => {
+  const seen = sellsToken(kind) ? seenThrough(chainId) : 0n;
+  return seen > floor ? seen : floor;
+};
+
 /**
  * The venue the guard checks, or null when the purchase can't be bought from here (another chain, a contract outside
  * the book, a USD-pegged trade without a quote, an Estate without its fingerprint, one known only from its records).
@@ -261,6 +275,7 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
       const estate = purchase.order.contractAddress.toLowerCase() === landNetwork(chainId).estate.toLowerCase();
       const fingerprint = estate ? (purchase.fingerprint ?? null) : null;
       if (estate && fingerprint === null) return null;
+      const id = orderIdOf(purchase.order.id);
       return {
         kind: "legacy",
         marketplace: book.address.toLowerCase(),
@@ -268,6 +283,7 @@ export function venueOf(purchase: EthereumPurchase, account: string, chainId: Et
         tokenId: BigInt(purchase.order.tokenId),
         price: BigInt(purchase.order.price),
         fingerprint,
+        ...(id === null ? {} : { order: { id } }),
       };
     }
     case "trade":
@@ -438,9 +454,9 @@ export async function recordIsWith(registrar: string, tokenId: bigint, to: strin
  * the time of `block`, never by this device's clock: one that runs ahead would end a listing that still sells, or call over
  * an offer that can still be accepted. `time`: that time, for a live trade's intent (`ChainClock`). `given`: for a NAME's
  * transfer, whether its recipient already controls its ENS record. `needs`: every read answered, and all that an offer's acceptance
- * lacks is the marketplace's permission over the collection.
+ * lacks is the marketplace's permission over the collection. `order`: the one a legacy marketplace has for the token.
  */
-export type VenueState = { kind: "live"; time?: bigint; given?: boolean } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown"; needs?: "permission" };
+export type VenueState = { kind: "live"; time?: bigint; given?: boolean; order?: { id: Hex; seller: string } } | { kind: "ended"; cause: ShopEthereumRefusal | null } | { kind: "over" } | { kind: "unknown"; needs?: "permission" };
 
 export async function venueState(venue: EthereumVenue, account: string, chainId: EthereumChainId, block: bigint, sleep: Sleep, opts: RentFacts = {}): Promise<VenueState> {
   // Any of the nodes behind the RPC may answer, and one that lags doesn't have the block yet.
@@ -450,14 +466,17 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
     switch (venue.kind) {
       case "legacy": {
         const [order, time] = await Promise.all([at({ address: venue.marketplace, abi: LEGACY_ORDER_ABI, functionName: "orderByAssetId", args: [venue.nft, venue.tokenId] }), timeOf()]);
-        const [, seller, , price, expiresAt] = order as readonly [Hex, string, string, bigint, bigint];
+        const [id, seller, , price, expiresAt] = order as readonly [Hex, string, string, bigint, bigint];
         if (/^0x0{40}$/i.test(seller) || price !== venue.price || expiresAt <= time) return { kind: "ended", cause: "listing-ended" };
+        // Another order took the place of the one reviewed, at the same price.
+        if (venue.order && (id.toLowerCase() !== venue.order.id || (venue.order.seller !== undefined && seller.toLowerCase() !== venue.order.seller))) return { kind: "ended", cause: "listing-ended" };
+        const live = { kind: "live" as const, order: { id: id.toLowerCase() as Hex, seller: seller.toLowerCase() } };
         const owner = (await at({ address: venue.nft, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string;
         if (owner.toLowerCase() !== seller.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
-        if (!(await mayTake(at, { contract: venue.nft, tokenId: venue.tokenId, owner, operator: venue.marketplace }))) return { kind: "ended", cause: "not-selling" };
-        if (venue.fingerprint === null) return { kind: "live" };
+        if (!(await mayTake({ chainId, block, sleep }, { contract: venue.nft, tokenId: venue.tokenId, owner, operator: venue.marketplace }))) return { kind: "ended", cause: "not-selling" };
+        if (venue.fingerprint === null) return live;
         const same = (await at({ address: venue.nft, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.tokenId, venue.fingerprint] })) as boolean;
-        return same ? { kind: "live" } : { kind: "ended", cause: "listing-ended" };
+        return same ? live : { kind: "ended", cause: "listing-ended" };
       }
       case "trade": {
         const trade = venue.trade;
@@ -485,7 +504,7 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
           return { kind: "ended", cause: "listing-ended" };
         }
         if (trade.checks.expiration <= time || owner.toLowerCase() !== trade.signer.toLowerCase() || !same) return { kind: "ended", cause: "listing-ended" };
-        if (!(await mayTake(at, { contract: venue.nft.contract, tokenId: venue.nft.tokenId, owner, operator: venue.marketplace }))) return { kind: "ended", cause: "not-selling" };
+        if (!(await mayTake({ chainId, block, sleep }, { contract: venue.nft.contract, tokenId: venue.nft.tokenId, owner, operator: venue.marketplace }))) return { kind: "ended", cause: "not-selling" };
         // A paused venue can't sell now, which says nothing of the listing itself.
         return paused ? { kind: "ended", cause: null } : { kind: "live", time };
       }
@@ -593,19 +612,36 @@ type Read = (call: { address: string; abi: Abi; functionName: string; args?: rea
 
 /**
  * Whether `operator` may take the token from its `owner`: allowed over their whole collection, or over that token. Either
- * read as given settles it; a failed read is thrown unless the other one did, as only both read as missing deny it.
+ * read as given settles it at once; a failed read is thrown unless the other one did, as only both read as missing deny it.
+ * Both, their retries included, have one deadline: this is read holding the account's send lock.
  */
-async function mayTake(at: Read, { contract, tokenId, owner, operator }: { contract: string; tokenId: bigint; owner: string; operator: string }): Promise<boolean> {
-  const read = (functionName: "isApprovedForAll" | "getApproved", args: readonly unknown[]) => at({ address: contract, abi: PERMISSION_ABI, functionName, args });
+async function mayTake({ chainId, block, sleep }: { chainId: EthereumChainId; block: bigint; sleep: Sleep }, { contract, tokenId, owner, operator }: { contract: string; tokenId: bigint; owner: string; operator: string }): Promise<boolean> {
+  let over = false;
+  const read = (functionName: "isApprovedForAll" | "getApproved", args: readonly unknown[]) =>
+    onceBlockIsThere(async () => {
+      if (over) throw new DeadlineError();
+      return callAt(chainId, block, { address: contract, abi: PERMISSION_ABI, functionName, args } as never);
+    }, sleep);
   const given = [
     read("isApprovedForAll", [owner, operator]).then((all) => all === true),
     read("getApproved", [tokenId]).then((one) => (one as string).toLowerCase() === operator.toLowerCase()),
   ];
-  const answers = await Promise.allSettled(given);
-  if (answers.some((a) => a.status === "fulfilled" && a.value)) return true;
-  const failed = answers.find((a) => a.status === "rejected");
-  if (failed) throw failed.reason;
-  return false;
+  try {
+    return await withDeadline(
+      RPC_DEADLINE_MS,
+      () =>
+        new Promise<boolean>((resolve, reject) => {
+          for (const one of given) one.then((yes) => yes && resolve(true)).catch(() => {});
+          void Promise.allSettled(given).then((answers) => {
+            const failed = answers.find((a) => a.status === "rejected");
+            if (failed) reject(failed.reason);
+            else resolve(answers.some((a) => a.status === "fulfilled" && a.value));
+          });
+        }),
+    );
+  } finally {
+    over = true;
+  }
 }
 
 const PERMISSION_ABI = parseAbi(["function getApproved(uint256) view returns (address)", "function isApprovedForAll(address, address) view returns (bool)"]);

@@ -46,6 +46,7 @@ const LEGACY = LEGACY_MARKETPLACE[CHAIN_ID]!.address.toLowerCase();
 const TRADES = deployedOffChainMarketplaces(CHAIN_ID)[0]!.address.toLowerCase();
 const PRICE = 5n * 10n ** 18n;
 const FINGERPRINT = `0x${"f0".repeat(32)}` as Hex;
+const ORDER = { id: `0x${"01".repeat(32)}` as Hex, seller: SELLER };
 
 function trade(overrides: Partial<OnChainTrade> = {}): OnChainTrade {
   return {
@@ -69,8 +70,8 @@ function trade(overrides: Partial<OnChainTrade> = {}): OnChainTrade {
 }
 
 const VENUES: Record<"legacy" | "estate" | "trade" | "name", EthereumVenue> = {
-  legacy: { kind: "legacy", marketplace: LEGACY, nft: LAND, tokenId: 7n, price: PRICE, fingerprint: null },
-  estate: { kind: "legacy", marketplace: LEGACY, nft: ESTATE, tokenId: 3n, price: PRICE, fingerprint: FINGERPRINT },
+  legacy: { kind: "legacy", marketplace: LEGACY, nft: LAND, tokenId: 7n, price: PRICE, fingerprint: null, order: ORDER },
+  estate: { kind: "legacy", marketplace: LEGACY, nft: ESTATE, tokenId: 3n, price: PRICE, fingerprint: FINGERPRINT, order: ORDER },
   trade: { kind: "trade", marketplace: TRADES, nft: { contract: LAND, tokenId: 7n }, trade: trade(), manaCap: PRICE },
   name: { kind: "name", controller: CONTROLLER, name: "juanito" },
 };
@@ -242,6 +243,15 @@ describe("checkEthereumPurchaseIntent", () => {
     it("should refuse a used NAME until the Shop can reclaim it", () => {
       const nft = landNetwork(CHAIN_ID).nameRegistrar.toLowerCase();
       expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+    });
+
+    it.each([
+      ["no order", undefined],
+      ["an order whose seller nobody read", { id: ORDER.id }],
+      ["an ID that isn't the marketplace's", { ...ORDER, id: "order-1" as Hex }],
+      ["the ID of no order", { ...ORDER, id: `0x${"00".repeat(32)}` as Hex }],
+    ])("should refuse one held to %s", (_, order) => {
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, order } as EthereumVenue), CHAIN_ID, NOW))).toBe("intent");
     });
 
     it("should refuse an Estate without the fingerprint read on open", () => {
