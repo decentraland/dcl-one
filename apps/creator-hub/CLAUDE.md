@@ -10,7 +10,7 @@ Decentraland Creator Hub is a monorepo (a pnpm workspace) with three packages:
 
 Dependencies flow: `asset-packs` → `inspector` → `creator-hub` (each depends on the previous via `file:` links).
 
-Install, run and test with pnpm, at the version the root `package.json` pins (`corepack enable` provides it). `pnpm-workspace.yaml` holds the workspace's install settings; `packages/inspector/agents/bevy` is a separate project with its own lock and settings. The two published manifests (`packages/asset-packs`, `packages/inspector`) carry nothing pnpm-specific: no `packageManager`, no `workspace:` range, and their own scripts chain with `npm run`, so the packed `package.json` is the one in the tree.
+Install, run and test with pnpm, at the version the root `package.json` pins (`corepack enable` provides it). `pnpm-workspace.yaml` holds the workspace's install settings; `packages/inspector/agents/bevy` is a separate project with its own lock and settings. The two published manifests (`packages/asset-packs`, `packages/inspector`) carry no `packageManager` and no `workspace:` range, so the packed `package.json` is the one in the tree. Their own scripts chain with `pnpm run`.
 
 A fourth, private package `@dcl/zip-extract` (`packages/zip-extract`) provides the zip reader (`index.js`) and writer (`write.js`). An `extract-zip` override in both `pnpm-workspace.yaml` files points `@dcl/sdk-commands` at the reader. The reader makes no link and writes only below the target folder.
 
@@ -132,10 +132,10 @@ The rest — build-once caching, e2e selection and the `Creator Hub e2e` status,
 - **Lint scope**: `make lint` / `pnpm run lint` runs `oxlint --deny-warnings .` through the launcher (`scripts/rolldown.js`) over every `.js`, `.cjs`, `.ts` and `.tsx` file outside dot folders. Seven rules that oxlint enables by default are off in `.oxlintrc.json` because the tree has findings for them; turning one on surfaces a backlog. Before you "fix" an apparent violation: smart-item sources under `packages/asset-packs/packs/` use an `@jsx ReactEcs.createElement` pragma the linter cannot see, so the factory import reads as unused (deleting it breaks the build); the React hooks rules are off, so a `react-hooks/*` disable directive suppresses nothing; oxlint ignores `/* eslint-env */`, so a file that needs other globals gets an `env` override in `.oxlintrc.json`. Semicolons, quotes and trailing commas are Prettier's alone.
 - **Prettier**: `.prettierrc` is the contract — follow it, don't infer style from surrounding code. The `pnpm run format` glob is only `**/*.{js,ts,tsx,json}`: CSS is configured (double quotes) but never checked, so stylesheets drift and a passing `pnpm run format` says nothing about them.
 - **Import order**: a convention that no lint rule checks. React first, then `@dcl/*`, then internal, then relative.
-- **Component-directory barrels**: inspector component directories use a per-directory `index.ts` barrel (`export { X } from './X'`) — ~30/31 dirs follow this. Add one when creating a component; don't strip these barrels for file-count reduction — it breaks the established convention.
+- **Component-directory barrels**: inspector component directories use a per-directory `index.ts` barrel (`export { X } from './X'`) — nearly all of them follow this. Add one when creating a component; don't strip these barrels for file-count reduction — it breaks the established convention.
 - **Unused vars**: prefix with `_` (e.g., `_unused`).
 - **Comments**: code must be self-explanatory (clear names, small functions). Do NOT write comments that only restate what the next line does — delete them. Keep only comments that add value the code can't convey: the non-obvious _why_ (rationale, trade-off, gotcha, bug/constraint reference), invariants, or warnings.
-- **Module type**: ESM (`"type": "module"` in all package.json files).
+- **Module type**: the root and `packages/creator-hub` are ESM (`"type": "module"`). `packages/asset-packs` and `packages/inspector` set no `type` and `packages/zip-extract` is `commonjs`, so a plain `.js` Node script there uses `require`.
 - **Node version**: >=24 (`engines` in the root `package.json`).
 
 ## Component styles
@@ -156,7 +156,7 @@ Guardrails that always apply; the rest is in `docs/gotchas.md`.
 
 ## Design handoff
 
-- The UI is moving to dcl-one's [`library/ui`](../../library/ui) (`@dcl/one-ui`), a plain-CSS React UI. Until the renderer and the inspector can import it, they build on the atoms in `packages/creator-hub/renderer/src/atoms`; the inspector imports Button, Spinner and DclLogomark from there through its `@atoms` alias. Our tokens don't follow ui3's names yet, and some shared names carry different values (`--brand-dark`, `--r-card`, `--text`); ui3's values win when the UI moves. Until the move, `docs/DESIGN.md` documents the current inspector and Creator Hub.
+- The UI is moving to dcl-one's [`library/ui`](../../library/ui) (`@dcl/one-ui`), a plain-CSS React UI. Today the renderer can import what `library/ui/apps/creatorHub.ts` exports (the tooltip and the LAND maps), and the inspector the icons and the tooltip. The rest builds on the atoms in `packages/creator-hub/renderer/src/atoms`; the inspector imports Button, Spinner and DclLogomark from there through its `@atoms` alias. Our tokens use ui3's names, but some carry different values (`--brand-dark`, `--r-card`, `--text`); ui3's values win when the UI moves. Until the move, `docs/DESIGN.md` documents the current inspector and Creator Hub.
 - Owner: `dcl-designer-specialist` pulls frames into specs, syncs `docs/DESIGN.md` and the token blocks, and validates the render against Figma.
 - On any Figma cue (a `figma.com` URL or the word "figma"), read [`.ai/skills/figma/SKILL.md`](.ai/skills/figma/SKILL.md) FIRST: it holds the design loop, the Figma MCP budget and the browser fallback. A `UserPromptSubmit` hook (`.ai/hooks/figma/hook.py`; its docstring says why `.claude/settings.json` wraps it in a shell `case`) fires the reminder when the session starts in `apps/creator-hub`.
 
