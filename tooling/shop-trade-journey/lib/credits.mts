@@ -78,7 +78,7 @@ export const purchasesOf = async (key: Hex, address: string, sites: string): Pro
 
 /** What the site lists for the purchase of that credit, once none of it is pending. */
 export function endOf(purchases: CreditsPurchase[], salt: string): CreditsPurchase[] | undefined {
-  const lines = purchases.filter((p) => p.salt.toLowerCase() === salt);
+  const lines = purchases.filter((p) => String(p.salt).toLowerCase() === salt);
   return lines.length && lines.every((p) => p.status !== "PENDING") ? lines : undefined;
 }
 /** Judges how the purchase of one `item` ended, from the site's list, the chain and the wallet's Credits: it is all done, or
@@ -86,6 +86,7 @@ export function endOf(purchases: CreditsPurchase[], salt: string): CreditsPurcha
 export function settledOrBack(lines: CreditsPurchase[], item: { contract: string; itemId: string }, minted: { hash: Hex }[], { had, left, price }: { had: number; left: number; price: number }): string {
   const [end] = lines;
   if (lines.length !== 1 || !end || end.contractAddress?.toLowerCase() !== item.contract.toLowerCase() || end.itemId !== item.itemId) throw new Error(`the site lists ${lines.map((l) => `item ${l.itemId}`).join(" and ") || "nothing"} for this purchase, which was of item ${item.itemId}`);
+  if (end.status !== "SETTLED" && end.status !== "EXPIRED") throw new Error(`the site says “${end.status}” of this purchase, which is no way to end`);
   const spent = end.status === "SETTLED";
   const says = `the site says ${end.status}, A got ${minted.length} of the item, and its Credits went from ${had} to ${left}, at a price of ${price}`;
   if (minted.length !== (spent ? 1 : 0) || cents(had) - cents(left) !== (spent ? cents(price) : 0)) throw new Error(says);

@@ -51,6 +51,7 @@ describe("how a purchase with Credits ended", () => {
     const other = line({ id: "2", salt: `0x${"0b".repeat(32)}`, status: "EXPIRED" });
     assert.deepEqual([endOf([other], SALT), endOf([other, line({ status: "PENDING" })], SALT), endOf([other, line({ salt: SALT.toUpperCase().replace("0X", "0x") })], SALT)?.length], [undefined, undefined, 1]);
   });
+  it("isn't waited for once the site says something else of it", () => assert.equal(endOf([line({ status: undefined as never })], SALT)?.length, 1));
   it("is with the item and without the Credits, or the other way around", () => {
     assert.match(settledOrBack([line()], item, minted, spent), /^Spent: from 20 to 14/);
     assert.match(settledOrBack([line({ status: "EXPIRED", txHash: null })], item, [], back), /^Back: A has its 20 Credits/);
@@ -66,6 +67,8 @@ describe("how a purchase with Credits ended", () => {
     ["two of the item", [line()], [...minted, ...minted], spent, /A got 2/],
     ["Credits given back and the item kept", [line({ status: "EXPIRED" })], minted, back, /says EXPIRED, A got 1/],
     ["Credits not given back", [line({ status: "EXPIRED" })], [], spent, /says EXPIRED/],
+    ["no status, and nothing moved", [line({ status: undefined as never })], [], back, /“undefined” of this purchase/],
+    ["a status that nobody knows, and nothing moved", [line({ status: "RETIRED" as never })], [], back, /“RETIRED” of this purchase/],
     ["a price that can't be read", [line()], minted, { ...spent, price: NaN }, /no amount of Credits/],
     ["a balance that can't be read", [line({ status: "EXPIRED" })], [], { ...back, left: NaN }, /no amount of Credits/],
   ] as const) it(`fails with ${what}`, () => assert.throws(() => settledOrBack([...lines], item, [...got] as never, credits), says));

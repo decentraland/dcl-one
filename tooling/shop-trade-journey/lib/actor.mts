@@ -59,8 +59,8 @@ export function leaked(actors: Pick<Actor, "name" | "wallet" | "cut">[]): string
 /** Where a signed call goes to the relay, what a wallet signs goes to the Shop, a purchase or a publication takes its Credits,
  * and a pack of them is ordered. */
 const SENDS = /\/(transactions|trades|rentals-listings|coupons|pack-orders|credit-authorizations(\/(batch|publication))?|credits\/(authorize(\/batch)?|authorize-publication))$/;
-/** Where a page asks for the credit of a purchase. */
-const GIVES_CREDIT = /\/(credit-authorizations|credits\/authorize)(\/batch)?$/;
+/** Where a page asks the site for the credit of a purchase. */
+const GIVES_CREDIT = /^\/(shop-api\/v1\/credit-authorizations|credits\/credits\/authorize)(\/batch)?$/;
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
@@ -106,7 +106,14 @@ export async function openActor(
   const relay: RelayAnswer[] = [];
   const relayed: Promise<Relayed>[] = [];
   const answers = new Map<PageRequest, (r: Relayed) => void>();
+  // Each with the credits of the step that it was asked in: its answer can come once another one has begun.
+  const credits = new Map<PageRequest, TestnetWallet["credits"]>();
   page.on("request", (request) => {
+    // A stand-in for the site tells the wallet itself of the ones that it makes up.
+    if (!wallet.holds && request.method() === "POST") {
+      const { origin, pathname } = new URL(request.url());
+      if (origin === new URL(sites).origin && GIVES_CREDIT.test(pathname) && request.frame() === page.mainFrame()) credits.set(request, wallet.credits);
+    }
     // What a stand-in gets reaches no relay.
     if (wallet.standIn || request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/transactions")) return;
     relayed.push(new Promise((resolve) => answers.set(request, resolve)));
@@ -115,10 +122,7 @@ export async function openActor(
   page.on("requestfailed", (request) => answers.get(request)?.(null));
   page.on("response", (response) => {
     const request = response.request();
-    // A stand-in for the site tells the wallet itself of the ones that it makes up.
-    if (!wallet.holds && request.method() === "POST" && GIVES_CREDIT.test(new URL(request.url()).pathname) && response.status() < 300) {
-      wallet.credits.push(response.json().then((body) => issued(request.postDataJSON(), body)).catch(() => null));
-    }
+    if (response.status() < 300) credits.get(request)?.push(response.json().then((body) => issued(request.postDataJSON(), body)).catch(() => null));
     const tell = answers.get(request);
     if (!tell) return;
     const add = (body: unknown) => {
