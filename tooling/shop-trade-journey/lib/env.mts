@@ -52,3 +52,10 @@ export function parseTopup(value: string | undefined): string {
   if (!/^\d+(\.\d{1,2})?$/.test(text) || Number(text) <= 0 || Number(text) > 10_000) throw new Error("E2E_TOPUP must be credits from 0.01 to 10000");
   return text;
 }
+
+/** The tests' inbox with a tag, which reaches it all the same: an address that is nobody's own. */
+export function taggedInbox(address: string | undefined, tag: string): string {
+  const [, user, host] = address?.trim().match(/^([^\s@+"]+)@([^\s@"]+)$/) ?? [];
+  if (!user) throw new Error("E2E_INBOX_ADDRESS must be the tests' email address, with no +tag");
+  return `${user}+${tag}@${host}`;
+}

@@ -708,9 +708,9 @@ impl Session {
     /// Whether this session may pay MANA settling on `chain`: a web3 wallet
     /// anywhere; a web2 (managed) account only where the payment is a relayed
     /// meta-transaction (no native gas), since its in-app signer signs EIP-712
-    /// data and holds no gas. For a MANA-only line the route must also be one
-    /// the relay takes (`policy`'s `relayed`). The chain refuses a payment
-    /// without the MANA; clients offer it only while the account holds some.
+    /// data and holds no gas. The route must also be one the relay takes
+    /// (`policy`'s `relayed`). The chain refuses a payment without the MANA;
+    /// clients offer it only while the account holds some.
     pub fn pays_mana_on(self, chain: ChainId) -> bool {
         match self {
             Self::Web3 { .. } => true,

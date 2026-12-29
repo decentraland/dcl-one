@@ -41,6 +41,11 @@ export type PurchaseOffer = {
    * alone says nothing about it (a USD-pegged listing is quoted in MANA too).
    */
   splittable?: boolean;
+  /**
+   * From the server's MANA terms (`ManaExecution`): whether the buyer's own wallet pays the network fee. On Polygon that is
+   * a sale the relay doesn't take: a legacy order, a rental, or a price below the relay's minimum. Absent: no MANA terms.
+   */
+  mana?: { nativeGasRequired: boolean };
 };
 
 /** The identity and economics of the coupon an offer was priced with. */

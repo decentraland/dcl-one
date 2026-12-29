@@ -90,7 +90,7 @@ const COPY = {
   },
   ETH: {
     buy: 'Buy ETH',
-    lead: "ETH is Ethereum's currency. Your account pays the network fee of a purchase on Ethereum with it. What you don't use stays in your account.",
+    lead: "ETH is Ethereum's currency. Your account pays network fees on Ethereum with it. What you don't use stays in your account.",
     onItsWay: 'Your ETH is on its way!',
     note: 'You can close this. View status, beside the network fee of your purchase, opens it again.',
     back: 'Back to your purchase',

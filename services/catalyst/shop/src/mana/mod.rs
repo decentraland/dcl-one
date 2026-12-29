@@ -45,7 +45,7 @@ use crate::http::Outbound;
 use crate::market::MarketplaceState;
 use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
 use crate::shared::writes::DataWrites;
-use crate::types::ChainId;
+use crate::types::{ChainId, ManaWei};
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -58,6 +58,9 @@ pub struct Settings {
     /// `COLLECTIONS_CHAIN_ID`: which book of venues the process settles on
     /// ([`settlement_book`]).
     pub collections_chain_id: u64,
+    /// `MIN_SALE_VALUE_IN_WEI`, the relay's own (`evm::Settings`): below it the MANA of a sale is
+    /// offered only to a wallet that sends its own transaction. Zero: no minimum.
+    pub relay_minimum: ManaWei,
 }
 
 impl Default for Settings {
@@ -67,6 +70,7 @@ impl Default for Settings {
             track_interval: Duration::from_secs(15),
             idle_interval: Duration::ZERO,
             collections_chain_id: ChainId::POLYGON.0,
+            relay_minimum: ManaWei::default(),
         }
     }
 }

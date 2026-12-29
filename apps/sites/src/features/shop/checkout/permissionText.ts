@@ -28,6 +28,7 @@ const ACTION: Record<PermissionUse, PermissionAction> = {
   rent: "rent",
   "rent-out": "rent",
   publish: "publish",
+  "publish-linked": "publish",
 };
 
 export const actionOf = ({ use }: Permission): PermissionAction => ACTION[use];
@@ -44,8 +45,9 @@ const TEXT: Record<Exclude<PermissionUse, SellUse>, Text> = {
   },
   "old-market": { what: "Pays for listings and offers made on an earlier version of the Marketplace.", off: "offers you still have open there can't be accepted." },
   "original-market": { what: "Pays for listings made on the original Marketplace.", off: "buying one of those listings asks for it again." },
-  "first-market": { what: "Pays for listings made on the first version of the original Marketplace.", off: "you can't buy one of those listings until it's on again." },
+  "first-market": { what: "Paid for listings made on the first version of the original Marketplace.", off: "nothing changes in the Shop: it doesn't sell those listings any more." },
   publish: { what: "Pays the fee when you publish a collection.", off: "your next publication asks for it again." },
+  "publish-linked": { what: "Pays the fee when you publish linked items.", off: "your next publication of linked items asks for it again." },
   "old-offers": { what: "Pays for offers you made on the original Marketplace.", off: "offers you still have open there can't be accepted. You can make a new offer instead." },
   credits: { what: "Pays the MANA part when you buy with Credits and MANA.", off: "your next purchase asks only for the MANA it needs." },
   rent: { what: "Pays for LAND you rent.", off: "your next rental asks for it again." },
@@ -99,6 +101,8 @@ export function holderName({ use, chainId, spenderAddress }: Permission): string
       return "Original Decentraland Marketplace (first version)";
     case "publish":
       return "Decentraland Collection Manager";
+    case "publish-linked":
+      return "Decentraland Third Party Registry";
     case "old-offers":
       return "Decentraland Offers";
     case "credits":
