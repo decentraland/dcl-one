@@ -73,6 +73,8 @@ export type ShopRentStep =
       /** The rent to check. */
       kind: 'review'
       details: ShopRentDetails
+      /** Leaves out what an operator is, while the notice says something the tenant has to act on. */
+      hideOperatorNote?: boolean
       canContinue: boolean
       onContinue: () => void
     } & Back)
@@ -83,6 +85,8 @@ export type ShopRentStep =
       typed: string
       onTyped: (value: string) => void
       typedError?: string
+      /** What Continue sends by itself, for an account no wallet asks: the line under Confirm says it. */
+      sends?: 'approval-and-rent' | 'rent'
       canContinue: boolean
       onContinue: () => void
       /** What it waits for while Continue is under way, such as "Approve MANA for the Rentals contract in your wallet." */
@@ -157,7 +161,8 @@ function Lead({ title, children }: { title: string; children: ReactNode }) {
 function Land({ item }: { item: ShopRentItem }) {
   return (
     <CartItem
-      art={<ItemThumb image={item.image} size={137} categoryIcon={<GeneralMapPin size={16} aria-hidden="true" />} />}
+      className={styles.land}
+      art={<ItemThumb image={item.image} className={styles.thumb} categoryIcon={<GeneralMapPin size={16} aria-hidden="true" />} />}
       title={item.name}
       creator={
         item.owner
@@ -303,7 +308,11 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
               <RadioLabel
                 key={`${period.days}-${index}`}
                 name="shop-rent-period"
-                label={`${period.days} ${period.days === 1 ? 'day' : 'days'} · ${period.total} MANA`}
+                label={
+                  <>
+                    {period.days} {period.days === 1 ? 'day' : 'days'} · <ManaAmount amount={period.total} network="ethereum" iconSize={16} tip={false} className={styles.balance} />
+                  </>
+                }
                 checked={step.picked === index}
                 onChange={() => step.onPick(index)}
               />
@@ -319,9 +328,11 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
           <Lead title="Review">Check the details before you pay.</Lead>
           <Land item={item} />
           <Details details={step.details} />
-          <Alert tone="info" role="note">
-            The operator is who can build and publish scenes on the {subject}.
-          </Alert>
+          {step.hideOperatorNote ? null : (
+            <Alert tone="info" role="note">
+              The operator is who can build and publish scenes on the {subject}.
+            </Alert>
+          )}
         </>
       )
       actions = [back('Back', step.onBack), next('Continue', { disabled: !step.canContinue, onClick: step.onContinue })]
@@ -329,7 +340,11 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
     case 'confirm':
       body = (
         <>
-          <Lead title="Confirm">Type the total to confirm the price of your rental.</Lead>
+          <Lead title="Confirm">
+            {step.sends === undefined
+              ? 'Type the total to confirm the price of your rental.'
+              : `Type the total to confirm. We’ll ${step.sends === 'rent' ? '' : 'approve the MANA and '}pay the rent.`}
+          </Lead>
           <Land item={item} />
           <Details details={step.details} />
           <form
@@ -360,7 +375,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
     case 'approval':
       body = (
         <>
-          <Lead title="Confirm">Approving the MANA for this rental.</Lead>
+          <Lead title="Confirm">{step.confirmed ? 'Your MANA is approved.' : 'Approving the MANA for this rental.'}</Lead>
           <section className={styles.pay} aria-labelledby={`${formId}-pay`}>
             <h3 id={`${formId}-pay`} className={styles.payTitle}>
               Pay with MANA
@@ -383,7 +398,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
             </dl>
             {step.confirmed ? (
               <Alert tone="success" role="status">
-                Your MANA approval confirmed. Continue to pay the rent.
+                Continue to pay the rent.
               </Alert>
             ) : (
               <Alert tone="info" role="status" icon={<Spinner variant="light" size={20} aria-hidden />}>
@@ -415,7 +430,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
       body = (
         <>
           <Lead title="Rent">
-            Your MANA is approved. Pay the rent to get {item.name} for {step.days} {step.days === 1 ? 'day' : 'days'}.
+            {held ? 'Renting' : 'Your MANA is approved. Pay the rent to get'} {item.name} for {step.days} {step.days === 1 ? 'day' : 'days'}.
           </Lead>
           <Land item={item} />
           <Details details={step.details} />

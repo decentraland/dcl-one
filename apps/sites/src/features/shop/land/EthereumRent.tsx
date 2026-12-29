@@ -184,6 +184,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
           typed,
           onTyped: setTyped,
           typedError: typedManaProblem(typed),
+          sends: review && !review.steps.includes("approve") ? "rent" : "approval-and-rent",
           canContinue: ready && parseTypedMana(typed) === price,
           onContinue: () => {
             setConfirmed(true);
@@ -198,6 +199,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
       {
         kind: "review",
         details: { ...details, onChangeOperator: () => setChanging(true) },
+        hideOperatorNote: ethShort,
         canContinue: ready,
         onContinue: () => setStage("confirm"),
         onBack: () => (onBack ? onBack() : onClose()),

@@ -611,8 +611,15 @@ export default function RentPage(props: RentPageProps) {
         />
       );
     } else if (shown.kind === "review" && details) {
-      step = { kind: "review", details: { ...details, onChangeOperator: () => setPhase({ kind: "operator" }) }, canContinue: canRent, onContinue: () => setPhase({ kind: "confirm" }), onBack: () => setPhase({ kind: "select" }) };
       notice = notices();
+      step = {
+        kind: "review",
+        details: { ...details, onChangeOperator: () => setPhase({ kind: "operator" }) },
+        hideOperatorNote: notice !== undefined,
+        canContinue: canRent,
+        onContinue: () => setPhase({ kind: "confirm" }),
+        onBack: () => setPhase({ kind: "select" }),
+      };
     } else if ((shown.kind === "confirm" || (shown.kind === "renting" && shown.at === "confirm") || (shown.kind === "outcome" && shown.at === "confirm")) && details && stepTotal !== null) {
       step = {
         kind: "confirm",

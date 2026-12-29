@@ -1851,7 +1851,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.change(screen.getByLabelText("Enter 30 to confirm"), { target: { value: "30" } });
     fireEvent.click(await enabledButton("Continue"));
     // The approval it sent confirmed: Rent is the tenant's to press.
-    expect(await screen.findByText("Your MANA approval confirmed. Continue to pay the rent.")).toBeInTheDocument();
+    expect(await screen.findByText("Continue to pay the rent.")).toBeInTheDocument();
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     fireEvent.click(await enabledButton("Continue"));
     fireEvent.click(await enabledButton("Rent"));
@@ -2117,7 +2117,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       const wallet = await confirm(0n, 0);
       expect(await screen.findByText(/Once it does, you can finish your rental here\./)).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", `https://etherscan.io/tx/0x${"1".padStart(64, "0")}`);
-      expect(await screen.findByText("Your MANA approval confirmed. Continue to pay the rent.")).toBeInTheDocument();
+      expect(await screen.findByText("Continue to pay the rent.")).toBeInTheDocument();
       fireEvent.click(await enabledButton("Continue"));
       expect(await enabledButton("Rent")).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
@@ -2211,9 +2211,9 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
         end.now = "confirmed";
         await waitFor(() => expect(end.seen).toBe(true));
         await settle();
-        expect(screen.queryByText("Your MANA approval confirmed. Continue to pay the rent.")).toBeNull();
+        expect(screen.queryByText("Continue to pay the rent.")).toBeNull();
         signIn(TENANT);
-        expect(await screen.findByText("Your MANA approval confirmed. Continue to pay the rent.")).toBeInTheDocument();
+        expect(await screen.findByText("Continue to pay the rent.")).toBeInTheDocument();
       });
 
       it("shows the other account only a balance read for it, and none when it can't be read", async () => {

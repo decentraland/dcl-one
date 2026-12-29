@@ -533,6 +533,27 @@ describe("an email account on a LAND for sale", () => {
   });
 
   it.each([
+    ["asks to sign in again in the place of Rent while email accounts rent on Ethereum", true],
+    ["shows the rent price alone while they don't", false],
+  ])("whose signer isn't here, on a LAND for rent: %s", async (_, on) => {
+    capability.on = false;
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { land } = landNetwork(1);
+    const signIn = vi.fn();
+    const host = fixtureHost("web2", BOOK.buyer, { provider: null, signerAway: () => "managed", onSignIn: signIn });
+    page({ ...own, order: null, rental: rentalListing({ status: "open", tokenId: BOUGHT, contractAddress: land }), nft: { ...own.nft, contractAddress: land, owner: RESELLER } }, land, [], { "dapps-shop-ethereum-by-email": on }, host);
+    expect(await screen.findByTestId("land-rent-price")).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.queryByTestId("land-rent")).toBeNull();
+    expect(screen.queryByText(/wallet/i)).toBeNull();
+    if (!on) return expect(screen.queryByTestId("land-rent-sign-in")).toBeNull();
+    expect(screen.getByTestId("land-rent-sign-in-again")).toHaveTextContent(/^Sign in again to continue\.$/);
+    fireEvent.click(screen.getByTestId("land-rent-sign-in"));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     ["Remove listing", "land-remove", true],
     ["Transfer", "land-transfer", false],
   ])("draws Manage and %s, one over the other, each in its own look", async (_, other, onSale) => {

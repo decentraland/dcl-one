@@ -33,6 +33,25 @@
     text-align: end;
   }
 
+  .thumb {
+    --item-thumb-size: 137px;
+  }
+
+  /* A shorter LAND card on a phone, so less of the step is below the fold. */
+  @media (max-width: 599.95px) {
+    .body .land {
+      min-height: 88px;
+    }
+
+    .body .land > :first-child {
+      width: 86px;
+    }
+
+    .body .thumb {
+      --item-thumb-size: 86px;
+    }
+  }
+
   .periods {
     display: flex;
     flex-direction: column;

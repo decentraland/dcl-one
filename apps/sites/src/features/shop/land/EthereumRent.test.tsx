@@ -103,12 +103,21 @@ describe("an email account's rent on Ethereum", () => {
     // The balances cover it: no screen of their own.
     expect(screen.queryByRole("dialog", { name: "Rent on Ethereum" })).toBeNull();
     fireEvent.click(await enabledButton("Continue"));
+    expect(screen.getByText("Type the total to confirm. We’ll approve the MANA and pay the rent.")).toBeInTheDocument();
     fireEvent.change(await screen.findByLabelText("Enter 30 to confirm"), { target: { value: "29" } });
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     expect(did.confirm).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Enter 30 to confirm"), { target: { value: "30" } });
     fireEvent.click(await enabledButton("Continue"));
     expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it("should not say it approves the MANA when the allowance covers the rent already", async () => {
+    show({ review: { ...REVIEW, steps: ["rent"] } as EthereumPurchaseView["review"] });
+    open();
+    await rent();
+    fireEvent.click(await enabledButton("Continue"));
+    expect(await screen.findByText("Type the total to confirm. We’ll pay the rent.")).toBeInTheDocument();
   });
 
   it("should go back from Review to the periods, with nothing sent", async () => {
@@ -141,6 +150,8 @@ describe("an email account's rent on Ethereum", () => {
     await rent();
     const short = await screen.findByTestId("shop-rent-eth-short");
     expect(short).toHaveTextContent("You need more ETH on Ethereum to pay the network fee. It can cost up to 0.003 ETH, and you have 0 ETH.");
+    // One box to act on: what an operator is waits.
+    expect(screen.queryByText(/^The operator is who can build/)).toBeNull();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.click(within(short).getByRole("button", { name: "Buy ETH" }));
     expect(await screen.findByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();

@@ -17,6 +17,7 @@ import { Link, useNavigate, useHref, useLinkClickHandler } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
+import { pdpText } from "@shop/detail/lib/copy";
 import { landTokenId } from "@shop/land/contracts";
 import { EstateUpgradeWarning } from "../../land/LandSections";
 import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } from "@shop/land/api";
@@ -774,6 +775,9 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
     onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
   });
 
+  // An email account whose signer is gone would rent it from there once it signs in again.
+  const signsInToRent = sendsLater && !web3 && !byEmail && !reported && !partOfEstate && !!onSignIn;
+
   // Sale comes first while there is something in it: an order, or a purchase this account sent and hasn't seen end. A LAND
   // only listed for rent shows the rent alone, with no tabs.
   const onSale = !!order || onEthereum.underWay;
@@ -856,6 +860,15 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                       >
                         Rent
                       </LinkButton>
+                    ) : signsInToRent ? (
+                      <>
+                        <Alert tone="warning" role="alert" data-testid="land-rent-sign-in-again">
+                          {pdpText("itemDetail.signInAgain")}
+                        </Alert>
+                        <Button className="shop-landtoken__wide" contentLayout="center" onClick={onSignIn} data-testid="land-rent-sign-in">
+                          Sign in
+                        </Button>
+                      </>
                     ) : null}
                     {offerButton}
                   </div>

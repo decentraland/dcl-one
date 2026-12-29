@@ -86,6 +86,12 @@ describe('when the rent dialog shows the review', () => {
     expect(step.onContinue).toHaveBeenCalled()
   })
 
+  it('should leave out what the operator is while the page has something to act on', () => {
+    render(<ShopRentDialog item={ITEM} step={{ kind: 'review', details: DETAILS, hideOperatorNote: true, canContinue: false, onContinue: vi.fn(), onBack: vi.fn() }} notice={<p>ETH is short.</p>} onClose={() => {}} />)
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(screen.getByText('ETH is short.')).toBeInTheDocument()
+  })
+
   it("should offer Change beside the operator, and an email account's network fee, when the page gives them", () => {
     const onChangeOperator = vi.fn()
     const step: ShopRentStep = {
@@ -129,6 +135,15 @@ describe('when the rent dialog asks for the total', () => {
     expect(typed.onContinue).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['approval-and-rent', 'Type the total to confirm. We’ll approve the MANA and pay the rent.'],
+    ['rent', 'Type the total to confirm. We’ll pay the rent.']
+  ] as const)('should say what Continue sends by itself: %s', (sends, text) => {
+    render(<ShopRentDialog item={ITEM} step={confirm({ sends })} onClose={() => {}} />)
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.queryByText('Type the total to confirm the price of your rental.')).toBeNull()
+  })
+
   it('should say what it waits for, and keep the dialog open, while Continue is under way', () => {
     const onClose = vi.fn()
     render(<ShopRentDialog item={ITEM} step={confirm({ typed: '14', canContinue: true, busy: 'Approve MANA for the Rentals contract in your wallet.' })} onClose={onClose} />)
@@ -164,7 +179,8 @@ describe('when the rent dialog shows the MANA approval', () => {
   it('should say once it confirmed and continue to the rent', () => {
     const step = approval(true)
     render(<ShopRentDialog item={ITEM} step={step} onClose={() => {}} />)
-    expect(screen.getByRole('status')).toHaveTextContent('Your MANA approval confirmed. Continue to pay the rent.')
+    expect(screen.getByRole('status')).toHaveTextContent(/^Continue to pay the rent\.$/)
+    expect(screen.getByRole('dialog', { name: 'Rent LAND' })).toHaveTextContent('Your MANA is approved.')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(step.onContinue).toHaveBeenCalled()
   })
@@ -173,7 +189,7 @@ describe('when the rent dialog shows the MANA approval', () => {
     const { rerender } = render(<ShopRentDialog item={ITEM} step={{ ...approval(false), hint: 'Reload the page.' }} onClose={() => {}} />)
     expect(screen.getByRole('status')).toHaveTextContent(/you can finish your rental here\. Reload the page\.$/)
     rerender(<ShopRentDialog item={ITEM} step={{ ...approval(true), hint: 'Reload the page.' }} onClose={() => {}} />)
-    expect(screen.getByRole('status')).toHaveTextContent(/^Your MANA approval confirmed\. Continue to pay the rent\.$/)
+    expect(screen.getByRole('status')).toHaveTextContent(/^Continue to pay the rent\.$/)
   })
 })
 
@@ -199,6 +215,8 @@ describe('when the rent dialog shows the rent itself', () => {
     rerender(<ShopRentDialog item={ITEM} step={{ ...step, busy: 'Confirm the rental in your wallet.' }} onClose={() => {}} />)
     expect(screen.getByRole('status')).toHaveTextContent('Confirm the rental in your wallet.')
     expect(screen.getByRole('button', { name: /Rent/ })).toBeDisabled()
+    expect(screen.getByText('Renting Parcel 12,-4 for 7 days.')).toBeInTheDocument()
+    expect(screen.queryByText(/Pay the rent/)).toBeNull()
   })
 
   it('should hold Back and Rent once the rental was sent, and still close', () => {
@@ -208,6 +226,7 @@ describe('when the rent dialog shows the rent itself', () => {
     expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Rent' })).toBeDisabled()
     expect(screen.getByText('Your rental was sent.')).toBeInTheDocument()
+    expect(screen.getByText('Renting Parcel 12,-4 for 7 days.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalled()
   })
