@@ -96,6 +96,7 @@ import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
+import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../land/links";
 import { REPORTED_LINE, useReportedToken } from "./reportedToken";
 import "./itemdetail.css";
 
@@ -426,6 +427,11 @@ export default function ItemDetail() {
   const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
   const resalesQ = useShopQuery(salesKey && ["item-resales", ...salesKey], (signal) => fetchItemResales(...salesKey!, shopReads(signal)), { staleMs: 0 });
   const classicQ = useShopQuery(salesKey && ["classic-orders", ...salesKey], (signal) => fetchClassicItemOrders(...salesKey!, shopReads(signal)), { staleMs: 0 });
+  // Which item's resales failed to be read, until they are: a retry forgets the error, and what shows meanwhile stays.
+  const salesId = salesKey ? JSON.stringify(salesKey) : null;
+  const [unreadSales, setUnreadSales] = useState<string | null>(null);
+  const unreadNow = resalesQ.error || classicQ.error ? salesId : resalesQ.data && classicQ.data ? null : unreadSales;
+  if (unreadNow !== unreadSales) setUnreadSales(unreadNow);
   const listedResale =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
   // With no token row only its resale names the token, and the item's list stops at its cheapest ones: past them, it is looked for alone.
@@ -821,16 +827,13 @@ export default function ItemDetail() {
   }
   if (identityError && !current.name) {
     return (
-      <div className="shop-page" data-testid="item-error">
+      <div className="shop-pdp-error" data-testid="item-error">
         {unavailable ? (
           <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={retryIdentity} />
         ) : (
-          <div className="shop-page__error" role="alert">
-            <p>{t("itemDetail.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={retryIdentity}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" actions={<Button variant="secondary" size="sm" onClick={retryIdentity}>{t("loadMore.retry")}</Button>}>
+            {t("itemDetail.loadError")}
+          </Alert>
         )}
       </div>
     );
@@ -875,15 +878,16 @@ export default function ItemDetail() {
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
-  // switch, from an email account's own address; selling, editing and taking a listing down are a web3 wallet's, and an
-  // email account's where it may trade (`emailTrades`).
+  // switch, from an email account's own address; selling and editing are a web3 wallet's, and an email account's where it
+  // may trade (`emailTrades`).
   const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
   const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canReprice = !reported && (marketplaceWeb3 || emailTrades);
   // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
   const canSell = !reported && (canReprice || tradesOnEthereum);
-  // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
-  const canRemove = marketplaceWeb3 || emailTrades || (sendsOnEthereum && !!listingRef.tradeId);
+  // On Ethereum an email account takes its listing down from its own address (RemoveEthereumListing), a NAME's too: no buyer's
+  // reclaim is involved.
+  const canRemove = marketplaceWeb3 || emailTrades || (byEmail && current.chainId === landChainId());
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -941,7 +945,7 @@ export default function ItemDetail() {
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const othersResale = [...resales, ...(classicQ.data ?? [])].some((r) => !sameAddress(r.seller, account));
   // Without someone else's copy in what is read so far, the rest says whether there is one to buy.
-  const readsResales = canBuyResale && !othersResale && !listingsRead.loaded && !listingsRead.failed;
+  const readsResales = canBuyResale && !othersResale && !listingsRead.loaded && (unreadNow === null || unreadNow !== salesId);
   const offersResale = canBuyResale && hasResales && !readsResales;
   // Every copy on sale is this account's own: there is none it can buy.
   const onlyOwnResales = offersResale && !othersResale && listingsRead.loaded;
@@ -967,17 +971,19 @@ export default function ItemDetail() {
   // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
-  const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
+  const isEthereumItem = !isTokenRoute && network === "ethereum";
+  const resaleLeads = offersResale && isEthereumItem;
   // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
-  const awaitsResales = readsResales && !isTokenRoute && network === "ethereum";
+  const awaitsResales = readsResales && isEthereumItem;
   // LAND and a NAME are one of a kind, not a copy of an item.
-  const isCopy = isTokenRoute && !isLand && current.category !== "ens";
+  const isName = isTokenRoute && current.category === "ens";
+  const isCopy = isTokenRoute && !isLand && !isName;
   // Only an item, and so its copies, has one.
   const hasRarity = !isTokenRoute || isCopy;
   const notForSaleHint = (
     isCopy
       ? ["itemDetail.copyNotForSale"]
-      : network === "ethereum" && !isTokenRoute
+      : isEthereumItem
         ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
         : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
   )
@@ -1001,8 +1007,10 @@ export default function ItemDetail() {
   /** Whether Notify me or a resale goes under Make offer. */
   const hasLinks = notifies || (!!buyResale && !resaleLeads);
   // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
+  // A copy can be on sale in both order books: it is still one.
+  const ownCopies = new Set([...resales, ...(classicQ.data ?? [])].map((r) => r.tokenId)).size;
   const saysOfButtons = [
-    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: resales.length + (classicQ.data?.length ?? 0) }) : null,
+    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: ownCopies }) : null,
     makeOffer && picksCopy ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
   ].filter(Boolean);
   const buttonsNote =
@@ -1212,7 +1220,8 @@ export default function ItemDetail() {
 
               {owns ? (
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
-                // its price, edit it or take it off sale). Its offers are reviewed from the Offers tab.
+                // its price, edit it or take it off sale). Its offers are reviewed from the Offers tab. A NAME has a third
+                // action, so its sale takes the look of owner-remove's first button and that action the text one.
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
                   {reportedNotice}
                   {ownerActions ? (
@@ -1241,21 +1250,31 @@ export default function ItemDetail() {
                       </>
                     ) : (
                       <>
+                        {isName && canSell ? (
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<ShopSale size={24} />} testId="owner-resell">
+                            {t("myStore.putOnSale")}
+                          </LinkButton>
+                        ) : null}
                         {canTransfer ? (
                           <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
                             {t("itemDetail.manageTransfer")}
                           </LinkButton>
                         ) : null}
-                        {canSell ? (
+                        {canSell && !isName ? (
                           <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
                             {pdpText("itemDetail.resell")}
                           </LinkButton>
                         ) : null}
                       </>
                     )
-                  ) : (
+                  ) : isName ? null : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
+                  {isName ? (
+                    <Button variant="text" size="lg" className="shop-detail__manage-action" href={CREATOR_HUB_HREF} data-testid="owner-creator-hub">
+                      {MANAGE_IN_CREATOR_HUB}
+                    </Button>
+                  ) : null}
                 </section>
               ) : awaitingIdentity || (forSale && !outOfStock) ? (
                 purchase.kind === "conflict" ? (

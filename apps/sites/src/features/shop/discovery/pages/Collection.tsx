@@ -7,12 +7,12 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 
-import { Button, EmptyState, ShopBrowseLayout as BrowseLayout, ShopCollectionHero, ShopFilterBar as FilterBar, ShopIndexNotice as IndexNotice, ShopLoadMore as LoadMore, ShopSkeletonCards, type ShopFilterChip as FilterChip, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ShopBrowseLayout as BrowseLayout, ShopCollectionHero, ShopFilterBar as FilterBar, ShopIndexNotice as IndexNotice, ShopLoadMore as LoadMore, ShopSkeletonCards, type ShopFilterChip as FilterChip, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
 import { SHOP_BASE } from "@shop/route-aliases";
-import { fetchCatalogItems, fetchCollection, fetchItemsNotForSale } from "@shop/discovery/api";
+import { fetchCollection } from "@shop/discovery/api";
 import AssetCard from "../components/AssetCard";
-import { SORTS, STATUSES, UNSOLD_SORTS, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
+import { STATUSES, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../catalogue-document";
@@ -22,7 +22,7 @@ import { SUBCAT_MAP } from "@shop/discovery/lib/categories";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { routeSegment } from "@shop/discovery/lib/routes";
-import { useEthereumResaleAccess } from "../lib/ethereumResales";
+import { useItemsBySale } from "../lib/ethereumResales";
 import { EMOTE_FILTER_DEFAULTS, emoteFilterBindings } from "../lib/itemsGrid";
 
 import { fetchStore } from "../../seller/lib/store";
@@ -54,11 +54,7 @@ export default function Collection() {
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   // Nothing not for sale has a price: the range applies to the other statuses only.
   const priced = status !== "not_for_sale";
-  const resales = useEthereumResaleAccess();
-  const unsold = resales !== "off" && !priced && category !== "emote";
-  // Which list it is waits to know who sees resales.
-  const waiting = unsold && resales === "pending";
-  const sortOptions = unsold ? UNSOLD_SORTS : SORTS;
+  const { split, waiting, sortOptions, fetchItems } = useItemsBySale(status, category);
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const filters = {
     contractAddress,
@@ -72,8 +68,8 @@ export default function Collection() {
     sortBy: sortOption.server,
     ...emoteFilters.emote,
   };
-  const grid = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(contractAddress ? [unsold ? "collection-page-not-for-sale" : "collection-page", filters] : null, (skip, signal) =>
-    (unsold ? fetchItemsNotForSale : fetchCatalogItems)({ ...filters, first: PAGE_SIZE, skip }, shopReads(signal)),
+  const grid = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(contractAddress ? [split ? "collection-page-by-network" : "collection-page", filters] : null, (skip, signal) =>
+    fetchItems({ ...filters, first: PAGE_SIZE, skip }, shopReads(signal)),
     { enabled: !waiting },
   );
   const loading = waiting || grid.isLoading || grid.isPlaceholder;
@@ -142,12 +138,9 @@ export default function Collection() {
         <FilterBar sort={sortOption.key} sortOptions={sortOptions} onSort={(v) => setFilters({ sort: v })} total={grid.total} loading={loading} onOpenFilters={() => setFiltersOpen(true)} chips={chips} onClearChips={clearFilters} />
         {unavailable ? <IndexNotice freshness={unavailable} what={title} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness} what={title} />}
         {grid.error && !unavailable ? (
-          <div className="shop-page__error" role="alert" data-testid="collection-error">
-            <p>{t("collection.error")}</p>
-            <Button variant="secondary" size="sm" onClick={grid.refetch}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" className="shop-page__error" data-testid="collection-error" actions={<Button variant="secondary" size="sm" onClick={grid.refetch}>{t("loadMore.retry")}</Button>}>
+            {t("collection.error")}
+          </Alert>
         ) : null}
         {!loading && !grid.error && grid.items.length === 0 ? (
           <EmptyState appearance="shop" titleAs="h2" data-testid="collection-empty" title={t("assets.empty.title")} subtitle={t("collection.empty")} actions={<Button size="md" onClick={clearFilters}>{t("filterBar.clearAll")}</Button>} />

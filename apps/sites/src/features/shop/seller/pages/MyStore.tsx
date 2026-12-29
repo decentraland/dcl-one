@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
+import { Alert, Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
 import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
@@ -259,9 +259,7 @@ export function MyStoreView({ address }: { address: string }) {
         ))}
       </div>
       {data.needsSigner ? (
-        <p className="mk-note" role="status">
-          Your sign-in has expired. Sign in again to see your collections.
-        </p>
+        <Alert tone="warning">Your sign-in has expired. Sign in again to see your collections.</Alert>
       ) : data.isLoading ? (
         <Loading label="Loading your store…" />
       ) : data.error ? (
@@ -307,7 +305,7 @@ function OrderFromLink({ address }: { address: string }) {
   }, [address, orderId, navigate, access]);
   if (!state) return null;
   return (
-    <p className="mk-note" role="status" data-testid="shop-order-from-link">
+    <Alert tone={access === "off" || state === "failed" ? "warning" : "info"} data-testid="shop-order-from-link">
       {access === "off"
         ? "Resale listings can't be managed in the Shop right now."
         : state === "looking"
@@ -315,7 +313,7 @@ function OrderFromLink({ address }: { address: string }) {
         : state === "gone"
           ? "The listing from your link is no longer open, so there is nothing to cancel."
           : "We couldn't open the listing from your link. Find it in your items to cancel it."}
-    </p>
+    </Alert>
   );
 }
 

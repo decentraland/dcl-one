@@ -289,7 +289,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.topUp": "Top up Credits",
   "itemDetail.topUpShort": "You need {credits} more to buy this with Credits.",
   "itemDetail.connectWallet": "Connect a wallet",
-  "itemDetail.retryPrice": "Retry",
+  "itemDetail.retryPrice": "Try again",
   "itemDetail.quoteRouteMissing": "Checkout prices can't be confirmed right now. The price shown is the listing's.",
   "itemDetail.quoteFailed": "Checkout prices could not be loaded.",
   "itemDetail.accountMismatch": "Your wallet is on {wallet}, but you're signed in as {account}. Sign in with the wallet's account to buy with it.",

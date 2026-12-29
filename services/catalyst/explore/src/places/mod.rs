@@ -473,10 +473,10 @@ impl PlacesComponent {
         }
         let (catalogue_ids, scene_ids) = self.partition_scene_ids(ids).await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT id, disabled, \
-             CASE WHEN jsonb_typeof(raw->'disabled_reason') = 'string' THEN raw->>'disabled_reason' END AS disabled_reason, \
+            "SELECT id, disabled, {} AS disabled_reason, \
              base_position, world, world_name FROM explore.place_indexed \
              WHERE id = ANY($1) AND NOT {}{}",
+            query::DISABLED_REASON_SQL,
             query::WORLD_CATALOGUE_SQL,
             and_own_rows()
         )))

@@ -4,13 +4,13 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import { Button, EmptyState, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
 import { SHOP_BASE } from "@shop/route-aliases";
-import { fetchCatalogItems, fetchCreatorCollections, fetchItemsNotForSale, type CollectionSummary } from "@shop/discovery/api";
+import { fetchCatalogItems, fetchCreatorCollections, type CollectionSummary } from "@shop/discovery/api";
 import AssetCard from "../components/AssetCard";
 import CollectionCard from "../components/CollectionCard";
-import { SORTS, STATUSES, UNSOLD_SORTS, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
+import { STATUSES, type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../catalogue-document";
@@ -21,7 +21,7 @@ import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { resolveGridView } from "@shop/discovery/lib/creatorView";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { routeSegment } from "@shop/discovery/lib/routes";
-import { useEthereumResaleAccess } from "../lib/ethereumResales";
+import { useItemsBySale } from "../lib/ethereumResales";
 import { EMOTE_FILTER_DEFAULTS, emoteFilterBindings } from "../lib/itemsGrid";
 
 import "../components/browselayout.css";
@@ -61,11 +61,7 @@ export default function Creator() {
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   // Nothing not for sale has a price: the range applies to the other statuses only.
   const priced = status !== "not_for_sale";
-  const resales = useEthereumResaleAccess();
-  const unsold = resales !== "off" && !priced && category !== "emote";
-  // Which list it is waits to know who sees resales.
-  const waiting = unsold && resales === "pending";
-  const sortOptions = unsold ? UNSOLD_SORTS : SORTS;
+  const { split, waiting, sortOptions, fetchItems } = useItemsBySale(status, category);
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const narrowing = {
     rarities: rarities.length ? rarities : undefined,
@@ -78,8 +74,8 @@ export default function Creator() {
   };
   const filtered = category !== "all" || Object.values(narrowing).some((value) => value !== undefined);
   const filters = { creator: address, category, ...narrowing, sortBy: sortOption.server };
-  const grid = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(address && !collectionsMode ? [unsold ? "creator-items-not-for-sale" : "creator-items", filters] : null, (skip, signal) =>
-    (unsold ? fetchItemsNotForSale : fetchCatalogItems)({ ...filters, first: PAGE_SIZE, skip }, shopReads(signal)),
+  const grid = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(address && !collectionsMode ? [split ? "creator-items-by-network" : "creator-items", filters] : null, (skip, signal) =>
+    fetchItems({ ...filters, first: PAGE_SIZE, skip }, shopReads(signal)),
     { enabled: !waiting },
   );
   const gridSettled = !waiting && !grid.isLoading && !grid.isPlaceholder;
@@ -177,12 +173,9 @@ export default function Creator() {
             </div>
             {unavailable ? <IndexNotice freshness={unavailable} what={t("creator.collections")} onRetry={collections.refetch} /> : null}
             {collections.error && !unavailable ? (
-              <div className="shop-page__error" role="alert">
-                <p>{t("creator.error")}</p>
-                <Button variant="secondary" size="sm" onClick={collections.refetch}>
-                  {t("loadMore.retry")}
-                </Button>
-              </div>
+              <Alert tone="error" className="shop-page__error" actions={<Button variant="secondary" size="sm" onClick={collections.refetch}>{t("loadMore.retry")}</Button>}>
+                {t("creator.error")}
+              </Alert>
             ) : !collections.isLoading && collections.items.length === 0 && !unavailable ? (
               <EmptyState
                 appearance="shop"
@@ -214,12 +207,9 @@ export default function Creator() {
             <FilterBar sort={sortOption.key} sortOptions={sortOptions} onSort={(v) => setFilters({ sort: v })} total={grid.total} loading={view === "skeletons"} onOpenFilters={() => setFiltersOpen(true)} chips={chips} onClearChips={clearFilters} />
             {unavailable ? <IndexNotice freshness={unavailable} what={name} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness} what={name} />}
             {view === "error" && !unavailable ? (
-              <div className="shop-page__error" role="alert" data-testid="creator-error">
-                <p>{t("creator.error")}</p>
-                <Button variant="secondary" size="sm" onClick={() => (grid.error ? grid.refetch() : baseline.refetch())}>
-                  {t("loadMore.retry")}
-                </Button>
-              </div>
+              <Alert tone="error" className="shop-page__error" data-testid="creator-error" actions={<Button variant="secondary" size="sm" onClick={() => (grid.error ? grid.refetch() : baseline.refetch())}>{t("loadMore.retry")}</Button>}>
+                {t("creator.error")}
+              </Alert>
             ) : view === "no-creations" ? (
               <EmptyState appearance="shop" titleAs="h2" data-testid="creator-empty" icon={illustration(itemsEmptyIllustration)} title={t("creator.emptyNoCreationsTitle")} subtitle={t("creator.emptyNoCreations")} actions={exploreCta} />
             ) : view === "filters" ? (

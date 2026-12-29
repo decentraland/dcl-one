@@ -77,6 +77,19 @@ describe("the group state machine", () => {
     expect(run(sent, key, [{ type: "failed", failure: { kind: "rejected", message: "never sent" } }]).groups[1]!.payment).toBeUndefined();
     const hashed = run(sent, key, [{ type: "hash", txHash: "0xd4" }]);
     expect(canTransition(hashed.groups[1]!, { type: "signed", payment: null }), "it has its transaction to follow").toBe(false);
+    expect(canTransition(hashed.groups[1]!, { type: "signed", payment: { ...payment, data: "0xdb" } }), "another payment").toBe(false);
+    expect(run(hashed, key, [{ type: "signed", payment: { ...payment, unansweredAt: 2 } }]).groups[1]).toMatchObject({ txHash: "0xd4", payment: { ...payment, unansweredAt: 2 } });
+  });
+
+  it("notes when a handed-off group's credit was seen expired, for that attempt only", () => {
+    let state = checkout();
+    const key = state.groups[0]!.keyId;
+    state = run(state, key, [{ type: "authorize" }, { type: "authorized", creditIds: ["0xc1"], expiresAt: 900 }]);
+    expect(canTransition(state.groups[0]!, { type: "creditOver" }), "nothing was handed off yet").toBe(false);
+    state = applyEvent(run(state, key, [{ type: "submit" }, { type: "hash", txHash: "0xd4" }]), key, { type: "creditOver" }, 1_000_000);
+    expect(state.groups[0]).toMatchObject({ creditExpiresAt: 900, creditOverAt: 1_000_000 });
+    const again = run(state, key, [{ type: "failed", failure: { kind: "reverted", message: "over" } }, { type: "authorize" }]).groups[0]!;
+    expect([again.creditExpiresAt, again.creditOverAt]).toEqual([undefined, undefined]);
   });
 
   it("a handed-off transaction is never failed on a guess", () => {
