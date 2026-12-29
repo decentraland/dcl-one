@@ -383,7 +383,7 @@ export default function ItemDetail() {
   const byEmail = sendsNow || sendsLater;
   const soldOnEthereum = onPage?.chainId != null && isEthereum(onPage.chainId);
   // The MANA an email account holds is on Polygon: it opens nothing of a token or an item on Ethereum.
-  const marketplaceAccess = useMarketplaceAccess(soldOnEthereum && !sendsOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum });
+  const marketplaceAccess = useMarketplaceAccess(wallet.session.kind === "web2" && soldOnEthereum && !sendsOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.

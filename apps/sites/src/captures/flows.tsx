@@ -434,7 +434,7 @@ export const FLOWS: BuyFlow[] = [
     answers: READS,
     effects: NOTHING,
     scenario: () => ({ session: "web2", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 137: 100n * MANA }, declared: { marketplaceFeatures: true } }),
-    steps: [{ id: "token", title: "The token page offers it no purchase, and no price it can't pay", shows: ["Nacho Hat #42", "Not for Sale"] }],
+    steps: [{ id: "token", title: "The token page shows its price, and no Buy", shows: ["Nacho Hat #42", "Price"] }],
   },
 ];
 

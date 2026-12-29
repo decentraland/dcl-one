@@ -29,7 +29,6 @@ export type ShopServices = {
   openExternal: (url: string) => void;
   /** Signs the credits balance stream; without one the balance polls while credits are held. */
   signer?: ShopSigner | null;
-  /** A page on setting up a web3 wallet, for the MANA guidance. */
   /** The browser's Web Locks (the page's by default): one tab at a time runs a credits + MANA sale of an item. */
   locks?: LockManager | null;
   /** How long a read of the chain's finalized time (what proves a credit expired) may take; FINALIZED_TIME_MS unless set. */

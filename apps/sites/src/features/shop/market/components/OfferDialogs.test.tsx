@@ -1816,6 +1816,19 @@ describe("an email account's cancellation of its own offer", () => {
     expect(posts).toBe(1);
   });
 
+  it("should name no wallet to unlock when its signer turns it down", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    serve(bidder, stored);
+    open(bidder, row);
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    bidder.failNext("eth_signTypedData_v4", Object.assign(new Error("ended"), { code: 4100 }));
+    fireEvent.click(cancelButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Try again in a moment.");
+    expect(alert).not.toHaveTextContent(/wallet/i);
+  });
+
   it("should read it again when pressed after a new sign-in of the same account, and cancel only on a press after that", async () => {
     const bidder = A();
     const { stored, row } = await offer(bidder);

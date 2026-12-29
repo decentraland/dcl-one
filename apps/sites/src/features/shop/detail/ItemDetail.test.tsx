@@ -1428,13 +1428,13 @@ describe("the slots the item hides", () => {
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
   describe("for an email account that holds MANA on Polygon, and can't send on Ethereum", () => {
-    const visit = (chain: { chainId: number; network: string } | null, offers: Parameters<typeof ShopHarness>[0]["offers"]) => {
+    const visit = (chain: { chainId: number; network: string } | null, offers: Parameters<typeof ShopHarness>[0]["offers"], session: Partial<Parameters<typeof ShopHarness>[0]> = { session: "web2" }) => {
       onTestFinished(marketplaceOn());
       const row = catalogFixtures.tokenNft();
       const overrides: CatalogAnswers = chain ? { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain } }], total: 1 } : { data: [], total: 0 }) } : {};
       return render(
         <ShopManaHeldContext.Provider value={true}>
-          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" overrides={overrides} offers={offers}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} {...session} overrides={overrides} offers={offers}>
             <ItemDetailRoute />
           </ShopHarness>
         </ShopManaHeldContext.Provider>,
@@ -1462,6 +1462,17 @@ describe("the token route (one existing copy)", () => {
       expect(within(await screen.findByTestId("payment-panel")).getByTestId("item-price")).toHaveTextContent(/\d/);
       expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
       expect(screen.queryByRole("button", { name: /^(Buy|Connect)/ })).toBeNull();
+    });
+
+    it.each<[string, () => "web3" | null]>([
+      ["that signed in with a wallet that isn't in this browser", () => "web3"],
+      ["nobody recorded how it signed in", () => null],
+    ])("still sells a token on Ethereum to an account %s", async (_, signerAway) => {
+      visit({ chainId: 1, network: "ETHEREUM" }, sold(CHAIN.ETHEREUM, { venues: { mana: BOOK.ethMarketplace } }), { host: fixtureHost("web3", undefined, { web3Usable: false, signerAway, provider: () => null, onConnectWallet: vi.fn(), onSignIn: vi.fn() }) });
+      const panel = await screen.findByTestId("payment-panel");
+      expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
+      expect(within(panel).getAllByRole("button", { name: /^(Buy|Connect)/ })[0]).toBeEnabled();
+      expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     });
   });
 

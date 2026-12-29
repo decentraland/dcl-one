@@ -51,9 +51,9 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   relay's minimum), the page shows that account its price and no Buy, except for a token on sale on Ethereum, on its own
   page behind `dapps-shop-ethereum-by-email`, as above. An email account has no wallet to connect or switch to: no text,
   tooltip, disabled button or error it is shown names one. What it can't do isn't offered to it, or says that it isn't
-  available from this account (`apps/sites/test/unit/email-account-copy.ts` reads what every Sites test shows one). An
-  account whose way of signing in nobody recorded (`ShopWalletState.signInUnknown`) may be an email account: it is told to
-  sign in again, never about the wallet that is there. A resale is bought from its own page: the web cart takes none, and
+  available from this account (`apps/sites/test/unit/email-account-copy.ts` reads what every Sites test that mounts the
+  Shop's wallet provider shows one). An account whose way of signing in nobody recorded (`ShopWalletState.signInUnknown`)
+  may be an email account: it is told to sign in again, never about the wallet that is there. A resale is bought from its own page: the web cart takes none, and
   one saved before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its
   page says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
   in-world Shop sells neither.

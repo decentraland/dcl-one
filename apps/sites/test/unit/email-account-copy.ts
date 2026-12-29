@@ -1,20 +1,23 @@
 // An email account has no wallet of its own to connect, open or switch: nothing the Shop shows it may name one. This runs
-// with every Sites unit test: whatever a test renders for an email account is read as it changes, and the test fails on
-// a text that sends it to a wallet.
+// with every Sites unit test: whatever a test renders for an email account inside the Shop's wallet provider is read as
+// it changes, and the test fails on a text that sends it to a wallet.
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, vi } from "vitest";
 
-const NAMES_A_WALLET = /web3 wallet|your wallet|wallet pop-?up|metamask|connect (?:a|your|the) wallet/i;
+const NAMES_A_WALLET = /web3 wallet|your wallet|wallet pop-?up|needs? a wallet|with (?:a|the) wallet|(?:in|from) the wallet|metamask|connect (?:a|your|the) wallet/i;
 const NAMED_BY = ["aria-label", "aria-description", "title", "placeholder"];
 
 let byEmail = false;
 let observer: MutationObserver | null = null;
 let found = new Set<string>();
 
+/** The text beside an element's blocks, which are read on their own. */
+const ownText = (element: Element) => [...element.childNodes].flatMap((node) => (node.nodeType === Node.TEXT_NODE ? [node.textContent] : [])).join(" ");
+
 function read() {
   if (!byEmail) return;
   for (const element of [document.body, ...document.body.querySelectorAll("*")]) {
-    const said = [...NAMED_BY.map((name) => element.getAttribute(name)), ...(element.querySelector(":scope > p, :scope > div, :scope > section") ? [] : [element.textContent])];
+    const said = [...NAMED_BY.map((name) => element.getAttribute(name)), ...(element.querySelector(":scope > p, :scope > div, :scope > section") ? [ownText(element)] : [element.textContent])];
     for (const text of said) if (text && NAMES_A_WALLET.test(text)) found.add(text.replace(/\s+/g, " ").trim());
   }
 }
