@@ -2,6 +2,7 @@
 // scenario can check that the wallet would sign what the screen says.
 import { decodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
 import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import type { Issued } from "./credits.mts";
 import { placeOf, type Place } from "./places.mts";
 
 /** One side of a trade. `kind`: the marketplace's asset types; a MANA amount can also be named in dollars, and `other` is an
@@ -18,6 +19,8 @@ export type Asked = {
   contract?: string;
   /** The call it makes there, by the wallet or by the relay for it. */
   call?: { name: string; args: readonly unknown[] };
+  /** Of a payment with Credits: those that the site gave the page since the step began. Null: one that can't be read. */
+  credits?: (Issued | null)[];
   /** A signed listing or offer, which stays open until someone takes it, it expires or it is cancelled. */
   trade?: { gives: Asset[]; gets: Asset[]; expires: number; /** How many times it can be taken. */ uses: number; /** What else has to be so on the chain for it to be taken. */ conditions: number;
     /** From when it can be taken. */ starts: number; /** Only by those of a list that the request doesn't show. */ reserved: boolean };
@@ -96,7 +99,7 @@ export function tokenWords(contract: unknown, tokenId: string | bigint): string 
 }
 const told = (list: Asset[]) => list.map((a) => (a.kind === "MANA" ? `${formatEther(a.value)} MANA` : a.kind === "dollars" ? `$${formatEther(a.value)} in MANA` : a.kind === "token" ? tokenWords(a.contract, a.value) : a.kind === "item" ? `item ${a.value}` : `${formatEther(a.value)} of ${a.contract}`)).join(" and ");
 
-function callIn(data: unknown): Asked["call"] {
+export function callIn(data: unknown): Asked["call"] {
   try {
     const { functionName: name, args } = decodeFunctionData({ abi: CALLS, data: data as Hex });
     return { name, args: args as readonly unknown[] };

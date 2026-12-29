@@ -3,7 +3,7 @@
 import { encodeFunctionData, formatEther, parseEther } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
-import { byEmail, INBOX, later, manaPermission, MOCK_CARD, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
+import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { permitMana } from "./direct.mts";
@@ -824,6 +824,8 @@ const opensNames = async (c: Context, x: Person) => {
   await x.page.goto(`${c.sites}/shop/names`);
   await nameField(x).waitFor({ timeout: PAGE_MS });
 };
+/** What a NAME paid with Credits waits for. */
+const CREDITS_THERE = "a way to pay with Credits on Sepolia";
 const freeName = () => `e2e${Date.now().toString(36)}`.slice(0, 15);
 /** Why nobody can register a NAME on the site, when the site says so of one that nobody has. */
 async function namesOff(sites: string): Promise<string | null> {
@@ -863,7 +865,7 @@ const NAMES = [
       return {
         v, roles: { a: "registers the NAME" }, pending: namesOff,
         title: v === "a" ? "with MANA" : v === "b" ? "with Credits" : "short of Credits, so it buys a pack on the way",
-        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : v === "b" ? "a way to pay with Credits on Sepolia" : `a way to pay with Credits on Sepolia, and ${MOCK_CARD}`,
+        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : CREDITS_THERE,
         steps: (c) => [
           typesFreeName(c, c.a, (n) => (name = n)),
           claims(c.a),
@@ -1052,7 +1054,7 @@ const NAMES = [
 ];
 
 const MORE_NAMES = variants("UC-32", "Register a new NAME", [
-  byEmail("g", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
+  byEmail("g", "an email account, with Credits", CREDITS_THERE, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
   waits("h", "and use it as the avatar's name", NAME, "A owns a NAME", "A assigns it to its avatar from My items", "A's profile has that name", { a: "owns the NAME" }),
 ]);
 

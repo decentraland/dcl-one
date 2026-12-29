@@ -12,6 +12,11 @@ export type OfferQuery = {
   asset: AssetId;
   listing: CartListingRef;
   quantity?: number;
+  /**
+   * The one refusal null stands for here (the server's `refusal.code`): any other fails the request. For a caller that
+   * reads more into null than a listing that is gone.
+   */
+  nullOnlyFor?: string;
 };
 
 /** Answers the server's offer per query key; null for a listing that no longer exists. */
@@ -40,10 +45,11 @@ export function purchaseOfferSource(client: ShopClient): OfferSource {
     if (!response || !Array.isArray(response.offers) || response.offers.length !== queries.length) throw new Error("Incomplete purchase quote response.");
     return Object.fromEntries(response.offers.map((answer: unknown, index: number) => {
       const query = queries[index]!;
-      const error = answer as { index?: unknown; error?: unknown; message?: unknown } | null;
+      const error = answer as { index?: unknown; error?: unknown; message?: unknown; refusal?: { code?: unknown } | null } | null;
       if (error && typeof error.error === "string") {
         if (error.index !== index) throw new Error("Purchase quote error refers to another line.");
-        if (error.error === "Bad Request" || error.error === "payment_rule_refused") return [query.key, null];
+        const refused = error.error === "Bad Request" || error.error === "payment_rule_refused";
+        if (refused && (query.nullOnlyFor === undefined || error.refusal?.code === query.nullOnlyFor)) return [query.key, null];
         throw new Error(typeof error.message === "string" ? error.message : "Purchase quote unavailable.");
       }
       const offer = decodePurchaseOffer(answer);

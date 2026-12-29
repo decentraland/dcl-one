@@ -13,6 +13,7 @@ import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
+import { useSignerAway } from "../signerAway";
 import { useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
@@ -97,6 +98,7 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
   const { signsIn, action } = useNoSigner(managed);
+  const away = useSignerAway();
   const { host } = wallet;
   if (!wallet.account)
     return {
@@ -109,7 +111,7 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
     };
   if (!provider)
     return {
-      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet.</>,
+      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
       action: action ? (
         <DialogButton variant="primary" onClick={action.run}>
           {action.label}
@@ -284,6 +286,19 @@ export function useEthereumScreen(here: boolean, hold: TokenDialogSlot["keep"]):
   );
   if (here && !onEthereum && !held) setOnEthereum(true);
   return { onEthereum, keep };
+}
+
+/** What an email account whose signer is gone is told where its own Ethereum address would act (`signerAway.ts`). */
+export function useSignInBlock(): Block {
+  const { action } = useNoSigner(true);
+  return {
+    text: "Sign in again to continue.",
+    action: action ? (
+      <DialogButton variant="primary" onClick={action.run}>
+        {action.label}
+      </DialogButton>
+    ) : undefined,
+  };
 }
 
 /** A dialog over a token's page, once the token is read. Another token starts over, and so does another account (`useKeptScreen`). */

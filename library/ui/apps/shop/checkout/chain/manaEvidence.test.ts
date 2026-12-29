@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodeAbiParameters, encodeEventTopics, keccak256, parseAbiItem, type Hex } from 'viem'
 import { boundedReader, createManaEvidence, decodeExecution, manaIncluded, resolveMana, type ManaAttempt, type ManaEvidence, type ManaExecution } from './manaEvidence'
-import { createRpcReader } from './rpc'
+import { createRpcReader, type ChainReader } from './rpc'
 
 const STORE = '0x214ffc0f0103735728dc66b61a22e4f163e275ae'
 const BUYER = '0x' + '0b'.repeat(20)
@@ -182,10 +182,23 @@ describe('a MANA sale on chain', () => {
         })
       )
     const rpc = createRpcReader({ url: () => 'https://rpc.test', fetchImpl: stalled as unknown as typeof fetch })
-    await expect(boundedReader(rpc, 20).call(137, STORE, '0x')).rejects.toThrow()
+    const bounded = boundedReader(rpc, 20)
+    await expect(bounded.call(137, STORE, '0x')).rejects.toThrow()
+    await expect(bounded.blockNumber!(137)).rejects.toThrow()
+    await expect(bounded.callAt!(137, STORE, '0x', 7n)).rejects.toThrow()
     const evidence = createManaEvidence({ url: () => 'https://rpc.test', fetchImpl: stalled as unknown as typeof fetch, reader: rpc, readMs: 20 })
     await expect(evidence.receipt(137, HASH)).rejects.toThrow()
-    await vi.waitFor(() => expect(aborted).toEqual(['eth_call', 'eth_getTransactionReceipt']))
+    await vi.waitFor(() => expect(aborted).toEqual(['eth_call', 'eth_blockNumber', 'eth_call', 'eth_getTransactionReceipt']))
+  })
+
+  it('reads as of a block through a bounded reader only when the reader it bounds can', async () => {
+    const plain = { call: async () => '0x01' as Hex, receipt: async () => null, balance: async () => 0n, code: async () => '0x' as Hex }
+    expect(boundedReader(plain, 20)).not.toHaveProperty('blockNumber')
+    expect(boundedReader(plain, 20)).not.toHaveProperty('callAt')
+    const callAt = vi.fn<NonNullable<ChainReader['callAt']>>(async () => '0x02')
+    const pinned = boundedReader({ ...plain, blockNumber: async () => 9n, callAt }, 20)
+    expect([await pinned.blockNumber!(137), await pinned.callAt!(137, STORE, '0xab', 9n)]).toEqual([9n, '0x02'])
+    expect(callAt.mock.calls[0]!.slice(0, 4)).toEqual([137, STORE, '0xab', 9n])
   })
 
   it('never ends a sale as not bought at a venue whose evidence isn’t verified', async () => {
