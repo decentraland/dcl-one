@@ -123,9 +123,14 @@ function manaCheck({ needed, balance }: ShopEthereumFunds['mana']): ShopEthereum
   return { state: balance >= needed ? 'ready' : 'short', detail: `${need} needed · you have ${held}` }
 }
 
-function ethCheck(eth: ShopEthereumFunds['eth']): ShopEthereumCheck {
+function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean): ShopEthereumCheck {
   if (eth === null) return { state: 'unknown', detail: "We couldn't work out the network fee" }
   if (eth.balance === null) return { state: 'unknown', detail: "We couldn't check your ETH balance" }
+  if (walletFee) {
+    // A connected wallet picks the most it pays itself: only the fee it is likely to cost is known to be needed.
+    const shown = formatEthFee({ likely: eth.likelyFee, max: eth.likelyFee }, eth.balance)
+    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH · you have ${shown.held}` }
+  }
   const shown = formatEthFee({ likely: eth.likelyFee, max: eth.maxFee }, eth.balance)
   return {
     // A node takes a transaction only when the balance covers its most, so that is the figure checked.
@@ -134,9 +139,12 @@ function ethCheck(eth: ShopEthereumFunds['eth']): ShopEthereumCheck {
   }
 }
 
-/** The two rows of the checks dialog, and whether the purchase can go on. */
-export function shopEthereumChecks(funds: ShopEthereumFunds): ShopEthereumCheckRows {
+/**
+ * The two rows of the checks dialog, and whether the purchase can go on. `walletFee`: a connected wallet sends it and
+ * picks the most it pays, so its ETH is checked against the likely fee alone, and only that fee is shown.
+ */
+export function shopEthereumChecks(funds: ShopEthereumFunds, { walletFee = false }: { walletFee?: boolean } = {}): ShopEthereumCheckRows {
   const mana = manaCheck(funds.mana)
-  const eth = ethCheck(funds.eth)
+  const eth = ethCheck(funds.eth, walletFee)
   return { mana, eth, ready: mana.state === 'ready' && eth.state === 'ready' }
 }

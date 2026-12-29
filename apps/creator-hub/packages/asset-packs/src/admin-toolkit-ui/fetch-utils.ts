@@ -16,9 +16,10 @@ export async function wrapSignedFetch<T = unknown>(
 
   if (!value?.ok || error) {
     console.log(`Error in ${signedFetchBody.url} endpoint`, JSON.stringify({ error, value }));
-    return [error?.message ?? value?.body ?? 'There was an error', null];
+    // A failed answer can have an empty body: the error is never an empty text.
+    return [error?.message || value?.body || 'There was an error', null];
   }
-  const [_, body] = await tryCatch<T>(JSON.parse(value.body || '{}'));
+  const [_, body] = await tryCatch<T>((async () => JSON.parse(value.body || '{}'))());
 
   return [null, body ?? {}] as [null, T];
 }

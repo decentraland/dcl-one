@@ -13,7 +13,7 @@ import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useShopProvider } from "./kit";
+import { useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -87,7 +87,7 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
 }
 
 /** `title`: the dialog's own meanwhile, in place of what it was opened for. */
-export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; action?: ReactNode; closeLabel?: "Close" };
+export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; /** It takes the place of a screen in use, by itself: read out at once. */ interrupts?: boolean; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -96,6 +96,7 @@ export type Block = { title?: string; text: ReactNode; /** It only says how some
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
+  const { signsIn, action } = useNoSigner(managed);
   const { host } = wallet;
   if (!wallet.account)
     return {
@@ -108,10 +109,10 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
     };
   if (!provider)
     return {
-      text: <>{what} needs a web3 wallet.</>,
-      action: host?.onConnectWallet ? (
-        <DialogButton variant="primary" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
+      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet.</>,
+      action: action ? (
+        <DialogButton variant="primary" onClick={action.run}>
+          {action.label}
         </DialogButton>
       ) : undefined,
     };
@@ -145,7 +146,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   return (
     <DialogBody testId={testId}>
       {asset}
-      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning>{block.text}</DialogWarning>}
+      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning alert={block.interrupts}>{block.text}</DialogWarning>}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
           {block.closeLabel ?? (block.action ? "Cancel" : "Close")}

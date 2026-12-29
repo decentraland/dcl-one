@@ -10,7 +10,6 @@ import {
   GeneralTip,
   GeneralVote,
   MenusFriends,
-  ShopCredits,
   type IconProps,
   Switch,
 } from "@dcl/one-ui";
@@ -29,7 +28,6 @@ import styles from "./NotificationGroupAccordion.module.css";
 const GROUP_ICONS: Record<SubscriptionGroupKey, ComponentType<IconProps>> = {
   marketplace: GeneralMarketplace,
   worlds: GeneralPublic,
-  credits: ShopCredits,
   streaming: GeneralLive,
   events: GeneralCalendar,
   rewards: GeneralGift,

@@ -1,0 +1,228 @@
+// What a wallet should be asked for at the point where a run that sends nothing ends. Each checks the request against what
+// the screen promised, and throws when it is another one, or for another price, token or contract.
+import { parseEther } from "viem";
+import { assets, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
+import type { Maybe, Stops } from "./evidence.mts";
+import { AMOY, placeOf, SEPOLIA, type Place } from "./places.mts";
+import type { Item, Token } from "./shop.mts";
+
+export const MARKETPLACE = AMOY.marketplace;
+export const STORE = "0xe36abc9ec616c83caaa386541380829106149d68";
+
+const same = (a: unknown, b: string) => String(a).toLowerCase() === b.toLowerCase();
+/** A request that passed: what it was, for the report. */
+const ends = (asked: Asked) => `The wallet is asked ${asked.what}, and declines`;
+/** `at`: the testnet that the request has to be for. */
+function must(so: boolean, asked: Asked, wanted: string, at: Place = AMOY): void {
+  onlyAt(at)(asked);
+  if (!so) throw new Error(`the wallet was asked ${asked.what}, and it should be asked ${wanted}`);
+}
+const called = (asked: Asked, name: string, contract: string) => asked.call?.name === name && same(asked.contract, contract);
+
+/** `gas`: the wallet's own transaction, or, without it, a signature that the relay takes and pays for. */
+const paidBy = (asked: Asked, gas: boolean) => asked.what.endsWith("pay the gas") === gas;
+/** Nothing is relayed on Sepolia: the wallet pays for all it does there. */
+const paysAlone = (at: Place) => at === SEPOLIA;
+const how = (gas: boolean) => (gas ? "and to pay the gas" : "with a signature");
+
+/** `most`: what it may let it spend, where that is known. */
+export const letsSpendMana = (spender: string, price: string, most?: string, at: Place = AMOY): Stops => (asked) => {
+  must(called(asked, "approve", at.mana) && same(asked.call!.args[0], spender) && paidBy(asked, paysAlone(at)), asked, `to let ${contractName(spender)} spend its MANA, ${how(paysAlone(at))}`, at);
+  must((asked.call!.args[1] as bigint) >= parseEther(price), asked, `for at least ${price} MANA`, at);
+  must(!most || (asked.call!.args[1] as bigint) <= parseEther(most), asked, `for at most ${most} MANA`, at);
+  return ends(asked);
+};
+
+/** New items from the Collection Store for `buyer`, each at its price. */
+export const buysNew = (buyer: string, items: { item: Item; price: string }[], gas = false): Stops => (asked) => {
+  must(called(asked, "buy", STORE) && paidBy(asked, gas), asked, `to buy from the Collection Store, ${gas ? "and to pay the gas" : "with a signature"}`);
+  const bought = asked.call!.args[0] as { collection: string; ids: readonly bigint[]; prices: readonly bigint[]; beneficiaries: readonly string[] }[];
+  must(bought.every((l) => l.beneficiaries.length === l.ids.length && l.beneficiaries.every((b) => same(b, buyer))), asked, "for the buyer's own account");
+  const lines = bought.flatMap((l) => l.ids.map((id, n) => `${l.collection.toLowerCase()}:${id} at ${l.prices[n]}`)).sort();
+  const wanted = items.map(({ item, price }) => `${item.contract.toLowerCase()}:${item.itemId} at ${parseEther(price)}`).sort();
+  must(lines.join() === wanted.join(), asked, "for the items on the screen, each at its price");
+  return ends(asked);
+};
+
+/** One signed listing or offer: what its taker gives and gets. */
+type Taken = { asset: Item | Token; price: string };
+/** Whether the wallet that is asked is the one that gets it. */
+const isIts = (a: Asset, asked: Asked) => asked.by !== undefined && same(a.to, asked.by.from);
+const isAsset = (a: Asset, x: Item | Token) => a.kind === ("tokenId" in x ? "token" : "item") && same(a.contract, x.contract) && String(a.value) === ("tokenId" in x ? x.tokenId : x.itemId);
+/** The signed trades a call names, as their maker wrote them. */
+const tradesIn = (asked: Asked) => (asked.call!.args[0] as { sent: unknown; received: unknown }[]).map((t) => ({ sent: assets(t.sent, placeOf(asked.by!.chain)), received: assets(t.received, placeOf(asked.by!.chain)) }));
+/** Accepts signed trades on the marketplace: listings to buy, or an offer. The one who accepts gets `sent` and gives `received`. */
+export const accepts = (kind: "listing" | "offer", trades: Taken[], gas: boolean, at: Place = AMOY): Stops => (asked) => {
+  must(called(asked, "accept", at.marketplace) && paidBy(asked, gas), asked, `to accept a signed ${kind}, ${how(gas)}`, at);
+  const found = tradesIn(asked);
+  must(found.length === trades.length, asked, `to accept ${trades.length}`, at);
+  for (const { asset, price } of trades) {
+    const ok = found.some((t) => {
+      const [items, mana] = kind === "listing" ? [t.sent, t.received] : [t.received, t.sent];
+      return items.length === 1 && isAsset(items[0]!, asset) && mana.every((a) => a.kind === "MANA") && mana.reduce((sum, a) => sum + a.value, 0n) === parseEther(price);
+    });
+    must(ok, asked, `for the one on the screen, at ${price} MANA`, at);
+  }
+  must(found.every((t) => t.sent.every((a) => isIts(a, asked))), asked, "for the wallet's own account to get it", at);
+  return ends(asked);
+};
+
+const DAY = 86_400;
+/** Anyone may take it, from now on: the clock that wrote it can be a little ahead of this one. */
+const openToAll = (asked: Asked, at: Place = AMOY) => must(!asked.trade!.reserved && asked.trade!.starts <= Date.now() / 1000 + 60, asked, "for anyone to take, from now on", at);
+/** A new signed listing or offer, which names no other token or price and expires. */
+export const signs = (kind: "listing" | "offer", asset: Item | Token, price: string, at: Place = AMOY): Stops => (asked) => {
+  const { trade } = asked;
+  must(!!trade && same(asked.contract, at.marketplace), asked, `to sign a ${kind} on Marketplace V3`, at);
+  const [items, mana] = kind === "listing" ? [trade!.gives, trade!.gets] : [trade!.gets, trade!.gives];
+  must(items.length === 1 && isAsset(items[0]!, asset), asked, `about the ${"tokenId" in asset ? "token" : "item"} on the screen`, at);
+  must(mana.length === 1 && mana[0]!.kind === "MANA" && mana[0]!.value === parseEther(price), asked, `for ${price} MANA`, at);
+  must((kind === "listing" ? mana : items).every((a) => isIts(a, asked)), asked, `for the wallet's own account to get the ${kind === "listing" ? "MANA" : "asset"}`, at);
+  // One that can be taken again stays open after its first sale, where nothing here would cancel it.
+  must(trade!.uses === 1 && !trade!.conditions, asked, "to be taken once, and on no other condition", at);
+  openToAll(asked, at);
+  const days = (trade!.expires - Date.now() / 1000) / DAY;
+  must(days > 0 && days < 731, asked, "with an end date in the next two years", at);
+  return `${ends(asked)}. It would end in ${Math.round(days)} days`;
+};
+
+/** Lets the marketplace move the items of a collection, or stops letting it. */
+export const letsSell = (collection: string, on = true, operator?: string, at: Place = AMOY): Stops => letsMove(collection, on, operator ?? at.marketplace, at);
+const letsMove = (collection: string, on: boolean, operator: string, at: Place): Stops => (asked) => {
+  must(called(asked, "setApprovalForAll", collection) && same(asked.call!.args[0], operator) && asked.call!.args[1] === on && paidBy(asked, paysAlone(at)), asked, `to ${on ? "let" : "stop letting"} ${contractName(operator)} move its items of the collection, ${how(paysAlone(at))}`, at);
+  return ends(asked);
+};
+
+export const cancels = (token: Token, gas = false, at: Place = AMOY): Stops => (asked) => {
+  must(called(asked, "cancelSignature", at.marketplace) && paidBy(asked, gas), asked, `to cancel a signed trade, ${how(gas)}`, at);
+  const found = tradesIn(asked);
+  must(found.length === 1 && [...found[0]!.sent, ...found[0]!.received].some((a) => isAsset(a, token)), asked, "about the token on the screen", at);
+  return ends(asked);
+};
+
+export const transfers = (token: Token, from: string, to: string, gas = false, at: Place = AMOY): Stops => (asked) => {
+  must(["transferFrom", "safeTransferFrom"].includes(asked.call?.name ?? "") && same(asked.contract, token.contract) && paidBy(asked, gas), asked, `to transfer the token, ${how(gas)}`, at);
+  const [sender, receiver, id] = asked.call!.args;
+  must(same(sender, from) && same(receiver, to) && String(id) === token.tokenId, asked, "from its owner to the address on the screen", at);
+  return ends(asked);
+};
+
+export const stopsMana = (spender: string, at: Place = AMOY): Stops => (asked) => {
+  must(called(asked, "approve", at.mana) && same(asked.call!.args[0], spender) && asked.call!.args[1] === 0n && paidBy(asked, paysAlone(at)), asked, `to stop letting ${contractName(spender)} spend its MANA, ${how(paysAlone(at))}`, at);
+  return ends(asked);
+};
+
+/** The requests of a step that can come in any order, each of them once. */
+export function inAnyOrder(...wanted: Stops[]): Stops[] {
+  const left = [...wanted];
+  return wanted.map(() => (asked) => {
+    let taken = -1;
+    const said = either(...left.map((stops, n) => (a: Asked) => {
+      const words = stops(a);
+      taken = n;
+      return words;
+    }))(asked);
+    left.splice(taken, 1);
+    return said;
+  });
+}
+
+/** What a purchase asks: a signature for the relay, and, when the relay takes none, the wallet's own transaction. */
+export const payment = (stops: (gas: boolean) => Stops): [Stops, Maybe] => [stops(false), { maybe: stops(true) }];
+
+/** What the Shop asks when the relay takes nothing: the signature that it can't send, and then the wallet's own transaction. */
+export const whenRelayIsDown = (stops: (gas: boolean) => Stops): Stops[] => [stops(false), stops(true)];
+
+/** A request that is taken once, wherever a step's list has it. */
+export function once(wanted: Stops): Stops {
+  let taken = false;
+  return (asked) => {
+    const said = wanted(asked);
+    if (taken) throw new Error(`the wallet was asked ${asked.what} again, and it should be asked for that only once`);
+    taken = true;
+    return said;
+  };
+}
+
+/** One of several requests, whichever comes first. */
+export const either = (...options: Stops[]): Stops => (asked) => {
+  const errors: string[] = [];
+  for (const o of options) {
+    try {
+      return o(asked);
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+  }
+  throw new Error(errors.join("; or "));
+};
+
+/** Publishes a collection of `items` items, as `creator`'s. */
+export const publishes = (name: string, creator: string, items: number): Stops => (asked) => {
+  must(called(asked, "createCollection", AMOY_COLLECTION_MANAGER) && paidBy(asked, false), asked, "to publish a collection, with a signature");
+  const { 0: forwarder, 1: factory, 3: named, 6: owner, 7: list } = asked.call!.args;
+  must(same(forwarder, AMOY_FORWARDER) && same(factory, AMOY_COLLECTION_FACTORY), asked, "to publish it at the site's own address, where a curator can approve it");
+  must(named === name && (list as unknown[]).length === items, asked, `to publish “${name}”, with ${items}`);
+  must(same(owner, creator), asked, "as the creator's own");
+  must((list as { beneficiary: string }[]).every((i) => same(i.beneficiary, creator)), asked, "with nobody else paid for its items");
+  return ends(asked);
+};
+
+/** Lets Marketplace V3, and nobody else, sell new items of `collection`. */
+export const opensSales = (collection: string): Stops => (asked) => {
+  must(called(asked, "setMinters", collection) && paidBy(asked, false), asked, "to let Marketplace V3 sell new items of the collection, with a signature");
+  const [minters, values] = asked.call!.args as [string[], boolean[]];
+  must(minters.length === 1 && same(minters[0], MARKETPLACE) && values.length === 1 && values[0] === true, asked, "to let Marketplace V3 sell them, and nobody else");
+  return ends(asked);
+};
+
+/** What a Credit is worth: a tenth of a dollar. */
+const CREDIT = parseEther("0.1");
+/** When the site ends a listing whose creator picked no date. */
+const NO_END = Date.UTC(2100, 0, 1) / 1000;
+/** Puts a new item on sale for `credits`. `supply`: how many of it there can be. */
+export const sellsNew = (item: Item, credits: number, supply: number): Stops => (asked) => {
+  const { trade } = asked;
+  must(!!trade && same(asked.contract, MARKETPLACE), asked, "to sign a listing on Marketplace V3");
+  must(trade!.gives.length === 1 && isAsset(trade!.gives[0]!, item), asked, "about the item on the screen");
+  must(trade!.gets.length === 1 && trade!.gets[0]!.kind === "dollars" && trade!.gets[0]!.value === CREDIT * BigInt(credits), asked, `for ${credits} Credits`);
+  must(isIts(trade!.gets[0]!, asked), asked, "for the wallet's own account to get the MANA");
+  must(!trade!.conditions, asked, "on no other condition");
+  must(trade!.uses >= 1 && trade!.uses <= supply, asked, `to be taken no more than ${supply} times, as many as there can be`);
+  openToAll(asked);
+  must(trade!.expires > Date.now() / 1000 && trade!.expires <= NO_END, asked, "with an end date to come, and none after the site's own for a listing with no date");
+  return `${ends(asked)}. It would end on ${new Date(trade!.expires * 1000).toISOString().slice(0, 10)}`;
+};
+
+// The rest are Sepolia's, where the wallet pays for everything.
+export type Period = { days: number; perDay: string };
+/** Signs a new rental listing: each of `periods`, for anyone. */
+export const rentsOut = (land: Token, periods: Period[]): Stops => (asked) => {
+  const { rental } = asked;
+  must(!!rental, asked, "to sign a rental listing on the Rentals contract", SEPOLIA);
+  must(same(rental!.contract, land.contract) && rental!.tokenId === land.tokenId, asked, "about the LAND on the screen", SEPOLIA);
+  const told = rental!.days.map((d, n) => `${d.least}-${d.most} at ${rental!.perDay[n]}`).sort();
+  must(told.join() === periods.map((p) => `${p.days}-${p.days} at ${parseEther(p.perDay)}`).sort().join(), asked, `for ${periods.map((p) => `${p.days} days at ${p.perDay} MANA a day`).join(" and ")}`, SEPOLIA);
+  must(BigInt(rental!.to) === 0n, asked, "for anyone to rent", SEPOLIA);
+  const days = (rental!.expires - Date.now() / 1000) / DAY;
+  must(days > 0 && days < 731, asked, "with an end date in the next two years", SEPOLIA);
+  return `${ends(asked)}. It would end in ${Math.round(days)} days`;
+};
+/** Rents a LAND from `lessor`, and lets `operator` use it. */
+export const rents = (land: Token, lessor: string, { days, perDay }: Period, operator: string): Stops => (asked) => {
+  must(called(asked, "acceptListing", SEPOLIA_RENTALS) && paidBy(asked, true), asked, "to rent on the Rentals contract, and to pay the gas", SEPOLIA);
+  const [listing, who, index, length] = asked.call!.args as [{ signer: string; contractAddress: string; tokenId: bigint; pricePerDay: readonly bigint[] }, string, bigint, bigint];
+  must(same(listing.signer, lessor) && same(listing.contractAddress, land.contract) && String(listing.tokenId) === land.tokenId, asked, "for the LAND on the screen, from its owner", SEPOLIA);
+  must(length === BigInt(days) && listing.pricePerDay[Number(index)] === parseEther(perDay), asked, `for ${days} days at ${perDay} MANA a day`, SEPOLIA);
+  must(same(who, operator), asked, "with the operator on the screen", SEPOLIA);
+  return ends(asked);
+};
+const onRentals = (name: "bumpAssetIndex" | "claim", wanted: string) => (land: Token): Stops => (asked) => {
+  must(called(asked, name, SEPOLIA_RENTALS) && paidBy(asked, true), asked, `${wanted}, and to pay the gas`, SEPOLIA);
+  const [contract, id] = (asked.call!.args as [unknown, unknown]).flat() as [string, bigint];
+  must(asked.call!.args.flat().length === 2 && same(contract, land.contract) && String(id) === land.tokenId, asked, `about ${tokenWords(land.contract, land.tokenId)}`, SEPOLIA);
+  return ends(asked);
+};
+export const stopsRenting = onRentals("bumpAssetIndex", "to take down the rental listing");
+export const claimsBack = onRentals("claim", "to claim the LAND back");

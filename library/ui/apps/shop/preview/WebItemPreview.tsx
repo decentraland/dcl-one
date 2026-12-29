@@ -137,7 +137,7 @@ export function WebItemPreview({
     <PreviewSurface
       name={item.name}
       status={show3d ? status : 'thumbnail'}
-      thumbnail={!mounted || status !== 'ready' ? item.thumbnail : undefined}
+      thumbnail={!mounted || !ready || drawnBy === 'bevy' ? item.thumbnail : undefined}
       overlay={mounted}
       loading={mounted && status === 'loading' && !item.thumbnail}
       unavailable={show3d && failed}

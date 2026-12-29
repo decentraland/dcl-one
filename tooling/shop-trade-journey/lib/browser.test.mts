@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
-import type { Page } from "playwright-core";
-import { waitForDiscountedPrice } from "./browser.mts";
+import type { Page, Route } from "playwright-core";
+import { guarded, waitForDiscountedPrice } from "./browser.mts";
 
 for (const stage of ["navigation", "payment-panel", "detail-price-was"]) {
   test(`discount timeout drains ${stage} before the failure screenshot can run`, async (t) => {
@@ -102,4 +102,17 @@ test("discount retries preserve the five-second initial network pacing", async (
   t.mock.timers.tick(1);
   assert.equal(await ready, "MANA 1");
   assert.equal(navigations, 2);
+});
+
+test("a handler that breaks fails its request alone, even once the page is gone", async () => {
+  const ends: string[] = [];
+  const route = (abort: () => Promise<void>) => ({ abort }) as unknown as Route;
+  const breaks = guarded(async () => Promise.reject(new Error("the page is gone")));
+  await breaks(route(async () => void ends.push("aborted")));
+  await breaks(route(() => Promise.reject(new Error("the page is gone"))));
+  await guarded(() => {
+    throw new Error("not JSON");
+  })(route(async () => void ends.push("aborted")));
+  await guarded(() => {})(route(async () => void ends.push("never")));
+  assert.deepEqual(ends, ["aborted", "aborted"]);
 });
