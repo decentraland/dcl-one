@@ -137,6 +137,34 @@ describe("the Shop's pinned bars", () => {
     expect(reached).toEqual({ below: true, hit: true, page: 1000 });
   }, 60_000);
 
+  /** The cart page with nothing under its lines, and the page's foot, once the page is at its end. */
+  async function cartFoot(hash: string, width: number, height: number) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await page.load(hash);
+    await page.until("document.querySelectorAll('[data-testid=subnav-tabs] a').length > 0 && document.fonts.status === 'loaded'");
+    await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)");
+    await page.until("Math.abs(window.scrollY + window.innerHeight - document.documentElement.scrollHeight) <= 1");
+    return page.evaluate<{ gap: number; foot: number; bar: number | null }>(`(() => {
+      const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+      const foot = rect("footer");
+      return { gap: foot.top - rect(".shop-cart__band").bottom, foot: foot.bottom, bar: rect(".shop-cart__side")?.top ?? null };
+    })()`);
+  }
+
+  it.each(["#cart-foot", "#cart-empty-foot"])("%s: the page's foot starts where the cart ends, at the window's bottom when the cart is shorter", async (hash) => {
+    expect((await cartFoot(hash, 1440, 900)).gap).toBe(0);
+    const tall = await cartFoot(hash, 1440, 1800);
+    expect(tall.gap).toBeGreaterThan(0);
+    expect(tall.foot).toBe(1800);
+  }, 60_000);
+
+  it("on a phone: the cart's fixed summary leaves the end of the page's foot in sight, and an empty cart keeps no room for it", async () => {
+    const { gap, foot, bar } = await cartFoot("#cart-foot", 390, 844);
+    expect(gap).toBe(0);
+    expect(foot).toBeLessThanOrEqual(bar!);
+    expect(await cartFoot("#cart-empty-foot", 390, 844)).toEqual({ gap: 0, foot: 844, bar: null });
+  }, 60_000);
+
   it("on a desktop: each on its own layer, so a blurred bar can't drop out for a frame while the page scrolls, blur kept", async () => {
     const { top, tools } = await bars(1440);
     for (const bar of [top, tools]) {

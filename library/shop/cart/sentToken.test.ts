@@ -217,8 +217,10 @@ describe("removeSentToken", () => {
       cart.dispatch(keyId, DECLINED);
       full = true;
       restart(cart, token);
-      cart.dispatch(keyId, { type: "authorize" });
-      cart.dispatch(keyId, { type: "submit" });
+      for (const type of ["authorize", "submit"] as const) {
+        cart.dispatch(keyId, { type });
+        expect([...cart.linesUnderWay()]).toEqual([token]);
+      }
       expect(tab(storage).getSnapshot().checkout!.groups[0]!.status).toBe("failed");
       removeSentToken(cart, BOOK.buyer, TOKEN);
       expect(cart.getSnapshot().lines.map((l) => l.id)).toEqual([token]);

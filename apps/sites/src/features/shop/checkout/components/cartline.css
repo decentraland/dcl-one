@@ -177,20 +177,8 @@ a.shop-cartline__name:hover {
   font-size: 12px;
 }
 
-.shop-cartline__change,
 .shop-cartline__pending {
-  margin: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.2);
-  color: #ffb86b;
-  font-size: 12px;
-}
-
-.shop-cartline__pending {
-  margin-left: auto;
-  padding: 0;
-  background: none;
+  margin: 0 0 0 auto;
   color: var(--shop-gray-4, #cfcdd4);
   font-size: 13px;
 }
@@ -207,7 +195,7 @@ a.shop-cartline__name:hover {
 }
 
 /* Ends where the price above it does. */
-.shop-cartline__payment {
+.shop-cartline__note {
   width: auto;
   margin-right: var(--dcl-space-8);
 }
