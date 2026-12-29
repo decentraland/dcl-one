@@ -87,6 +87,19 @@ esac
         self.previous['run_attempt'] = 2
         self.assertEqual(self.invoke(), '')
 
+    def test_cancelled_draft_then_green_draft_then_a_ready_run_cannot_chain_reuse(self):
+        self.env['RUST_PLAN'] = 'true'
+        self.jobs += self.rust_jobs()
+        # A ready event can cancel an unfinished draft that already has successful jobs.
+        self.previous['conclusion'] = 'cancelled'
+        self.assertEqual(self.invoke(), '')
+        self.previous['conclusion'] = 'success'
+        self.assertEqual(self.invoke(), 'run=90\nrust=90\n')
+        # The same merge might return to draft and become ready again without another push.
+        # Its last success came from a ready run, so it cannot prove fresh draft coverage.
+        self.jobs[0] = passed('Changes', MARKER.replace('(draft)', '(ready)'))
+        self.assertEqual(self.invoke(), '')
+
     def test_incomplete_rust_evidence_keeps_rust_running(self):
         self.env['RUST_PLAN'] = 'true'
         regular = self.jobs.copy()
