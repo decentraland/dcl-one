@@ -37,7 +37,9 @@ const owned = (urn: string, name: string, category: string, ...ids: string[]) =>
 const LINKED_CARD = owned(LINKED_HAT, 'Linked Cap', 'hat', WORN_HAT)
 const TWO_NFTS_CARD = owned(LINKED_HAT, 'Linked Cap', 'hat', `${LINKED_HAT}:matic:0x00000000000000000000000000000000000000dd:1`, WORN_HAT)
 const grey = { color: { r: 0.5, g: 0.5, b: 0.5 } }
-const OUTFIT = { slot: 0, outfit: { bodyShape: BODY, eyes: grey, hair: grey, skin: grey, wearables: [WORN_HAT], forceRender: [] } }
+// as the outfits route gives it: every wearable in lower case
+const OUTFIT_HAT = WORN_HAT.toLowerCase()
+const OUTFIT = { slot: 0, outfit: { bodyShape: BODY, eyes: grey, hair: grey, skin: grey, wearables: [OUTFIT_HAT], forceRender: [] } }
 const HAT_CARD = owned(HAT, 'Listed Hat', 'hat', `${HAT}:7`)
 const SHIRT_CARD = owned(SHIRT, 'Listed Shirt', 'upper_body', `${SHIRT}:8`)
 
@@ -278,7 +280,7 @@ describe('a linked wearable in the Backpack', () => {
 
     it('should be deployed with its token after an item of another category is put on', async () => {
       await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
-      expect(await bridge.close()).toEqual([WORN_HAT, `${SHIRT}:8`])
+      expect(await bridge.close()).toEqual([OUTFIT_HAT, `${SHIRT}:8`])
     })
 
     it('should leave the deployed profile once its slot is emptied', async () => {
