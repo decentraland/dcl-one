@@ -17,6 +17,7 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
+import { creditRequestId, creditsAsked, forgetCreditRequest } from "./creditRequest";
 import { applyEvent, groupUnderWay, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
@@ -77,6 +78,13 @@ export type CartStore = {
   takeStored(): void;
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
+  /**
+   * The id to ask for the group's credit under (cart/creditRequest): the last one, after an answer that never came, or
+   * `newId`'s. `forget`: its credit came back, or none is held, so it is not asked under again.
+   */
+  creditRequest(group: CartGroup, lines: string, cents: number, newId: () => string): { id: string; forget(): void };
+  /** What the credits asked for these groups and not yet back charge together: Credits the node holds up to it still pay for a new try. */
+  creditsAsked(groups: CartGroup[]): number;
 };
 
 const EMPTY: CartSnapshot = Object.freeze({ account: null, lines: [], checkout: null }) as CartSnapshot;
@@ -328,7 +336,10 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     startCheckout(groups) {
       const s = current();
       if (!s.account) throw new Error("a checkout needs a signed-in account");
-      const checkout = newCheckout(s.account, groups, now());
+      // Never before what is stored, so that each change from here is later than it: should they not be saved, they are still
+      // told for the newer.
+      const stored = readCheckout(storage(), s.account)?.groups ?? [];
+      const checkout = newCheckout(s.account, groups, Math.max(now(), ...stored.map((g) => g.updatedAt)));
       commit({ ...s, checkout });
       return checkout;
     },
@@ -380,6 +391,16 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       } catch {
         return false;
       }
+    },
+    creditRequest(group, lines, cents, newId) {
+      const { account } = current();
+      if (!account) return { id: newId(), forget: () => {} };
+      const id = creditRequestId(storage(), account, group, lines, cents, newId, now());
+      return { id, forget: () => forgetCreditRequest(storage(), account, group.keyId, id) };
+    },
+    creditsAsked(groups) {
+      const { account } = current();
+      return account ? creditsAsked(storage(), account, groups, now()) : 0;
     },
   };
   return store;

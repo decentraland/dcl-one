@@ -370,7 +370,7 @@ describe("the settings page of an email account", () => {
     await press();
     await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
     // The wait for its receipt runs out.
-    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 3_600_000);
+    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 600_000);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.");
     expect(alert).not.toHaveTextContent("still on");
@@ -418,10 +418,20 @@ describe("the settings page of an email account", () => {
     expect(screen.queryByText(/still on/)).toBeNull();
   });
 
-  it.each([
-    ["is still being read", () => new Promise<never>(() => {})],
-    ["can't be read", () => Promise.reject(new Error("down"))],
-  ])("drops the row of a permission the chain said is off, and says nothing, while its next status %s", async (_case, next) => {
+  it("asks the chain after the relay didn't take what was signed, and drops the row of one that is off by then", async () => {
+    const demo = settings({
+      relay: "down",
+      before: ({ chain }) => {
+        duringSignature = () => void chain.approvals.set(approvalKey(HELD), false);
+      },
+    });
+    await press();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
+  });
+
+  it("drops the row of a permission the chain said is off, says nothing, and doesn't ask a second time", async () => {
     const IS_APPROVED_FOR_ALL = "0xe985e9c5";
     let reads = 0;
     const demo = settings({
@@ -430,13 +440,18 @@ describe("the settings page of an email account", () => {
         duringSignature = () => void chain.approvals.set(approvalKey(HELD), false);
         const reader = services.reader!;
         const call = reader.call.bind(reader);
-        // The first one after the relay is the revocation's own.
-        reader.call = async (...args) => (relay.posts.length && JSON.stringify(args).includes(IS_APPROVED_FOR_ALL) && ++reads > 1 ? next() : call(...args));
+        reader.call = async (...args) => {
+          if (relay.posts.length && JSON.stringify(args).includes(IS_APPROVED_FOR_ALL)) reads++;
+          return call(...args);
+        };
       },
     });
     await press();
-    await waitFor(() => expect(reads).toBeGreaterThan(1));
-    expect(screen.queryByRole("heading", { name: "Your items" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull());
+    await act(async () => new Promise((done) => setTimeout(done, 100)));
+    // A node behind the first answer would say it is on again.
+    expect(reads).toBe(1);
+    expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(demo.relay.posts).toHaveLength(1);
   });

@@ -916,6 +916,10 @@
           "kind": "regular"
         },
         {
+          "name": "cityParcels.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "commerceAnalytics.test.ts",
           "kind": "regular"
         },
@@ -5314,6 +5318,10 @@
           "kind": "regular"
         },
         {
+          "name": "FailedList.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "MapPanel.module.css",
           "kind": "regular"
         },
@@ -6594,6 +6602,10 @@
           "kind": "regular"
         },
         {
+          "name": "backpackLists.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "backpackOutfitBusy.test.tsx",
           "kind": "regular"
         },
@@ -7471,14 +7483,6 @@
           "kind": "regular"
         },
         {
-          "name": "ShopFlowBanner.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopFlowBanner.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ShopFooter.module.css",
           "kind": "regular"
         },
@@ -7704,18 +7708,6 @@
         },
         {
           "name": "ShopOutfitStudioList.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopPagedGrid.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopPagedGrid.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopPagedGrid.tsx",
           "kind": "regular"
         },
         {
@@ -14215,7 +14207,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
-      "sha256": "ca1ff6bca2012769581c4f2e24ee6886f7baf066b5134bca918d8b4ce1557a91"
+      "sha256": "5cce4be0822c705ed963a64b29ad7bfd62473bbbc2443eaf28f52fc412765bd2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/connectivity.ts",
@@ -14231,11 +14223,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "02561b2e7a4c9162f6bb21a505941f669ea2840244c83476116242c6a2011cd3"
+      "sha256": "8168eec31fd6bb15ff109c785df0c14303d224679a709591b511d4f90128ac4e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
-      "sha256": "e81a443e406a44d911b3c93d31ffaf8d5a0ab5c990fc7f7960fd9578b7cf8e2a"
+      "sha256": "ef5000890f31d251f3c27a519393e6907a774be7b964ee3260ad53f939a7bab8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/friends.ts",
@@ -14243,7 +14235,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/gallery.ts",
-      "sha256": "baeffcf8c69c042b8a47c5276daa4484ed00f0c8b155f8fbc9905caed6072310"
+      "sha256": "a821f7ae4161472bd25d3940901985c6ef4c0d291efb94c36bd23be825723d7a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/gifting.ts",
@@ -14279,7 +14271,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "884b344f2bdfe19c9b88150b5ba7398fe0ec9139bf6e48650b968dd1efc089b3"
+      "sha256": "5a34f9e80f4431074f5942973e25b001667987259770edcf578f893fb01fbc8d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
@@ -14379,7 +14371,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
-      "sha256": "4f8bd6058a4fb44bb13332a40b3bf28a5951665fafe1c912ad441fbb4a2f1133"
+      "sha256": "b554d87f396e121b0691288ada2ab1047be51bf4e2f84e928423717eb18f5595"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/identity.ts",
@@ -14555,7 +14547,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
-      "sha256": "3b44d486cdd6228f98375123624d344b4908160ab431682652798ff71e2483d6"
+      "sha256": "06742143f120035efe0497c37d7c369cfebe3eb8f753406aae81f267b720989a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
@@ -14563,7 +14555,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCommunities.test.ts",
-      "sha256": "23b3d2c8d5c983c5be8def80793e21a169aa6aeb046b69e82cc6a77f52e41f45"
+      "sha256": "c6882a20e5278f1d265b073370b7be1887379964e743040061eef2ce86b3e981"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeConnectivity.test.tsx",
@@ -14579,7 +14571,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeEvents.test.ts",
-      "sha256": "62c5fc963441e6e322734086aa9bd10bfd1f1097f2e0d7c10dacd39ec02ef665"
+      "sha256": "e229efd11db3bce4c835836fdab0979d77054c3cc7ebab8f27cbd194fb052b0b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeFriends.test.ts",
@@ -14587,7 +14579,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeGallery.test.ts",
-      "sha256": "f0c452e731ab3522b18c27dbc4654ebfd32ed4cd9d1cc9283d3df2a2bb8aff67"
+      "sha256": "09e1e7fc454a8042ceff3d6bc1f62a115b0d9c29452c6a443638806e6a5bd7d9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeGifting.test.ts",
@@ -14623,7 +14615,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "45cad046ac7e6e62aba02bb2b33cf868af147e86410a0a21e191d95a6b4ddd92"
+      "sha256": "f71423dbbef42186447f4580b991905acd025a947a44e321acc6228c901f5683"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
@@ -14655,7 +14647,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePopulation.test.ts",
-      "sha256": "2b6db774f244a934fd818f1a10cbc7d7ab4425571163e35471c78f1f1968db10"
+      "sha256": "f40fcd0cb96fd6928580912700a76aef152050cc47a866cc2f2d6fcb07aca6ec"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePreviewView.test.ts",
@@ -14915,7 +14907,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vitest.config.ts",
-      "sha256": "98e98623673552c8937d46ea9b5f7c87157921cd7d0c26967847ed524af81b6c"
+      "sha256": "4911226d7507eb9ceecb2874b2fea071ff88744c692e89d98f578fba64eb186c"
     }
   ],
   "roots": [
@@ -15105,11 +15097,11 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "36245ba96b92af6e31d8c02db1c4b15a67b04d6e5f2c3d433f05bb3d726c6b58"
+      "sha256": "5742c2d2e7f5b4e8da06c8fac4f4c37a377c81c81666723242ba0e038eb82632"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
-      "sha256": "d75db48c81b2d6719609765fef2637280c1374000549299c3ceb22e1e1b4e6b0"
+      "sha256": "bb063bdd39b98c506e54fccf83bc14b722723467cd65c8c011847cea1190e243"
     },
     {
       "path": "library/explorer-core/engine/mockMap.ts",
@@ -15149,7 +15141,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "c49e78a4e97eab20f2cb6126a641a5a318aa1f2f2e67aba71288a432457ee5b0"
+      "sha256": "9901a831b7a26a829b32c664f3346a61661dc1005b510c89efc3ce1062f008f6"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
@@ -15345,7 +15337,7 @@
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
-      "sha256": "0aed28d55790aa2081fa30e527563a0c2234fd73a60f701f84af3dc860854cb2"
+      "sha256": "8f97c2a9ec17f4d8585ea1f9b57fffad2b4ba5d6b2fdac82f925f290f38b8854"
     },
     {
       "path": "library/explorer-core/features/map/clusters.ts",
@@ -15365,7 +15357,7 @@
     },
     {
       "path": "library/explorer-core/features/map/mapCoords.ts",
-      "sha256": "cabea6f52075d8e1be23d500f35a8a88ea2a831701c23c29fcaec454f6d3022c"
+      "sha256": "b909aa3752b5a3692dbfec7816fb64d70d35e4ef98619c4881114e04c4fe53ce"
     },
     {
       "path": "library/explorer-core/features/map/mapLayerData.ts",
@@ -15397,7 +15389,7 @@
     },
     {
       "path": "library/explorer-core/features/map/navmap.ts",
-      "sha256": "95d9b480bf27875fdb3e28c6e2dd91f450a24a08974b377f37e9d73fabc32858"
+      "sha256": "4a1ec97961c1b9a42b29df6a56c3b3cf88096afb6d11d44dbc949f7a24466f85"
     },
     {
       "path": "library/explorer-core/features/map/parcelsCenter.ts",
@@ -15704,6 +15696,10 @@
       "sha256": "e9a305f3684f015ba44e3c3abfd0b5b2c0a27226ea0b3923b14ef65862c6de48"
     },
     {
+      "path": "library/explorer-core/test/cityParcels.test.ts",
+      "sha256": "489517a4b9a46154ffef84eaa57d35b0d84044798029dc5cf84efa8fc6f5da16"
+    },
+    {
       "path": "library/explorer-core/test/commerceAnalytics.test.ts",
       "sha256": "9a65d6e5726517c0a7c6a864093a668beeb1df72f553e0d25b8a2a025faa3b4c"
     },
@@ -15813,7 +15809,7 @@
     },
     {
       "path": "library/explorer-core/test/mapCore.test.ts",
-      "sha256": "a64a86aae02fc17817c8b6fc67c6cdeb32331835e9c319e12fc39f8e994cd5e7"
+      "sha256": "a92408f90c6a15b8ce493491ae9f1491a25a2b84cf2121fdbd29ed84fcbd3f89"
     },
     {
       "path": "library/explorer-core/test/mapFixtures.ts",
@@ -15833,7 +15829,7 @@
     },
     {
       "path": "library/explorer-core/test/navmap.test.ts",
-      "sha256": "97dbc7a325f7eae063b79cc0a0de4e4581f4746e567b586d9519ede8c8d41c96"
+      "sha256": "88fd9521811f04680d0e8f49276c4dceb688dcc73ac7c6f608e7446fef5dcd0c"
     },
     {
       "path": "library/explorer-core/test/outfitDeletion.test.ts",
@@ -15921,7 +15917,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "9070a95d6f6778077e4f3fa3e1d73b554b0144ea9e924c0eaff96bd836cc9188"
+      "sha256": "f59b042226554b60834fe3cd28be9a507715c52d04d911c8db83ede76cb06139"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -15949,7 +15945,7 @@
     },
     {
       "path": "library/shop/discovery/queryCache.ts",
-      "sha256": "55fce2dce1c1e2f1690e48278dd3bf40a6dbe5e04581bb6b85c8bd37f4f79a6a"
+      "sha256": "e15a22532c023e47378c39bc435a8a75f0b6033c4b5ae168a58ff4b76321c31c"
     },
     {
       "path": "library/shop/land/atlas.ts",
@@ -15981,7 +15977,7 @@
     },
     {
       "path": "library/shop/model/payment.ts",
-      "sha256": "86b8eec495991a840b3f3f2aeece65f4575c27ea0466a027056b0cb225b0a5f7"
+      "sha256": "27f88249cd634c1afbc75aa094313be6fecd9c25f6140482b7b4bb67929ca7ac"
     },
     {
       "path": "library/shop/payment/presentation.ts",
@@ -17769,11 +17765,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "b42556e299f4958c7d02eb1b0ab192238b5c2e9f0ecd55638bcb41bd949e64ee"
+      "sha256": "65edab8c64a6922a84154fc9092a1e0e713040b9a0edbc32b0055033c81ba857"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "6fbe7f6e690a1db8041860db74e4dd3fdfcf1fef092202ac19eec528199f4ece"
+      "sha256": "f931990d2d5eee72a67548782a847bc03b75769dc0b2f799694ea9f10c9790bf"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18169,7 +18165,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.tsx",
-      "sha256": "a49fe16a749a18a0f530f6d25c4bf76629566b978a785fcf07f277d19da841ea"
+      "sha256": "fa94e2400dca790b87dbdd1b3c9b6ebc6ad6fa3bcd89b47f0de8ed92d6a08e66"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsByDay.module.css",
@@ -18177,7 +18173,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsByDay.tsx",
-      "sha256": "121dcbfe547f36c7537eadd12bce5ffc86db12084869027d9e54dbb0787ab692"
+      "sha256": "46a7f3b0aba5ed4aab47a272579fec3dca186484d2eb0ddf4757f036e3311b86"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
@@ -18185,7 +18181,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "sha256": "8d3d495e24ae63128cbdae716ecfee9b87f242c9b23c6c64a2183d9c09ebb17e"
+      "sha256": "f552bbd6f716a285b38635dcc06dd4f1420cd1bd582627801ae11f82b515cfe7"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.module.css",
@@ -18193,19 +18189,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.tsx",
-      "sha256": "706c8a5947cd106f2a4e2ec1292bf36699c008f2fdedd406202a3753e6124708"
+      "sha256": "669652e85c649eda7967d9b8743fcf47784961241ed65dbcfa81eb25ef6b9012"
     },
     {
       "path": "library/ui/apps/hud/features/events/SharedEventCard.tsx",
-      "sha256": "10040d58f98b32b7ba8c1e06def457452de9f25184bac733fee8e91bb9bb0fab"
+      "sha256": "aa38beb542ec3f8ae9a23b8f45437fef1a4b06c9dc1deea22d5a4e68eb5e07a5"
     },
     {
       "path": "library/ui/apps/hud/features/events/eventFormat.ts",
-      "sha256": "d419d9fcfc4c7ba3d7bb795908a8702c1e6336b2a0b7ae460029ee517107a172"
+      "sha256": "bc29ab31d6a4e9d2eb53a7d548cba6f6190efaf5cd11c71269ca70b196f94bfd"
     },
     {
       "path": "library/ui/apps/hud/features/events/eventsStore.ts",
-      "sha256": "e0291a3760b0379faace518e2d38a9382b1a20b1430a7e3a607d7707043173ea"
+      "sha256": "12105d0c11b0bbb4e60ba6cb8e4a2511dd759eb14417979d7d59b387293e1cf2"
     },
     {
       "path": "library/ui/apps/hud/features/events/useEventActions.ts",
@@ -18561,7 +18557,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapPage.tsx",
-      "sha256": "25bc92720974f5f0671422f8d52aa92dbab24594f5f5ff75e69b1c26600d1660"
+      "sha256": "15f69a8cfd24450cf2ed0e63202283960d6c713ce95a1d7e0e5dce12d10d7d66"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapToolbar.tsx",
@@ -18588,12 +18584,16 @@
       "sha256": "efb18644cf3495960121eb4f83b926a6b84cb456d09fab75b5b09187aa07b0d9"
     },
     {
+      "path": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "sha256": "02129b3296a382bb15f7b654327231aa6477fa8cf43038b1a8f838cf159e91cb"
+    },
+    {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
-      "sha256": "66cfedc6b817c98a9023b6a6e0e54e25604d3301123b7dd47392c1b40c50cad0"
+      "sha256": "3f6fbfbcbb4391687e2c908c1d524d0ec7f31db5d145d3eaacfd8e7d73ddd1a5"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "fd74d13bf33f8135f8b012a8a3f67eaae6a416c032f0dce1da1dbbed6c40f933"
+      "sha256": "b989dfc11670f0eaab4fcf47f996c9749a2abe6f4b6f5cd399e4e3a60ab17bdd"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -18605,7 +18605,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
-      "sha256": "c2c67c5b81a17acab2fab54a481e54144cdc161d2ca95b50ee333a178b1f9dd0"
+      "sha256": "c0be87b60828cf56480b4a30acb2bc570f0e8b712ea246985f7297678b428516"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
@@ -18957,7 +18957,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "496702e5ee237bd46d18fab40ec77da027412bf447bbd52214d580265400a8ea"
+      "sha256": "5af86ac2be1c1df7389e98909bdf4224da9e1c6f02f352f047e7b5f8a7846cb2"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19512,6 +19512,10 @@
       "sha256": "64652e4787ac393535ac131de4db9b0fb79da14a257fabe10868750274350051"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "sha256": "f30056f2d45508507ac463179beb80589bd97f73af2eebfe45be9aeb38e36f6c"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitBusy.test.tsx",
       "sha256": "92e57d4117d7dbcdd3e28a00ba13bcb72ff5bef94f3cc8422a78375e3c934a94"
     },
@@ -19549,7 +19553,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "91648098b75082113dde12e6cea1448925f4f653ef055d959490728571006d04"
+      "sha256": "44d78377a3da99fc4454025712ff9d4b1641f4b2b7664b225cc08cffd98e99aa"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
@@ -19621,7 +19625,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.announcements.test.tsx",
-      "sha256": "7dd94d09918250caad9cff13291fe8c27e03dd885c4a7badbf20a3e18e95c7ea"
+      "sha256": "97505b2c09dc5ad4c3fdae4c1e3b097b43706184366d713ae521b21e28729e54"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.card.test.tsx",
@@ -19637,7 +19641,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
-      "sha256": "b9fbd9df528cb3ea6612d722c33c43caf6e0b4f71c2bf1471c63c4a7f0afecc0"
+      "sha256": "72e0678bd2a386350c151f08a03b890cac01f4dcf24b4ef409615507a76fbd2a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.join.test.tsx",
@@ -19729,15 +19733,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventFormat.test.ts",
-      "sha256": "b23d4a1f673a3c6be53831d2459f9e652ada0bdeb1ae2ca0f076ee9885e48cfa"
+      "sha256": "a821d54f05581aadaff7dafb50eff3ee6a6ba2bd056603cbbfd34eb4fdc267ec"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "92df26fb5e107096200308d25b9b2597dd3b02c6ac2df52f9ec483d91b61f677"
+      "sha256": "644aa1b8abe9beb24b8f8f862977f85fbbce1e3e10ffc5b7e3c914dbd4859cf6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
-      "sha256": "b18b143bdba8eec9a9cd502d29c2830e1e04559a004fcc93dcf305cbb6d711fa"
+      "sha256": "f4526b268d060f89ac0763fa1e38d4b16357721099636d4deec6e76167ff1736"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/friendCount.session.test.tsx",
@@ -19865,7 +19869,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "d5ecdf36ef62027aab16e8d6d2994f3e7d8a54630e0d60e6e7660357c95eb1ab"
+      "sha256": "6004c6a89dabb21500d88564ee538a4391066854760c481d51613155d0b02ef0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -20357,7 +20361,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "sha256": "a8ee1ceecf29c553af8a90e41b5e26d218fee460926f5ec0edd421935f78ca54"
+      "sha256": "e1bc09f7545e51a3c11d173eab4b6e744aed3086d652a82fa4ce3b56ba0692e4"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
@@ -20365,7 +20369,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "c031e7f52d5846042e6b540a010893333253ed2c5bbe2c171dc4ae7c6e06a34a"
+      "sha256": "4a4641f4f35c4b8acaefc1be5730ff6207a7a5f20d5572a3c94785a52bc7ff98"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -20389,11 +20393,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.module.css",
-      "sha256": "d53de8af801c92ebca86f7c05d51fd69e23cdbe83e5ded7c91f354fe1abbb65e"
+      "sha256": "ccbf9782796bbfe91a91ff1ea7a4e381e43e61eeb03c39da0619d44f475b9060"
     },
     {
       "path": "library/ui/apps/shop/ShopCartSummary.tsx",
-      "sha256": "b60f901544632a87c9d6a1cd3b26d6af6ba1232ea7a9a5935446d90c7077801a"
+      "sha256": "796f4b549391d8e8a5b50b8436a542ea6b65012a429f8afad978bd9cbbcbb1cd"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
@@ -20401,7 +20405,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "064c187b4881caf95b27dff8b58745b2a62e7bb7a868bc98fb9d96165ed2d65b"
+      "sha256": "c8c04ea9a72597fabb5bcb92086a4956c5cd48548b725764ae4edb4ee3ebdb4c"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -20461,7 +20465,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumChecks.tsx",
-      "sha256": "89b2db284e8cc8f416fcfd4628b3152411464ca405c69be0cafef59d606bd0bc"
+      "sha256": "16247dc023836418e94efe0477bbc17b1e27afd0e6c4873bacbe01544b1b5a19"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
@@ -20469,11 +20473,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
-      "sha256": "33422d97d15d6bef6744f284c42f841b95a480569cc5b4d04aa6b3f3aa9e05fa"
+      "sha256": "c95eb49d3511ead92749a3e2b1ba4c1de4c9191394c760d6329b89b6361f3c7b"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
-      "sha256": "dcc861560662ec359326dfe0248b9da74460b0e3bb580e7ceacb5d2f57e0437b"
+      "sha256": "fe079cac6d14c67c24c57cce962091b8448d1f5faed7ffb96f13e973cdf89b70"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumPay.module.css",
@@ -20481,11 +20485,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "02994f13b970940752e3961704f54896a1d9abecfd903fabb769895cde1cc8d7"
+      "sha256": "af8e69ab7412f2396bc0f563b2d8b786efc8f1026c13bbf94dbefe1e7b8e1459"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "caa6a3255321a6d0135d30a19835ed60c460fe7ebaceb4e29a1300535ad82214"
+      "sha256": "4e100393c67c3d550c589a2433f5e97b65f86788c952d45620b6c26ef98bde9f"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20518,14 +20522,6 @@
     {
       "path": "library/ui/apps/shop/ShopFittingRoom.tsx",
       "sha256": "857005f3af4cd9581e25ec65b21dc25683ee6336e166a90517340c9a38544bc0"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "sha256": "193bb5699de4fbe7da61e942d8332ec58f764e08ece4c9d9d19e0b59060c9fa7"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "sha256": "3262444e284a24d8e99860ddb5eea7fb53c1c60080330a3f24c569793904240f"
     },
     {
       "path": "library/ui/apps/shop/ShopFooter.module.css",
@@ -20561,7 +20557,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
-      "sha256": "f44c117d17709b7f477532a843beb79401b14582fc80cac1b9a739d202bb0e90"
+      "sha256": "432db5eb44aa68779df80423a9870b260703ce23aac8b0926aac6b694946feb5"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
@@ -20569,7 +20565,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "33a4f3cb2d41056f568cc43c5aeee9f7f7233e06d6468e41371c3447671924ae"
+      "sha256": "d93364ed841d423af42f1465a5776c9c9da99975c080c10b44d0c561ed4fc5ee"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -20629,7 +20625,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopManaText.tsx",
-      "sha256": "9824458b05f063b277f10863aba83fcf96016e24827ea6f4c4da7cb602608b00"
+      "sha256": "7c9e7edf387d2cf7d99912bb1e4e438a5542fed780542cebeda47c058a6f6ebd"
     },
     {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
@@ -20645,7 +20641,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopMyLand.tsx",
-      "sha256": "eac2f0304ba2ae0446575c7634c0086d9fae8a6133247473a94e0f2e227900af"
+      "sha256": "9f06561d98cd4f840e26190e52d1ad38250a3e332e5a303b413ae52983ff7abd"
     },
     {
       "path": "library/ui/apps/shop/ShopNotFoundView.module.css",
@@ -20665,7 +20661,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopOutfitDetail.module.css",
-      "sha256": "bef87d5c2b33492ddf8f7838acce6d7a355b5866a606db24d74449e6b846fa82"
+      "sha256": "59eb66b019b3482404372b6941e9be4a59ad9e7c76453ecb3b138c9a70c392d1"
     },
     {
       "path": "library/ui/apps/shop/ShopOutfitDetail.tsx",
@@ -20688,20 +20684,12 @@
       "sha256": "377888776f225aaf29cb6f33fbd11135ffe1e5ee2b2df141fce7e132a10b1126"
     },
     {
-      "path": "library/ui/apps/shop/ShopPagedGrid.module.css",
-      "sha256": "ae91b41e84cc99353f203fac576715e65a7bf3aaba1fc011efd6b2faf82bf671"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "sha256": "1a0f83a38794dc95b0bcb40fa2a83a88d2ce8ce65984f8371a1dca22c56e6441"
-    },
-    {
       "path": "library/ui/apps/shop/ShopPaymentCtas.module.css",
-      "sha256": "b1d4e86462e03fe272498cc36e8dd0e940bce26a7e3ddd7df9eb7062dbc07f30"
+      "sha256": "99e6b4e3355b285f6487de8c3373a9035cacbb7f5ab402b8eba4aaf02190aad4"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentCtas.tsx",
-      "sha256": "2fa5ca85c12bff63ad1392749da2c403b23d8456d412d0807974a7f4d61ee999"
+      "sha256": "cb5a89a675cfbe94005fb6f3a5166ef340d3510f197cd95ea0ea757cb8febeff"
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.module.css",
@@ -20709,7 +20697,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
-      "sha256": "70b9b888334f5fb6d1b7aa853c78de734774704e69004dee79c77bd55b5ff927"
+      "sha256": "e52bebe6b9c5b2bfb41a911dce27ccc867b24045ff47a751475737427f23f6d2"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -20997,7 +20985,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "65a85f733086665edc9a288ee17543a6d1d66f33f20165e411734276139ee4b4"
+      "sha256": "fc95112d01ca6e8e599656715a19fd6da14fe30fe97ee635c2339dc6e8ace77a"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21041,7 +21029,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "4ea59fb6e6475f1a9b9e881e17825fe16f56f2394a5668f291255957968ffccb"
+      "sha256": "34bb285be4a973d03e00a0c0a00e7bc68d764c4fe5cbc83bd0468b8d7dc3207e"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",
@@ -21077,7 +21065,7 @@
     },
     {
       "path": "library/ui/apps/shop/useShopQuery.ts",
-      "sha256": "a0e47b3a84fa32c62fc3a6b780d635e6af2d30a4ffce04ea988f3964cddb8c9d"
+      "sha256": "3b43ab651ca1303d9966bcc56d602bb1623c6a5ebb39d43549f8f4b26a911560"
     },
     {
       "path": "library/ui/apps/sites/CopyAddress.module.css",
@@ -22541,11 +22529,11 @@
     },
     {
       "path": "library/ui/components/Alert/Alert.module.css",
-      "sha256": "eacd7b6ca63c237e942f2d28ea276a253b23d36e7f644db3b03a9a025c127091"
+      "sha256": "621db3cf22324bca026138d34d92edb5da26b5d56d7be31b12b50f11a6954d0e"
     },
     {
       "path": "library/ui/components/Alert/Alert.tsx",
-      "sha256": "7f62d454bfc9ad80fe975892c6e7731ed0e32b63a18f85554be139a21cb45e9a"
+      "sha256": "009ebc13412a2724328baec6e2ae90f883294bfbd0479308b654c94c1e50204e"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -23349,7 +23337,7 @@
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
-      "sha256": "699bb2040cd480cf1368c6f27dc1b284e0269ffb9dc9a04f4efe3a838b9bc404"
+      "sha256": "cd51632dabf9739584621dc3862a5c0f039c72395d20cd29762ebdc9f0ca5921"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
@@ -23461,11 +23449,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "cd2b8821e1a5d55a7dad404b9bb95199e9f7748b72c02cb3ad86dae9d541e7e8"
+      "sha256": "fe1508fe676bdb98a9a2cc5154b64671330a208131c724e9315d1ba62e29d5c0"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "b551d640f891e12260f43e62910a27dc409c46522281d870764d4352d6c78010"
+      "sha256": "4bfb9f2e56a4c9c525120d681757c8843d5d3c1984e082ae408bc2f9527831c4"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
@@ -25058,6 +25046,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/features/map/mapCoords.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/mapCoords.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/mapCoords.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/features/map/mapLayerData.ts",
       "to": "library/explorer-core/features/map/mapApi.ts",
       "kind": "native:runtime"
@@ -26151,6 +26154,21 @@
       "from": "library/explorer-core/test/cefNativeBridge.test.ts",
       "to": "library/explorer-core/lib/cefNativeBridge.ts",
       "kind": "test:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/cityParcels.test.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/cityParcels.test.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/cityParcels.test.ts",
+      "to": "library/explorer-core/features/map/cityParcels.ts",
+      "kind": "test:runtime"
     },
     {
       "from": "library/explorer-core/test/commerceAnalytics.test.ts",
@@ -45728,6 +45746,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "to": "library/explorer-core/features/donate/place.ts",
       "kind": "native:runtime"
@@ -45830,6 +45878,21 @@
     {
       "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "to": "library/ui/apps/hud/features/map/mapArt.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
       "kind": "test:runtime"
     },
     {
@@ -46070,6 +46133,21 @@
     {
       "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
       "to": "library/ui/apps/hud/features/map/mapArt.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/SearchResults.tsx",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
       "kind": "test:runtime"
     },
     {
@@ -59633,6 +59711,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/backpackOutfitBusy.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -71514,6 +71622,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "native:runtime"
     },
@@ -73598,21 +73721,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "to": "library/ui/apps/shop/ShopFlowBanner.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/shop/ShopFooter.tsx",
       "to": "library/ui/apps/shop/ShopFooter.module.css",
       "kind": "native:runtime"
@@ -73895,21 +74003,6 @@
     {
       "from": "library/ui/apps/shop/ShopInventory.tsx",
       "to": "library/ui/apps/shop/ShopMyItemsView.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopInventory.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopInventory.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopInventory.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
       "kind": "test:runtime"
     },
     {
@@ -74829,21 +74922,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopMyLand.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopMyLand.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopMyLand.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopMyLand.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -75323,51 +75401,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/apps/shop/ShopLoading.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/apps/shop/ShopLoading.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/apps/shop/ShopLoading.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/apps/shop/ShopPagedGrid.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPagedGrid.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/shop/ShopPaymentCtas.tsx",
       "to": "library/shop/checkout/lib/currency.ts",
       "kind": "native:runtime"
@@ -75530,6 +75563,21 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/shop/model/money.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/model/payment.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/model/payment.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
+      "to": "library/shop/model/payment.ts",
       "kind": "test:runtime"
     },
     {
@@ -77150,21 +77198,6 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopFittingRoom.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
       "kind": "test:runtime"
     },
     {
@@ -98628,6 +98661,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeConnectivity.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "test:runtime"
@@ -99775,6 +99813,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/cefNativeBridge.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/cityParcels.test.ts",
       "kind": "type"
     },
     {
@@ -101054,6 +101097,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/map/panel/FailedList.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "kind": "type"
     },
@@ -101955,6 +102003,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/backpackLists.test.tsx",
       "kind": "type"
     },
     {
@@ -103124,11 +103177,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopFlowBanner.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopFooter.tsx",
       "kind": "type"
     },
@@ -103230,11 +103278,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopOutfitStudioList.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopPagedGrid.tsx",
       "kind": "type"
     },
     {

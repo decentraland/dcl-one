@@ -580,8 +580,8 @@ export function DialogCtas({ stack = false, children }: { stack?: boolean; child
 type Variant = "primary" | "secondary";
 const LOOK = { primary: "primary", secondary: "secondaryLight" } as const;
 
-/** A dialog button: the design system's lg Button, larger on a phone. */
-export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
+/** A dialog button: the design system's lg Button, larger on a phone. `loading` while it waits for what it needs. */
+export function DialogButton({ variant, children, ...rest }: { variant: Variant; children: Label; loading?: boolean } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "dangerouslySetInnerHTML">) {
   return (
     <Button type="button" {...rest} size="lg" viewport="responsive" variant={LOOK[variant]}>
       {children}
@@ -625,9 +625,10 @@ export function PendingBody({ text, wait, testId, checking = false, children }: 
 
 /**
  * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
- * under it, indeterminate since a purchase's duration is unknown, and named by that text. `children`: what can be done meanwhile.
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text. `count`: which of several
+ * payments it is ("1/2"), beside the bar; the dialog's status says it aloud. `children`: what can be done meanwhile.
  */
-export function ProcessingBody({ text, children }: { text: string; children?: ReactNode }) {
+export function ProcessingBody({ text, count, children }: { text: string; count?: string; children?: ReactNode }) {
   const textId = useId();
   return (
     <DialogBody processing>
@@ -636,7 +637,7 @@ export function ProcessingBody({ text, children }: { text: string; children?: Re
         <div className={styles.processing} id={textId}>
           {text}
         </div>
-        <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
+        <ProgressBar aria-labelledby={textId} indeterminate valueLabel={count} className={styles.progress} />
       </div>
       {children}
     </DialogBody>

@@ -240,18 +240,25 @@
   font-size: 13px;
 }
 
-.shop-cart__blockers {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.shop-cart__repriced,
+.shop-cart__reasons {
+  display: block;
 }
 
-.shop-cart__actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.shop-cart__repriced + .shop-cart__reasons,
+.shop-cart__reasons > * + * {
+  margin-top: var(--dcl-space-4);
+}
+
+/* Under a title, which the Alert keeps 2px away: the same 4px as between them. */
+.shop-cart__payments {
+  margin-top: 2px;
+}
+
+.shop-cart__reasons > :not(:only-child) {
+  display: list-item;
+  margin-left: var(--dcl-space-16);
+  list-style: disc;
 }
 
 .shop-cart__upsell {

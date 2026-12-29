@@ -12,7 +12,7 @@ import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
-import { GeneralRightArrow } from '../../foundations/icons/general'
+import { GeneralRightArrow, GeneralSale } from '../../foundations/icons/general'
 import { GeneralUser } from '../../foundations/icon-additions'
 import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -346,7 +346,7 @@ export function ShopActivityListings({
     network: ShopActivityNetwork
     onNavigate?(href: string): void
   }) {
-  // Figma's phone Buy is a label alone; the desktop one leads with the sale glyph.
+  // Figma's phone Buy is a label alone; the desktop one leads with the price tag (`general/sale`).
   const phone = useMediaQuery(PHONE)
   return (
     <Panel
@@ -428,7 +428,7 @@ export function ShopActivityListings({
                 size="sm"
                 className={styles.buy}
                 href={r.href}
-                startIcon={phone ? undefined : <ShopSale size={16} aria-hidden="true" />}
+                startIcon={phone ? undefined : <GeneralSale size={16} aria-hidden="true" />}
                 data-testid="activity-buy"
                 onClick={follow(r.href, onNavigate)}
               >
