@@ -18,6 +18,8 @@ import styles from './ContextMenu.module.css'
 
 /** The least room a menu leaves between itself and the viewport's left edge. */
 const GUTTER = 16
+/** The menu's margin from the button (--dcl-space-4). */
+const GAP = 4
 
 /** What a caller's own trigger spreads on its button, so it opens and names the menu as the kebab does. */
 export interface MenuTriggerProps {
@@ -53,6 +55,12 @@ export interface KebabMenuProps {
   disabled?: boolean
   /** A class on the box that holds the button and positions the menu below it. */
   className?: string
+  /** Where a web page draws the open menu, fixed under the button, so a scrolling container does not clip it. */
+  portalTarget?: () => HTMLElement
+  /** The menu's look, as ContextMenu's. */
+  appearance?: 'creators'
+  tone?: 'dark'
+  menuTestId?: string
 }
 
 /**
@@ -70,7 +78,11 @@ export function KebabMenu({
   whileOpen,
   trigger: drawTrigger,
   disabled = false,
-  className
+  className,
+  portalTarget,
+  appearance,
+  tone,
+  menuTestId
 }: KebabMenuProps) {
   const [open, setOpen] = useState(false)
   const hosted = whileOpen != null
@@ -107,14 +119,19 @@ export function KebabMenu({
     close()
   })
   // Inside a dialog the menu joins the dialog's top layer, so the dialog's overflow does not clip it.
-  const portal = modal?.portal
+  const portal = modal?.portal ?? (open ? portalTarget?.() : undefined)
+  // A dialog's portal leaves Escape to the dialog; a host page's is closed here, as an inline menu is.
+  const dialog = modal?.portal != null
+  const flips = !dialog && portalTarget != null
   const focusFirstRow = (which: 'first' | 'last' = 'first') => {
-    const rows = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    const enabled = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    // With no enabled row, a creators menu's disabled ones still take the focus, so a keyboard reader learns of them.
+    const rows = enabled?.length ? enabled : surface.current?.querySelectorAll<HTMLElement>('[data-focusable]')
     const row = which === 'first' ? rows?.[0] : rows?.[rows.length - 1]
     if (!row) return false
     returnFocus.current = true
-    // An inline page menu scrolls its row into view; a dialog's is placed first, and a host's (the HUD's) clips.
-    row.focus({ preventScroll: hosted || portal != null })
+    // A page's menu scrolls its row into view; a dialog's is placed first, and a host's (the HUD's) clips.
+    row.focus({ preventScroll: hosted || dialog })
     return true
   }
 
@@ -124,7 +141,11 @@ export function KebabMenu({
       const rect = trigger.current?.getBoundingClientRect()
       if (!rect) return
       // A fixed box's `right` is measured from the viewport without its scrollbar.
-      setPosition({ top: rect.bottom, right: document.documentElement.clientWidth - rect.right })
+      const right = document.documentElement.clientWidth - rect.right
+      // Without room below the button, a web page's menu opens above it, or as near as keeps it whole on screen.
+      const height = surface.current?.offsetHeight ?? 0
+      const fits = !flips || rect.bottom + GAP + height <= window.innerHeight
+      setPosition({ top: fits ? rect.bottom : Math.max(GAP, rect.top - height - 2 * GAP), right })
     }
     measure()
     window.addEventListener('resize', measure)
@@ -133,7 +154,7 @@ export function KebabMenu({
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, true)
     }
-  }, [open, portal])
+  }, [open, portal, flips])
 
   useLayoutEffect(() => {
     const menu = surface.current
@@ -177,6 +198,19 @@ export function KebabMenu({
       off?.()
     }
   }, [open, close])
+
+  useEffect(() => {
+    if (!open || !flips || hosted) return
+    // A press on a separator, or Tab past a menu with no row, leaves the focus where no handler of the menu hears Escape.
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      trigger.current?.focus({ preventScroll: true })
+      close()
+    }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [open, flips, hosted, close])
   const triggerProps: MenuTriggerProps = {
     ref: trigger,
     'aria-label': label,
@@ -206,7 +240,7 @@ export function KebabMenu({
         event.stopPropagation()
       } else if (portal && open && event.key === 'Tab' && !event.shiftKey && focusFirstRow()) {
         event.preventDefault()
-      } else if (!hosted && !portal && open && (event.key === 'Escape' || event.key === 'Tab')) {
+      } else if (!hosted && !dialog && open && (event.key === 'Escape' || (!portal && event.key === 'Tab'))) {
         // A menu with no enabled row leaves the focus here: the button closes it as the menu would.
         close()
         if (event.key === 'Escape') {
@@ -220,7 +254,7 @@ export function KebabMenu({
   const menu = open && (
     <div
       ref={surface}
-      className={portal ? styles.kebabPortal : styles.kebabMenu}
+      className={[portal ? styles.kebabPortal : styles.kebabMenu, appearance === 'creators' && styles.creatorsPortal].filter(Boolean).join(' ')}
       onFocus={() => {
         focusedInside.current = true
       }}
@@ -233,6 +267,13 @@ export function KebabMenu({
       style={portal ? (position ?? { visibility: 'hidden' }) : undefined}
       onKeyDown={(event) => {
         // Without the host's cancel or a dialog's, Escape and Tab close the menu here.
+        if (portal && !dialog && opened.current == null && !event.defaultPrevented && event.key === 'Escape') {
+          trigger.current?.focus({ preventScroll: true })
+          close()
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
         if (!portal && opened.current == null && !event.defaultPrevented) {
           if (event.key === 'Escape') {
             close()
@@ -253,7 +294,14 @@ export function KebabMenu({
         close()
       }}
     >
-      <ContextMenu items={items(close)} aria-label={label} whileSubmenuOpen={whileOpen} />
+      <ContextMenu
+        items={items(close)}
+        aria-label={label}
+        whileSubmenuOpen={whileOpen}
+        appearance={appearance}
+        tone={tone}
+        testId={menuTestId}
+      />
     </div>
   )
   return (

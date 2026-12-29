@@ -10,13 +10,14 @@
   "collections_page": {
     "title": "Mis colecciones",
     "search_placeholder": "Buscar colección",
+    "clear_search": "Borrar búsqueda",
     "new_collection": "Nueva colección",
     "filter": {
       "all": "Todas ({count})",
       "published": "Publicadas ({count})",
       "draft": "Borrador ({count})",
       "under_review": "En revisión ({count})",
-      "rejected": "Requieren cambios ({count})",
+      "rejected": "Requieren cambios{count, plural, =0 { (0)} other {}}",
       "disabled": "Pausadas ({count})",
       "linked": "Vinculadas ({count})",
       "all_uncounted": "Todas",
@@ -27,7 +28,6 @@
     "view_list": "Vista de lista",
     "item_count": "{count, plural, one {# ítem} other {# ítems}}",
     "updated_ago": "Actualizada {timeAgo}",
-    "manage": "Administrar",
     "list": {
       "collection": "Colección",
       "items": "Ítems",
@@ -40,6 +40,7 @@
     "showing": "Mostrando {range} de {total} {total, plural, one {colección} other {colecciones}}",
     "sign_in": {
       "title": "Inicia sesión para ver tus colecciones",
+      "description": "Aquí verás tus colecciones, ítems y borradores.",
       "action": "Iniciar sesión"
     },
     "empty": {
@@ -85,6 +86,8 @@
     "linked": "Vinculada"
   },
   "pagination": {
+    "label": "Páginas",
+    "page_of": "Página {page} de {count}",
     "previous": "Página anterior",
     "next": "Página siguiente"
   },

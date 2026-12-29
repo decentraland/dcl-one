@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
 import { publicItemFileSrc, useItemFile } from '../../../hooks/useItemFileSrc'
-import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
+import { ActionsMenu } from '../../ActionsMenu'
 import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
 import {
@@ -234,37 +234,41 @@ export function PropertiesPanel({
           )}
         </div>
         {(canDownload || editable) && (
-          <ActionsMenu label={t('item_editor.actions.label')} variant="row" tone="dark" testId={`${testId}-actions`}>
-            {canDownload && (
-              <ActionsMenuItem testId={`${testId}-download`} disabled={isDownloading} onClick={() => void download()}>
-                {t('item_editor.details.download')}
-              </ActionsMenuItem>
-            )}
-            {editable && (
-              <ActionsMenuItem testId={`${testId}-change-file`} disabled={isSaving} onClick={() => setChangeFile({})}>
-                {t('item_editor.details.change_file')}
-              </ActionsMenuItem>
-            )}
-            {editable && missingShape && (
-              <ActionsMenuItem
-                testId={`${testId}-add-representation`}
-                disabled={isSaving}
-                onClick={() => setChangeFile({ lockedBodyShape: missingShape })}
-              >
-                {t('item_editor.details.add_representation', {
-                  shape: t(`add_items_modal.body_shape_option.${missingShape}`)
-                })}
-              </ActionsMenuItem>
-            )}
-            {canDelete && (
-              <>
-                <ActionsMenuDivider />
-                <ActionsMenuItem testId={`${testId}-delete`} onClick={() => setDeleteOpen(true)}>
-                  {t('item_editor.danger.delete')}
-                </ActionsMenuItem>
-              </>
-            )}
-          </ActionsMenu>
+          <ActionsMenu
+            label={t('item_editor.actions.label')}
+            variant="row"
+            tone="dark"
+            testId={`${testId}-actions`}
+            items={[
+              canDownload && {
+                label: t('item_editor.details.download'),
+                testId: `${testId}-download`,
+                disabled: isDownloading,
+                onClick: () => void download()
+              },
+              editable && {
+                label: t('item_editor.details.change_file'),
+                testId: `${testId}-change-file`,
+                disabled: isSaving,
+                onClick: () => setChangeFile({})
+              },
+              editable &&
+                missingShape && {
+                  label: t('item_editor.details.add_representation', {
+                    shape: t(`add_items_modal.body_shape_option.${missingShape}`)
+                  }),
+                  testId: `${testId}-add-representation`,
+                  disabled: isSaving,
+                  onClick: () => setChangeFile({ lockedBodyShape: missingShape })
+                },
+              canDelete && { kind: 'separator' },
+              canDelete && {
+                label: t('item_editor.danger.delete'),
+                testId: `${testId}-delete`,
+                onClick: () => setDeleteOpen(true)
+              }
+            ]}
+          />
         )}
       </div>
       {!editable && showReadOnlyNote && (

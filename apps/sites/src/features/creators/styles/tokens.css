@@ -57,13 +57,6 @@
   --gradient-coral: linear-gradient(90deg, #ff7439 0%, #ff2d55 100%);
   /* Overview page (sites' creator landing gradients, exact stops). */
   /* "create" why card */
-  /* The rarity media wash in neutral Gray 3, for media with no artwork yet (an empty collection's cover). */
-  --gradient-media-empty: radial-gradient(
-    circle at 50% 38%,
-    rgba(160, 155, 168, 0.04) 0%,
-    rgba(160, 155, 168, 0.3) 50%,
-    rgba(160, 155, 168, 0.62) 100%
-  );
 
   /* Item editor workspace (creator-hub inspector palette; no other colors belong in the editor). */
   --editor-bg: var(--dcl-neutrals-shadow);

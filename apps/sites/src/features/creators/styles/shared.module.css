@@ -104,20 +104,9 @@
     line-height: 1.6;
     color: var(--dcl-neutrals-snow);
 
-    &[data-mobile] {
-      display: none;
-    }
-
     @media (max-width: 768px) {
       margin-top: -8px;
       font-size: 14px;
-
-      &[data-desktop] {
-        display: none;
-      }
-      &[data-mobile] {
-        display: block;
-      }
     }
   }
 

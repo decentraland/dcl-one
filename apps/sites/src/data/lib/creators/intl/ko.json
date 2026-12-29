@@ -10,13 +10,14 @@
   "collections_page": {
     "title": "내 컬렉션",
     "search_placeholder": "컬렉션 검색",
+    "clear_search": "검색어 지우기",
     "new_collection": "새 컬렉션",
     "filter": {
       "all": "전체 ({count})",
       "published": "게시됨 ({count})",
       "draft": "초안 ({count})",
       "under_review": "검토 중 ({count})",
-      "rejected": "수정 필요 ({count})",
+      "rejected": "수정 필요{count, plural, =0 { (0)} other {}}",
       "disabled": "일시 중지됨 ({count})",
       "linked": "연결됨 ({count})",
       "all_uncounted": "전체",
@@ -27,7 +28,6 @@
     "view_list": "목록 보기",
     "item_count": "{count, plural, other {아이템 #개}}",
     "updated_ago": "{timeAgo} 업데이트됨",
-    "manage": "관리",
     "list": {
       "collection": "컬렉션",
       "items": "아이템",
@@ -40,6 +40,7 @@
     "showing": "{total, plural, other {컬렉션}} {total}개 중 {range} 표시",
     "sign_in": {
       "title": "로그인하고 내 컬렉션 보기",
+      "description": "내 컬렉션, 아이템, 초안이 여기에 표시됩니다.",
       "action": "로그인"
     },
     "empty": {
@@ -85,6 +86,8 @@
     "linked": "연결됨"
   },
   "pagination": {
+    "label": "페이지",
+    "page_of": "{count}페이지 중 {page}페이지",
     "previous": "이전 페이지",
     "next": "다음 페이지"
   },

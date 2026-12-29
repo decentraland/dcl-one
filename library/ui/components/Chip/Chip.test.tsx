@@ -1,9 +1,24 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { CountBadge } from '../CountBadge/CountBadge'
 import { Chip } from './Chip'
 
 describe('Chip', () => {
+  describe('when it is a text pill', () => {
+    it('takes its look and its test id on the toggle', () => {
+      render(<Chip variant="pill-text" label="Draft" selected data-testid="draft" />)
+      const toggle = screen.getByTestId('draft')
+      expect(toggle).toHaveAttribute('aria-pressed', 'true')
+      expect(toggle.parentElement!.className).toMatch(/pillText/)
+    })
+
+    it('reads an announced badge as part of its name', () => {
+      render(<Chip variant="pill-text" label="Rejected" badge={<CountBadge count={2} announce />} />)
+      expect(screen.getByRole('button', { name: 'Rejected 2' })).toBeInTheDocument()
+    })
+  })
+
   describe('when it has no clear action', () => {
     it('is one toggle named by its label, not pressed, in the light variant', () => {
       render(<Chip label="All" />)

@@ -14,7 +14,7 @@ import { buildLinkedItemUrn, decodeLinkedUrn } from '@/data/lib/creators/thirdPa
 import { isRefusedRequest } from '@/data/lib/creators/builder'
 import { captureError } from '@/data/lib/creators/monitoring'
 import { media } from '@/data/lib/creators/theme'
-import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
+import { ActionsMenu } from '../../ActionsMenu'
 import { EditUrnModal } from './EditUrnModal'
 import { DeleteItemModal } from '../DeleteItemModal'
 
@@ -99,34 +99,34 @@ export function LinkedItemActionsMenu({
 
   return (
     <>
-      <ActionsMenu label={t('collection_detail_page.row_actions')} variant="row" testId="item-actions">
-        {!compact && (
-          <ActionsMenuItem
-            testId="item-preview"
-            onClick={() => navigate(`/create/collections/editor?collection=${collection.id}&item=${item.id}`)}
-          >
-            {t('collection_detail_page.item_actions.open_in_editor')}
-          </ActionsMenuItem>
-        )}
-        {item.urn && (
-          <ActionsMenuItem testId="item-copy-urn" onClick={() => void copyUrn()}>
-            {t('collection_detail_page.item_actions.copy_urn')}
-          </ActionsMenuItem>
-        )}
-        {canEditUrn && (
-          <ActionsMenuItem testId="item-edit-urn" onClick={() => setDialog('urn')}>
-            {t('linked_collection.item_actions.edit_urn')}
-          </ActionsMenuItem>
-        )}
-        {canDelete && (
-          <>
-            <ActionsMenuDivider />
-            <ActionsMenuItem testId="item-delete" onClick={() => setDialog('delete')}>
-              {t('collection_detail_page.item_actions.delete')}
-            </ActionsMenuItem>
-          </>
-        )}
-      </ActionsMenu>
+      <ActionsMenu
+        label={t('collection_detail_page.row_actions')}
+        variant="row"
+        testId="item-actions"
+        items={[
+          !compact && {
+            label: t('collection_detail_page.item_actions.open_in_editor'),
+            testId: 'item-preview',
+            onClick: () => navigate(`/create/collections/editor?collection=${collection.id}&item=${item.id}`)
+          },
+          !!item.urn && {
+            label: t('collection_detail_page.item_actions.copy_urn'),
+            testId: 'item-copy-urn',
+            onClick: () => void copyUrn()
+          },
+          canEditUrn && {
+            label: t('linked_collection.item_actions.edit_urn'),
+            testId: 'item-edit-urn',
+            onClick: () => setDialog('urn')
+          },
+          canDelete && { kind: 'separator' },
+          canDelete && {
+            label: t('collection_detail_page.item_actions.delete'),
+            testId: 'item-delete',
+            onClick: () => setDialog('delete')
+          }
+        ]}
+      />
 
       {dialog === 'urn' && decoded?.itemSuffix && (
         <EditUrnModal

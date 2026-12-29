@@ -307,3 +307,81 @@
   transform: scale(var(--ui-scale, 1));
   transform-origin: top left;
 }
+
+/* The creators pages' web menu: a Brand/Purple Dark surface under a half-white rule, or the editor's dark one with
+   `data-tone="dark"`; 44px rows, a disabled row dimmed and still focusable for its tip. No token holds the editor's
+   surface, the half-white rule, the 5 % red of a danger row's hover or the 16/48 shadow. */
+.ctx.creators {
+  --menu-row-pad: 0 var(--dcl-space-12);
+  --menu-row-gap: 6px;
+  --menu-row-pressed: var(--dcl-bg-hover);
+  --menu-danger: var(--dcl-system-red);
+  width: max-content;
+  min-width: 240px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  background: var(--dcl-brand-purple-dark);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow: 0 16px 48px var(--dcl-transparencies-black-60);
+  color: var(--dcl-neutrals-snow);
+  font-family: inherit;
+}
+.ctx.creators[data-tone='dark'] {
+  background: #242129;
+  border-color: var(--dcl-neutrals-pale-black);
+}
+.creators .item {
+  min-height: 44px;
+  color: var(--dcl-neutrals-snow);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.4;
+}
+.creators .item:hover:not([aria-disabled='true']),
+.creators .item:focus-visible {
+  background: var(--dcl-bg-hover);
+  color: var(--dcl-neutrals-white);
+}
+/* Inside the row: the menu scrolls and would cut a ring drawn around it. */
+.creators .item:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: -2px;
+}
+.creators .item[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.5;
+}
+.creators .itemDanger,
+.creators .itemDanger:hover:not([aria-disabled='true']),
+.creators .itemDanger:focus-visible {
+  color: var(--dcl-system-red);
+}
+.creators .itemDanger:hover:not([aria-disabled='true']),
+.creators .itemDanger:focus-visible {
+  background: rgba(255, 0, 0, 0.05);
+}
+.creators .itemDanger .icon {
+  color: inherit;
+}
+.creators .icon {
+  --menu-icon: 16px;
+  color: inherit;
+}
+.creators .sep {
+  margin: var(--dcl-space-8) var(--dcl-space-4);
+  background: var(--dcl-transparencies-white-10);
+}
+/* Over the creators pages' own overlays, as their tooltips. */
+.kebabPortal.creatorsPortal {
+  z-index: var(--creators-z-tooltip, 10010);
+}
+/* A label can carry a trailing mark, such as an external link's. */
+.creators .label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.creators .label svg {
+  flex: none;
+  font-size: 16px;
+}

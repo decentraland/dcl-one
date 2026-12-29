@@ -1,92 +1,96 @@
 .headerActions {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--dcl-space-12);
 
   @media (max-width: 900px) {
-    /* Mobile is a viewer: collections are searched and managed from desktop. */
+    /* Phones are viewers: collections are searched and managed from desktop. */
     display: none;
   }
 }
 
-.filterRow {
+.search {
+  width: 364px;
+}
+
+.toolbar {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--dcl-space-16);
 }
 
-.chipDivider {
-  flex-shrink: 0;
-  width: 1px;
-  height: 24px;
-  background: var(--color-glass-line);
-}
-
-.chipDot {
-  position: absolute;
-  top: -2px;
-  right: 0;
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-pill);
-  background: var(--dcl-brand-ruby);
-}
-
-.viewToggle {
+.filters {
   display: flex;
-  flex-shrink: 0;
-  border-radius: var(--dcl-radius-md);
-  overflow: hidden;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  min-width: 0;
+
+  @media (max-width: 768px) {
+    flex-wrap: nowrap;
+    /* The room around the row is the pills' focus ring, which the scroll box would cut. */
+    margin: calc(-1 * var(--dcl-space-4));
+    padding: var(--dcl-space-4);
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+}
+
+.viewSwitch {
+  --ss-color: var(--dcl-icon-default);
+
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 40px;
 
   @media (max-width: 768px) {
     display: none;
   }
 }
 
-.viewButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  background: var(--dcl-transparencies-white-20);
-  color: var(--dcl-neutrals-white);
-  transition: background 0.15s ease;
+/* A page-level state fills the screen down to the page's bottom padding: the header, its gap and the two paddings
+   are 192px, and the filters with their gap 72px more when they show. */
+.panel {
+  min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 264px));
 
-  &:hover {
-    background: var(--color-glass-hover);
+  &[data-testid='sign-in-panel'] {
+    min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 192px));
   }
-  &[data-active] {
-    background: var(--dcl-neutrals-white);
-    color: var(--dcl-neutrals-shadow);
+
+  @media (max-width: 768px) {
+    min-height: 0;
   }
 }
 
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 16px;
+  gap: var(--dcl-space-16);
 
   @media (max-width: 768px) {
-    grid-template-columns: 1fr;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--dcl-space-12);
   }
 }
 
 .list {
   /* The header and every row (CollectionListRow) share these columns, so they stay aligned. */
-  --list-columns: minmax(220px, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(140px, 1fr) minmax(110px, 1fr) 56px;
+  --list-columns: minmax(200px, 280px) repeat(4, minmax(118px, 1fr)) 80px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--dcl-space-8);
 
   @media not all and (max-width: 900px) {
     overflow-x: auto;
 
     & > * {
-      min-width: 950px;
+      min-width: 864px;
     }
   }
 }
@@ -95,56 +99,46 @@
   display: grid;
   grid-template-columns: var(--list-columns);
   align-items: center;
-  gap: 16px;
-  padding: 12px 24px 12px 12px;
+  gap: var(--dcl-space-16);
+  min-height: 39px;
+  padding: var(--dcl-space-12) var(--dcl-space-16);
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-60);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.57;
-  color: var(--dcl-neutrals-snow);
-  text-align: center;
+  background: var(--dcl-neutrals-shadow);
+  color: var(--dcl-text-secondary);
 
-  & > span:first-of-type {
-    text-align: left;
+  & > :last-child {
+    text-align: right;
   }
 
   @media (max-width: 900px) {
-    display: none;
-  }
-}
-
-.listHeaderActions {
-  text-align: right;
-}
-
-.emptyArt {
-  width: 390px;
-  max-width: 80%;
-  height: auto;
-}
-
-.emptyActions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-
-  & [data-variant="secondary"] {
-    min-width: 240px;
-  }
-
-  @media (max-width: 900px) {
-    /* Mobile is a viewer: collections are created from desktop. */
     display: none;
   }
 }
 
 .skeletonCard {
-  height: 318px;
-  border-radius: var(--dcl-radius-lg);
+  height: 262px;
+  border-radius: var(--dcl-radius-md);
 
   @media (max-width: 768px) {
-    height: 136px;
-    border-radius: var(--dcl-radius-md);
+    height: 120px;
   }
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}
+
+.pager {
+  @media (max-width: 768px) {
+    /* The count beside it wraps instead: the pager would cut its own previous arrow. */
+    min-width: max-content;
+  }
+}
+
+.showing {
+  min-width: 0;
+  color: var(--dcl-text-secondary);
 }
