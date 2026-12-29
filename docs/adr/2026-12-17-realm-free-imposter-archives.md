@@ -61,8 +61,13 @@ and spellings that said which directory a request read.
 - **A bake names the archive asked for.** The queue holds archives, not
   tiles: two worlds with other scenes at one tile wait, bake and fail apart,
   and realms with the same scenes there share one bake. A realm's miss of
-  another key of a tile it has queued replaces the older one. The renderer
-  is given the key (`impost --expect-key`): when the
+  another key of a tile it has queued replaces the older one. If the
+  previous key is baking, the new key can share that tile's queue slot.
+  A running parent suppresses child requests because the renderer also
+  requests its missing children. Interactive clients retry visible misses
+  with jittered exponential backoff through the normal download queue.
+  This lets a changed child recover after the older parent finishes.
+  The renderer is given the key (`impost --expect-key`): when the
   realm's scenes give the tile another key, or the renderer writes another
   version, it bakes nothing. Only the stale archive key rests for the realm
   retry interval (60 seconds), without counting a failure. A new key for

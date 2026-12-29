@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{hash::BuildHasher, path::PathBuf, time::Duration};
 
 use bevy::{
     asset::{RenderAssetTransferPriority, RenderAssetUsages},
@@ -19,7 +19,7 @@ use boimp::{bake::ImposterBakeMaterialPlugin, render::Imposter, ImposterLoaderSe
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
     sets::SceneSets,
-    structs::{AppConfig, CurrentRealm, PrimaryCamera, PrimaryUser},
+    structs::{AppConfig, CurrentRealm, PrimaryCamera, PrimaryUser, SceneImposterBake},
     util::{TaskCompat, TaskExt, TryPushChildrenEx},
 };
 use ipfs::IpfsAssetServer;
@@ -874,7 +874,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
 
         // not downloaded or not spawned, fallback to best available
         if req.as_ingredient {
-            return ImposterState::Pending(req.retry().0);
+            return ImposterState::Pending(req.retry().error);
         }
 
         // check for previously despawned lower mip entities first
@@ -968,7 +968,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                 }
             }
         }
-        ImposterState::Pending(req.retry().0)
+        ImposterState::Pending(req.retry().error)
     }
 
     fn end_tick(&mut self) {
@@ -1143,8 +1143,28 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
     }
 }
 
-#[derive(Component)]
-pub struct RetryImposter(LevelError);
+#[derive(Component, Clone, Copy, Default)]
+pub struct RetryImposter {
+    error: LevelError,
+    // A remote miss can queue a bake. Keep its wait on the visible tile so
+    // leaving the area or changing realm cancels it alongside the tile.
+    missed_key: u128,
+    misses: u32,
+    retry_at: Duration,
+}
+
+impl RetryImposter {
+    fn defer(&mut self, key: u128, now: Duration, entropy: u64) {
+        if self.missed_key != key {
+            self.missed_key = key;
+            self.misses = 0;
+        }
+        // Spread a cold store's misses over 10–20s, then double to 80–160s.
+        let delay = ipfs::DOWNLOAD_RETRY_AFTER * (1 << self.misses.min(3));
+        self.retry_at = now + delay + delay * (entropy % 1000) as u32 / 1000;
+        self.misses = self.misses.saturating_add(1);
+    }
+}
 
 impl SceneImposter {
     fn parcel_count(&self) -> usize {
@@ -1153,16 +1173,18 @@ impl SceneImposter {
 
     /// A tile without a substitute starts with the full error for its footprint.
     pub fn retry(&self) -> RetryImposter {
-        RetryImposter((6 - self.level).pow(2) * self.parcel_count())
+        RetryImposter {
+            error: (6 - self.level).pow(2) * self.parcel_count(),
+            ..default()
+        }
     }
 }
 
 #[derive(Component)]
 pub struct SubstituteImposter(SceneImposter);
 
-/// Feed the sibling a finished floor-only spec and run the real loader.
 #[cfg(test)]
-pub(crate) fn assert_sibling_loads(app: &mut App) {
+fn init_test_loader(app: &mut App) {
     use bevy::ecs::system::RunSystemOnce;
 
     app.init_asset::<Mesh>()
@@ -1173,6 +1195,165 @@ pub(crate) fn assert_sibling_loads(app: &mut App) {
         .init_resource::<AssetCache<AssetId<Imposter>, LitImposter>>();
     let world = app.world_mut();
     world.run_system_once(setup).unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn test_imposter_app(download: bool) -> App {
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use ipfs::{IpfsIo, IpfsResource};
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(IpfsResource {
+            inner: std::sync::Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        })
+        .insert_resource(DclImposterPlugin {
+            zip_output: None,
+            download,
+            asked: None,
+        })
+        .init_resource::<CurrentSceneLoading>()
+        .init_resource::<ImposterFocus>()
+        .init_resource::<ImposterManagerData>();
+    app
+}
+
+#[test]
+fn a_visible_miss_retries_through_the_download_queue() {
+    let mut app = test_imposter_app(true);
+    app.init_resource::<AppConfig>()
+        .init_resource::<CurrentRealm>()
+        .init_resource::<ScenePointers>()
+        .add_systems(Update, load_imposters);
+    init_test_loader(&mut app);
+    let world = app.world_mut();
+    let tile = SceneImposter {
+        parcel: IVec2::ZERO,
+        level: 5,
+        as_ingredient: false,
+    };
+    let entity = world.spawn(tile).id();
+    let mut pointers = world.resource_mut::<ScenePointers>();
+    pointers.set_realm(tile.parcel, tile.parcel);
+    pointers.insert(
+        tile.parcel,
+        PointerResult::Exists {
+            hash: "first".into(),
+            urn: None,
+        },
+    );
+    let key = (
+        tile.parcel,
+        tile.level,
+        pointers.crc(tile.parcel, tile.level).unwrap(),
+    );
+
+    for minimum in [10, 20, 40, 80, 80] {
+        let mut data = world.resource_mut::<ImposterManagerData>();
+        data.loading_mips.clear();
+        data.mips.insert(key, ImposterSpecResolveState::Missing);
+        world.run_schedule(Update);
+        let wake = world.get::<RetryImposter>(entity).unwrap().retry_at;
+        let wait = wake - world.resource::<Time<Real>>().elapsed();
+        assert!((minimum..2 * minimum).contains(&wait.as_secs()));
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_to(wake - Duration::from_millis(1));
+        world.run_schedule(Update);
+        assert!(world
+            .resource::<ImposterManagerData>()
+            .loading_mips
+            .is_empty());
+        world.resource_mut::<Time<Real>>().advance_to(wake);
+        world.resource_mut::<CurrentSceneLoading>().0 = true;
+        world.run_schedule(Update);
+        assert!(world
+            .resource::<ImposterManagerData>()
+            .loading_mips
+            .is_empty());
+        world.resource_mut::<CurrentSceneLoading>().0 = false;
+        world.run_schedule(Update);
+        assert!(matches!(
+            world.resource::<ImposterManagerData>().loading_mips.get(&key),
+            Some(ImposterSpecLoadState::PendingRemote(priority)) if *priority > 0.0
+        ));
+    }
+
+    // A successful download enters the normal texture loader with positive priority.
+    let mut data = world.resource_mut::<ImposterManagerData>();
+    data.loading_mips.clear();
+    data.mips.insert(
+        key,
+        ImposterSpecResolveState::Ready(BakedScene {
+            crc: key.2,
+            ..default()
+        }),
+    );
+    world.run_schedule(Update);
+    assert!(
+        world
+            .resource::<ImposterManagerData>()
+            .requested_loading_handles[&tile]
+            .benefit
+            > 0.0
+    );
+
+    // A changed key wakes the tile early. A newly empty tile needs no download at all.
+    world
+        .resource_mut::<ImposterManagerData>()
+        .mips
+        .insert(key, ImposterSpecResolveState::Missing);
+    world.run_schedule(Update);
+    assert!(
+        world.get::<RetryImposter>(entity).unwrap().retry_at
+            > world.resource::<Time<Real>>().elapsed()
+    );
+    world
+        .resource_mut::<ScenePointers>()
+        .insert(tile.parcel, PointerResult::Nothing);
+    world.run_schedule(Update);
+    assert!(world.get::<RetryImposter>(entity).is_none());
+    assert!(world
+        .resource::<ImposterManagerData>()
+        .loading_mips
+        .is_empty());
+
+    // Bakers must see missing tiles immediately, and disabled downloads stay disabled.
+    world.resource_mut::<ScenePointers>().insert(
+        tile.parcel,
+        PointerResult::Exists {
+            hash: "first".into(),
+            urn: None,
+        },
+    );
+    for (download, bake) in [
+        (true, SceneImposterBake::FullSpeed),
+        (false, SceneImposterBake::Off),
+    ] {
+        world.resource_mut::<DclImposterPlugin>().download = download;
+        world.resource_mut::<AppConfig>().scene_imposter_bake = bake;
+        world.entity_mut(entity).insert(tile.retry());
+        world.run_schedule(Update);
+        assert!(world.get::<RetryImposter>(entity).is_none());
+    }
+}
+
+/// Feed the sibling a finished floor-only spec and run the real loader.
+#[cfg(test)]
+pub(crate) fn assert_sibling_loads(app: &mut App) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    init_test_loader(app);
+    let world = app.world_mut();
     let tile = *world
         .query_filtered::<&SceneImposter, With<RetryImposter>>()
         .iter(world)
@@ -1224,6 +1405,9 @@ fn load_imposters(
     imposter_meshes: Res<ImposterMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
     tick: Res<FrameCount>,
+    time: Res<Time<Real>>,
+    config: Res<AppConfig>,
+    mut generation: Local<u64>,
     _children: Query<&Children>,
     (imposters, mut lit, mut lit_imposters): (
         Res<Assets<Imposter>>,
@@ -1231,18 +1415,64 @@ fn load_imposters(
         ResMut<AssetCache<AssetId<Imposter>, LitImposter>>,
     ),
 ) {
-    for (entity, base_imposter, maybe_substitute, maybe_error) in pending_imposters.iter() {
-        let state = manager.get_imposter(base_imposter, maybe_error.map(|e| e.0));
+    // Bakers rely on a terminal miss to pick their next job.
+    let retry_downloads = manager.plugin.download
+        && manager.plugin.asked.is_none()
+        && config.scene_imposter_bake == SceneImposterBake::Off;
+    let pointers_changed = *generation != manager.pointers.generation();
+    *generation = manager.pointers.generation();
+    let now = time.elapsed();
+    // Let the usual download scheduler prioritize new tiles. After a stall,
+    // at most one missed archive re-enters it per frame.
+    let mut can_wake = !manager.current_scene_loading.0;
+    for (entity, base_imposter, maybe_substitute, maybe_retry) in pending_imposters.iter() {
+        let mut retry = maybe_retry.copied().unwrap_or_default();
+        let SceneImposter {
+            parcel,
+            level,
+            as_ingredient,
+        } = *base_imposter;
+        if retry_downloads && retry.retry_at != Duration::ZERO {
+            if pointers_changed && manager.pointers.crc(parcel, level) != Some(retry.missed_key) {
+                retry = base_imposter.retry();
+            } else {
+                if !can_wake || now < retry.retry_at {
+                    continue;
+                }
+                retry.retry_at = Duration::ZERO;
+                if let Some(state @ ImposterSpecResolveState::Missing) = manager
+                    .data
+                    .mips
+                    .get_mut(&(parcel, level, retry.missed_key))
+                {
+                    *state = ImposterSpecResolveState::PendingRemote;
+                    can_wake = false;
+                }
+            }
+        }
+        let state = manager.get_imposter(base_imposter, maybe_retry.map(|_| retry.error));
         let (scene_imposter, maybe_imposter, maybe_floor, error) = match state {
             ImposterState::Missing => {
                 commands
                     .entity(entity)
-                    .remove::<RetryImposter>()
+                    .remove::<SubstituteImposter>()
                     .despawn_related::<Children>();
+                let key = (retry_downloads && !as_ingredient)
+                    .then(|| manager.pointers.crc(parcel, level))
+                    .flatten();
+                if let Some(key) = key.filter(|key| *key != 0) {
+                    retry.error = base_imposter.retry().error;
+                    retry.defer(key, now, manager.data.mips.hasher().hash_one((entity, now)));
+                    commands.entity(entity).try_insert(retry);
+                } else {
+                    commands.entity(entity).remove::<RetryImposter>();
+                }
                 continue;
             }
             ImposterState::Pending(error) => {
-                commands.entity(entity).try_insert(RetryImposter(error));
+                commands
+                    .entity(entity)
+                    .try_insert(RetryImposter { error, ..retry });
                 continue;
             }
             ImposterState::Ready(imposter, floor) => {
@@ -1265,7 +1495,9 @@ fn load_imposters(
                     //     }
                     // }
                 }
-                commands.entity(entity).try_insert(RetryImposter(error));
+                commands
+                    .entity(entity)
+                    .try_insert(RetryImposter { error, ..retry });
                 continue;
             }
         };
@@ -1277,9 +1509,10 @@ fn load_imposters(
                     continue;
                 }
             }
-            commands
-                .entity(entity)
-                .try_insert((RetryImposter(error), SubstituteImposter(scene_imposter)));
+            commands.entity(entity).try_insert((
+                RetryImposter { error, ..retry },
+                SubstituteImposter(scene_imposter),
+            ));
         }
 
         commands.entity(entity).despawn_related::<Children>();

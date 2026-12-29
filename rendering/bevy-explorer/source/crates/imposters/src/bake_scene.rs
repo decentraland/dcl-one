@@ -1352,10 +1352,8 @@ mod test {
     #[test]
     fn a_direct_level_zero_bake_is_not_picked_again_when_it_finishes() {
         use super::*;
-        use crate::render::{spawn_imposters, ImposterFocus, ImposterManagerData};
-        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
-        use ipfs::{IpfsIo, IpfsResource};
-        use scene_runner::{initialize_scene::CurrentSceneLoading, scene_lod::ImposterTiling};
+        use crate::render::{spawn_imposters, test_imposter_app};
+        use scene_runner::scene_lod::ImposterTiling;
 
         let mut pointers = ScenePointers::default();
         pointers.set_realm(IVec2::ZERO, IVec2::X);
@@ -1368,21 +1366,8 @@ mod test {
                 },
             );
         }
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .insert_resource(IpfsResource {
-                inner: std::sync::Arc::new(IpfsIo::new(
-                    false,
-                    Box::new(MemoryAssetReader {
-                        root: Dir::default(),
-                    }),
-                    None,
-                    Default::default(),
-                    1,
-                    tokio::sync::mpsc::unbounded_channel().0,
-                )),
-            })
-            .insert_resource(pointers)
+        let mut app = test_imposter_app(false);
+        app.insert_resource(pointers)
             .insert_resource(CurrentRealm {
                 address: "test".into(),
                 ..default()
@@ -1392,16 +1377,8 @@ mod test {
                 scene_imposter_distances: vec![32.0],
                 ..default()
             })
-            .insert_resource(DclImposterPlugin {
-                zip_output: None,
-                download: false,
-                asked: None,
-            })
             .insert_resource(ImposterTiling::Pending)
-            .init_resource::<CurrentSceneLoading>()
             .init_resource::<LiveScenes>()
-            .init_resource::<ImposterFocus>()
-            .init_resource::<ImposterManagerData>()
             .init_resource::<BakingIngredients>()
             .init_resource::<CurrentImposterScene>()
             .init_resource::<CurrentImposterImposter>()
