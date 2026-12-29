@@ -39,6 +39,7 @@ use ipfs::{
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
+    late_reply::{collect_late_reply, Field},
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
@@ -107,6 +108,13 @@ impl Plugin for AvatarMovementPlugin {
         );
 
         app.add_systems(
+            Update,
+            ActivePlayerComponent::<AvatarMovement>::pick_late_reply
+                .after(collect_late_reply)
+                .before(SceneSets::RestrictedActions),
+        );
+
+        app.add_systems(
             PostUpdate,
             (
                 apply_rotation,
@@ -116,6 +124,7 @@ impl Plugin for AvatarMovementPlugin {
                 apply_movement,
                 record_own_movement,
                 accumulate_movement_periods,
+                trace_movement,
             )
                 .chain()
                 .in_set(PostUpdateSets::PlayerUpdate),
@@ -698,6 +707,31 @@ impl<C: Component + Clone + FromConfig> ActivePlayerComponent<C> {
             debug!("{} chose {}", std::any::type_name::<C>(), ctx.title);
         }
     }
+
+    /// Picks again on a frame that received a reply after the pick. It runs on every frame, so that
+    /// `Changed` covers only what changed since the last one.
+    fn pick_late_reply(
+        commands: Commands,
+        q: Query<(Entity, &C, &SceneEntity), Changed<C>>,
+        scenes: Query<&RendererSceneContext>,
+        containing_scenes: ContainingScene,
+        player: Query<&mut ActivePlayerComponent<C>, With<PrimaryUser>>,
+        player_res: Res<PrimaryPlayerRes>,
+        config: Res<AppConfig>,
+        mut updates: ResMut<SceneUpdates>,
+    ) {
+        if std::mem::take(&mut updates.late.received_after_pick) {
+            Self::pick_latest_frame_only_by_priority(
+                commands,
+                q,
+                scenes,
+                containing_scenes,
+                player,
+                player_res,
+                config,
+            );
+        }
+    }
 }
 
 pub fn apply_impulses(
@@ -782,6 +816,22 @@ fn movement_suppressed(
 ) -> bool {
     movement_control.avatar_physics_suppressed()
         || movement.initiated_at <= movement_control.accept_movement_after
+}
+
+/// The frame's movement step, for the reply trace.
+fn trace_movement(
+    player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut updates: ResMut<SceneUpdates>,
+) {
+    let Ok(movement) = player.single() else {
+        return;
+    };
+    let velocity = movement.component.requested_velocity();
+    let trace = &mut updates.late.trace;
+    trace.stamp(Field::Applied);
+    trace.set(Field::AppliedTick, movement.initiated_at);
+    trace.set(Field::VelocityX, velocity.x.into());
+    trace.set(Field::VelocityZ, velocity.z.into());
 }
 
 // Movement pipeline step 1 (see the PBAvatarMovement proto comment): set the avatar

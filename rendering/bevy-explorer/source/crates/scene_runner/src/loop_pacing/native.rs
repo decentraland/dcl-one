@@ -11,6 +11,7 @@ use bevy::{
 use spin_sleep::SpinSleeper;
 
 use super::FrameGrid;
+use crate::SCENE_REPLY_POLL;
 
 pub struct LoopPacingPlugin;
 
@@ -40,6 +41,22 @@ impl LoopPacing {
         }
     }
 
+    /// The last moment a native sleep may end that must not wake after `deadline`.
+    pub fn wait_end(&self, deadline: Instant, start: Instant) -> Instant {
+        deadline
+            .checked_sub(Duration::new(0, self.sleeper.native_accuracy_ns()))
+            .unwrap_or(start)
+            .max(start)
+    }
+
+    /// Sleeps one poll of the replies, at most `left`: no reply ends a native sleep.
+    pub fn wait_for_reply(&mut self, _seen: u32, _until: Instant, left: Duration) {
+        spin_sleep::native_sleep(left.min(SCENE_REPLY_POLL));
+    }
+
+    /// The native deadline does not depend on the frame's tail.
+    pub fn not_in_the_tail(&mut self, _time: Duration) {}
+
     /// Ends the frame's scene loop: with a frame cap, sleeps to its deadline (the frame limiter).
     pub fn end(&mut self, paced: PacedLoop, _loop_end: Instant) {
         if paced.capped {
@@ -48,6 +65,11 @@ impl LoopPacing {
             }
         }
     }
+}
+
+/// Natively nothing counts the replies.
+pub fn replies_seen() -> u32 {
+    0
 }
 
 /// One frame's scene loop ([`LoopPacing::begin`]).

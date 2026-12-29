@@ -212,6 +212,9 @@ pub struct LoopPacing {
     handoff: Option<Instant>,
     tail: TailEstimate,
     wait_lateness: WaitLateness,
+    // spent on a reply after the loop's end, which is not the tail's work
+    #[cfg(target_arch = "wasm32")]
+    not_tail: Duration,
 }
 
 impl LoopPacing {
@@ -302,12 +305,36 @@ impl LoopPacing {
         }
     }
 
+    /// Waits `left`, until `until`, for a reply after `seen` ([`replies_seen`]), and records how
+    /// late a wait that timed out woke, as the scene loop's waits do.
+    #[cfg(target_arch = "wasm32")]
+    pub fn wait_for_reply(&mut self, seen: u32, until: Instant, left: Duration) {
+        if dcl_wasm::scene_replies::REPLIES.wait(seen, left) {
+            let now = Instant::now();
+            self.wait_lateness
+                .push(now, now.saturating_duration_since(until));
+        }
+    }
+
+    /// Leaves `time`, spent after the loop's end, out of this frame's tail: a longer tail would
+    /// shorten the next loops, and more replies would miss them.
+    #[cfg(target_arch = "wasm32")]
+    pub fn not_in_the_tail(&mut self, time: Duration) {
+        self.not_tail += time;
+    }
+
     /// Ends the frame's scene loop, which ended at `loop_end`: the next frame's start closes its
     /// tail.
     #[cfg(target_arch = "wasm32")]
     pub fn end(&mut self, _paced: PacedLoop, loop_end: Instant) {
         self.loop_end = Some(loop_end);
     }
+}
+
+/// The replies the relays have forwarded, for [`LoopPacing::wait_for_reply`].
+#[cfg(target_arch = "wasm32")]
+pub fn replies_seen() -> u32 {
+    dcl_wasm::scene_replies::REPLIES.seen()
 }
 
 /// One frame's scene loop on the web ([`LoopPacing::begin`]).
@@ -378,12 +405,13 @@ fn web_frame_start(mut pacing: ResMut<LoopPacing>, store: Res<DiagnosticsStore>)
     }
 
     let handoff = last(&store, &WAIT_HANDOFF).map(|measurement| measurement.time);
-    let waits = [WAIT_RENDER, WAIT_HANDOFF]
+    let waits: Duration = [WAIT_RENDER, WAIT_HANDOFF]
         .iter()
         .filter_map(|path| last(&store, path))
         .map(|measurement| Duration::from_secs_f64(measurement.value.max(0.0) / 1000.0))
         .sum();
-    pacing.frame_started(Instant::now(), handoff, waits);
+    let not_tail = std::mem::take(&mut pacing.not_tail);
+    pacing.frame_started(Instant::now(), handoff, waits + not_tail);
 }
 
 /// At startup: without the pipelined-rendering diagnostics no frame's tail is measured, and the

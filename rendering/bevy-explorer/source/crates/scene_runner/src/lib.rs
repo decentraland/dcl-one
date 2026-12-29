@@ -2,7 +2,6 @@
 
 use std::{collections::VecDeque, marker::PhantomData, time::Duration};
 
-use dcl_types::TryRecvError;
 use system_bridge::SystemApi;
 use web_time::SystemTime;
 
@@ -88,6 +87,7 @@ mod voice_block;
 pub use common::bounds_calc;
 pub mod gltf_resolver;
 pub mod initialize_scene;
+pub mod late_reply;
 pub mod load_timing;
 pub mod permissions;
 pub mod portables;
@@ -130,6 +130,7 @@ pub struct SceneUpdates {
     /// movement controller). These scenes bypass the `scene_threads` limit
     /// but still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
+    pub late: late_reply::LateReplies,
 }
 
 impl SceneUpdates {
@@ -141,6 +142,9 @@ impl SceneUpdates {
     /// thread limit (but still occupy slots, preventing non-priority scenes from
     /// running). Non-priority scenes respect the limit.
     fn next_scene_to_start(&self, scene_threads: usize) -> Option<Entity> {
+        if self.late.only.is_some() {
+            return None;
+        }
         let &(ent, _) = self.scene_queue.front()?;
         (self.jobs_in_flight.len() < scene_threads
             || self.priority_scenes.values().any(|&e| e == ent))
@@ -445,6 +449,7 @@ impl Plugin for SceneRunnerPlugin {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
+            late: Default::default(),
         });
 
         app.add_event::<LoadSceneEvent>();
@@ -482,6 +487,7 @@ impl Plugin for SceneRunnerPlugin {
                 .in_set(SceneSets::RunLoop),
         );
         app.add_plugins(loop_pacing::LoopPacingPlugin);
+        app.add_plugins(late_reply::LateReplyPlugin);
 
         let mut scene_loop = SceneLoopSchedule::default();
         let scene_schedule = &mut scene_loop.schedule;
@@ -579,6 +585,11 @@ fn run_scene_loop(world: &mut World) {
     let mut updates = world.resource_mut::<SceneUpdates>();
     updates.loop_end_time = target_end_time;
     updates.frame_target = frame_target;
+    updates.late.trace.stamp(late_reply::Field::LoopStart);
+    updates.late.trace.set(
+        late_reply::Field::Budget,
+        (target_end_time - start_loop_time).as_secs_f64() * 1000.0,
+    );
 
     // run at least once to collect updates even if no scenes are eligible
     let mut run_once = false;
@@ -607,6 +618,12 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
+    late_reply::wait_after_loop(world, &mut schedule);
+    world
+        .resource_mut::<SceneUpdates>()
+        .late
+        .trace
+        .stamp(late_reply::Field::LoopEnd);
     let loop_end_time = Instant::now();
     let eligible_scene_jobs_left_count = world.resource::<SceneUpdates>().eligible_jobs as u32;
 
@@ -1329,6 +1346,7 @@ mod player_scenes_tests {
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
+            late: Default::default(),
         });
         world.init_resource::<Time>();
 
@@ -2225,6 +2243,11 @@ fn send_scene_updates(
         context.last_sent = now;
         dcl_assert!(!updates.jobs_in_flight.contains(&ent));
         updates.jobs_in_flight.insert(ent);
+        if updates.priority_scenes.values().any(|&e| e == ent) {
+            updates.late.trace.stamp(late_reply::Field::Sent);
+        } else {
+            updates.late.trace.count(late_reply::Field::OthersSent);
+        }
     }
 
     updates.eligible_jobs -= 1;
@@ -2264,8 +2287,8 @@ fn receive_scene_updates(
     mut told: Local<HashSet<std::sync::Arc<str>>>,
 ) {
     loop {
-        let maybe_completed_job = match updates.receiver().try_recv() {
-            Ok((scene_id, response)) => match response {
+        let maybe_completed_job = match updates.next_reply() {
+            Some((scene_id, response)) => match response {
                 SceneResponse::CrdtSnapshot(crdt) => {
                     // scene ids are the scene root entity
                     snapshot_events.write(CrdtSnapshotEvent {
@@ -2461,17 +2484,24 @@ fn receive_scene_updates(
                     None
                 }
             },
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                panic!("render thread receiver exploded");
-            }
+            None => return,
         };
 
         if let Some(completed_job) = maybe_completed_job {
             updates.jobs_in_flight.remove(&completed_job);
+            if updates
+                .priority_scenes
+                .values()
+                .any(|&e| e == completed_job)
+            {
+                updates.late.trace.stamp(late_reply::Field::Received);
+            } else {
+                updates.late.trace.count(late_reply::Field::OthersReceived);
+            }
         }
 
-        if Instant::now() > updates.loop_end_time {
+        // past the loop's end only one scene's replies are left to take
+        if updates.late.only.is_none() && Instant::now() > updates.loop_end_time {
             return;
         }
     }

@@ -19,11 +19,11 @@ use bevy::platform::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{LoopPacing, LoopPacingPlugin};
+pub(crate) use native::{replies_seen, LoopPacing, LoopPacingPlugin};
 #[cfg(any(target_arch = "wasm32", test))]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{LoopPacing, LoopPacingPlugin};
+pub(crate) use web::{replies_seen, LoopPacing, LoopPacingPlugin};
 
 /// The scene loop always runs at least this long.
 pub const LOOP_FLOOR: Duration = Duration::from_millis(1);
