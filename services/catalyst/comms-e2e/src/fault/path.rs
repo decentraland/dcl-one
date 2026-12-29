@@ -880,6 +880,29 @@ mod tests {
         }
     }
 
+    /// Ten days is long enough to show the bound and short enough to end without it.
+    #[test]
+    fn a_ten_day_hold_places_no_stall_past_a_day() {
+        let mut path = Path::new(7);
+        path.begin(
+            0.0,
+            LinkProfile {
+                stall: Some(Stall {
+                    ms: 500.0,
+                    at_ms: Some(0.0),
+                    every_ms: Some(600.0),
+                    spread_ms: 0.0,
+                }),
+                ..LinkProfile::default()
+            },
+        );
+        path.hold(0.0, 10.0 * 24.0 * 3_600_000.0);
+        path.send(0.0, BYTES, ());
+        let last = path.stalls.last().unwrap().0;
+        assert!(last < STALL_HORIZON_MS, "a stall placed at {last} ms");
+        assert!(path.stalls.len() <= MAX_STALLS, "{}", path.stalls.len());
+    }
+
     #[test]
     fn a_stall_loses_nothing_and_lets_everything_go_together() {
         let profile = LinkProfile {
