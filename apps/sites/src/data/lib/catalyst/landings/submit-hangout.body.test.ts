@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { eventToDraft, toCreateEventBody, type EditableHangout } from "./submit-hangout";
+import { eventToDraft, toCreateEventBody, toEventSchedule, type EditableHangout } from "./submit-hangout";
 
 const OWNER = "0x1111111111111111111111111111111111111111";
 const EDITOR = "0x2222222222222222222222222222222222222222";
@@ -55,5 +55,70 @@ describe("when an edited event is saved", () => {
     it("should not send a review state", () => {
       expect(toCreateEventBody(eventToDraft(hangout()), undefined, OWNER)).not.toHaveProperty("rejected");
     });
+  });
+});
+
+describe("when the start of a repeating event is moved", () => {
+  const MON = 2, TUE = 4, WED = 8, THU = 16, FRI = 32, WEEKDAYS = 62;
+  const EVERY_MONTH = 4095;
+  const MAY = 1 << 4, JUNE = 1 << 5, JULY = 1 << 6, AUGUST = 1 << 7, SEPTEMBER = 1 << 8, NOVEMBER = 1 << 10, DECEMBER = 1 << 11;
+  type Selectors = { weekdays?: number; months?: number; monthday?: number | null; position?: number | null };
+
+  /** The selectors sent for the start moved from one day to another. 1 June 2099 is a Monday. */
+  function moved(frequency: string, from: string, to: string, selectors: Selectors): Selectors {
+    const original = hangout({
+      start_at: `${from}T18:00:00Z`, recurrent: true, recurrent_frequency: frequency, recurrent_until: "2100-06-01T00:00:00Z",
+      recurrent_weekday_mask: selectors.weekdays ?? 0, recurrent_month_mask: selectors.months ?? 0,
+      recurrent_monthday: selectors.monthday ?? null, recurrent_setpos: selectors.position ?? null,
+    });
+    const sent = toEventSchedule({ ...eventToDraft(original), startDate: to }, original);
+    return { weekdays: sent.recurrent_weekday_mask, months: sent.recurrent_month_mask, monthday: sent.recurrent_monthday, position: sent.recurrent_setpos };
+  }
+  const none = { weekdays: 0, months: 0, monthday: null, position: null };
+
+  it.each<[string, string, string, string, Selectors, Selectors]>([
+    ["a weekly event's day", "WEEKLY", "2099-06-01", "2099-06-03", { weekdays: MON }, { weekdays: WED }],
+    ["the day it started on, of several", "WEEKLY", "2099-06-01", "2099-06-02", { weekdays: MON | FRI }, { weekdays: TUE | FRI }],
+    ["a monthly event's weekday", "MONTHLY", "2099-06-04", "2099-06-02", { weekdays: THU, months: EVERY_MONTH }, { weekdays: TUE, months: EVERY_MONTH }],
+    ["the second Thursday to the third Friday", "MONTHLY", "2099-06-11", "2099-06-19", { weekdays: THU, position: 2 }, { weekdays: FRI, position: 3 }],
+    ["the second Monday to a fifth one, which not every month has", "MONTHLY", "2099-06-08", "2099-06-29", { weekdays: MON, position: 2 }, { weekdays: MON, position: -1 }],
+    ["the last Monday to the last Tuesday", "MONTHLY", "2099-06-29", "2099-06-30", { weekdays: MON, position: -1 }, { weekdays: TUE, position: -1 }],
+    ["the last Monday to the first Tuesday", "MONTHLY", "2099-06-29", "2099-06-02", { weekdays: MON, position: -1 }, { weekdays: TUE, position: 1 }],
+    ["the day of the month", "MONTHLY", "2099-06-23", "2099-06-25", { monthday: 23, months: EVERY_MONTH }, { monthday: 25, months: EVERY_MONTH }],
+    ["the last day of the month to another", "MONTHLY", "2099-06-30", "2099-07-15", { monthday: -1 }, { monthday: 15 }],
+    ["the month", "YEARLY", "2099-06-01", "2099-07-01", { months: JUNE }, { months: JULY }],
+    ["the month it started in, of several", "YEARLY", "2099-06-01", "2099-07-01", { months: JUNE | SEPTEMBER }, { months: JULY | SEPTEMBER }],
+    ["a weekly event's season to the month before", "WEEKLY", "2099-06-01", "2099-05-25", { weekdays: MON, months: JUNE | JULY | AUGUST }, { weekdays: MON, months: MAY | JUNE | JULY | AUGUST }],
+    ["the only month of a daily event", "DAILY", "2099-12-01", "2099-11-30", { months: DECEMBER }, { months: NOVEMBER | DECEMBER }],
+    ["the fourth Thursday of November to that of December", "YEARLY", "2099-11-26", "2099-12-24", { weekdays: THU, months: NOVEMBER, position: 4 }, { weekdays: THU, months: DECEMBER, position: 4 }],
+  ])("should move %s", (_what, frequency, from, to, before, after) => {
+    expect(moved(frequency, from, to, before)).toEqual({ ...none, ...after });
+  });
+
+  it.each<[string, string, string, string, Selectors]>([
+    ["another day of the same week plan", "WEEKLY", "2099-06-01", "2099-06-05", { weekdays: MON | FRI }],
+    ["the same weekday a week later", "WEEKLY", "2099-06-01", "2099-06-08", { weekdays: MON }],
+    ["the next month's second Thursday", "MONTHLY", "2099-06-11", "2099-07-09", { weekdays: THU, position: 2 }],
+    ["the next month's last working day", "MONTHLY", "2099-06-30", "2099-07-31", { weekdays: WEEKDAYS, position: -1, months: EVERY_MONTH }],
+    ["the next month's last day", "MONTHLY", "2099-06-30", "2099-07-31", { monthday: -1 }],
+    ["the same day of the next month", "MONTHLY", "2099-06-23", "2099-07-23", { monthday: 23 }],
+    ["the next year's fourth Thursday of November", "YEARLY", "2099-11-26", "2100-11-25", { weekdays: THU, months: NOVEMBER, position: 4 }],
+    ["the next year's last Monday", "YEARLY", "2099-12-28", "2100-12-27", { weekdays: MON, position: -1 }],
+  ])("should keep the plan for %s, which it already has", (_what, frequency, from, to, selectors) => {
+    expect(moved(frequency, from, to, selectors)).toEqual({ ...none, ...selectors });
+  });
+
+  it.each<[string, string, string, string, Selectors]>([
+    ["the last working day", "MONTHLY", "2099-06-30", "2099-06-10", { weekdays: WEEKDAYS, position: -1 }],
+    ["a weekday on one day of the month", "MONTHLY", "2099-11-13", "2099-11-17", { weekdays: FRI, monthday: 13 }],
+    ["a position in the week", "WEEKLY", "2099-06-01", "2099-06-02", { weekdays: MON | FRI, position: 1 }],
+    ["a weekday's position in the year", "YEARLY", "2099-01-05", "2099-01-13", { weekdays: MON, position: 1 }],
+  ])("should repeat from the new start alone when %s can't be moved", (_what, frequency, from, to, selectors) => {
+    expect(moved(frequency, from, to, selectors)).toEqual(none);
+  });
+
+  it("should keep the plan when only the hour or the length changes", () => {
+    const original = hangout({ recurrent: true, recurrent_frequency: "WEEKLY", recurrent_weekday_mask: FRI, recurrent_until: "2100-06-01T00:00:00Z" });
+    expect(toEventSchedule({ ...eventToDraft(original), startTime: "20:00", durationHours: 1 }, original)).toMatchObject({ start_at: "2099-06-01T20:00:00.000Z", recurrent_weekday_mask: FRI });
   });
 });

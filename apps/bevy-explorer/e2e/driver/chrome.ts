@@ -16,6 +16,7 @@ export const BENCHMARK_CHROME_ARGS: readonly string[] = [
   '--disable-default-apps',
   '--disable-features=CalculateNativeWinOcclusion,LocalNetworkAccessChecks',
   '--autoplay-policy=no-user-gesture-required',
+  '--mute-audio',
   '--force-high-performance-gpu',
   '--log-level=3'
 ]

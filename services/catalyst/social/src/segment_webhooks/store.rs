@@ -117,12 +117,28 @@ mod tests {
         assert!(insert_client_event(&pool, &row("current")).await.unwrap());
         let first = purge(&pool, cutoff).await.unwrap();
         assert_eq!(first, PURGE_BATCH.unsigned_abs());
-        assert_eq!(super::super::purge_delay(first), Duration::from_secs(18));
+        assert_eq!(super::super::purge_delay(first), Duration::from_secs(5));
         let last = purge(&pool, cutoff).await.unwrap();
         assert_eq!(last, 1);
-        assert_eq!(super::super::purge_delay(last), Duration::from_secs(3600));
+        assert_eq!(super::super::purge_delay(last), Duration::from_secs(60));
         assert_eq!(purge(&pool, cutoff).await.unwrap(), 0);
         assert!(!insert_client_event(&pool, &row("current")).await.unwrap());
+    }
+
+    /// 400 rows a second: 4,000 players who each enter a parcel every 10 s.
+    #[test]
+    fn the_purge_clears_a_day_of_backlog_while_400_rows_a_second_fall_due() {
+        const RATE: u64 = 400;
+        const DAY: u64 = 24 * 3600;
+        let (mut due, mut elapsed) = (RATE * DAY, 0);
+        while elapsed < DAY {
+            let deleted = due.min(PURGE_BATCH.unsigned_abs());
+            // The pass itself takes up to a second.
+            let next = 1 + super::super::purge_delay(deleted).as_secs();
+            due = due - deleted + RATE * next;
+            elapsed += next;
+        }
+        assert!(due <= RATE * 61, "{due} rows left");
     }
 
     /// The trigger of `schemas/40_social.sql`: one `social.client_events`

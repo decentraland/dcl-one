@@ -186,7 +186,7 @@ export function ShopInventoryBids({
         )}
       </div>
       <p className={styles.bidHint}>
-        Bids are paid in <ShopManaText network="polygon" />. Accepting one sends your item to the bidder and the MANA to you.
+        Bids are paid in <ShopManaText network="ethereum" />. Accepting one sends your item to the bidder and the MANA to you.
       </p>
       {missingBid && (
         <p role="status" data-testid="shop-bid-from-link">
