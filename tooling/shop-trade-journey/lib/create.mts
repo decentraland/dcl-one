@@ -143,6 +143,24 @@ export async function hasArrived(page: Page, s: Pick<StepTools, "wait">, ms = IN
  * page has no button for it. */
 export const isInReview = (facts: Facts, s: Pick<StepTools, "wait">) => s.wait("the site to ask for its review. If it never does, a curator has to be told by hand", async () => facts.review === "pending" || undefined, 3 * PAGE_MS);
 
+/** Takes a collection as far as it goes, `from` the status that its page opened with: each step says the status it leaves, or
+ * does its part. "waits": a curator has to approve it next. */
+export async function takesFurther(name: string, from: string, its: { arrives(): Promise<string>; onChain(): Promise<boolean>; publishes(): Promise<string>; inReview(): Promise<void>; sells(): Promise<void> }): Promise<"waits" | "done"> {
+  const opened = from === "publishing" ? await its.arrives() : from;
+  const publishes = opened === "draft" || opened === "publishing";
+  // Another one at that address would fail, and the relay would pay its gas.
+  if (publishes && (await its.onChain())) throw new Error("the site doesn't see it published, and its contract is on the chain already: run this again later");
+  const status = publishes ? await its.publishes() : opened;
+  if (status === "under_review") {
+    // The step that publishes has waited for the review already.
+    if (!publishes) await its.inReview();
+    return "waits";
+  }
+  if (status !== "published") throw new Error(`“${name}” is ${status}, and this knows no next step for that`);
+  await its.sells();
+  return "done";
+}
+
 /** Puts an item on sale for its Credits. The first of a collection also lets the Shop sell its items. */
 export async function putsOnSale(page: Page, item: NewItem & { credits: number }, s: Pick<StepTools, "wait" | "screen" | "shot">): Promise<void> {
   const status = rowOf(page, item.name).getByTestId("item-sale-status");

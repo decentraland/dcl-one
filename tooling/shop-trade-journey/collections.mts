@@ -16,7 +16,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { leaked, openActor, signIn, type Actor } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
-import { addsItem, asksToPublish, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
+import { addsItem, asksToPublish, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
 import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
@@ -105,71 +105,75 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
         const from = creator.wallet.bound.length;
         return () => creator.wallet.bound.slice(from).filter((a) => ["approve", "setMinters"].includes(a.call?.name ?? "")).forEach(() => s.permission());
       };
-      let { status } = found;
-      if (status === "publishing") {
-        await does({
-          name: "An earlier publication arrives, or the site takes another one", part: "given",
-          async run(s) {
-            status = await hasArrived(page, s);
-            return ["draft", "publishing"].includes(status) ? "It never arrived, and the site takes another one" : "It arrived";
-          },
-        });
-      }
-      const publishesNow = ["draft", "publishing"].includes(status);
-      if (publishesNow) {
-        // Another one at that address would fail, and the relay would pay its gas.
-        if (facts.contract && (await o.amoy.getCode({ address: facts.contract as Hex }))) throw new Error("the site doesn't see it published, and its contract is on the chain already: run this again later");
-        const needs = parseEther((wanted.items.length * MOST_FEE).toFixed(2));
-        if (o.gas) await does(funds(o, address, needs));
-        else if ((await fundsOf(o.amoy, address)).mana < needs) {
-          // The page offers no payment to a wallet that can't make it.
-          await seesMana(page, address, needs);
-          run.note += ` The creator can't pay the fee yet, so its window shows ${formatEther(needs)} MANA that it doesn't hold.`;
-          await page.reload();
-        }
-        const [fee, most] = [wanted.items.length * FEE, wanted.items.length * MOST_FEE].map((n) => n.toFixed(2)) as [string, string];
-        await does({
-          // One step: no limit on the gas may close the window before the page has asked for the review.
-          name: "The creator publishes it, and the site asks a curator to review it", part: "when",
-          maybe: letsSpendMana(AMOY_COLLECTION_MANAGER, fee, most),
-          asks: [publishes(wanted.name, address, wanted.items.length)],
-          async run(s) {
-            const gave = permissions(s);
-            await asksToPublish(page, o.email, s);
-            status = await isPublished(page, s).finally(gave);
-            if (status === "under_review") await isInReview(facts, s);
-            if (!facts.terms) throw new Error("it was published, and the site never recorded the terms");
-            s.note(`The Collection Manager may still take ${await stillTakes(o.amoy, address)} MANA from the creator: the site asks for a little more than the fee`);
-            return "accepted publishing terms, with an address of the tests' inbox as the contact";
-          },
-        });
-      }
-      if (status === "under_review") {
-        if (!publishesNow) await does({ name: "A curator is asked to review it", part: "then", run: async (s) => (await isInReview(facts, s), "") });
-        run.planned.push({ name: "A curator approves it", part: "when" });
-        run.blocked = "a curator has to approve it; then run this again";
-      } else if (status === "published") {
-        await does({ name: "It is approved on the chain, as the creator's", part: "given", run: () => isApproved(o.amoy, facts.contract, address) });
-        const forSale = wanted.items.filter((i): i is NewItem & { credits: number } => i.credits !== undefined);
-        const already = await onSale(page, wanted.items, facts.items);
-        for (const item of forSale) {
-          if (already.has(item.name)) continue;
-          const itemId = facts.items.get(item.name);
-          if (!facts.contract || !itemId) throw new Error(`the site doesn't say which number “${item.name}” has in its collection`);
+      const next = await takesFurther(wanted.name, found.status, {
+        async arrives() {
+          let status = "";
           await does({
-            name: `The creator puts “${item.name}” on sale for ${item.credits === 1 ? "a Credit" : `${item.credits} Credits`}`, part: "when",
-            maybe: opensSales(facts.contract),
-            asks: [sellsNew({ contract: facts.contract, itemId }, item.credits)],
+            name: "An earlier publication arrives, or the site takes another one", part: "given",
             async run(s) {
-              const gave = permissions(s);
-              await putsOnSale(page, item, s).finally(gave);
-              return `Item ${itemId} of ${facts.contract}`;
+              status = await hasArrived(page, s);
+              return ["draft", "publishing"].includes(status) ? "It never arrived, and the site takes another one" : "It arrived";
             },
           });
-        }
-        // The address is a contract's, so it is said whole.
-        console.log(`“${wanted.name}” is ${facts.contract}: ${[...facts.items].map(([name, id]) => `${id} “${name}”`).join(", ")}`);
-      } else throw new Error(`“${wanted.name}” is ${status}, and this knows no next step for that`);
+          return status;
+        },
+        onChain: async () => !!facts.contract && !!(await o.amoy.getCode({ address: facts.contract as Hex })),
+        async publishes() {
+          const needs = parseEther((wanted.items.length * MOST_FEE).toFixed(2));
+          if (o.gas) await does(funds(o, address, needs));
+          else if ((await fundsOf(o.amoy, address)).mana < needs) {
+            // The page offers no payment to a wallet that can't make it.
+            await seesMana(page, address, needs);
+            run.note += ` The creator can't pay the fee yet, so its window shows ${formatEther(needs)} MANA that it doesn't hold.`;
+            await page.reload();
+          }
+          const [fee, most] = [wanted.items.length * FEE, wanted.items.length * MOST_FEE].map((n) => n.toFixed(2)) as [string, string];
+          let status = "";
+          await does({
+            // One step: no limit on the gas may close the window before the page has asked for the review.
+            name: "The creator publishes it, and the site asks a curator to review it", part: "when",
+            maybe: letsSpendMana(AMOY_COLLECTION_MANAGER, fee, most),
+            asks: [publishes(wanted.name, address, wanted.items.length)],
+            async run(s) {
+              const gave = permissions(s);
+              await asksToPublish(page, o.email, s);
+              status = await isPublished(page, s).finally(gave);
+              if (status === "under_review") await isInReview(facts, s);
+              if (!facts.terms) throw new Error("it was published, and the site never recorded the terms");
+              s.note(`The Collection Manager may still take ${await stillTakes(o.amoy, address)} MANA from the creator: the site asks for a little more than the fee`);
+              return "accepted publishing terms, with an address of the tests' inbox as the contact";
+            },
+          });
+          return status;
+        },
+        inReview: () => does({ name: "A curator is asked to review it", part: "then", run: async (s) => (await isInReview(facts, s), "") }),
+        async sells() {
+          await does({ name: "It is approved on the chain, as the creator's", part: "given", run: () => isApproved(o.amoy, facts.contract, address) });
+          const forSale = wanted.items.filter((i): i is NewItem & { credits: number } => i.credits !== undefined);
+          const already = await onSale(page, wanted.items, facts.items);
+          for (const item of forSale) {
+            if (already.has(item.name)) continue;
+            const itemId = facts.items.get(item.name);
+            if (!facts.contract || !itemId) throw new Error(`the site doesn't say which number “${item.name}” has in its collection`);
+            await does({
+              name: `The creator puts “${item.name}” on sale for ${item.credits === 1 ? "a Credit" : `${item.credits} Credits`}`, part: "when",
+              maybe: opensSales(facts.contract),
+              asks: [sellsNew({ contract: facts.contract, itemId }, item.credits)],
+              async run(s) {
+                const gave = permissions(s);
+                await putsOnSale(page, item, s).finally(gave);
+                return `Item ${itemId} of ${facts.contract}`;
+              },
+            });
+          }
+          // The address is a contract's, so it is said whole.
+          console.log(`“${wanted.name}” is ${facts.contract}: ${[...facts.items].map(([name, id]) => `${id} “${name}”`).join(", ")}`);
+        },
+      });
+      if (next === "waits") {
+        run.planned.push({ name: "A curator approves it", part: "when" });
+        run.blocked = "a curator has to approve it; then run this again";
+      }
     } catch (e) {
       // A step has already said why, in the log and in the report.
       if (run.steps.every((s) => s.ok)) {

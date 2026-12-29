@@ -2,7 +2,7 @@
 // holds. It only reads: the chain, and the Shop's answers about who owns what.
 import { formatEther, type Hex } from "viem";
 import { permissionsOf } from "./direct.mts";
-import { gweiNow, SEPOLIA_MAX_GWEI } from "./fees.mts";
+import { gweiLimit, gweiNow } from "./fees.mts";
 import { fundsOf, TREASURY_GAS, type ChainClient, type Funds } from "./funding.mts";
 import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
@@ -19,7 +19,6 @@ export type Asked = {
   item: Item;
   wallets: { A: Hex; B: Hex; "the treasury": Hex; "the relay": Hex | null };
   at: Record<Name, { chain: ChainClient; target: Funds; maxGas: number; maxBatchGas: number }>;
-  maxGwei: number;
 };
 
 const number = ({ gas, mana }: Funds) => ({ gas: Number(formatEther(gas)), mana: Number(formatEther(mana)) });
@@ -126,7 +125,7 @@ export async function readNow(o: Asked, p: Place): Promise<{ start: Start; read:
   };
   return {
     start: { Amoy: { A: NOTHING, B: NOTHING }, Sepolia: { A: NOTHING, B: NOTHING }, [p.name]: { A, B } },
-    read: { gwei, maxGwei: p === AMOY ? o.maxGwei : SEPOLIA_MAX_GWEI, maxGas, maxBatchGas, target, holds },
+    read: { gwei, maxGwei: gweiLimit(p.chain.id), maxGas, maxBatchGas, target, holds },
   };
 }
 

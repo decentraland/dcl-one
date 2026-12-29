@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { Page } from "playwright-core";
 import { encodeFunctionData, erc20Abi, type Hex } from "viem";
 import { AMOY_MANA } from "./contracts.mts";
-import { add, asksToPublish, hasArrived, isInReview, onSale, readsAnswers, type Facts } from "./create.mts";
+import { add, asksToPublish, hasArrived, isInReview, isPublished, onSale, readsAnswers, takesFurther, type Facts } from "./create.mts";
 import { manaAnswer } from "./stage.mts";
 
 describe("what the site says of a collection", () => {
@@ -96,6 +96,54 @@ describe("hasArrived", () => {
   });
   it("doesn't publish again when the page offers no other one", async () => {
     await assert.rejects(hasArrived(opened(["publishing"], false).page, patient(), 0), /Timed out: the site to see it published, or to take another one/);
+  });
+});
+
+describe("isPublished", () => {
+  /** A page whose collection has the next of `statuses` each time it is looked at. */
+  const after = (...statuses: string[]) => {
+    const page = { getByTestId: (id: string) => (id === "collection-detail-page" ? { getByTestId: () => thing({ status: () => (statuses.length > 1 ? statuses.shift() : statuses[0]) }) } : thing({})) } as unknown as Page;
+    return isPublished(page, { ...patient(), screen: async () => {} });
+  };
+  it("waits until the site sees it published, whatever its page says meanwhile", async () => {
+    assert.equal(await after("draft", "publishing", "unknown", "under_review"), "under_review");
+    assert.equal(await after("publishing", "published"), "published");
+  });
+  it("fails when the site never does", async () => {
+    await assert.rejects(after("publishing", "draft"), /Timed out: the site to see it published/);
+  });
+});
+
+describe("takesFurther", () => {
+  /** What it does with a collection, in order, and how that ends. */
+  const goes = async (from: string, o: { arrives?: string; onChain?: boolean; publishes?: string } = {}) => {
+    const did: string[] = [];
+    const end = await takesFurther("Hats", from, {
+      arrives: async () => (did.push("arrives"), o.arrives!),
+      onChain: async () => o.onChain ?? false,
+      publishes: async () => (did.push("publishes"), o.publishes!),
+      inReview: async () => void did.push("in review"),
+      sells: async () => void did.push("sells"),
+    }).catch((e: Error) => e.message);
+    return [...did, end];
+  };
+  it("goes by the status that a publication ends with", async () => {
+    assert.deepEqual(await goes("draft", { publishes: "under_review" }), ["publishes", "waits"]);
+    assert.deepEqual(await goes("draft", { publishes: "published" }), ["publishes", "sells", "done"]);
+  });
+  it("publishes again only one that never arrived", async () => {
+    for (const arrives of ["publishing", "draft"]) assert.deepEqual(await goes("publishing", { arrives, publishes: "under_review" }), ["arrives", "publishes", "waits"]);
+    assert.deepEqual(await goes("publishing", { arrives: "under_review" }), ["arrives", "in review", "waits"]);
+    assert.deepEqual(await goes("publishing", { arrives: "published" }), ["arrives", "sells", "done"]);
+  });
+  it("publishes none whose contract is on the chain already", async () => {
+    assert.match((await goes("draft", { onChain: true })).join(), /^the site doesn't see it published, and its contract is on the chain already/);
+    assert.match((await goes("publishing", { arrives: "publishing", onChain: true })).join(), /^arrives,the site doesn't see it published/);
+    assert.deepEqual(await goes("published", { onChain: true }), ["sells", "done"]);
+  });
+  it("waits for a curator, or sells what is approved, and knows no other status", async () => {
+    assert.deepEqual([await goes("under_review"), await goes("published")], [["in review", "waits"], ["sells", "done"]]);
+    for (const status of ["rejected", "disabled"]) assert.deepEqual(await goes(status), [`“Hats” is ${status}, and this knows no next step for that`]);
   });
 });
 

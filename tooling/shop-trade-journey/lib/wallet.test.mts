@@ -343,6 +343,10 @@ describe("testnetWallet", () => {
     Object.assign(wallet, { switchedTo: other, signsIn: true, allows: () => { throw new Error("not expected"); } });
     for (let n = 0; n < 2; n++) await assert.rejects(wallet.request({ method: "personal_sign", params: [login, other] }), WalletRefusal);
     assert.deepEqual(wallet.wanted.map((w) => w.why), [undefined, "not expected"]);
+    // Its own account's is refused, also while the other one's is still awaited.
+    wallet.signsIn = true;
+    await assert.rejects(wallet.request({ method: "personal_sign", params: [login, wallet.address] }), /asked to act for/);
+    assert.match(wallet.wanted.at(-1)!.why!, /asked for what it never does/);
   });
   it("counts a transaction that the node never answered for, and none that was never sent", async () => {
     const silent = new HttpRequestError({ url: "https://rpc.example.com" });

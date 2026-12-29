@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { CASES } from "./cases.mts";
-import { forecastText, RELAY_CALLS_A_DAY, tell } from "./forecast.mts";
-import { AMOY } from "./places.mts";
+import { capAmoy, MAX_GWEI } from "./fees.mts";
+import { forecastText, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
+import { whyStop } from "./mode.mts";
+import { AMOY, SEPOLIA } from "./places.mts";
 import { costBy, planOf, relayCalls, SENDS, shortOf, type Price, type Start, type Wallet } from "./plan.mts";
 
 const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, allows: {}, ...more });
@@ -117,6 +119,13 @@ describe("what a plan says", () => {
     assert.match(block.wontStart!, /110\.0 gwei, over the limit of 90 gwei/);
     assert.deepEqual([block.relayCalls, block.short, block.payers["the relay"]!.holds], [{ A: 2, B: 2 }, { now: [], atLimit: [], most: [] }, { gas: 2, mana: 0 }]);
   });
+  it("goes on at exactly the limit, as a run does", () => {
+    const [first] = entries;
+    const stops = (maxBatchGas: number) => tell(casesOf("UC-01a UC-01c UC-20a"), both(), AMOY, { ...read, maxBatchGas }).block.stopsBefore.atLimit;
+    assert.deepEqual([stops(first!.atLimit), stops(first!.atLimit * 0.999)], ["UC-20a", "UC-01c"]);
+    const whole = (limit: number) => whyStop(first!.atLimit, limit, null, "POL");
+    assert.deepEqual([whole(first!.atLimit), typeof whole(first!.atLimit * 0.999)], [null, "string"]);
+  });
   it("names the case where the relay would take no more calls from a wallet", () => {
     assert.deepEqual(block.relayStops, { A: null, B: null });
     // UC-20a makes one of A's calls each time, so the 31st is the first one refused.
@@ -133,4 +142,15 @@ describe("what a plan says", () => {
     };
     assert.deepEqual([says(120), says(90)], ["Now", "At most"]);
   });
+});
+
+it("a plan goes by each testnet's own limit", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [] }));
+  t.after(() => capAmoy(MAX_GWEI));
+  capAmoy(130);
+  const chain = (id: number) => ({ chain: { id }, getBalance: async () => 0n, readContract: async () => 0n, getBlock: async () => ({ baseFeePerGas: 0n }), estimateMaxPriorityFeePerGas: async () => 0n }) as never;
+  const at = (id: number, target: (typeof TARGET)["Amoy"]) => ({ chain: chain(id), target, maxGas: 1, maxBatchGas: 1 });
+  const [who, contract] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
+  const asked: Asked = { origin: "https://testnet.example.com", item: { contract, itemId: "0" } as Asked["item"], wallets: { A: who, B: who, "the treasury": who, "the relay": null }, at: { Amoy: at(80002, TARGET.Amoy), Sepolia: at(11155111, TARGET.Sepolia) } };
+  assert.deepEqual([(await readNow(asked, AMOY)).read.maxGwei, (await readNow(asked, SEPOLIA)).read.maxGwei], [130, 10]);
 });

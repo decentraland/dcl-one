@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
-import { modeOf, tooDear, whyStop } from "./mode.mts";
+import { capAmoy, MAX_GWEI } from "./fees.mts";
+import { dearNow, modeOf, tooDear, whyStop } from "./mode.mts";
+import { AMOY, SEPOLIA } from "./places.mts";
 
 describe("modeOf", () => {
   it("sends nothing unless it is told to, in so many words", () => {
@@ -39,6 +41,20 @@ describe("tooDear", () => {
   it("starts nothing over the limit", () => {
     assert.equal(tooDear(89.9, 90), null);
     assert.match(tooDear(113.1, 90)!, /at 113\.1 gwei, over the limit of 90 gwei/);
+  });
+});
+
+describe("dearNow", () => {
+  const at = (gwei: string) => ({ getBlock: async () => ({ baseFeePerGas: parseEther(gwei, "gwei") }), estimateMaxPriorityFeePerGas: async () => parseEther("30", "gwei") });
+  it("goes by the limit of the testnet that it asks", async (t) => {
+    t.after(() => capAmoy(MAX_GWEI));
+    capAmoy(100);
+    assert.deepEqual([await dearNow(AMOY, at("70")), await dearNow(SEPOLIA, at("70"))], [null, "Sepolia's gas is at 100.0 gwei, over the limit of 10 gwei"]);
+    assert.equal(await dearNow(AMOY, at("71")), "Amoy's gas is at 101.0 gwei, over the limit of 100 gwei");
+  });
+  it("starts nothing at a price that nobody could read", async () => {
+    const silent = { ...at("1"), getBlock: () => Promise.reject(new Error("no answer")) };
+    assert.equal(await dearNow(SEPOLIA, silent), "Sepolia's price of gas can't be read: no answer");
   });
 });
 

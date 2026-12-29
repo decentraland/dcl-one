@@ -13,7 +13,7 @@ import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } 
 import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { accepted, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, shortOfEth, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
@@ -203,10 +203,8 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
             await opensLand(c, c.b, land);
             await c.b.page.getByTestId("land-buy").click({ timeout: PAGE_MS });
             const dialog = c.b.page.getByTestId("land-trade-buy");
-            const [buy, short] = [dialog.locator('[data-testid="order-buy"]:not([disabled])'), dialog.getByText(/\b(need|enough|short|add|more)\b.{0,40}\bETH\b/i).first()];
-            await appears(c.b.page, s, buy.or(short).first());
-            const said = (await short.isVisible()) ? `The Shop says “${(await short.innerText()).replace(/\s+/g, " ").trim()}”` : null;
-            if (said && !(await buy.isVisible())) {
+            const { said, buy, open } = await shortOfEth(c.b.page, s, dialog);
+            if (said && !open) {
               s.unasked();
               return said;
             }

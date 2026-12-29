@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
-import { allSent, leaked, openActor, relayFull, switchAccount } from "./actor.mts";
+import { stringToHex } from "viem";
+import { allSent, leaked, openActor, passLogin, relayFull, switchAccount } from "./actor.mts";
+import { WalletRefusal } from "./wallet.mts";
 
 const KEY = `0x${"11".repeat(32)}` as const;
 const SITE = "https://testnet.example.com";
@@ -120,6 +122,29 @@ describe("what a window sent", () => {
     actor.wallet.standIn = { signed: [], got: [] };
     relays().fails();
     assert.deepEqual([await allSent(actor, 10), actor.relay], [[], []]);
+  });
+});
+
+describe("passLogin", () => {
+  /** A login page that goes back to the Shop when its wallet is chosen, whether it asked the wallet to sign in or not. */
+  const loginPage = (chosen: () => Promise<unknown> = async () => {}) => {
+    const there = { first: () => there, isVisible: async () => true, waitFor: async () => {}, click: chosen };
+    return { waitForURL: async () => {}, waitForLoadState: async () => {}, waitForTimeout: async () => {}, getByTestId: () => there, getByRole: () => there, locator: () => there, url: () => "https://testnet.example.com/shop" };
+  };
+  const see = { shot: async () => {}, screen: async () => {} };
+  it("waits for a login only until it ends, whether one came or not", async () => {
+    const { actor } = await opened(true);
+    const signs = () => actor.wallet.request({ method: "personal_sign", params: [stringToHex("Decentraland Login\nEphemeral address"), actor.wallet.address] });
+    actor.wallet.allows = () => assert.fail("not expected");
+    actor.page = loginPage() as never;
+    await passLogin(actor, see);
+    await assert.rejects(signs(), WalletRefusal);
+    actor.page = loginPage(() => Promise.reject(new Error("no button"))) as never;
+    await assert.rejects(passLogin(actor, see), /no button/);
+    await assert.rejects(signs(), WalletRefusal);
+    actor.page = loginPage(signs) as never;
+    await passLogin(actor, see);
+    assert.deepEqual(actor.wallet.wanted.map((w) => w.why), ["not expected", "not expected", undefined]);
   });
 });
 

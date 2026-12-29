@@ -1,9 +1,9 @@
 // What a command line asks of the scenarios' runner, and when a batch that sends stops.
 import { formatEther } from "viem";
-import { MAX_GWEI } from "./fees.mts";
+import { gweiLimit, gweiNow, MAX_GWEI } from "./fees.mts";
 import { picksIn, type Picks } from "./levels.mts";
 import type { Place } from "./places.mts";
-import { coins } from "./report.mts";
+import { coins, maskAddresses, plainError } from "./report.mts";
 
 export type Mode = {
   /** Whether it may send transactions, and signatures that cost gas to take back. Only `--spend-gas`, whole, says so. */
@@ -48,6 +48,10 @@ export function modeOf(args: string[]): Mode {
 
 /** Why nothing starts on a testnet at this price of gas, or null. */
 export const tooDear = (gwei: number, most: number, on: Place["name"] = "Amoy"): string | null => (gwei > most ? `${on}'s gas is at ${gwei.toFixed(1)} gwei, over the limit of ${most} gwei` : null);
+
+/** The same for `on` now, by its own limit. Nothing starts at a price that nobody could read, either. */
+export const dearNow = (on: Place, client: Parameters<typeof gweiNow>[1]): Promise<string | null> =>
+  gweiNow(on.chain.id, client).then((gwei) => tooDear(gwei, gweiLimit(on.chain.id), on.name), (e: unknown) => `${on.name}'s price of gas can't be read: ${maskAddresses(plainError(e))}`);
 
 /** The relay pays for most of what the Shop sends: with less than this, a run could stop halfway. */
 export const LEAST_RELAY_POL = 0.1;

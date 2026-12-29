@@ -26,11 +26,11 @@ import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
 import { nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
-import { capAmoy, gweiNow, SEPOLIA_MAX_GWEI } from "./lib/fees.mts";
+import { capAmoy } from "./lib/fees.mts";
 import { forecast, forecastText, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
-import { modeOf, tooDear, whyStop, type Mode } from "./lib/mode.mts";
+import { dearNow, modeOf, whyStop, type Mode } from "./lib/mode.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -272,7 +272,7 @@ async function main(): Promise<boolean> {
   const { origin, commit } = setup.site;
   const here = { a: privateKeyToAccount(keys.a).address, b: privateKeyToAccount(keys.b).address };
   if (plan && setup.price !== PRICE) throw new Error(`--plan is for a price of ${PRICE} MANA: leave E2E_PRICE out`);
-  if (plan) return tellsPlan({ origin, item: setup.item, at: setup.at, maxGwei, wallets: { A: here.a, B: here.b, "the treasury": privateKeyToAccount(keys.treasury).address, "the relay": setup.site.payTo } }, scenarios, setup.runs);
+  if (plan) return tellsPlan({ origin, item: setup.item, at: setup.at, wallets: { A: here.a, B: here.b, "the treasury": privateKeyToAccount(keys.treasury).address, "the relay": setup.site.payTo } }, scenarios, setup.runs);
   console.log(`${origin} at ${commit.slice(0, 10)}, settling on Amoy and Sepolia. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
 
   const started = new Date();
@@ -300,8 +300,7 @@ async function main(): Promise<boolean> {
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
   let full: string | null = null;
-  // Nothing starts at a price that nobody could read, either.
-  const dear = async (on: Place) => gweiNow(on.chain.id, setup.at[on.name].chain).then((gwei) => tooDear(gwei, on === AMOY ? maxGwei : SEPOLIA_MAX_GWEI, on.name), (e: unknown) => `${on.name}'s price of gas can't be read: ${maskAddresses(plainError(e))}`);
+  const dear = (on: Place) => dearNow(on, setup.at[on.name].chain);
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
   const all = eachOf(scenarios, atOnce, async (scenario, n) => {
     const next = scenarios.find((_, m) => m > n && !asked[m]);
