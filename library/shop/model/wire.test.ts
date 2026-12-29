@@ -19,6 +19,24 @@ describe("an offer's split", () => {
   });
 });
 
+describe("an offer's network fee", () => {
+  const wire = (o: unknown) => JSON.parse(JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+
+  it("should be read from the server's MANA terms, and kept by the stored copy", () => {
+    const offer = decodePurchaseOffer({ ...wire(encodePurchaseOffer(storeMint(web3()))), mana: { chainId: 137, amount: "1", nativeGasRequired: true, gas: {} } });
+    expect(offer?.mana).toEqual({ nativeGasRequired: true });
+    expect(decodePurchaseOffer(wire(encodePurchaseOffer(offer!)))?.mana).toEqual({ nativeGasRequired: true });
+  });
+
+  it("should be absent, and the offer still read, when the server says nothing of it", () => {
+    for (const mana of [undefined, null, {}, { nativeGasRequired: "yes" }]) {
+      const offer = decodePurchaseOffer({ ...wire(encodePurchaseOffer(storeMint(web3()))), mana });
+      expect(offer).not.toBeNull();
+      expect(offer).not.toHaveProperty("mana");
+    }
+  });
+});
+
 describe("an offer's outages", () => {
   it("name each fact the server can miss, and an unknown one leaves no offer", () => {
     const wire = JSON.parse(JSON.stringify(encodePurchaseOffer(storeMint(web3())), (_k, v) => (typeof v === "bigint" ? v.toString() : v)));

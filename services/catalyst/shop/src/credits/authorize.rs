@@ -19,7 +19,8 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::metrics::{self, Pledge};
 use super::store::{Credits, now};
-use crate::types::UsdCents;
+use crate::market::moderation;
+use crate::types::{AssetId, UsdCents};
 
 /// Upstream's live-intent ceiling per wallet: complete or cancel a purchase
 /// before starting another once this many credits are outstanding.
@@ -77,6 +78,8 @@ pub struct NewGroup<'a> {
     pub source: Option<&'a str>,
     pub expires_at: NaiveDateTime,
     pub lines: &'a [GroupLine],
+    /// Every token and item the credit may pay for, all of a bundle's.
+    pub assets: &'a [AssetId],
 }
 
 /// A pledge one purchase may hold only once, which a fresh request takes
@@ -185,7 +188,8 @@ impl Credits {
     /// snapshot, the idempotency probe, the outstanding pledged sum, the
     /// live-credit count and the conditional INSERT as one statement; the
     /// lines follow in the same transaction. `Ok(Err(refusal))` is a refusal
-    /// with the figures the wire answers.
+    /// with the figures the wire answers. A new credit for a flagged asset
+    /// (`market::moderation`) is a 403; one already reserved replays.
     pub async fn reserve_credit_group(
         &self,
         g: &NewGroup<'_>,
@@ -307,6 +311,13 @@ impl Credits {
                     required_cents: g.charged_cents,
                 }
             }));
+        }
+        if let Err(refusal) = moderation::refuse(&mut tx, g.assets.iter().copied()).await {
+            tx.rollback().await?;
+            return Err(match refusal {
+                moderation::Refusal::Flagged => ApiError::forbidden(refusal.to_string()),
+                moderation::Refusal::Unchecked(error) => error.into(),
+            });
         }
         for (position, line) in (0i32..).zip(g.lines.iter()) {
             sqlx::query(

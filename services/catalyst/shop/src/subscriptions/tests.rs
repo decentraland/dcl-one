@@ -1315,6 +1315,43 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
         .unwrap();
 }
 
+/// A flagged item is announced to nobody: neither an alert queued before the
+/// flag nor a return to sale under it, and clearing the flag is no return.
+/// The request stays pending for the item's next one.
+#[tokio::test]
+async fn a_flagged_item_is_not_announced_and_neither_is_the_end_of_its_flag() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    let observe = async |available: i64| {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+        run_pass(&r.pool, r.mailer.as_ref(), &links())
+            .await
+            .unwrap()
+            .sent
+    };
+    observe(0).await;
+    seed_item(&r.pool, &c, "5", 3, true).await;
+    watch_pass(&r.pool).await.unwrap();
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 0)]);
+    crate::market::moderation::tests::flag(&r.pool, "matic", &c, "item", "5").await;
+    assert_eq!(observe(3).await, 0, "queued before the flag");
+    assert_eq!(outbox_rows(&r.pool, &c).await.len(), 1);
+
+    assert_eq!((observe(0).await, observe(3).await), (0, 0), "under it");
+    crate::market::moderation::tests::clear(&r.pool, &c).await;
+    assert_eq!(observe(3).await, 0, "the flag's end");
+    assert_eq!(outbox_rows(&r.pool, &c).await.len(), 1);
+    assert_eq!(notices(&r.pool, &c).await.len(), 1);
+
+    assert_eq!(
+        (observe(0).await, observe(3).await),
+        (0, 1),
+        "its next return"
+    );
+}
+
 /// The inbox tells a subscriber once per return, beside the one email, and
 /// keeps to what the wallet turned off there.
 #[tokio::test]

@@ -21,6 +21,7 @@ import {
 import { useBalance, useCreditPacks } from "./hooks";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
+import { ReviewEndedError } from "@shop/model/review";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { clearTopUpHandoffs, takeTopUpReturn } from "./returns";
 import { bundledArtFor, grantedPackArt } from "./packArt";
@@ -172,6 +173,16 @@ function CreditsScreen() {
   const faqRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+  // Back from Stripe through the browser's page cache, the page comes back as it was left: on its way to the checkout.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      packCheckouts.end();
+      setPhase((p) => (p === "redirecting" ? "select" : p));
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [packCheckouts]);
 
   const clearReturnParams = useCallback(() => {
     setParams(
@@ -263,17 +274,20 @@ function CreditsScreen() {
     }
     setError(null);
     setCanceledNote(false);
-    // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's.
-    clearTopUpHandoffs();
     setPhase("redirecting");
     try {
       const session = await createPackCheckout(pack.id, packCheckouts.begin(), services.client);
+      // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's. Dropped
+      // only once there is a checkout to open: a start that fails takes nobody's way back.
+      clearTopUpHandoffs();
       if (session.url) {
         services.openExternal(session.url);
         return;
       }
       void pollForGrant(session.orderId);
     } catch (e) {
+      // The buyer left, or came back to the packs, while the order was created: no checkout opens, and none failed.
+      if (e instanceof ReviewEndedError) return;
       setError(friendly(e));
       setPhase("error");
     }

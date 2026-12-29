@@ -53,7 +53,7 @@ use serde_json::{Map, Value, json};
 
 use super::signed::optional_signer;
 use super::wire::ApiError;
-use super::{SharedState, Source, check_upstream, listings, unavailable};
+use super::{SharedState, Source, check_upstream, listings, moderation, unavailable};
 use crate::credits::batch::collection_store;
 use crate::evm::contracts_addrs::{DclContracts, NameContracts};
 use crate::reported::Refusal;
@@ -408,10 +408,15 @@ pub async fn sign(State(state): State<SharedState>, headers: HeaderMap, body: By
     };
     if let Some((chain, _)) = network {
         let data = request.message.sc_input_data.trim();
-        let tokens = hex::decode(data.strip_prefix("0x").unwrap_or(data))
+        let sale = hex::decode(data.strip_prefix("0x").unwrap_or(data))
             .ok()
-            .and_then(|call| crate::reported::sold_tokens(chain.0, contract.address(), &call).ok());
-        let Some(tokens) = tokens else {
+            .and_then(|call| {
+                let target = contract.address();
+                let tokens = crate::reported::sold_tokens(chain.0, target, &call).ok()?;
+                let assets = crate::reported::settled_assets(chain.0, target, &call).ok()?;
+                Some((tokens, assets))
+            });
+        let Some((tokens, assets)) = sale else {
             log_refusal(Some(network_name), Some(contract), target, "invalid_call");
             return ApiError::bad_request("Invalid message").into_response();
         };
@@ -421,6 +426,15 @@ pub async fn sign(State(state): State<SharedState>, headers: HeaderMap, body: By
                 Refusal::Reported => ApiError::http(403, refusal.to_string()).into_response(),
                 Refusal::Unchecked => unavailable(Source::LandAuthzIndex, &refusal.to_string()),
             };
+        }
+        if let Err(refusal) = moderation::refuse_on_pool(&state.pool, assets).await {
+            log_refusal(
+                Some(network_name),
+                Some(contract),
+                target,
+                "moderated_asset",
+            );
+            return ApiError::from(refusal).into_response();
         }
     }
     if let Err(denial) = wert.signer_budget.reserve(&state.pool, &signer, 1).await {

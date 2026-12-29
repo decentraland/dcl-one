@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::http::PaginatedResponse;
 use super::types::{RentalListing, RentalListingCreation, RentalListingPeriod};
+use crate::market::moderation::{Position, and_rental_shown, shown};
 
 #[derive(Clone)]
 pub struct Database {
@@ -360,18 +361,17 @@ impl Database {
             "WITH filtered AS (SELECT {LISTING_OUTER_COLUMNS}, rentals.max_price_per_day, rentals.min_price_per_day \
              FROM signatures.rental_assets a JOIN ("
         ));
-        qb.push(LISTING_INNER_SELECT.replace(
-            "{DISTINCT}",
-            if q.history {
-                ""
-            } else {
-                "DISTINCT ON (r.contract_address, r.token_id)"
-            },
-        ));
+        let distinct = if q.history {
+            ""
+        } else {
+            "DISTINCT ON (r.contract_address, r.token_id)"
+        };
+        qb.push(LISTING_INNER_SELECT.replace("{DISTINCT}", distinct));
         if !f.rental_days.is_empty() {
             push_rental_days(&mut qb, &f.rental_days);
         }
-        qb.push("WHERE TRUE ");
+        // As a clause: the grouping needs the table's own key.
+        qb.push("WHERE TRUE").push(and_rental_shown("r")).push(" ");
         if !f.rental_days.is_empty() {
             qb.push("AND rental_days_periods.rental_id = r.id ");
         }
@@ -521,13 +521,14 @@ impl Database {
 
     /// The price histogram of the open listings: `price_per_day` -> listings.
     pub async fn get_prices(&self, f: &PriceFilters) -> Result<Vec<(String, i64)>, sqlx::Error> {
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
             "SELECT p.price_per_day::text AS price_per_day, COUNT(DISTINCT r.id) AS count \
-             FROM signatures.rentals r \
+             FROM {} r \
              JOIN signatures.rental_listings l ON l.id = r.id \
              JOIN signatures.rental_periods p ON p.rental_id = r.id \
              JOIN signatures.rental_assets a ON a.contract_address = r.contract_address AND a.token_id = r.token_id ",
-        );
+            shown(Position::Rental)
+        ));
         if !f.rental_days.is_empty() {
             push_rental_days(&mut qb, &f.rental_days);
         }

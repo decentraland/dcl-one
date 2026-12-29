@@ -265,14 +265,21 @@ const KEYS = {
 /**
  * Does `action` once, on `viewport` (its name, for a scope by viewport). The target is looked up again until `timeout`
  * ms pass, but the input is sent once: a purchase is never pressed twice. `touch` taps instead of clicking, as on a phone.
+ * `ready` runs once the target can take the input, just before it is sent.
  */
 export async function act(
   session: Session,
   action: CaptureAction,
-  { touch, timeout, viewport }: { touch: boolean; timeout: number; viewport: string }
+  {
+    touch,
+    timeout,
+    viewport,
+    ready = async () => {}
+  }: { touch: boolean; timeout: number; viewport: string; ready?: () => Promise<void> }
 ): Promise<void> {
   if ('press' in action) {
     const key = KEYS[action.press]
+    await ready()
     await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
     await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key, text: undefined })
     return
@@ -280,11 +287,13 @@ export async function act(
   if ('click' in action) {
     const { role, name, within } = action.click
     const { point } = await target(session, role, name, scopeOn(within, viewport), timeout)
+    await ready()
     await press(session, point, touch, describeTarget(role, name))
     return
   }
   const { role, name, within, text } = action.type
   const { point, objectId } = await target(session, role, name, scopeOn(within, viewport), timeout)
+  await ready()
   await press(session, point, touch, describeTarget(role, name))
   const { result } = (await session.send('Runtime.callFunctionOn', {
     objectId,
