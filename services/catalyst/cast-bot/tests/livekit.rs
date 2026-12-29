@@ -341,12 +341,9 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     }
     let play = bot.command(json!({"type":"mediaPlay"})).await;
     assert_eq!(play["type"], "ack", "{play}");
+    // The clip lasts two seconds: it waits until the viewer has both tracks.
     assert_eq!(
         bot.command(json!({"type":"mediaPause"})).await["type"],
-        "ack"
-    );
-    assert_eq!(
-        bot.command(json!({"type":"mediaResume"})).await["type"],
         "ack"
     );
     let mut audio = None;
@@ -394,19 +391,28 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         .await
         .expect("expected frame on original track");
     }
-    see_frame(&mut original, true).await;
-    see_frame(&mut video.unwrap(), true).await;
-    let mut audio = audio.unwrap();
-    tokio::time::timeout(WAIT, async {
-        while let Some(frame) = audio.next().await {
-            if frame.data.iter().any(|sample| sample.unsigned_abs() > 100) {
-                return;
+    async fn hear_tone(stream: &mut NativeAudioStream) {
+        tokio::time::timeout(WAIT, async {
+            while let Some(frame) = stream.next().await {
+                if frame.data.iter().any(|sample| sample.unsigned_abs() > 100) {
+                    return;
+                }
             }
-        }
-        panic!("audio track closed");
-    })
-    .await
-    .expect("expected decoded tone");
+            panic!("audio track closed");
+        })
+        .await
+        .expect("expected decoded tone");
+    }
+    assert_eq!(
+        bot.command(json!({"type":"mediaResume"})).await["type"],
+        "ack"
+    );
+    let (mut video, mut audio) = (video.unwrap(), audio.unwrap());
+    tokio::join!(
+        see_frame(&mut original, true),
+        see_frame(&mut video, true),
+        hear_tone(&mut audio),
+    );
     let ended = bot.answer().await;
     assert_eq!(
         ended,

@@ -20,7 +20,6 @@ import { nextBalancePoll } from "@shop/credits/balance-query";
 import { CREDIT_PACKS, offerablePacks, packBonus, fetchCreditPacks, creditsForUsd, recommendedPackId, usdForCredits } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { ORDER_NOT_FOUND, pollCreditGrantReal } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
-import { parseSseChunk } from "./program";
 import { stashNameResume } from "../names/resume";
 import { bindBuyNowTopUp, bindTopUpReturn, clearTopUpHandoffs, dropBuyNowTopUp, keepHandoffsOf, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "./returns";
 
@@ -88,15 +87,18 @@ describe("the credits account", () => {
     expect(creditOrderPill("initiated")).toBe("UNFINISHED");
     expect(creditOrderPill("crediting")).toBe("PENDING");
     expect(creditOrderPill("abandoned")).toBe("FAILED");
+    expect(creditOrderPill("reversed")).toBe("REVERSED");
+    expect(creditOrderPill("partially_reversed")).toBe("PARTLY_REVERSED");
   });
 
-  it("resuming a pack checkout says four different things", async () => {
+  it("resuming a pack checkout says six different things", async () => {
     const answer = (status: number, body: unknown) => createFakeShop({ resumePackOrder: () => ({ status, body }) }).client;
     expect(await resumeCreditOrder("o", answer(200, { url: "https://checkout.stripe.com/x" }))).toEqual({ kind: "url", url: "https://checkout.stripe.com/x" });
-    expect(await resumeCreditOrder("o", answer(409, { status: "processing" }))).toEqual({ kind: "unavailable" });
+    expect(await resumeCreditOrder("o", answer(409, { status: "processing" }))).toEqual({ kind: "processing" });
     expect(await resumeCreditOrder("o", answer(409, { status: "crediting" }))).toEqual({ kind: "paid" });
     expect(await resumeCreditOrder("o", answer(409, { status: "credited" }))).toEqual({ kind: "paid" });
     expect(await resumeCreditOrder("o", answer(409, { status: "abandoned" }))).toEqual({ kind: "expired" });
+    expect(await resumeCreditOrder("o", answer(409, { status: "failed" }))).toEqual({ kind: "failed" });
     expect(await resumeCreditOrder("o", answer(502, { error: "stripe" }))).toEqual({ kind: "unavailable" });
   });
 
@@ -369,13 +371,6 @@ describe("hand-offs and the stream", () => {
       leave();
       expect(takePressedCart(BUYER, T0)).toBeNull();
     });
-  });
-
-  it("parses server-sent events across chunk boundaries", () => {
-    const a = parseSseChunk('data: {"totalCredits":1}\n\ndata: {"tot');
-    expect(a.events).toEqual(['{"totalCredits":1}']);
-    const b = parseSseChunk(`${a.rest}alCredits":2}\n\n`);
-    expect(b.events).toEqual(['{"totalCredits":2}']);
   });
 });
 

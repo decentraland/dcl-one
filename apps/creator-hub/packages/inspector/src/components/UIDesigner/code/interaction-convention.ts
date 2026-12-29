@@ -14,7 +14,7 @@ interface AstNode {
   [k: string]: any;
 }
 
-const INTERACTION_HELPER = 'useInteraction';
+export const INTERACTION_HELPER = 'useInteraction';
 
 /** Interaction layers in precedence order (later wins); `active` is app-state-driven. */
 export const INTERACTION_STATES = ['base', 'hover', 'press', 'active'] as const;

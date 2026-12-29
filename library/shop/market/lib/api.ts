@@ -282,14 +282,32 @@ export async function fetchOpenBidsOf(client: ShopClient, bidder: string, networ
   return bids;
 }
 
+/**
+ * The open bids of a list, `BIDS_COUNTED` at most, one page after another. A bid made meanwhile pushes another onto the
+ * next page: it is listed once. An on-chain bid's id doesn't name its network.
+ */
+async function openBids(client: ShopClient, of: { seller: string } | { bidder: string } | { contractAddress: string; tokenId: string }, pages: PagesOptions): Promise<Bid[]> {
+  const { rows } = await readPages(
+    async ({ first, skip }) => {
+      const { results, total } = bidsPage(await client.market.bids({ ...of, status: "open", limit: first, offset: skip }, { signal: pages.signal }));
+      return { data: results, total };
+    },
+    BIDS_COUNTED,
+    pages,
+  );
+  return [...new Map(rows.map((bid) => [`${bid.chainId}:${bid.id}`, bid])).values()];
+}
+
 /** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */
-export async function fetchBidsByAddress(client: ShopClient, address: string): Promise<{ received: Bid[]; made: Bid[] }> {
+export async function fetchBidsByAddress(client: ShopClient, address: string, pages: PagesOptions = {}): Promise<{ received: Bid[]; made: Bid[] }> {
   const owner = address.toLowerCase();
-  const [received, made] = await Promise.all([
-    client.market.bids({ seller: owner, status: "open", limit: 1000 }),
-    client.market.bids({ bidder: owner, status: "open", limit: 1000 }),
-  ]);
-  return { received: bidsPage(received).results, made: bidsPage(made).results };
+  const [received, made] = await Promise.all([openBids(client, { seller: owner }, pages), openBids(client, { bidder: owner }, pages)]);
+  return { received, made };
+}
+
+/** The open bids on a token. */
+export function fetchBidsOnToken(client: ShopClient, contractAddress: string, tokenId: string, pages: PagesOptions = {}): Promise<Bid[]> {
+  return openBids(client, { contractAddress: contractAddress.toLowerCase(), tokenId }, pages);
 }
 
 /** What a bid is on, for a list: its name, its picture, its rarity (none for LAND and NAMEs) and a token's number. */
@@ -305,6 +323,8 @@ const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()
 
 /** Tokens asked for at once: each one's id and contract take up to 190 characters of the address. */
 const TOKENS_PER_READ = 40;
+/** Reads under way at once: a hundred bids seldom take more. */
+const ASSET_READS_AT_ONCE = 8;
 
 /**
  * The assets of a list of bids, with the items, Polygon's tokens and each Ethereum contract's tokens read apart
@@ -352,7 +372,8 @@ export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarge
   };
   schedule(items, CATALOG_IDS_PER_READ, readItems);
   for (const group of tokens.values()) schedule(group, TOKENS_PER_READ, readTokens);
-  const done = await Promise.allSettled(reads.map((read) => read().catch(read)));
+  const done: PromiseSettledResult<void>[] = [];
+  for (let i = 0; i < reads.length; i += ASSET_READS_AT_ONCE) done.push(...(await Promise.allSettled(reads.slice(i, i + ASSET_READS_AT_ONCE).map((read) => read().catch(read)))));
   const failed = done.filter((read) => read.status === "rejected");
   if (failed.length > 0 && failed.length === done.length) throw failed[0]!.reason;
   return assets;

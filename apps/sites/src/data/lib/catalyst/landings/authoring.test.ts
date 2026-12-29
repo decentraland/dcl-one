@@ -48,6 +48,20 @@ describe("when submitting a hangout", () => {
     expect(vi.mocked(postJSON).mock.calls[0]?.[1]).not.toHaveProperty("schedules");
   });
 
+  describe("and the event is on LAND", () => {
+    beforeEach(() => { draft.location = "land"; });
+
+    it.each([[-150, -150], [155, 100], [163, 143], [162, 150], [100, 155]])("should send %i,%i, a parcel of the city", async (coordX, coordY) => {
+      await submit({ draft: { ...draft, coordX, coordY } });
+      expect(postJSON).toHaveBeenCalledWith("/events/api/events", expect.objectContaining({ world: false, x: coordX, y: coordY }), expect.any(Object));
+    });
+
+    it.each([[-151, 0], [151, 0], [163, 144], [20, 155], [155.5, 100], [10, 0.5]])("should not send %s,%s, which the city does not have", async (coordX, coordY) => {
+      await expect(submit({ draft: { ...draft, coordX, coordY } })).rejects.toThrow("Complete the hangout details, location");
+      expect(postJSON).not.toHaveBeenCalled();
+    });
+  });
+
   describe("and editing an existing recurrence", () => {
     let original: EditableHangout;
     beforeEach(() => {

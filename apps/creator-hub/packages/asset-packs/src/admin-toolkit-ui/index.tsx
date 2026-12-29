@@ -36,6 +36,7 @@ import {
   initAdminMessageBus,
   getAdminMessageBus,
   readDefaultVideoSources,
+  STORE_READ_RETRY_SECONDS,
 } from './admin-message-bus';
 import { sceneScreenStore } from './scene-screens';
 import { state } from './store';
@@ -76,6 +77,8 @@ function getVirtualUiSize() {
 
 let sceneAdminsCache: SceneAdmin[] = [];
 let sceneBansCache: SceneBanUser[] = [];
+// Every ban of the scene: more than the list holds when a page of it had no answer.
+let sceneBansTotal = 0;
 
 // Accessors so a custom (scene-side) admin panel can read the live admin/ban lists that this
 // module keeps and refreshes — see the editable panel in the admin_toolkit smart item.
@@ -84,6 +87,9 @@ export function getSceneAdminsCache(): SceneAdmin[] {
 }
 export function getSceneBansCache(): SceneBanUser[] {
   return sceneBansCache;
+}
+export function getSceneBansTotal(): number {
+  return sceneBansTotal;
 }
 
 const ADMIN_ICONS = {
@@ -106,15 +112,43 @@ function getAdminToolkitComponent(engine: IEngine) {
   return getAdminConfig(engine);
 }
 
-export async function fetchSceneAdmins() {
-  const [error, response] = await getSceneAdmins();
+// The next read of the admins after one that got no answer; `undefined` while none is due.
+let nextAdminsRead: { seconds: number; attempt: number } | undefined;
+let lastAdminsRead = 0;
+// An add was refused, or stored with its answer lost: the next list that arrives tells the others if it changed.
+let tellIfAdminsChanged = false;
 
-  if (error) {
+const addressesOf = (admins: SceneAdmin[]) =>
+  admins
+    .map($ => $.address)
+    .sort()
+    .join();
+
+export async function fetchSceneAdmins() {
+  await readSceneAdmins(0);
+}
+
+export async function fetchSceneAdminsAfterFailedAdd() {
+  tellIfAdminsChanged = true;
+  await readSceneAdmins(0);
+}
+
+async function readSceneAdmins(attempt: number) {
+  nextAdminsRead = undefined;
+  const read = ++lastAdminsRead;
+  const [error, response] = await getSceneAdmins();
+  // A read asked later answers for this one.
+  if (read !== lastAdminsRead) return;
+
+  // Without an answer the list stays as it is.
+  if (error !== null || !Array.isArray(response)) {
     console.log(JSON.stringify({ error }));
-    sceneAdminsCache = [];
+    const seconds = STORE_READ_RETRY_SECONDS[attempt];
+    if (seconds && !isPreview()) nextAdminsRead = { seconds, attempt: attempt + 1 };
     return;
   }
-  sceneAdminsCache = (response ?? [])
+  const known = addressesOf(sceneAdminsCache);
+  sceneAdminsCache = response
     .map($ => ({
       name: $.name,
       address: $.admin,
@@ -125,7 +159,11 @@ export async function fetchSceneAdmins() {
     .sort(a => (a.canBeRemoved ? 1 : -1));
   if (adminDataInitialized) {
     getAdminMessageBus().updateAdminList(sceneAdminsCache);
+    if (tellIfAdminsChanged && addressesOf(sceneAdminsCache) !== known) {
+      getAdminMessageBus().emitSyncAdmins();
+    }
   }
+  tellIfAdminsChanged = false;
 }
 
 export async function fetchAndSyncSceneAdmins() {
@@ -138,16 +176,23 @@ export async function fetchAndSyncSceneAdmins() {
 export async function fetchSceneBans() {
   const [error, response] = await getSceneBans();
 
-  if (error) {
-    sceneBansCache = [];
-    return;
-  }
+  // Without an answer the list stays as it is.
+  if (error !== null) return;
 
-  sceneBansCache = response?.results ?? [];
+  sceneBansCache = response.bans;
+  sceneBansTotal = response.total;
+}
+
+/** Takes an unbanned person off the list, for when the read after it has no answer. */
+export function forgetSceneBan(address: string) {
+  const left = sceneBansCache.filter(ban => ban.bannedAddress !== address);
+  sceneBansTotal -= sceneBansCache.length - left.length;
+  sceneBansCache = left;
 }
 
 export function clearSceneBansCache() {
   sceneBansCache = [];
+  sceneBansTotal = 0;
 }
 
 export function getSmartItems(engine: IEngine) {
@@ -206,6 +251,12 @@ export async function initializeAdminData(
     );
 
     adminDataInitialized = true;
+
+    engine.addSystem(dt => {
+      if (!nextAdminsRead) return;
+      nextAdminsRead.seconds -= dt;
+      if (nextAdminsRead.seconds <= 0) void readSceneAdmins(nextAdminsRead.attempt);
+    });
 
     console.log('initializeAdminData - initialized');
   }

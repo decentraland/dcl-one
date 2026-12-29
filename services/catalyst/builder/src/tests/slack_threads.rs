@@ -387,15 +387,33 @@ async fn two_replicas_starting_one_review_open_one_thread() {
     let (id, _) = published(&node, "Raced", 1).await;
     node.state.notices.settled().await;
     let before = node.slack.calls("chat.postMessage").len();
-    *node.slack.post_delay.lock().unwrap() = std::time::Duration::from_millis(300);
+    let held = node.slack.posting.write().await;
     let replica = || node.state.notices.bot(&node.state.guarded).unwrap();
     let (a, b) = (replica(), replica());
-    let (first, second) = tokio::join!(
+    let (first, second, met) = tokio::join!(
         a.notice(id, "first start", true),
-        b.notice(id, "second start", true)
+        b.notice(id, "second start", true),
+        async {
+            // The later start's no-op update of the claim leaves its transaction in `xmax`.
+            // The held post gives up after 10 s (`slack::TIMEOUT`) and frees the claim it has to find.
+            let met = crate::shared::test_wait::until(async || {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM builder.collection_slack_threads \
+                     WHERE collection_id = $1 AND ts IS NULL AND xmax <> 0)",
+                )
+                .bind(id)
+                .fetch_one(&node.pool)
+                .await
+                .unwrap()
+            })
+            .await;
+            drop(held);
+            met
+        }
     );
     first.unwrap();
     second.unwrap();
+    assert!(met, "the later start finds the claim of the other");
 
     let posts = node.slack.calls("chat.postMessage")[before..].to_vec();
     let started = roots(&posts);
