@@ -1782,7 +1782,8 @@ fn orbit_input(
         })
         .sum();
     // winit delivers pointer events separately from touchstart. Bevy already converted the
-    // positions to logical pixels. Only the page-scroll canvas reserves horizontal gestures.
+    // positions to logical pixels. Touch turns an interactive camera with locked radius
+    // and unlocked yaw.
     let enabled = orbit.interactive && !orbit.lock_alpha && orbit.lock_radius;
     for touch in touches.read() {
         let Vec2 { x, y } = touch.position;
@@ -3850,12 +3851,13 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_touch_uses_mouse_yaw_and_coast_only_on_the_interactive_page_scroll_canvas() {
-        for (interactive, lock_alpha, lock_radius) in [
-            (true, false, true),
-            (false, false, true),
-            (true, true, true),
-            (true, false, false),
+    fn horizontal_touch_uses_mouse_yaw_and_coasts_only_on_normal_release() {
+        for (interactive, lock_alpha, lock_radius, release) in [
+            (true, false, true, TouchPhase::Ended),
+            (true, false, true, TouchPhase::Canceled),
+            (false, false, true, TouchPhase::Ended),
+            (true, true, true, TouchPhase::Ended),
+            (true, false, false, TouchPhase::Ended),
         ] {
             let mut app = App::new();
             let mut time = Time::<()>::default();
@@ -3894,7 +3896,17 @@ mod tests {
             assert_eq!(actual.since_drag, expected.since_drag);
             assert_eq!(actual.tilt, 0.0);
             assert_eq!(actual.lift, 0.0);
-            send(&mut app, TouchPhase::Ended, Vec2::new(64.0, 12.0));
+            let yaw = actual.alpha;
+            let velocity = actual.velocity;
+            send(&mut app, release, Vec2::new(64.0, 12.0));
+            if release == TouchPhase::Canceled {
+                assert_ne!(velocity, 0.0);
+                app.update();
+                assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+                app.update();
+                assert_eq!(app.world().resource::<OrbitCamera>().alpha, yaw);
+                continue;
+            }
             app.update();
             expected.drag(false, Vec2::ZERO, 768.0, dt);
             assert!((app.world().resource::<OrbitCamera>().alpha - expected.alpha).abs() < 1e-6);
