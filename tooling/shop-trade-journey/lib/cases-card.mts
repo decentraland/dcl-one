@@ -121,7 +121,7 @@ export const PACK_LATER: Variant = pack("g", "an order left halfway goes on from
 ]);
 
 /** A is short of Credits for the item, and orders the pack that the Buy dialog picks for it. */
-const shortOfCredits = (c: Context, got: (pack: number) => void = () => {}): Step => ({
+const shortOfCredits = (c: Context, got: (pack: number, price: number) => void = () => {}): Step => ({
   name: "A presses Buy now, and picks the pack that it is offered", part: "when",
   actor: "A",
   async run(s) {
@@ -131,20 +131,21 @@ const shortOfCredits = (c: Context, got: (pack: number) => void = () => {}): Ste
     return topsUp(c, s, "buy-modal", got);
   },
 });
-async function topsUp(c: Context, s: StepTools, dialog: string, got: (pack: number) => void = () => {}): Promise<string> {
+/** `got`: the Credits that the pack brings, and what the purchase costs: those that are missing and those that A has. */
+async function topsUp(c: Context, s: StepTools, dialog: string, got: (pack: number, price: number) => void = () => {}): Promise<string> {
   const { page } = c.a;
   const buys = page.locator(`[data-testid="${dialog}-topup"]:not([disabled])`);
   await offered(c, s, buys, `${dialog}-card-closed`);
   const said = mustSay(await text(page, `${dialog}-insufficient`), /need to buy \d[\d,]* Credits/);
-  got(figure(await text(page, "topup-total-credits")));
+  got(figure(await text(page, "topup-total-credits")), figure(/need to buy (\d[\d,]*)/.exec(said)![1]!) + (await balance(c)));
   await s.shot("the packs that cover it");
   await buys.click({ timeout: PAGE_MS });
   await atCardPage(c.a, s);
   return said;
 }
 /** A pays for the pack, and what it was buying goes on with no other press, up to its signature. */
-const goesOn = (c: Context, name: string, items: () => Item[], done: string | undefined, got: (minted: Token[]) => void): Step => {
-  const stops: Stops = (asked) => buysWithCredits(c.a.address, items().map((item) => ({ item, price: c.price })))(asked);
+const goesOn = (c: Context, name: string, items: () => Item[], shown: () => number, done: string | undefined, got: (minted: Token[]) => void): Step => {
+  const stops: Stops = (asked) => buysWithCredits(c.a.address, items().map((item) => ({ item, price: c.price })), shown)(asked);
   return {
     name, part: "when",
     actor: "A",
@@ -166,7 +167,8 @@ const short = (v: string, title: string, steps: (c: Context) => Step[], email = 
 });
 const itemGoesOn = (c: Context): Step[] => {
   let token!: Token;
-  return [shortOfCredits(c), goesOn(c, "A pays with a test card, and the purchase goes on by itself", () => [c.item], undefined, ([first]) => (token = first!)), owned(c, c.a, () => token)];
+  let price = NaN;
+  return [shortOfCredits(c, (_, costs) => (price = costs)), goesOn(c, "A pays with a test card, and the purchase goes on by itself", () => [c.item], () => price, undefined, ([first]) => (token = first!)), owned(c, c.a, () => token)];
 };
 export const ITEM_BY_CARD: Variant[] = [
   short("b", "buys a pack with a test card, and the purchase goes on by itself", itemGoesOn),
@@ -195,6 +197,7 @@ export const ITEM_BY_CARD: Variant[] = [
 export const cartByCard = (v: string, title: string, fills: (c: Context, got: (items: Item[]) => void) => Step, email = false): Variant =>
   short(v, title, (c) => {
     let items!: Item[];
+    let price = NaN;
     let minted: Token[] = [];
     return [
       fills(c, (i) => (items = i)),
@@ -204,10 +207,10 @@ export const cartByCard = (v: string, title: string, fills: (c: Context, got: (i
         async run(s) {
           await ordersPacks(c.a);
           await c.a.page.locator('[data-testid="pay-with-credits-topup"]:not([disabled])').click({ timeout: PAGE_MS });
-          return topsUp(c, s, "cart-checkout");
+          return topsUp(c, s, "cart-checkout", (_, costs) => (price = costs));
         },
       },
-      goesOn(c, "A pays with a test card, and the cart is paid by itself", () => items, "success-done", (m) => (minted = m)),
+      goesOn(c, "A pays with a test card, and the cart is paid by itself", () => items, () => price, "success-done", (m) => (minted = m)),
       { name: "A sees them in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, minted) },
     ];
   }, email);
