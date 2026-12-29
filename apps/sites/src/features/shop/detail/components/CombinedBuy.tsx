@@ -122,6 +122,8 @@ const UNKEPT = "This browser couldn't save this purchase's transaction. Once you
 const SPLIT_ITEM_HELD = "A purchase of this item with Credits and MANA is still confirming. Nothing was charged here.";
 const SPLITS_UNREADABLE = "This browser can't read your other purchases with Credits and MANA right now, so nothing was charged here.";
 const NO_WALLET_ACCOUNT = "Connect your wallet to pay with Credits and MANA.";
+/** While the wallet of such an account hasn't said which account it is on (`ShopWalletState.walletUnread`). */
+const CHECKING_ACCOUNT = "Checking your account…";
 /** What an account that is only guessed to be a wallet's is told instead of either (`ShopWalletState.signInUnknown`). */
 const SIGN_IN_AGAIN = "Sign in again to continue.";
 const OTHER_WALLET_ACCOUNT = "Your wallet is on another account than the one you're signed in with.";
@@ -402,7 +404,7 @@ export function useCombinedBuy({
   const busy = phase.kind === "working";
   const noWallet = wallet.signInUnknown ? SIGN_IN_AGAIN : NO_WALLET_ACCOUNT;
   const otherWallet = wallet.signInUnknown ? SIGN_IN_AGAIN : OTHER_WALLET_ACCOUNT;
-  const blocked = !provider || !wallet.account ? noWallet : wallet.accountMismatch ? otherWallet : null;
+  const blocked = !provider || !wallet.account ? noWallet : wallet.accountMismatch ? otherWallet : wallet.walletUnread ? CHECKING_ACCOUNT : null;
 
   /** The rail context of the confirmation `review`: the press's own signs only what it confirmed. */
   function context(review: ReviewToken): RailContext | null {

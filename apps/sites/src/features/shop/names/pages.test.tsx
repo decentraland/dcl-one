@@ -105,6 +105,8 @@ type Setup = {
   relayed?: boolean;
   /** A web2 account's purchase signed and relayed as the dialog does it: the host's provider is the fake wallet. */
   inAppWallet?: boolean;
+  /** The wallet here answers with no account. */
+  sharesNoAccount?: boolean;
 };
 
 /** Where the page left the URL, and the history state of that entry. */
@@ -133,6 +135,10 @@ function setup(o: Setup) {
     ],
     writes: [controllerAbi, useCreditsAbi],
   });
+  if (o.sharesNoAccount) {
+    const request = wallet.request.bind(wallet);
+    wallet.request = ((call: Parameters<typeof request>[0]) => (call.method === "eth_accounts" ? Promise.resolve([]) : request(call))) as typeof wallet.request;
+  }
   const reader = (chainId: number) => ({ chainId, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> });
   const dialogReader = (chainId: number) => ({
     chainId,
@@ -536,6 +542,20 @@ describe("the NAME buy dialog", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(dialog).not.toBeInTheDocument();
     expect(claim).toHaveFocus();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("one nobody knows how it signed in, with a wallet here that shares no account: signs in again, and nothing is authorized", async () => {
+    const onSignIn = vi.fn();
+    const { wallet, client } = setup({ session: "web3", host: { web3Usable: false, onSignIn }, sharesNoAccount: true });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await within(dialog).findByText("Sign in again to continue.")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledOnce();
+    expect(client.requests.filter((c) => c.method === "POST" && !c.url.includes("credit-quotes"))).toEqual([]);
     expect(wallet.sent).toHaveLength(0);
   });
 

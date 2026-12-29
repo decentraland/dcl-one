@@ -113,7 +113,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   const reported = useReportedToken(asset.data?.nft ?? null);
   const now = (props.now ?? Date.now)();
   // Nobody recorded how it signed in, and the wallet here isn't its own: it may be an email account.
-  const signsInAgain = wallet.signInUnknown && wallet.walletAccount !== wallet.account;
+  const signsInAgain = wallet.signInUnknown && wallet.accountMismatch;
   const canTransact = !!wallet.provider && !!wallet.signer && !signsInAgain;
   const byEmailAccount = wallet.session.kind === "web2";
   // A dialog goes with its wallet, and doesn't come back by itself: a new one wouldn't know what that one sent.

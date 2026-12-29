@@ -1699,6 +1699,50 @@ describe("Buy now's dialog", () => {
     expect(signIn).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["shares no account", async () => []],
+    ["can't be read", async () => Promise.reject(new Error("locked"))],
+  ])("one nobody knows how it signed in, with a wallet here that %s: signs in again, on every way to pay, and nothing is authorized", async (_what, accounts) => {
+    const { demo } = renderBuy(
+      { session: "web3" },
+      {
+        tweak: (d) => {
+          const request = d.wallet.request.bind(d.wallet);
+          d.wallet.request = ((call: Parameters<typeof request>[0]) => (call.method === "eth_accounts" ? accounts() : request(call))) as typeof d.wallet.request;
+          Object.assign(d.host, { web3Usable: false, onSignIn: vi.fn() });
+        },
+      },
+    );
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("buy-modal-sign-in")).toBeEnabled();
+    expect(within(dialog).queryByRole("button", { name: /^buy$/i })).toBeNull();
+    expect(dialog).not.toHaveTextContent(/wallet/i);
+    expect(authorizations(demo)).toHaveLength(0);
+    expect(demo.wallet.requests.filter((r) => /sign|send/i.test(r.method))).toEqual([]);
+  });
+
+  it("one nobody knows how it signed in: nothing is bought until the wallet here says it is that account, and then it is", async () => {
+    let answer!: () => void;
+    const { demo } = renderBuy(
+      { session: "web3" },
+      {
+        resume: { credits: 12 },
+        tweak: (d) => {
+          const request = d.wallet.request.bind(d.wallet);
+          const said = new Promise<void>((r) => (answer = r));
+          d.wallet.request = ((call: Parameters<typeof request>[0]) => (call.method === "eth_accounts" ? said.then(() => request(call)) : request(call))) as typeof d.wallet.request;
+          Object.assign(d.host, { web3Usable: false, onSignIn: vi.fn() });
+        },
+      },
+    );
+    const dialog = await screen.findByRole("dialog");
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(authorizations(demo)).toHaveLength(0);
+    expect(within(dialog).queryByTestId("buy-modal-sign-in")).toBeNull();
+    await act(async () => answer());
+    await waitFor(() => expect(authorizations(demo)).toHaveLength(1));
+  });
+
   it("back from a top-up for another line, it waits for a press", async () => {
     const { demo } = renderBuy({ session: "web2" }, { resume: { credits: 12, lineId: "another-line" } });
     await settledDialog();

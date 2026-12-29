@@ -444,6 +444,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : out.status);
       } else {
+        if (wallet.signInUnknown && wallet.accountMismatch) throw new NoSignerError("signIn", "Sign in again to continue.");
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
         const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;
