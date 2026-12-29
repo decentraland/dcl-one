@@ -3,7 +3,7 @@
 import type { Locator } from "playwright-core";
 import { atCardPage, leavesCardPage, noReceipts, ordersPacks, paysByCard } from "./card.mts";
 import { mustSay, owned, type Variant } from "./case.mts";
-import { takesCards } from "./credits.mts";
+import { packsOf, takesCards } from "./credits.mts";
 import { asksForCredits, holdsCredits, STAGED_CREDIT, STAGED_CREDITS } from "./cases-credits.mts";
 import { Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { CREATOR_NOTICE, inMyItems, PAGE_MS, purchase, type Context, type Step } from "./scenarios.mts";
@@ -67,6 +67,22 @@ const inActivity = (c: Context, says: RegExp, orders?: number): Step => ({
     return said;
   },
 });
+/** The site keeps an order that was left, and Activity leaves it out on purpose. */
+const notInActivity = (c: Context): Step => ({
+  name: "The site has the pack as abandoned, and Activity doesn't list it", part: "then",
+  actor: "A",
+  async run(s) {
+    const packs = await packsOf(c.a.key, c.a.address, c.sites);
+    if (packs.join() !== "abandoned") throw new Error(`the site has its packs as: ${packs.join(", ") || "none"}`);
+    const { page } = c.a;
+    await page.goto(`${c.sites}/shop/activity`);
+    const listed = page.getByTestId("credit-order");
+    // What it says once it has read all that it lists, or as much as it can.
+    await appears(page, s, listed.or(page.locator('[data-testid^="activity-empty-"], [data-testid="activity-error"], [data-testid="activity-partial"]')).first());
+    if (await listed.count()) throw new Error("Activity lists it");
+    return "The site: abandoned. Activity: no pack";
+  },
+});
 const arrives = (c: Context, had: () => number, pack: () => number): Step => ({
   name: "The Credits arrive, once", part: "then",
   actor: "A",
@@ -100,7 +116,7 @@ const pack = (v: string, title: string, steps: (c: Context, had: () => number, b
 });
 export const PACK_BY_CARD: Variant[] = [
   pack("c", "a Stripe test card", (c, had, bought, order) => [order, pays(c), arrives(c, had, bought), inActivity(c, /Completed/i, 1)]),
-  pack("d", "cancelled at the card page", (c, had, _, order) => [order, leaves(c), nothingBought(c, had), inActivity(c, /Failed/i, 1)]),
+  pack("d", "cancelled at the card page", (c, had, _, order) => [order, leaves(c), nothingBought(c, had), notInActivity(c)]),
   pack("e", "a card that is declined", (c, had, _, order) => [order, pays(c, "declined"), leaves(c), nothingBought(c, had)]),
   pack("f", "an email account", (c, had, bought, order) => [order, pays(c), arrives(c, had, bought), inActivity(c, /Completed/i)], true),
 ];
