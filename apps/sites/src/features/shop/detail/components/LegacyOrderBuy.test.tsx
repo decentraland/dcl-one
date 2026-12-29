@@ -1085,6 +1085,7 @@ describe("LegacyOrderBuy while its seller lets no marketplace take it", () => {
     shows();
     expect(await screen.findByTestId("seller-permission")).toHaveTextContent(text);
     expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(document.body).not.toHaveTextContent("Paid with");
     expect(screen.queryByTestId("order-check-again")).toBeNull();
     expect(executeLegacyOrder).not.toHaveBeenCalled();
   });

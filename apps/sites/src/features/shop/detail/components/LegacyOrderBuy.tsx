@@ -264,8 +264,8 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={shown} priceCredits={0} priceMana={{ network: manaNetwork, wei: price }} testId="order-asset" priceTestId="order-price" />
-          <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />
-          <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />
+          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
+          {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}

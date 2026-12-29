@@ -278,8 +278,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
           ) : null}
           {phase.note ? <DialogNote>{phase.note}</DialogNote> : null}
           <DialogAsset display={item} priceCredits={0} priceMana={{ network: manaNetwork, wei: shown }} testId="order-asset" priceTestId="order-price" />
-          <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />
-          <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />
+          {stopped ? null : <ManaPaymentNote payment={mana} chainId={chainId} feeShort={fee.short} />}
+          {stopped ? null : <WalletFeeNote fee={fee} chainId={chainId} manaShort={mana.short !== null} />}
           {changed ? (
             <DialogWarning testId="purchase-changed">
               {purchaseStopped(reported)}
