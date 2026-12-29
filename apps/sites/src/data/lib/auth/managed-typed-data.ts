@@ -18,7 +18,6 @@
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
 
 import { isOrderMarketplace, latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import { isPolygon } from "@shop/model/chain";
 
 import { isDecentralandCollection, trustedRpc, type RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract, isRegistryContract } from "../creators/chain/contracts";
@@ -258,7 +257,7 @@ export function managedTypedDataCheck(rpc: () => RpcCall = lazyTrustedRpc()): Ma
     // A grant of every NFT is signed only on a collection, which only a factory proves, even at a contract's address.
     if (!grant && (contractAt(chainId, contract) || isRegistryContract(chainId, contract))) return;
     // The first Polygon marketplace is in neither table: the Shop only takes listings down from it.
-    if (isPolygon(chainId) && isOrderMarketplace(chainId, contract) && metaTransactionCall(typedData as Record<string, unknown>)?.data.slice(0, 10).toLowerCase() === CANCEL_ORDER) return;
+    if (isOrderMarketplace(chainId, contract) && metaTransactionCall(typedData as Record<string, unknown>)?.data.slice(0, 10).toLowerCase() === CANCEL_ORDER) return;
     if (domain.name !== COLLECTION_DOMAIN.name || domain.version !== COLLECTION_DOMAIN.version) {
       refuse("The in-app wallet signs only for Decentraland's contracts.");
     }
