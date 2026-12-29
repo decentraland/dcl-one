@@ -148,11 +148,12 @@ function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, w
   };
 }
 /** Once `moved` says so, the wallet answers as another account, though the page still shows the one signed in. */
-const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>, moved = () => true) => {
+const answersAsAnother = (wallet: ReturnType<typeof fakeWallet>, moved = () => true, accounts: string[] = [BOOK.reseller]) => {
   const answer = wallet.request.bind(wallet);
-  wallet.request = (request) => (moved() && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve([BOOK.reseller]) : answer(request));
+  wallet.request = (request) => (moved() && (request.method === "eth_accounts" || request.method === "eth_requestAccounts") ? Promise.resolve(accounts) : answer(request));
 };
 const ANOTHER_ACCOUNT = "Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.";
+const UNLOCK = "Your wallet did not allow this request. Unlock it, reconnect this site and try again.";
 const buttons = () => within(screen.getByRole("dialog")).getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"));
 
 describe("AcceptOfferDialog", () => {
@@ -851,18 +852,20 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
     });
 
-    it.each<[string, number]>([
-      ["before the permission", 0],
-      ["once the permission went out", 1],
-    ])("should say that the wallet moved to another account %s, and accept nothing", async (_when, after) => {
+    it.each<[string, number, string, string[]]>([
+      ["that the wallet moved to another account before the permission", 0, ANOTHER_ACCOUNT, [BOOK.reseller]],
+      ["that the wallet moved to another account once the permission went out", 1, ANOTHER_ACCOUNT, [BOOK.reseller]],
+      ["to unlock a wallet that names no account before the permission", 0, UNLOCK, []],
+      ["to unlock a wallet that names no account once the permission went out", 1, UNLOCK, []],
+    ])("should say %s, and accept nothing", async (_what, after, why, accounts) => {
       const { wallet, locked } = await review();
-      answersAsAnother(wallet, () => posts >= after);
+      answersAsAnother(wallet, () => posts >= after, accounts);
       await accept();
       if (after > 0) {
         await authorize();
         await acceptNow();
       }
-      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${ANOTHER_ACCOUNT}`);
+      expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${why}`);
       expect(permissionNote()).toBe(after > 0 ? STAYS : null);
       expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
       expect([posts, wallet.sent.length, locked()]).toEqual([after, 0, false]);

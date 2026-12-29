@@ -51,6 +51,22 @@ type Opts = Pick<RequestInput, "signal" | "headers" | "review">;
 type SignedOpts = Opts & Pick<RequestInput, "metadata" | "beforeSend">;
 type Q = QueryParams;
 
+export type ItemListingPage = {
+  total: number;
+  soleSeller: string | null;
+  /** One known token across the whole book, null for an empty or indeterminate book. */
+  singleCopy: boolean | null;
+  data: {
+    source: "classic" | "trade";
+    listingId: string;
+    tokenId: string;
+    issuedId: string | null;
+    seller: string | null;
+    manaWei: string | null;
+    expiresAt: number | null;
+  }[];
+};
+
 export function createShopClient(options: ShopApiOptions | ShopApi) {
   const api: ShopApi = "request" in options ? options : createShopApi(options);
   const get = <T>(endpoint: (typeof E)[keyof typeof E], input: RequestInput = {}) => api.request<T>(endpoint, input);
@@ -60,6 +76,8 @@ export function createShopClient(options: ShopApiOptions | ShopApi) {
     catalog: {
       shop: <T = { data: ShopListing[]; total?: number }>(query?: Q, o?: Opts) => get<T>(E.catalogShop, { query, ...o }),
       unified: <T = { data: UnifiedListing[]; total?: number }>(query?: Q, o?: Opts) => get<T>(E.catalogUnified, { query, ...o }),
+      itemListings: (query: Q, o?: Opts) => get<ItemListingPage>(E.catalogItemListings, { query, ...o }),
+      tokenResale: <T = UnifiedListing>(query: Q, o?: Opts) => get<T | null>(E.catalogTokenResale, { query, ...o }),
       items: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.catalogItems, { query, ...o }),
       legacy: <T = unknown>(query?: Q, o?: Opts) => get<T>(E.catalogLegacy, { query, ...o }),
       related: <T = RelatedResponseBody>(query?: Q, o?: Opts) => get<T>(E.catalogRelated, { query, ...o }),

@@ -66,12 +66,17 @@ export async function signsByEmail(context: Pick<BrowserContext, "route">, walle
   }));
 }
 
+/** Where a page keeps what the service signs with for the account, apart from its session on the site. */
+const KEPT = "dcl:auth:thirdweb:v1";
+/** `page`'s browser no longer has it, and is still signed in. */
+export const losesSigner = (page: Page): Promise<void> => page.evaluate((kept) => localStorage.removeItem(kept), KEPT);
+
 type Typed = { domain: object; types: object; primaryType: string; message: object };
 /** The site's own signature of `data` for `from`, which `page` is signed in as. Asked for by the run, for what it stages: no
  * page asks for it, so no wallet judges it. */
 export async function signedBySite(page: Page, from: Hex, data: Typed, chainId: number): Promise<Hex> {
   const typedData = JSON.parse(JSON.stringify(data, (_, x) => (typeof x === "bigint" ? String(x) : x))) as Typed;
-  const token = await page.evaluate(() => (JSON.parse(localStorage.getItem("dcl:auth:thirdweb:v1") ?? "null") as { token?: string } | null)?.token ?? null);
+  const token = await page.evaluate((kept) => (JSON.parse(localStorage.getItem(kept) ?? "null") as { token?: string } | null)?.token ?? null, KEPT);
   if (!token) throw new Error("the page isn't signed in by email");
   const answer = await page.context().request.post(new URL(SIGNER, page.url()).href, { data: { kind: "typedData", token, from: from.toLowerCase(), typedData, chainId } }).catch((e: Error) => {
     // The rest of what it says is the request, with its headers.
@@ -83,15 +88,25 @@ export async function signedBySite(page: Page, from: Hex, data: Typed, chainId: 
   return signature;
 }
 
+const turns = new Map<string, Promise<void>>();
+/** Runs `work` once nothing else runs for the same address: which of two windows a code was mailed for can't be told. */
+export function inTurn<T>(address: string, work: () => Promise<T>): Promise<T> {
+  const mine = (turns.get(address) ?? Promise.resolve()).then(work);
+  turns.set(address, mine.then(() => {}, () => {}));
+  return mine;
+}
+
 const CODE_MS = 120_000;
 /** On the login page: gives the address, and types the code that is mailed to it. */
 export async function givesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): Promise<void> {
-  const field = page.getByTestId("email-input");
-  await field.waitFor({ timeout: 30_000 });
+  await page.getByTestId("email-input").waitFor({ timeout: 30_000 });
+  return inTurn(mail.address, () => typesCode(page, mail, see));
+}
+async function typesCode(page: Page, mail: Mail, see: Pick<StepTools, "shot">): Promise<void> {
   // From before it is asked for, so that no earlier code can be taken for this one.
   const watch = await mail.watch();
   try {
-    await field.fill(mail.address);
+    await page.getByTestId("email-input").fill(mail.address);
     await see.shot("the email address, before Continue");
     await page.getByTestId("email-submit-button").click();
     const dialog = page.getByTestId("email-login-modal");

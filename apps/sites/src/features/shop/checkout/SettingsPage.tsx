@@ -136,7 +136,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   const [busy, setBusy] = useState(false);
   /** Its wallet is open, asking for this. */
   const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<{ text: string; switchTo?: number; tone?: "warning" } | null>(null);
+  const [error, setError] = useState<{ text: string; switchTo?: number; /** Another sign-in is what it takes. */ signIn?: boolean; tone?: "warning" } | null>(null);
   // Each press is the account's confirmation (`@shop/model/review`), ended when the page goes.
   const attempts = useReviewAttempts();
   /** A press whose outcome is unknown: it may still land, so no later failure says the permission is on. */
@@ -219,7 +219,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   /** An email account's: only through the relay, and only under the sign-in that pressed it. */
   async function turnOffByRelay(review: ReviewToken) {
     const provider = wallet.host?.provider?.() ?? null;
-    if (!provider) return setError({ text: revokeFailure(null, sent.current, false) });
+    if (!provider) return setError({ text: revokeFailure(null, sent.current, false), signIn: !sent.current });
     const signedIn = signedInAs(account);
     let signed = false;
     let ended = false;
@@ -249,7 +249,9 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
       // Rejected by the network, the chain says whether it is still on now; unread, that is unknown as for any other.
       const now = isRevertedTxError(e) ? await readNow() : null;
       // Off already, as when another one got there first: its row goes, with nothing to say.
-      if (now !== false) setError({ text: revokeFailure(e, sent.current && now !== true, now === true || (signedIn() && !ended)) });
+      const maySent = sent.current && now !== true;
+      const stillIn = now === true || (signedIn() && !ended);
+      if (now !== false) setError({ text: revokeFailure(e, maySent, stillIn), signIn: !maySent && !stillIn });
       // Whatever the relay answered, the chain says whether it is still on: once it isn't, its row goes. One the network
       // rejected was read above, as of its block, which a second read could be behind.
       if (signed && !isRevertedTxError(e)) await readNow();
@@ -398,6 +400,11 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
               error.switchTo ? (
                 <Button variant="inline" onClick={() => void wallet.switchTo(error.switchTo!)} disabled={wallet.pendingChainId != null}>
                   <span className={styles.switchLabel}>Switch to {chainLabel(error.switchTo)}</span>
+                </Button>
+              ) : error.signIn && wallet.host?.onSwitchAccount ? (
+                // The sign-in here can still look good to the login page, which would send it straight back: it ends first.
+                <Button variant="inline" onClick={() => wallet.host?.onSwitchAccount?.()}>
+                  <span className={styles.switchLabel}>Sign in</span>
                 </Button>
               ) : undefined
             }

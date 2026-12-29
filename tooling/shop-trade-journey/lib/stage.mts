@@ -3,6 +3,8 @@
 import type { Page, Route } from "playwright-core";
 import { encodeFunctionData, erc20Abi, erc721Abi, pad, toHex, type Hex } from "viem";
 import { guarded } from "./browser.mts";
+import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
+import { CREDIT, issued } from "./credits.mts";
 import { AMOY, type Place } from "./places.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
@@ -131,6 +133,33 @@ export async function seesMana(page: Page, who: Hex, wei: bigint, at: Place = AM
   await page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
     const answer = route.request().method() === "POST" ? manaAnswer(route.request().postDataJSON() as Call | null, who, wei, at) : null;
     return answer ? route.fulfill({ json: answer }) : route.fallback();
+  }));
+}
+
+/** The page of `x` sees that it has this many Credits, whatever it has. */
+export const seesCredits = async (x: Person, credits: number): Promise<void> =>
+  void (await stage(x.page, (url) => url.pathname.toLowerCase().endsWith(`/users/${x.address.toLowerCase()}/credits`), (body) => ({ ...body, usd: { balanceCents: credits * CREDIT } })));
+
+/** `usdPriceCents`: the price. `creditsCents`: the part of it that Credits pay, when MANA pays the rest. */
+type Line = { usdPriceCents: number; creditsCents?: number };
+/**
+ * Stands in for the site where the page of `x` asks it for the Credits of a purchase, of items at `price` each. So the site
+ * holds none of them, and nothing takes the credit that the page gets: nobody signed it.
+ */
+export async function fakeCredits(x: Person, price: bigint): Promise<void> {
+  if (!x.wallet.holds) throw new Error("a wallet that sends would pay for a purchase that fails: nobody signed its Credits");
+  await x.page.route((url) => /\/credit-authorizations(\/(batch|cancel))?$/.test(url.pathname), guarded((route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as { items: Line[] } | { salts: string[] } | Line;
+    if ("salts" in body) return route.fulfill({ json: { released: body.salts.length, retired: 0, spendableAtSeconds: null } });
+    const lines = "items" in body ? body.items : [body];
+    const paid = lines.map((l) => ({ all: l.usdPriceCents, credits: l.creditsCents ?? l.usdPriceCents }));
+    const wei = String(paid.reduce((sum, { all, credits }) => sum + (price * BigInt(credits)) / BigInt(all), 0n));
+    const credit = { id: toHex(crypto.getRandomValues(new Uint8Array(32))), amount: wei, availableAmount: wei, expiresAt: Math.floor(Date.now() / 1000) + 300, signature: toHex(0, { size: 65 }), contract: AMOY_CREDITS_MANAGER };
+    // As the site charges for each: whole Credits, rounded up.
+    const json = { credit, maxCreditedValue: wei, usdCents: paid.reduce((sum, { credits }) => sum + Math.ceil(credits / CREDIT) * CREDIT, 0), oracleRate: "0", lines };
+    x.wallet.credits.push(Promise.resolve(issued(body, json)));
+    return route.fulfill({ json });
   }));
 }
 
