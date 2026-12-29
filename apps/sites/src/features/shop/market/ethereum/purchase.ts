@@ -37,7 +37,7 @@ import { isContractOnOtherChain } from "../purchase/recipient";
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, rivalIn, standingOf } from "./resolve";
-import { actionAgain, actionDone, type ActionDone } from "./actions";
+import { actionAgain, actionDone, removalOf, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
@@ -136,6 +136,8 @@ export type TransferReview = { to: string; contract: boolean; onPolygon: boolean
 export type Done = {
   kind: "approved" | "cancelled" | "transferred" | "rented" | ActionDone;
   steps: readonly ShopEthereumSentStep[];
+  /** The removal of an older listing took down another one of the same token, not the one reviewed: its call names only the token. */
+  another?: true;
   /** A transfer that went through, learned from the account's records while who holds its token now couldn't be read: it may have come back since. */
   unverified?: true;
 };
@@ -199,7 +201,7 @@ export type PurchaseView = {
 };
 
 /** How a watched step ended, or why the watch did: `records` when what the records say now tells how. */
-type Watched = { kind: "success" | "reverted"; fee: bigint | null } | { kind: "records" } | { kind: "stale" };
+type Watched = { kind: "success" | "reverted"; fee: bigint | null; another?: boolean } | { kind: "records" } | { kind: "stale" };
 
 export type PurchaseDeps = {
   chainId: EthereumChainId;
@@ -387,13 +389,17 @@ export class EthereumPurchaseStore {
   }
 
   /**
-   * The steps of the try on screen that Ethereum confirmed, the rest as not sent, when one was: a failure read again keeps
-   * them, so it never says that nothing was sent or charged after a NAME's record, or an approval, went.
+   * The steps of the try on screen that reached Ethereum, the rest as not sent, when one did: a failure read again keeps
+   * them, so it never says that nothing was sent or charged after a NAME's record or an approval went, a step was turned
+   * down (its fee paid), or an authorization was cleared and not replaced. A try the network lost shows no steps: they are
+   * the ones its records gave (`fromRecords`), as it was tried again over them, and what it sent that never landed wasn't
+   * sent: an approval lost after its reset landed leaves the authorization cleared, at the reset's fee.
    */
   private confirmedOnScreen(): ShopEthereumSentStep[] {
     const send = this.view.send;
-    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : [];
-    return steps.some((step) => step.state === "confirmed") ? steps.map((step) => (step.state === "confirmed" ? step : { step: step.step, state: "waiting" as const })) : [];
+    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : send?.kind === "unconfirmed" ? this.screenSteps(false, true) : [];
+    const went = (step: ShopEthereumSentStep) => step.state === "confirmed" || step.state === "failed" || step.cleared === true;
+    return steps.some(went) ? steps.map((step) => (went(step) ? step : { step: step.step, state: "waiting" as const })) : [];
   }
 
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
@@ -788,21 +794,24 @@ export class EthereumPurchaseStore {
    * The steps as the screens show them: a reset and its approve are one approve step, on its way from the reset's
    * broadcast until the approve is mined (a reset that landed with nothing sent after it is waiting), at their two fees.
    * `cleared`: the reset landed and no approve has replaced what it took away. `goesOn`: the steps left are still being sent.
+   * `lost`: the try the network lost, whose steps that were sent and never landed count as not sent.
    */
-  private screenSteps(goesOn = this.view.mustStayOpen): ShopEthereumSentStep[] {
+  private screenSteps(goesOn = this.view.mustStayOpen, lost = false): ShopEthereumSentStep[] {
+    const at = (s: Step): ShopEthereumSentStep["state"] => (lost && s.state === "sent" ? "waiting" : s.state);
     const reset = this.steps.find((s) => s.step === "reset");
     const shown: ShopEthereumSentStep[] = [];
     for (const s of this.steps) {
       if (s.step === "reset") continue;
       if (s.step === "approve" && reset) {
         const fees = [reset.fee, s.fee].filter((fee): fee is bigint => fee !== undefined);
+        const resetAt = at(reset);
         const state: ShopEthereumSentStep["state"] =
-          s.state !== "waiting" ? s.state : reset.state === "failed" ? "failed" : reset.state === "sent" || (reset.state === "confirmed" && goesOn) ? "sent" : "waiting";
-        const cleared = reset.state === "confirmed" && (state === "waiting" || state === "failed");
+          at(s) !== "waiting" ? at(s) : resetAt === "failed" ? "failed" : resetAt === "sent" || (resetAt === "confirmed" && goesOn) ? "sent" : "waiting";
+        const cleared = resetAt === "confirmed" && (state === "waiting" || state === "failed");
         shown.push({ step: "approve", state, ...(fees.length > 0 ? { fee: fees.reduce((a, b) => a + b, 0n) } : {}), ...(cleared ? { cleared } : {}) });
         continue;
       }
-      shown.push({ step: screenStep(this.purchase, s.step), state: s.state, ...(s.fee !== undefined ? { fee: s.fee } : {}) });
+      shown.push({ step: screenStep(this.purchase, s.step), state: at(s), ...(s.fee !== undefined ? { fee: s.fee } : {}) });
     }
     return shown;
   }
@@ -874,6 +883,7 @@ export class EthereumPurchaseStore {
     const mine = this.take();
     const wallet = intentProvider(provider, intent, () => !this.ended && this.deps.signedIn() && holds());
     this.set({ busy: true, mustStayOpen: true, review: null, replaceable: false, send: { kind: "sending", steps: this.screenSteps() } });
+    let another = false;
     for (const step of stepsOf(intent)) {
       const current = this.steps.find((s) => s.step === step)!;
       if (current.state === "confirmed") continue;
@@ -908,13 +918,14 @@ export class EthereumPurchaseStore {
       if (outcome.kind === "records") return this.leaveToRecords(mine, () => this.lostSight());
       current.state = outcome.kind === "success" ? "confirmed" : "failed";
       if (outcome.fee !== null) current.fee = outcome.fee;
+      another = outcome.another === true;
       if (outcome.kind === "reverted") {
         this.set(await this.halfway());
         return this.fail("reverted", null);
       }
       this.set({ send: { kind: "sending", steps: this.screenSteps() } });
     }
-    await this.complete(plan);
+    await this.complete(plan, another);
   }
 
   /** Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, else `otherwise`. */
@@ -929,10 +940,10 @@ export class EthereumPurchaseStore {
     this.set({ send: { kind: "unconfirmed" }, review: null, replaceable: false, mustStayOpen: false, busy: false });
   }
 
-  /** No record tells what became of what was sent: an approval, a permission or a transfer shows on the chain, so that is read; anything else is `unsure`. */
+  /** No record tells what became of what was sent: an approval, a permission, a transfer or a mined removal shows on the chain, so that is read; anything else is `unsure`. */
   private lostSight(): void | Promise<void> {
     const { purchase } = this;
-    const shows = purchase.kind === "offer" || purchase.kind === "transfer" || (purchase.kind === "action" && actionAgain(purchase.action));
+    const shows = purchase.kind === "offer" || purchase.kind === "transfer" || (purchase.kind === "action" && actionAgain(purchase.action)) || recordsOf(this.deps.records.show(this.deps.account), this.key).some(minedUnsaid);
     return shows ? this.readAfter([]) : this.unsure();
   }
 
@@ -942,11 +953,11 @@ export class EthereumPurchaseStore {
     await this.read(sent);
   }
 
-  private async complete(plan: Plan): Promise<void> {
+  private async complete(plan: Plan, another: boolean): Promise<void> {
     const done = this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const }));
     if (this.purchase.kind === "offer") return this.readAfter(done);
     const kind = doneKindOf(this.purchase);
-    if (kind) return this.set({ send: null, done: { kind, steps: done }, mustStayOpen: false, busy: false });
+    if (kind) return this.set({ send: null, done: { kind, steps: done, ...(another ? { another: true as const } : {}) }, mustStayOpen: false, busy: false });
     this.set({
       send: { kind: "complete", item: this.purchase.item, price: plan.review.price, steps: done as never },
       mustStayOpen: false,
@@ -1082,7 +1093,7 @@ export class EthereumPurchaseStore {
       const own = all.find((r) => r.hash === hash);
       // No longer kept, or settled meanwhile: another tab's send reads the account's records again too.
       if (!own) return { kind: "records" };
-      if (own.outcome === "success" || own.outcome === "reverted") return { kind: own.outcome, fee: own.fee === undefined ? null : BigInt(own.fee) };
+      if (own.outcome === "success" || own.outcome === "reverted") return watched(own);
       if (!unresolved(own)) return { kind: "records" };
       const group = all.filter((r) => onChain(r, chainId) && r.nonce === own.nonce && unresolved(r));
       // A failed read is no answer: keep watching.
@@ -1091,8 +1102,9 @@ export class EthereumPurchaseStore {
       if (at >= 0) {
         const receipt = receipts[at]!;
         const taken = group[at]!;
-        await this.keep(group.map((r) => (r === taken ? minedRecord(r, receipt, now()) : droppedRecord(r, now()))));
-        return taken === own ? { kind: receipt.status, fee: receipt.fee } : { kind: "records" };
+        const mined = minedRecord(taken, receipt, account, now());
+        await this.keep(group.map((r) => (r === taken ? mined : droppedRecord(r, now()))));
+        return taken === own ? watched(mined) : { kind: "records" };
       }
       if (now() - started >= UNCONFIRMED_AFTER_MS) return { kind: "records" };
       if (orLost && now() - own.sentAt >= LOST_AFTER_MS && now() - looked >= LOST_CHECK_MS) {
@@ -1157,6 +1169,8 @@ export class EthereumPurchaseStore {
     const newest = open[open.length - 1];
     // How an approval ended shows on the chain, and the next offer may not be the one it was for.
     if ((this.purchase.kind === "offer" || (this.purchase.kind === "action" && actionAgain(this.purchase.action))) && !newest) return false;
+    // Mined, and its receipt doesn't say what it took down: the chain says whether the one reviewed is still there.
+    if (!newest && shown.some(minedUnsaid)) return false;
     // A transfer that went through is no answer once the token is back: it can be given again.
     const arrived = !newest && shown.some((r) => r.step === "buy" && r.outcome === "success");
     const ownerNow = this.purchase.kind === "transfer" && arrived ? await this.ownerNow() : undefined;
@@ -1188,7 +1202,7 @@ export class EthereumPurchaseStore {
     }
     const doneKind = doneKindOf(this.purchase);
     if (buy?.outcome === "success" && doneKind) {
-      this.set({ txUrlHash: hash, replaceable: false, send: null, done: { kind: doneKind, steps: this.screenSteps(), ...(ownerNow === null ? { unverified: true as const } : {}) } });
+      this.set({ txUrlHash: hash, replaceable: false, send: null, done: { kind: doneKind, steps: this.screenSteps(), ...(removalOf(buy) === "another" ? { another: true as const } : {}), ...(ownerNow === null ? { unverified: true as const } : {}) } });
       return true;
     }
     if (buy?.outcome === "success") {
@@ -1205,6 +1219,15 @@ export class EthereumPurchaseStore {
     this.fail(reason, reason === "rejected" && halfway.stillHeld === false ? "moved" : null);
     return true;
   }
+}
+
+/** Whether `record` is a removal that was mined and whose receipt doesn't say what came down. */
+const minedUnsaid = (record: SendRecord): boolean => record.outcome === "success" && removalOf(record) === "unsaid";
+
+/** How a watched step that was mined ended. A removal that doesn't say what came down is left to the records, and then to the chain. */
+function watched(mined: SendRecord): Watched {
+  if (minedUnsaid(mined)) return { kind: "records" };
+  return { kind: mined.outcome as "success" | "reverted", fee: mined.fee === undefined ? null : BigInt(mined.fee), ...(mined.outcome === "success" && removalOf(mined) === "another" ? { another: true } : {}) };
 }
 
 /** What a NAME's transfer left halfway leaves (`halfway`, `stillHeld`, `stillGiven`). */

@@ -407,6 +407,11 @@ delete `.git/hooks/pre-commit` and `.git/hooks/pre-push`, then run `git lfs upda
 CI runs the Rust suites in `nix develop .#ci`: the toolchain, the services the tests
 start and the build tools, without the web and media tools.
 
+Web tests and contracts use `nix develop .#web` with the same Node and pnpm
+versions as the default shell. The job restores its own Nix snapshot and
+uses Chrome from the Linux runner. Only the Sites job on main saves a new
+snapshot. A missing snapshot builds the shell from its pinned inputs.
+
 The `tooling/tests` suite runs in its own job, Tooling tests, beside smoke. It needs
 only the dev shell: its PostgreSQL tests start their own clusters with the shell's
 binaries. It includes the workflow tests, so the CI gate requires it. The Changes job
@@ -451,7 +456,22 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+always run the Rust tests.
+
+A pull request that explicitly skips Rust and needs full web tests can split
+the work if Changes waited at most 30 seconds for a runner. Before checkout,
+Changes reads its creation and start times for the current attempt. A missing
+timestamp or a failed read keeps the two full jobs. A short initial wait
+cannot rule out a later queue, particularly when many PRs arrive at once.
+
+On a qualifying run, two Linux jobs split the Sites unit tests, with three
+workers per job. A third runs the Play units and the Sites type and generator
+checks. A fourth runs both browser suites and checks Play types. This repeats
+setup on two additional runners. Each type check runs once. Other
+full runs keep two web jobs, including when selection is unavailable. A
+contracts-only run still uses one job.
+
+The Rust tests run in three shards. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to

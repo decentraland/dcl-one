@@ -196,23 +196,18 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   if (!result) {
     const outage = nft.error ? indexOutage(nft.error) : null;
     return (
-      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.isLoading ? "loading" : nft.error ? "error" : "missing"} aria-busy={nft.isLoading || undefined}>
+      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.error ? "error" : "missing"}>
         <BackLink to={backTo} />
-        <div className="shop-landtoken__header shop-landtoken__header--empty" />
-        {nft.isLoading ? null : (
-          <div className="shop-landtoken__container">
-            <div className="shop-landtoken__notice" role={nft.error ? "alert" : "status"}>
-              <p>{nft.error ? (outage?.message ?? "This LAND could not be loaded.") : "This LAND was not found."}</p>
-              {nft.error ? (
-                <Button variant="secondary" size="md" onClick={() => nft.refetch()}>
-                  Try again
-                </Button>
-              ) : (
-                <Link className="shop-landtoken__link" to={backTo}>
-                  BROWSE LAND
-                </Link>
-              )}
-            </div>
+        {nft.error ? (
+          <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={() => nft.refetch()}>Try again</Button>}>
+            {outage ? "This LAND cannot be shown right now. This is a delay in our index." : "This LAND could not be loaded."}
+          </Alert>
+        ) : (
+          <div className="shop-landtoken__notice" role="status">
+            <p>This LAND was not found.</p>
+            <Link className="shop-landtoken__link" to={backTo}>
+              BROWSE LAND
+            </Link>
           </div>
         )}
       </div>
@@ -778,7 +773,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
-      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
+      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} className="shop-landtoken__sale-note" /> : null}
       {rentalOpen && maxPrice ? (
         <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
           <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
@@ -909,16 +904,16 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             Manage
           </LinkButton>
         ) : null}
-        {isOwner && !web3 && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
-          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
+        {isOwner && !web3 && offersHere && order ? (
+          // An email account takes its listing down from its own address. The item page's own button is hidden on a LAND.
+          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="text">
             Remove listing
           </LinkButton>
         ) : null}
         {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. Nor for an Estate with
             no parcels, which its registry doesn't transfer. */}
         {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !noLand && !isHeldByRentals(asset) ? (
-          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
+          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="dark">
             Transfer
           </LinkButton>
         ) : null}
@@ -1054,7 +1049,7 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
 const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
 /** A full-width Button that goes to a page of the Shop; `unavailable` keeps it in reach, with its reason, going nowhere. */
-function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
+function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary" | "dark" | "text"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
   return (

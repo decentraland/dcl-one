@@ -162,6 +162,13 @@
   margin-top: var(--dcl-space-8);
 }
 
+/* Reads as the link to a transaction does in the same place. */
+.switchLabel {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .status {
   margin: 0;
   color: var(--dcl-text-secondary-on-brand);

@@ -365,7 +365,7 @@ A page gets it by `<meta>` only in a browser that opened the `Edit:` link `start
 (`http://127.0.0.1:<port>/?edit=<key>`, `launchUrl` in the `ready` event). The link answers a
 direct request from this machine with a cookie no script reads and the same address without the
 key; a top-level loopback navigation with that cookie then carries the token. The same address
-without the link opens read-only (`/storage` without its values), and so does every address after a restart until the new link is
+without the link opens read-only (`/storage` without its values, `/deploy` without starting its review run), and so does every address after a restart until the new link is
 opened: the key is made for each run. A request through a proxy, the tunnel or from another machine
 never gets the token, whatever its headers say.
 With `--data-layer`, the editor's host listens on a loopback port of its own and admits only the
@@ -560,6 +560,9 @@ upstream parity: there is no SDK version check, the signing page is served on lo
 context already), deploying beside a world's other scenes is the default (`--replace-world-scenes`
 is the opt-out), and the text of this CLI and of its signing page is English only (the language
 code changes nothing).
+A scene publishes the files of its own folder: a symbolic link is followed when its target is
+inside the scene folder and left out when it is not, and `main` in `scene.json` is a relative path
+inside that folder (the built-in build refuses one that resolves outside it).
 Also `unpublish` and `pack`.
 
 The signing server of `deploy` listens on `127.0.0.1` only, so no other machine can connect to its
@@ -582,8 +585,11 @@ address of this machine. A server on one address prints no note: the URL names t
 The signing URL of a run on this machine alone is `/deploy?edit=<key>#token=…`: the key signs the
 browser in to edit ([Token](#token)). With remote signing on, the URL goes without the key, since
 another device opens it, and a server on `0.0.0.0` prints a second link with the key for a browser
-on this machine. A browser without the key signs the deployment all the same; it cannot change the
-target or the remembered wallet.
+on this machine. A browser without the key signs the deployment all the same, with the `#token=…`
+of its URL (the page sends it as `X-Deploy-Token`); it cannot change the target or the remembered
+wallet. Without remote signing (and without `start --allow-remote-deploy`), `POST /deploy/sign` and `POST /deploy/preflight`, the routes of the
+page's signing panel, answer `403` to a request that carries neither that token nor the bearer of
+[Token](#token).
 The signing page of the `world` commands reads `DCL_SCENE_CLI_LINKER_HOST` by the same rule: the
 value is an IP address, and a value that is not one stops the command. Its URL and its note follow
 the same rules. The name `localhost` is the

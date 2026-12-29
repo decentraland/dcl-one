@@ -29,15 +29,6 @@ export async function appears(page: Page, tools: StepTools, awaited: Locator, ti
   await awaited.waitFor({ timeout: 1000 });
 }
 
-/** Waits for a purchase's Buy, or for the Shop to say that the wallet's ETH is short. What it said, and whether Buy can be
- * pressed all the same. */
-export async function shortOfEth(page: Page, tools: StepTools, dialog: Locator): Promise<{ said: string | null; buy: Locator; open: boolean }> {
-  // The fee's own row always names ETH, so words of need have to come before it.
-  const [buy, short] = [dialog.locator('[data-testid="order-buy"]:not([disabled])'), dialog.getByText(/\b(need|enough|short|add|more)\b.{0,40}\bETH\b/i).first()];
-  await appears(page, tools, buy.or(short).first());
-  return { said: (await short.isVisible()) ? `The Shop says “${(await short.innerText()).replace(/\s+/g, " ").trim()}”` : null, buy, open: await buy.isVisible() };
-}
-
 /**
  * From a pressed Buy to its success (`doneId`: the dialog's, or the cart's own page): MANA's authorization when it is asked
  * for, and a purchase still confirming.
@@ -281,7 +272,7 @@ export async function cancelOffer(page: Page, sites: string, token: Token, tools
   await openOffers(page, sites, "Made");
   const row = page.getByTestId("shop-bid-row").filter({ has: page.locator(`a[href$="/token/${token.contract}/${token.tokenId}"]`) });
   await row.first().waitFor({ timeout: PAGE_MS });
-  if ((await row.count()) !== 1) throw new Error(`B has ${await row.count()} open offers on the token, not one`);
+  if ((await row.count()) !== 1) throw new Error(`it has ${await row.count()} open offers on the token, not one`);
   await tools.shot("the offer among the ones made");
   await ready(row, /^Cancel bid$/).click();
   await confirmCancelling(page, tools);
@@ -341,12 +332,15 @@ export async function payCartWithMana(page: Page, tools: StepTools): Promise<voi
 }
 
 /** What the Shop's API answers on `path`, or undefined while it does not answer. */
-export async function shopApi<T>(sites: string, path: string): Promise<T | undefined> {
-  const res = await fetch(`${sites}/shop-api/v1/${path}`, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+async function answer<T>(url: string): Promise<T | undefined> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
   if (res?.ok) return (await res.json()) as T;
   await res?.body?.cancel();
   return undefined;
 }
+export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/shop-api/v1/${path}`);
+/** The last block whose LAND and Estate owners the site shows, or undefined while it doesn't say. */
+export const landReadTo = async (sites: string) => (await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`))?.cursor?.foldedBlock ?? undefined;
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
 type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"]; rental?: { status?: string } | null };

@@ -105,13 +105,17 @@ export function listingRefused(error: unknown): boolean {
 
 export type CancelledOrder = { id: string; marketplaceAddress: string };
 
-/** The Shop's node can trail a confirmed cancellation. Only that exact order can be stale. */
-export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder): boolean {
+/**
+ * The Shop's node can trail a confirmed cancellation. Only that exact order can be stale: the one given, or one of those the
+ * page saw cancelled.
+ */
+export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder | ((orderId: string) => boolean)): boolean {
   if (!cancelled || !isShopApiError(error) || !legacyConflict(error)) return false;
   const body = error.body as { ok?: unknown; legacyOrder?: { orderId?: unknown; marketplaceAddress?: unknown } } | null;
   const order = body?.legacyOrder;
   return body?.ok === false && typeof order?.orderId === "string" && typeof order.marketplaceAddress === "string"
-    && /^0x[0-9a-f]{64}$/i.test(order.orderId) && order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress);
+    && /^0x[0-9a-f]{64}$/i.test(order.orderId)
+    && (typeof cancelled === "function" ? cancelled(order.orderId) : order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress));
 }
 
 function stillOnSale(e: unknown): boolean {
@@ -128,7 +132,7 @@ function stillOnSale(e: unknown): boolean {
  */
 export async function postListingWithRetry(
   trade: TradeCreation,
-  opts: { review: ReviewToken; cancelledOrder?: CancelledOrder; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
+  opts: { review: ReviewToken; cancelledOrder?: Parameters<typeof cancelledOrderConflict>[1]; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
 ): Promise<Trade> {
   const post = opts.post ?? postTrade;
   const sleep =

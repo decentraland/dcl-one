@@ -13,16 +13,19 @@ import { ReviewEndedError } from "@shop/model/review";
 
 import type { ChainId } from "@shop/model/chain";
 import { gaslessEnabled } from "../chain/config";
-import { defaultSleep } from "../chain/rpc";
+import { defaultSleep, minedThrough } from "../chain/rpc";
 import { assertSender, offRelayChain, relayRuns } from "../chain/sender";
 import { requireContracts } from "../chain/contracts";
+import { deadline } from "../chain/manaEvidence";
 import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget, type SignedCall } from "../chain/metatx";
 import { isRevertedTxError, isWalletRefusal, revertedTxHash, sendAndConfirm, TxPendingError, wasRefusedBeforeWallet } from "../chain/wallet";
 import type { TxReceipt } from "../chain/rpc";
 import {
+  allowanceCovers,
   AuthorizationKind,
   ensureAuthorization,
   ExactGrantUnavailableError,
+  getAuthorizationStatus,
   GrantCancelledError,
   GrantInProgressElsewhereError,
   underGrantLock,
@@ -113,6 +116,49 @@ async function directAllowanceReady(ctx: RailContext, auth: ShopAuthorization, r
   throw answered ? new AllowanceShortError() : new SaleAllowanceUnreadError();
 }
 
+/** The waits between the reads of a relayed sale's allowance. */
+const RELAYED_ALLOWANCE_GAPS_MS = { answered: [1_000, 1_000, 1_000, 1_000], covered: [500, 1_000, 1_500, 2_000, 2_500, 3_500, 4_000] };
+/** How long those reads go on: comfortably more than the few blocks a node may be behind the approval. */
+const RELAYED_ALLOWANCE_WAIT_MS = 15_000;
+/** How long each may take: the buyer's step stays busy meanwhile, so one that hangs can't hold it. */
+const RELAYED_ALLOWANCE_READ_MS = 4_000;
+
+/**
+ * One read of a relayed sale's allowance: as of the last block this page saw a transaction mined in, or later. When no node
+ * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so.
+ */
+async function readRelayedAllowance(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined): Promise<{ covered: boolean; behind: boolean }> {
+  const mined = ctx.reader.callAt && ctx.reader.blockNumber ? minedThrough(auth.chainId) : undefined;
+  if (mined) {
+    const allowance = await directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined);
+    if (allowance !== null) return { covered: allowanceCovers(allowance, requiredWei), behind: false };
+  }
+  return { covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined };
+}
+
+/**
+ * Whether a relayed sale's allowance covers it. It is only read (`readRelayedAllowance`), again after each of
+ * `RELAYED_ALLOWANCE_GAPS_MS` within `RELAYED_ALLOWANCE_WAIT_MS`: until a read covers it or, with `until` "answered", until
+ * a node that isn't behind says it doesn't. Null when no read answered. The review is read before each
+ * (`SaleCancelledError`).
+ */
+export async function relayedAllowanceCovers(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined, until: "answered" | "covered"): Promise<boolean | null> {
+  const sleep = ctx.wait?.sleep ?? ((ms: number) => defaultSleep(ms));
+  const now = ctx.wait?.now ?? Date.now;
+  const end = now() + RELAYED_ALLOWANCE_WAIT_MS;
+  let answer: boolean | null = null;
+  for (const gap of [0, ...RELAYED_ALLOWANCE_GAPS_MS[until]]) {
+    const left = end - now();
+    if (left <= 0) break;
+    if (gap > 0) await sleep(Math.min(gap, left));
+    if (!ctx.review.live()) throw new SaleCancelledError();
+    const read = await deadline(readRelayedAllowance(ctx, auth, requiredWei), RELAYED_ALLOWANCE_READ_MS).catch(() => null);
+    if (read?.covered || (read && !read.behind && until === "answered")) return read.covered;
+    answer = read?.covered ?? answer;
+  }
+  return answer;
+}
+
 function manaAuthorization(chainId: ChainId, spender: string): ShopAuthorization {
   return { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId };
 }
@@ -169,9 +215,26 @@ async function sendDirect(
   }
 }
 
+/** Why a sale the buyer didn't approve MANA for bought nothing. */
+export const NOT_APPROVED = "MANA spending was not approved, so nothing was bought.";
+
+/** A relayed sale short of allowance whose buyer wasn't asked for it (`RailContext.approvedOnly`): nothing was signed or sent. */
+export class ApprovalNotGivenError extends Error {
+  constructor() {
+    super(NOT_APPROVED);
+    this.name = "ApprovalNotGivenError";
+  }
+}
+
 /** `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. */
 async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
   const auth = manaAuthorization(chainId, spender);
+  if (ctx.approvedOnly) {
+    const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "covered");
+    if (covered) return;
+    if (covered === null) throw new SaleAllowanceUnreadError();
+    throw ctx.approvedOnly === "asked" ? new AllowanceShortError() : new ApprovalNotGivenError();
+  }
   await ensureAuthorization({
     auth,
     provider: ctx.provider,

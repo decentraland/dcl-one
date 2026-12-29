@@ -373,14 +373,15 @@ Logic: `decentraland/catalyst:src/logic/deployments/component.ts:381-420`.
 ### Request
 
 - `offset` and `limit` are optional (`parseInt`).
-- With neither one, the full list comes back.
+- With neither one, upstream answers the full list. dcl-one answers its first 1000 rows, in table order;
+  a longer list is read whole in pages from `offset=0`, which have their own order (see "Source").
 - With either one, the response is a slice:
   - `offset` < 0 → 0;
   - `limit` is clamped to `[0, 1000]`;
   - a missing `limit` → 1000.
 - Upstream: `decentraland/catalyst:src/controllers/handlers/failed-deployments-handler.ts:9-38`.
-- dcl-one: `services/catalyst/content/src/failed_deployments.rs:14-35`.
-- The paging rules match.
+- dcl-one: `services/catalyst/content/src/failed_deployments.rs:15-32`.
+- The paging rules match once `offset` or `limit` is sent.
 
 ### Responses
 
@@ -424,6 +425,11 @@ Field by field:
   - Upstream: only `"Deployment error"` (`FailureReason`, `adapters/failed-deployments/types.ts:5-7`).
   - dcl-one: every stored reason is answered as `"Deployment error"` (`queries.rs` `failed_deployments`);
     `errorDescription` says which kind (CS-10).
+- **`errorDescription`.**
+  - Upstream: free text that describes the failure.
+  - dcl-one: the kind of failure the row records, one of `"Deployment error"`, `"No entity"`,
+    `"Validation undecided"` and `"Deployment rejected"` (`failed_deployments_store.rs` `failure_kind`).
+    The recorded message stays in `content.failed_deployments.error_description` for the operator.
 - **`failureTimestamp` and `nextRetryAt`.** Upstream emits the raw doubles; dcl-one emits
   truncated integers.
 - **Per-replica state.** With several upstream replicas, each one answers its own in-memory set.
@@ -900,6 +906,9 @@ catalyst list and its `/about` is healthy.
       `failed_deployments`, `wire_types.rs`; test `history_reads_over_seeded_rows`).
     - Left: a failure reported again keeps its place in upstream's running map; here the upsert moves its
       row. Matching that needs a report sequence column (a schema step); not worth it for an operator list.
+    - Kept different: without `offset` or `limit` dcl-one answers at most 1000 rows, and its
+      `errorDescription` is the kind of failure, not the recorded message (tests
+      `the_unpaged_failed_deployments_list_is_one_page_long`, `history_reads_over_seeded_rows`).
     - Severity: P2 (order of re-reported failures only).
 
 11. **CS-11 · `/snapshots` · array order.** Status: MATCH, no work.

@@ -5,7 +5,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import type { Context, Person } from "./scenarios.mts";
 import { untraced } from "./evidence.mts";
-import { fakeRelay, realRelay, restage, stage } from "./stage.mts";
+import { fakeRelay, realRelay, restage, seesOwner, stage } from "./stage.mts";
+import { AMOY } from "./places.mts";
 import { AMOY_MANA, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES } from "./contracts.mts";
 import { showStaged, stagedTrade, TYPES } from "./staged.mts";
 import { MARKETPLACE } from "./stops.mts";
@@ -29,10 +30,10 @@ function fakePage(site: (url: URL) => unknown) {
       if (!matches(url)) continue;
       let said: { json: unknown } | undefined;
       let on = false;
-      const real = { ok: () => true, json: async () => structuredClone(site(url)) };
+      const real = (at: string) => ({ ok: () => true, json: async () => structuredClone(site(new URL(at))) });
       await handler({
         request: () => ({ url: () => url.href, method: () => (body ? "POST" : "GET"), postDataJSON: () => body }),
-        fetch: async () => real, fallback: async () => void (on = true), abort: async () => {}, fulfill: async (r: { json: unknown }) => void (said = r),
+        fetch: async (o?: { url: string }) => real(o?.url ?? url.href), fallback: async () => void (on = true), abort: async () => {}, fulfill: async (r: { json: unknown }) => void (said = r),
       });
       if (!on) return said?.json;
     }
@@ -129,6 +130,67 @@ describe("an offer that only the run's windows see", () => {
     assert.deepEqual([await total("seller=0x0A"), await total(`bidder=${x.address}`), await total("seller=0x0b"), await total("status=sold")], [1, 1, 0, 0]);
     assert.equal((await ask("/shop-api/v1/bids?seller=0x0a")).data.results[0].itemId, "7");
     assert.equal((await ask("/shop-api/v1/nfts")).data[0].order, null, "an offer is no listing");
+  });
+});
+
+describe("a token that the page sees someone else hold", () => {
+  const [HOLDER, OWNER] = [`0x${"0b".repeat(20)}`, `0x${"0a".repeat(20)}`] as [Hex, Hex];
+  const row = (tokenId: string, owner: string) => ({ nft: { contractAddress: token.contract.toLowerCase(), tokenId, owner }, order: null });
+  /** The site's own rule: whose it is, and which one. */
+  const site = (url: URL): unknown => {
+    const of = (name: string, value: string) => !url.searchParams.has(name) || url.searchParams.get(name) === value;
+    const data = [row(token.tokenId, OWNER), row("1", OWNER), row("2", HOLDER)].filter((r) => of("owner", r.nft.owner) && of("tokenId", r.nft.tokenId));
+    return url.pathname.endsWith("/bids") ? { data: { results: [], total: 0 } } : { data, total: data.length };
+  };
+  const held = async (ask: (path: string) => Promise<any>, q: string) => {
+    const { data, total } = await ask(`/shop-api/v1/nfts?${q}`);
+    assert.equal(total, data.length);
+    return data.map((r: ReturnType<typeof row>) => [r.nft.tokenId, r.nft.owner]);
+  };
+  const seen = async (ask: (path: string) => Promise<any>) => {
+    assert.deepEqual(await held(ask, `tokenId=${token.tokenId}`), [[token.tokenId, HOLDER]], "on its own");
+    assert.deepEqual(await held(ask, `owner=${HOLDER}`), [[token.tokenId, HOLDER], ["2", HOLDER]], "among what it has");
+    assert.deepEqual(await held(ask, `owner=${HOLDER}&tokenId=${token.tokenId}`), [[token.tokenId, HOLDER]], "asked for as its own");
+    assert.deepEqual(await held(ask, `owner=${HOLDER}&tokenId=2`), [["2", HOLDER]], "another of its own");
+    assert.deepEqual(await held(ask, `owner=${OWNER}`), [["1", OWNER]], "and not among what its owner has");
+  };
+  it("is among what that one has, and not among what its owner has", async () => {
+    const { page, ask } = fakePage(site);
+    const reads: ((chainId: number, to: string, data: Hex) => Hex | null)[] = [];
+    await seesOwner({ name: "A", page, wallet: { holds: true, reads } } as never, AMOY, token, HOLDER);
+    await seen(ask);
+    const ownerOf = (tokenId: string) => reads[0]!(polygonAmoy.id, token.contract.toLowerCase(), `0x6352211e${BigInt(tokenId).toString(16).padStart(64, "0")}`);
+    assert.deepEqual([ownerOf(token.tokenId), ownerOf("1")], [`0x${HOLDER.slice(2).padStart(64, "0")}`, null]);
+  });
+  it("is that too once it is on sale", async () => {
+    const { page, ask } = fakePage(site);
+    await showStaged(page, { ...(await stagedTrade(c, "listing", x, token, "1")), owner: HOLDER });
+    await seen(ask);
+  });
+});
+
+describe("what is staged for an account that signs in by email", () => {
+  const window = (signs: (data: object) => Promise<unknown>, signedIn = true) => {
+    const asked: { url: string; body: any }[] = [];
+    const request = { post: async (url: string, { data }: { data: { typedData: object } }) => { const signature = await signs(data.typedData); return (asked.push({ url, body: data }), { ok: () => true, status: () => 200, json: async () => ({ signature }) }); } };
+    const page = { evaluate: async () => (signedIn ? "the session's token" : null), url: () => "https://shop.example/shop/x", context: () => ({ request }) };
+    return { asked, a: { name: "A", mail: {}, address: x.address, page, get key(): Hex { throw new Error("its key isn't here"); } } as unknown as Person };
+  };
+  const by = (k: Hex) => (data: object) => privateKeyToAccount(k).signTypedData(data as never);
+  it("is signed by the site, which has its key", async () => {
+    const { asked, a } = window(by(key));
+    const s = await stagedTrade(c, "offer", a, token, "1", { owner: "0x0a" });
+    assert.match((s.trade as { signature: string }).signature, /^0x[0-9a-f]{130}$/);
+    const [{ url, body }] = asked as [(typeof asked)[0]];
+    assert.deepEqual([asked.length, url, body.kind, body.from, body.chainId], [1, "https://shop.example/internal/thirdweb-sign", "typedData", x.address.toLowerCase(), polygonAmoy.id]);
+  });
+  it("is refused when someone else signed it, or nobody is signed in", async () => {
+    await assert.rejects(stagedTrade(c, "offer", window(by(generatePrivateKey())).a, token, "1"), /as another account/);
+    await assert.rejects(stagedTrade(c, "offer", window(by(key), false).a, token, "1"), /isn't signed in by email/);
+  });
+  it("tells of a site that can't be reached, and not of what it was sent", async () => {
+    const down = window(() => Promise.reject(new Error("connect ECONNREFUSED\n  - cookie: a session"))).a;
+    await assert.rejects(stagedTrade(c, "offer", down, token, "1"), { message: "the site signed nothing: connect ECONNREFUSED" });
   });
 });
 
