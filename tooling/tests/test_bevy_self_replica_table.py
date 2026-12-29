@@ -647,6 +647,34 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertGreater(ev['m1_events_p99'], 0.4)
         self.assertGreater(ev['m1_by_event_p99']['stop'], 0.4)
 
+    def test_m1_a_5_hz_shudder_of_the_ghost_on_a_curve(self):
+        # a run at 8 m/s around a circle: v²/r is above smooth motion's 1 m/s² for any r below 64 m, and the
+        # path turns at 8/r rad/s, below a turn's 90°/s, so these frames are neither smooth nor in an event. The
+        # ghost runs up to 4 cm ahead along its path at 5 Hz: Δv about 1.1 m/s, which M1's third part bars
+        def circle(r):
+            def at(t):
+                a = 8.0 * min(max(t - 0.5, 0.0), 7.0) / r
+                return r * math.sin(a), 0.0, r * (1 - math.cos(a)), -90.0 - math.degrees(a), True
+            return at
+
+        def shudder(at):
+            def ghost(tau, v):
+                off = 0.02 * (1 - math.cos(2 * math.pi * 5 * (tau - 1.1))) if 1.1 <= tau < 7.3 else 0.0
+                return at(tau + off / 8.0)
+            return ghost
+        label = 'M1 Δv other moving P99, m/s'
+        for r in (10.0, 30.0, 60.0):
+            with self.subTest(r=r):
+                got = self.perceive(at=circle(r), until=8.0, ghost=shudder(circle(r)))['-']
+                self.assertLess(got['m2_smooth_s'], 0.5)
+                self.assertGreater(got['m1_other_p99'], 0.8)
+                rows = srt.perception_table([('clean', got, 0)]).splitlines()
+                self.assertEqual(['✗' in row for row in rows if label in row], [True])
+                perfect = self.perceive(at=circle(r), until=8.0)['-']
+                self.assertLess(perfect['m1_other_p99'], 0.02)
+                rows = srt.perception_table([('clean', perfect, 0)]).splitlines()
+                self.assertEqual(['✗' in row for row in rows if label in row], [False])
+
     def test_m3_m4_a_10_hz_pulse_of_speed(self):
         # 0.15 m/s of speed at 10 Hz, drawn by 60 frames a second as 60° straight pieces whose speeds reach
         # sin(30°) / (π / 6) = 0.955 of it: 2 * 0.143 / 4 m/s = 7.2 % of the speed, all of it at 10 Hz. Δv over
@@ -828,12 +856,13 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertEqual(got['m6_stops'], 1)
         self.assertAlmostEqual(got['m8_rest_drift_cm'], 0.0, delta=0.01)
 
-    def test_a_hard_resets_jump_is_no_smooth_motion(self):
+    def test_a_hard_resets_jump_is_no_smooth_or_other_moving_frame(self):
         got = self.perceive(at=run_along_x, until=8.0, tau_of=lambda t: t - (0.2 if t < 4.0 else 0.1),
                             play=lambda tau: {'hardReset': 3.9 <= tau + 1e-9 < 3.9 + 1 / 60})['-']
         self.assertEqual(got['m10_hard_resets'], 1)
         self.assertEqual(got['m2_seen_per_s'], 0.0)
         self.assertLess(got['m1_smooth_max'], 0.02)
+        self.assertLess(got['m1_other_max'], 0.02)
 
     def test_m10_rate_steps_c3_and_hard_resets(self):
         def tau_of(t):  # 200 ms behind, catching up 100 ms at rate 1.1 between 2 and 3 s

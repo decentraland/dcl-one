@@ -134,16 +134,18 @@ Ghost frames split into the start (its first second, and the second after a gap 
 in its frames or a hard reset) and the steady frames (the frames kept, above, past the start).
 Steady frames split again into the events' windows (0.15 s each way of a take-off, a landing, a
 start or stop of the player through 0.5 m/s, a turn of its path, faster than 90°/s for >= 50 ms,
-and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s) and smooth motion (no
+and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s), smooth motion (no
 event, the player moving, |a| < 1 m/s² within 0.2 s each way of the playhead, no gap or hard reset
-by the first frame 0.075 s or more after, as far as Δv reads). v_o is the ghost's
-velocity from the frame before; v_S the player's at the playhead; v_p the player's over the same time
-as v_o, up to the playhead.
+by the first frame 0.075 s or more after, as far as Δv reads) and other moving frames (the player
+moving, in no event and not smooth: a curve, whose v²/r alone can pass 1 m/s², or a change of
+speed too slow for an impulse; as far as Δv reads, no gap or hard reset either). v_o is the
+ghost's velocity from the frame before; v_S the player's at the playhead; v_p the player's over the
+same time as v_o, up to the playhead.
 
   M1   Δv at the playhead, the rig's `velocity_jump` (metrics.rs): per ghost frame, the velocities over
        0.05 s of the path drawn straight between the ghost's frames, their change over 0.1 s, less the
-       same of the player at this frame's playhead shift. Over smooth motion, event windows and the
-       start: P95, P99, max and the share above 0.13 m/s. Bar: P99 <= 0.4 m/s.
+       same of the player at this frame's playhead shift. Over smooth motion, other moving frames, event
+       windows and the start: P95, P99, max and the share above 0.13 m/s. Bar: P99 <= 0.4 m/s.
   M2   episodes (runs of frames) of smooth motion with Δv above 0.13 and above 0.4 m/s, per second of
        smooth motion. Bars: < 0.5/s and 0/s.
   M3   over 1 s windows of smooth motion: (P95 - P5) of the ghost's speed over the player's mean, as
@@ -960,7 +962,7 @@ def perception_frames(rec, ctx):
     since = gt - np.maximum.accumulate(np.where(restart, gt, -np.inf))
     start = (since < START) & ~masked
     steady = use & ~start
-    # a frame before a restart whose Δv reads past it: no smooth motion
+    # a frame before a restart whose Δv reads past it: neither smooth nor other moving
     count = np.cumsum(restart)
     read_to = np.searchsorted(gt, gt + (VJ_WINDOW + VJ_SPAN) / 2).clip(max=gt.size - 1)
     before = count[read_to] > count
@@ -989,7 +991,8 @@ def perception_frames(rec, ctx):
     vp[1:] = (src.at(tau) - src.at(tau - np.diff(gt, prepend=gt[0])))[1:] / np.diff(gt)[:, None]
     have_vo = np.zeros(gt.size, bool)
     have_vo[1:] = ~masked[1:] & ~masked[:-1]
-    return dict(start=start, steady=steady, smooth=steady & ~before & calm_at & (sp_s >= MOVING) & ~in_event,
+    moving = steady & ~before & (sp_s >= MOVING) & ~in_event
+    return dict(start=start, steady=steady, smooth=moving & calm_at, other=moving & ~calm_at,
                 in_event=steady & in_event, kinds={k: steady & mk for k, mk in kinds.items()}, events=events,
                 dv=dv, valid=valid, vo=vo, vp=vp, have_vo=have_vo, v_s=v_s, sp_s=sp_s,
                 tangent=v_s / np.maximum(sp_s, 1e-9)[:, None], err=go - src.at(tau), dur=np.append(np.diff(gt), 0.0))
@@ -1014,7 +1017,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     m = {}
     dv, valid = F["dv"], F["valid"]
     # M1: Δv by context; M2: its episodes per second of smooth motion
-    for part, name in (("smooth", "smooth"), ("in_event", "events"), ("start", "start")):
+    for part, name in (("smooth", "smooth"), ("other", "other"), ("in_event", "events"), ("start", "start")):
         vals = dv[F[part] & sel & valid]
         m[f"m1_{name}_p95"], m[f"m1_{name}_p99"] = q(vals, 95), q(vals, 99)
         m[f"m1_{name}_max"] = float(vals.max()) if vals.size else NAN
@@ -1186,6 +1189,10 @@ PERCEPTION = (
     ("m1_smooth_p99", "M1 Δv smooth P99, m/s", 2, "med", "≤ 0.4", _le(0.4), None),
     ("m1_smooth_max", "M1 Δv smooth max, m/s", 2, "max", "", None, None),
     ("m1_smooth_share", "M1 Δv smooth > 0.13 m/s, %", 1, "med", "", None, None),
+    ("m1_other_p95", "M1 Δv other moving P95, m/s", 2, "med", "", None, None),
+    ("m1_other_p99", "M1 Δv other moving P99, m/s", 2, "med", "≤ 0.4", _le(0.4), None),
+    ("m1_other_max", "M1 Δv other moving max, m/s", 2, "max", "", None, None),
+    ("m1_other_share", "M1 Δv other moving > 0.13 m/s, %", 1, "med", "", None, None),
     ("m1_events_p95", "M1 Δv events P95, m/s", 2, "med", "", None, None),
     ("m1_events_p99", "M1 Δv events P99, m/s", 2, "med", "≤ 0.4", _le(0.4), None),
     ("m1_events_max", "M1 Δv events max, m/s", 2, "max", "", None, None),
