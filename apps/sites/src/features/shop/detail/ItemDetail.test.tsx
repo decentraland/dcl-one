@@ -4,7 +4,7 @@ import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
-import { buyTradeWithMana, executeLegacyOrder } from "@/features/shop/market/purchase/executeOrder";
+import { buyTradeWithMana, executeLegacyOrder } from "../market/purchase/executeOrder";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bid } from "../market/fixtures";
 import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../market/store/cancelledOffers";
@@ -111,8 +111,8 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
 const capability = vi.hoisted(() => ({ on: false }));
 const ethereumPay = vi.hoisted(() => ({ props: null as object | null }));
 // The wallet's purchases, as they are unless a test says how one ends.
-vi.mock("@/features/shop/market/purchase/executeOrder", async (original) => {
-  const actual = await original<typeof import("@/features/shop/market/purchase/executeOrder")>();
+vi.mock("../market/purchase/executeOrder", async (original) => {
+  const actual = await original<typeof import("../market/purchase/executeOrder")>();
   return { ...actual, buyTradeWithMana: vi.fn(actual.buyTradeWithMana), executeLegacyOrder: vi.fn(actual.executeLegacyOrder) };
 });
 vi.mock("./components/EthereumPay", () => ({
