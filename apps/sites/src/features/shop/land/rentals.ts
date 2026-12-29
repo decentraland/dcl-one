@@ -360,10 +360,17 @@ export type AcceptRentalInput = TxInput & {
    */
   stopBeforeRent?: boolean;
   /**
+   * Sends the rental alone: an allowance that no longer covers it throws `AllowanceShortError`, with no approval asked for,
+   * as the tenant pressed Rent for the rental and not for another approval.
+   */
+  rentOnly?: boolean;
+  /**
    * The MANA approval of this rent went through in an earlier call (one that stopped before the rental): what stops the
    * rental then says that the authorization stays.
    */
   approvedBefore?: boolean;
+  /** This call's own MANA approval confirmed: whatever stops the rental after it, the authorization stays. */
+  onApproved?(): void;
 };
 
 /** Where `stopBeforeRent` stopped: the approval this call sent and saw confirm, or null when the allowance already covered it. */
@@ -387,6 +394,9 @@ export function listingTuple(rental: RentalListing) {
 
 /** What a LAND says that the Rentals contract can't take: its owner never let it, took it back, or isn't the lessor any more. */
 export const NOT_TAKEN = "The Rentals contract can't take this LAND from its owner, so it can't be rented right now.";
+
+/** What stopped a rental whose MANA approval had already confirmed also says. */
+export const AUTHORIZATION_STAYS = "The rental wasn't sent, and your MANA authorization stays.";
 
 /** What a listing that expired before a wallet step says. */
 export const LISTING_EXPIRED = "This listing expired, so it can't be rented any more.";
@@ -425,7 +435,7 @@ export async function rentalsCanTake(reader: ChainReader, rental: RentalListing,
  * whose LAND the Rentals contract can't take, or an Estate with other parcels, or none, is refused before the allowance is
  * asked for, again right before each approval prompt, as the approval may wait behind another one, and again after it, as
  * it can take minutes. The listing must not have expired at any wallet step either, and then nothing more is asked for.
- * With `stopBeforeRent` it stops after that last read, with no rental asked for.
+ * With `stopBeforeRent` it stops after that last read, with no rental asked for; with `rentOnly` it asks for no approval.
  */
 export async function acceptRentalListing(input: AcceptRentalInput & { stopBeforeRent: true }): Promise<RentReady>;
 export async function acceptRentalListing(input: AcceptRentalInput & { stopBeforeRent?: false }): Promise<{ txHash: string; rental: RentalListing }>;
@@ -468,7 +478,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     if (e instanceof AllowanceClearedError && lapsed(e.cause)) return new AllowanceClearedError(new RentalUnavailableError(`${LISTING_EXPIRED} Nothing was sent.`));
     return e;
   };
-  const stays = "The rental wasn't sent, and your MANA authorization stays.";
+  const stays = AUTHORIZATION_STAYS;
   // Nothing sent yet by this call, but an earlier one's approval stays.
   const before = input.approvedBefore ? stays : "Nothing was sent.";
   await rentable(before);
@@ -487,10 +497,12 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     beforePrompt: async () => {
       await Promise.all([rentable(before), refuseReported(asset)]);
     },
+    askNone: input.rentOnly,
   }).catch((e: unknown) => {
     // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).
     throw expired(e, before);
   });
+  if (approval) input.onApproved?.();
   const unsent = approval || input.approvedBefore ? stays : "The rental wasn't sent.";
   const fingerprint = await rentable(unsent);
   if (input.stopBeforeRent) {

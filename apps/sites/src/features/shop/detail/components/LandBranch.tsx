@@ -775,14 +775,16 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
     onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
   });
 
-  // An email account whose signer is gone would rent it from there once it signs in again.
-  const signsInToRent = sendsLater && !web3 && !byEmail && !reported && !partOfEstate && !!onSignIn;
+  // An email account whose signer is gone would rent it from there once it signs in again. Never an Estate with no
+  // parcels, which nobody can rent.
+  const signsInToRent = sendsLater && !web3 && !byEmail && !reported && !partOfEstate && !noLand && !!onSignIn;
 
   // Sale comes first while there is something in it: an order, or a purchase this account sent and hasn't seen end. A LAND
   // only listed for rent shows the rent alone, with no tabs.
   const onSale = !!order || onEthereum.underWay;
-  const view = picked ?? (onSale || !rentalOpen ? "sale" : "rent");
   const tabs = rentalOpen && !!maxPrice && onSale;
+  // What was picked counts while there are tabs to pick from: once only one of the two is left, that one shows.
+  const view = (tabs ? picked : null) ?? (onSale || !rentalOpen ? "sale" : "rent");
   const offerButton =
     !web3 && !offersHere ? null : offersLocked ? (
       // A button that does nothing, so no menu or new tab reaches the bid page, yet it takes the focus and

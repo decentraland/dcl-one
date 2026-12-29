@@ -13,7 +13,7 @@ import { U256_MAX } from "@shop/model/decimal";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
+import { AllowanceShortError, ensureAllowance, erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import {
   canBeClaimed,
   canCreateANewRental,
@@ -379,6 +379,15 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const out = await acceptRentalListing(input(wallet, client));
       expect(out.rental.status).toBe("executed");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
+    });
+
+    it.each([
+      ["none", 0n],
+      ["less than the rent", 30n * 10n ** 18n - 1n],
+    ])("with rentOnly asks for no approval when the allowance is %s: it stops there", async (_what, allowance) => {
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(listing())], writes: [erc20Abi, rentalsAbi] });
+      await expect(acceptRentalListing({ ...input(wallet), rentOnly: true })).rejects.toBeInstanceOf(AllowanceShortError);
+      expect(wallet.sent).toEqual([]);
     });
 
     it("refuses after the approval, in the words that say the authorization stays, when the LAND can't be rented any more", async () => {

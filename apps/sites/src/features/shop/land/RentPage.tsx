@@ -5,17 +5,18 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { Alert, Button, ShopManaText, ShopRentDialog, Spinner, type ShopRentDetails, type ShopRentItem, type ShopRentStep } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { tokenAsset } from "@shop/model/asset";
-import { accountLabel, evmAddress, sameAddress, shortAddress } from "@shop/model/address";
+import { accountLabel, evmAddress, sameAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
-import { CLEARING_FIRST } from "@shop/market/lib/allowance";
-import { parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
+import { AllowanceClearedError, CLEARING_FIRST } from "@shop/market/lib/allowance";
+import { parseManaWei, parseRetypedMana, retypedManaProblem, type ManaWei } from "@shop/model/money";
+import { ReviewEndedError } from "@shop/model/review";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { present, restrictions } from "@shop/payment/rule";
 import { presentPayment, presentUnpriced } from "@shop/payment/present";
@@ -24,14 +25,14 @@ import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from ".
 import { RentOperator } from "./RentOperator";
 import { fetchNftResult, indexOutage, landData, type NftResult } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
-import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
+import { AllowanceShortError, erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { useTxWatch, type TxEnd, type TxLook } from "../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
 import { manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { reportShopFailure, type ShopAccountKind } from "../market/lib/failureReport";
 import { nonceKnown } from "@shop/market/lib/sent";
-import { Mana, manaText, mediumDateText, shortDateText } from "./format";
+import { Mana, manaText, mediumDateText, operatorText, shortDateText } from "./format";
 import {
   DAY_MS,
   isOwnedBy,
@@ -42,7 +43,8 @@ import {
   rentalEndDate,
   type RentalListing,
 } from "@shop/land/rentalTerms";
-import { acceptRentalListing, lookAtRental, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { acceptRentalListing, AUTHORIZATION_STAYS, lookAtRental, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
 import { fetchTiles, type TilesResult } from "./tiles";
 import { REVERTED, txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
@@ -90,32 +92,50 @@ export type RentPageProps = {
 /** The steps of the rent dialog that send something: Confirm's Continue (the MANA approval, when one is needed) and Rent. */
 type SendingStep = "confirm" | "rent";
 
+/**
+ * The rent a wallet confirms, as Review showed it when Confirm opened: what is typed is for these terms, and each send takes
+ * them from here and never from what the page read since. Once the page, the account or the wallet no longer has them
+ * (`holds`), nothing more is sent, and the rent is reviewed and typed again.
+ */
+type RentTerms = {
+  account: string;
+  provider: Eip1193Provider;
+  /** The LAND's chain. */
+  chainId: number;
+  rental: RentalListing;
+  openRentalId: string;
+  periodIndex: number;
+  totalWei: bigint;
+  operator: string;
+  /** An Estate's parcels, as the page showed them. */
+  parcels?: readonly { x: number; y: number }[];
+};
+
 type Phase =
-  /** `refused`: why an email account's rent didn't open. */
-  | { kind: "select"; refused?: string }
+  /** `refused`: why an email account's rent didn't open. `changed`: the terms confirmed changed before they were sent. */
+  | { kind: "select"; refused?: string; changed?: boolean }
   | { kind: "review" }
   /** Another operator being chosen, from Review's Change. */
   | { kind: "operator" }
-  /** `note`: about a transaction the account sent, such as an earlier authorization it cleared. */
-  | { kind: "confirm"; note?: string; account?: string }
-  | { kind: "renting"; account: string; at: SendingStep; stage: RentalTxStage; txHash: string | null }
-  /** The MANA approval went through (`txHash`, when this page sent it): the rent is the tenant's to press. */
-  | { kind: "approved"; account: string; txHash: string | null }
+  /** `note`: about the account's MANA authorization, such as an earlier one it cleared. */
+  | { kind: "confirm"; note?: string }
+  | { kind: "renting"; at: SendingStep; stage: RentalTxStage; txHash: string | null }
+  /** The MANA approval went through (`txHash`): the rent is the tenant's to press. */
+  | { kind: "approved"; txHash: string }
   /** Nothing left to approve: the rent is the tenant's to press. */
-  | { kind: "ready"; account: string }
+  | { kind: "ready" }
   /**
-   * `account`: who rented it, the only account it is shown to. `txUrl`: an email account's rent, whose transaction the
-   * Ethereum store names by its link; `days`: the days it took, and `since`: when it was sent (epoch ms), if known.
+   * Rented by this account. `days`: the days it took, and `since`: when it was sent (epoch ms), if known.
    */
-  | { kind: "done"; account: string; rental: RentalListing | null; txHash: string | null; txUrl?: string | null; days?: number | null; since?: number | null }
+  | { kind: "done"; rental: RentalListing | null; days: number | null; since: number | null }
   /**
    * Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing
    * before it. `days` and `since`: the period sent and when, for a rental; `sentAs`: the kind of account that sent it.
    */
   | {
       kind: "pending";
-      account: string;
       txHash: string;
+      chainId: number;
       rented: RentalListing | null;
       days: number;
       since: number | null;
@@ -124,12 +144,33 @@ type Phase =
       look: () => Promise<TxLook>;
       error: unknown;
     }
-  | { kind: "outcome"; account: string; at: SendingStep; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
+  | { kind: "outcome"; at: SendingStep; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
+
+/** An account's rent on this page: what it chose, typed and sent. Each account has its own, so none reads or replaces another's. */
+type RentDraft = {
+  phase: Phase;
+  /** Who it named as the LAND's operator from Review's Change; itself when null. */
+  operator: string | null;
+  /** The total, typed again on Confirm. */
+  typed: string;
+  terms: RentTerms | null;
+  /** A MANA approval of its own confirmed and no rental spent it since: what stops the rental says the authorization stays. */
+  approved: boolean;
+};
+
+const NEW_DRAFT: RentDraft = { phase: { kind: "select" }, operator: null, typed: "", terms: null, approved: false };
+
+type Drafts = Record<string, RentDraft>;
+type ChangeDraft = (account: string, change: (draft: RentDraft) => Partial<RentDraft>) => void;
+
+const draftKey = (account: string | null | undefined) => account?.toLowerCase() ?? "";
 
 /** What was sent and is still confirming, while the page keeps looking at it. */
 const RENTAL_STILL_PENDING = "Your rental was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also leave: it goes on either way.";
 const RENTAL_DROPPED = "Your rental was cancelled or replaced in your wallet. Nothing was rented.";
 const RENT_APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one.";
+const DECLINED_RENTAL = `You declined the request in your wallet. ${AUTHORIZATION_STAYS}`;
+const RENT_ALLOWANCE_SHORT = "Your MANA authorization no longer covers this rental, so the rental wasn't sent. Type the total to authorize it again.";
 const RENT_ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Continue to finish your rental: your wallet will ask for the new one first.";
 /** Where the dialog's Go to My LAND goes: the LAND the account rents. */
 const MY_RENTED_LAND = "/shop/my-items?section=land&tab=rented";
@@ -146,13 +187,76 @@ const STAGE_TEXT: Record<RentalTxStage, string> = {
 
 export default function RentPage(props: RentPageProps) {
   const params = useParams();
-  // The tenant's confirmation of a rental (`@shop/model/review`): begun on Confirm, ended on cancel and when the page goes.
+  const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();
+  const tokenId = props.tokenId ?? params.tokenId ?? "";
+  // Another LAND is another page: nothing chosen, or about to be sent, for this one goes on to it.
+  return <RentOf key={`${contractAddress}/${tokenId}`} {...props} contractAddress={contractAddress} tokenId={tokenId} />;
+}
+
+type RentOfProps = RentPageProps & { contractAddress: string; tokenId: string };
+
+/** The rent page of one LAND, with each account's rent on it, and what each sent followed to its end whoever is signed in. */
+function RentOf(props: RentOfProps) {
+  const [drafts, setDrafts] = useState<Drafts>({});
+  const change: ChangeDraft = (account, next) =>
+    setDrafts((all) => {
+      const draft = all[draftKey(account)] ?? NEW_DRAFT;
+      return { ...all, [draftKey(account)]: { ...draft, ...next(draft) } };
+    });
+  // Draws the page again after each look: what it says of a transaction depends on what the node told about it.
+  const [, setLooks] = useState(0);
+  // How many transactions confirmed after the page stopped waiting for them: the LAND is read again after each.
+  const [settled, setSettled] = useState(0);
+  return (
+    <>
+      {Object.entries(drafts).map(([account, { phase }]) =>
+        phase.kind === "pending" ? (
+          <SentWatch
+            key={`${account}/${phase.txHash}`}
+            sent={phase}
+            watchMs={props.timing?.watchMs}
+            onLook={() => setLooks((n) => n + 1)}
+            onEnd={(end) => {
+              // Reported only now that it ended without confirming: a reverted one as such, a dropped one as it was sent,
+              // pending. As the account that sent it, whichever is signed in now.
+              if (end !== "confirmed")
+                void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(phase.txHash) : phase.error, chainId: phase.chainId, account: phase.sentAs });
+              else setSettled((n) => n + 1);
+              change(account, () => endOfSent(phase, end));
+            }}
+          />
+        ) : null,
+      )}
+      <RentView {...props} drafts={drafts} change={change} settled={settled} />
+    </>
+  );
+}
+
+/** What an account's draft holds once what it sent ended. */
+function endOfSent({ rented, txHash, clears, days, since }: Extract<Phase, { kind: "pending" }>, end: TxEnd): Partial<RentDraft> {
+  const at = rented ? "rent" : "confirm";
+  if (end === "dropped") return { phase: { kind: "outcome", at, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null } };
+  if (end === "reverted") return { phase: { kind: "outcome", at, outcome: REVERTED, txHash: rented ? txHash : null } };
+  if (rented) return { phase: { kind: "done", rental: rented, days, since }, approved: false };
+  // The rental itself is the tenant's to press: the LAND may have changed while the approval confirmed. After a clearing,
+  // the approval is still to come, from Confirm.
+  return clears ? { phase: { kind: "confirm", note: RENT_ALLOWANCE_CLEARED }, approved: false } : { phase: { kind: "approved", txHash }, approved: true };
+}
+
+/** Follows one transaction to its end, whoever is signed in. */
+function SentWatch({ sent, watchMs, onLook, onEnd }: { sent: Extract<Phase, { kind: "pending" }>; watchMs?: number; onLook(): void; onEnd(end: TxEnd): void }) {
+  useTxWatch(sent.txHash, () => sent.look().finally(onLook), onEnd, watchMs);
+  return null;
+}
+
+function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts: Drafts; change: ChangeDraft; settled: number }) {
+  const { contractAddress, tokenId } = props;
+  // The tenant's confirmation of a rental (`@shop/model/review`): begun by each send, ended on cancel, when another account
+  // or wallet takes over and when the page goes.
   const rentAttempts = useReviewAttempts();
   const accountKind = useShopAccountKind();
   const location = useLocation();
   const navigate = useNavigate();
-  const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();
-  const tokenId = props.tokenId ?? params.tokenId ?? "";
   const wallet = useLandWallet();
   const land = useMemo(() => landCategoryOf(contractAddress), [contractAddress]);
   const asset = useResource((signal) => fetchNftResult(contractAddress, tokenId, { client: props.client ?? shopClient(), signal }), [contractAddress, tokenId, props.client, wallet.revision]);
@@ -162,19 +266,13 @@ export default function RentPage(props: RentPageProps) {
     const n = raw === null || raw === "" ? NaN : Number(raw);
     return Number.isInteger(n) && n >= 0 ? n : null;
   });
-  const [phase, setPhase] = useState<Phase>({ kind: "select" });
-  // Who the tenant named as the LAND's operator from Review's Change, for the account that named it.
-  const [operatorFor, setOperatorFor] = useState<{ account: string; operator: string } | null>(null);
-  // The total, typed again on Confirm.
-  const [typed, setTyped] = useState("");
-  // The listing and period a wallet's rent was last sent with: what the account started stays on screen with them, whatever
-  // the page reads since.
-  // `approved`: its MANA approval went through, so what stops the rental says the authorization stays.
-  const [sentWith, setSentWith] = useState<{ rental: RentalListing; periodIndex: number; approved: boolean } | null>(null);
+  // This account's rent. What another one chose or sent is its own, and shows again once it signs back in.
+  const me = draftKey(wallet.account);
+  const { phase: shown, operator: named, typed, terms, approved } = drafts[me] ?? NEW_DRAFT;
+  const setPhase = (phase: Phase) => change(me, () => ({ phase }));
   const pick = (index: number) => {
     setPeriodIndex(index);
-    setTyped("");
-    setPhase({ kind: "select" });
+    change(me, () => ({ phase: { kind: "select" }, typed: "" }));
   };
   // An email account that can send on Ethereum rents from its own address (`EthereumRent`), with no wallet to ask for.
   const byEmail = useSendsOnEthereum(land ? { chainId: land.network.chainId, contractAddress } : null) && wallet.session.kind === "web2";
@@ -208,13 +306,16 @@ export default function RentPage(props: RentPageProps) {
   const seenPeriods = useRef<string | null>(null);
   const seenRevision = useRef(wallet.revision);
   const [revalidation, setRevalidation] = useState<"checking" | "changed" | null>(null);
+  // Work not sent yet ends with the account or the wallet it was confirmed for: a prompt still to come never opens then.
+  useLayoutEffect(() => () => rentAttempts.end(), [rentAttempts, wallet.account, wallet.provider]);
   useEffect(() => {
     if (wallet.revision !== seenRevision.current) {
       seenRevision.current = wallet.revision;
       setRevalidation("checking");
-      // What the tenant chose for the wallet before is chosen again: the listing is read again for this one. What an account
-      // sent (an approval that went through, an authorization it cleared) stays that account's.
-      setPhase((p) => (p.kind === "review" || p.kind === "operator" || (p.kind === "confirm" && p.account === undefined) ? { kind: "select" } : p));
+      // What each account chose before the change is reviewed and typed again: the listing is read again for this wallet.
+      // What one sent (an approval that went through, an authorization it cleared) stays.
+      for (const account of Object.keys(drafts))
+        change(account, ({ phase: p }) => ({ typed: "", phase: p.kind === "review" || p.kind === "operator" || (p.kind === "confirm" && p.note === undefined) ? { kind: "select" } : p }));
     }
   }, [wallet.revision]);
   useEffect(() => {
@@ -242,38 +343,32 @@ export default function RentPage(props: RentPageProps) {
     reader && rental && isRentalOpen(rental) ? async (signal) => ({ id: rental.id, can: await rentalsCanTake(reader, rental, signal) }) : null,
     [reader, rental?.id, wallet.revision],
   );
+  // What an account sent confirmed after the page stopped waiting for it: the LAND and what the contract can take are read
+  // again, so what follows is offered on what holds now.
+  const { reload: readAgain } = asset;
+  const { reload: readTakenAgain } = taken;
+  useEffect(() => {
+    if (settled === 0) return;
+    readAgain();
+    readTakenAgain();
+  }, [settled, readAgain, readTakenAgain]);
+  // The LAND's parcels, for an Estate: what it is rented with.
+  const parcels = useMemo(() => {
+    const data = result ? landData(result) : null;
+    return data?.kind === "estate" ? data.parcels : undefined;
+  }, [result]);
+  /** Whether the page, the account and the wallet still have the terms that were confirmed. */
+  const holds = (t: RentTerms) =>
+    sameAddress(t.account, wallet.account) && t.provider === wallet.provider && !!rental && sameListing(t.rental, rental) && sameParcels(t.parcels, parcels);
+  const unsent = shown.kind === "confirm" || shown.kind === "approved" || shown.kind === "ready";
+  const moved = unsent && !!terms && isRentalOpen(rental) && asset.status === "ready" && !!wallet.provider && !holds(terms);
+  useEffect(() => {
+    if (moved) change(me, () => ({ phase: { kind: "select", changed: true }, typed: "", terms: null }));
+    // `change` only sets state.
+  }, [moved, me]); // eslint-disable-line react-hooks/exhaustive-deps
   // The owner who listed it, as the dialog names them.
   const lessor = asset.data?.rental?.lessor ?? asset.data?.nft.owner ?? null;
   const { profile: lessorProfile } = useCreatorProfile(lessor);
-  const pending = phase.kind === "pending" ? phase : null;
-  useTxWatch(
-    pending && pending.txHash,
-    () => pending!.look(),
-    (end) => {
-      if (!pending) return;
-      const { account, rented, txHash, clears, days, since, sentAs } = pending;
-      // Reported only now that it ended without confirming: a reverted one as such, a dropped one as it was sent, pending.
-      // As the account that sent it, whichever is signed in now.
-      if (end !== "confirmed") void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(txHash) : pending.error, chainId, account: sentAs });
-      const at = rented ? "rent" : "confirm";
-      if (end === "dropped") setPhase({ kind: "outcome", account, at, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
-      else if (end === "reverted") setPhase({ kind: "outcome", account, at, outcome: REVERTED, txHash: rented ? txHash : null });
-      else if (rented) {
-        // Read again, so the end shown is the rental's own once the index has it.
-        asset.reload();
-        setPhase({ kind: "done", account, rental: rented, txHash, days, since });
-      }
-      else {
-        // The rental itself is the tenant's to press: the LAND may have changed while the approval confirmed. After a
-        // clearing, the approval is still to come, from Confirm.
-        taken.reload();
-        if (!clears) setSentWith((sent) => (sent ? { ...sent, approved: true } : sent));
-        setPhase(clears ? { kind: "confirm", account, note: RENT_ALLOWANCE_CLEARED } : { kind: "approved", account, txHash });
-      }
-    },
-    props.timing?.watchMs,
-  );
-
   if (asset.status === "loading" && !result) {
     return (
       <div className="shop-land-page" aria-busy="true">
@@ -309,11 +404,6 @@ export default function RentPage(props: RentPageProps) {
     navigate(tokenHref);
   };
 
-  // What an account started (its rent on its way, how it ended, a note about it, the LAND rented) is shown to that account
-  // only: another signed in sees the page, and any rent of its own the page opens, as on a reload. The watch above keeps
-  // following the first one's transaction, which that account finds when it comes back, until the other picks a period or
-  // rents: that replaces the phase, and the first then finds the page as on a reload.
-  const shown: Phase = "account" in phase && phase.account !== undefined && phase.account !== wallet.account ? { kind: "select" } : phase;
   const shownPending = shown.kind === "pending" ? shown : null;
   // What the account sent, or is about to send, stays in the dialog whatever the listing reads since.
   const started = shown.kind === "renting" || shown.kind === "pending" || shown.kind === "outcome" || shown.kind === "approved" || shown.kind === "ready";
@@ -323,7 +413,7 @@ export default function RentPage(props: RentPageProps) {
   if (done) {
     // The rental's own end, once the index has it (the one this account rented, as read since); until then the days it was
     // sent for, from when it was sent.
-    const executed = [done.rental, rental].find((r) => !!r && isRentalExecuted(r) && r.id === done.rental?.id && sameAddress(r.tenant, done.account));
+    const executed = [done.rental, rental].find((r) => !!r && isRentalExecuted(r) && r.id === done.rental?.id && sameAddress(r.tenant, wallet.account));
     const end =
       (executed && rentalEndDate(executed)) ?? new Date((done.since ?? now) + (done.days ?? rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
     return (
@@ -354,8 +444,11 @@ export default function RentPage(props: RentPageProps) {
   const notTaken = taken.status !== "error" && taken.data?.id === rental?.id && taken.data?.can === false;
   const noParcels = d.kind === "estate" && d.parcels.length === 0;
   const isOwner = !!wallet.account && isOwnedBy({ chainId, contractAddress, tokenId, owner: result.nft.owner }, wallet.account, rental);
-  const offer = rental ? rentalOffer(rental, periodIndex, wallet.session, now) : null;
-  const period = rental && periodIndex !== null ? rental.periods[periodIndex]! : null;
+  // From Confirm on, the period confirmed, whatever another account picked on this page since.
+  const confirmed = shown.kind === "select" || shown.kind === "review" || shown.kind === "operator" ? null : terms;
+  const offeredIndex = confirmed && rental && confirmed.periodIndex < rental.periods.length ? confirmed.periodIndex : periodIndex;
+  const offer = rental ? rentalOffer(rental, offeredIndex, wallet.session, now) : null;
+  const period = rental && offeredIndex !== null ? rental.periods[offeredIndex]! : null;
   const total = period ? pricePerRent(period) : null;
   // What the contract can take of it: null for a total over uint256, which a listing posted elsewhere may carry.
   const payable = parseManaWei(total);
@@ -367,47 +460,65 @@ export default function RentPage(props: RentPageProps) {
   const manaOption = view?.options.find((o) => o.method === "mana") ?? null;
   const wrongNetwork = !!wallet.provider && !wallet.onChain(chainId);
   const rentable = open && !partOfEstate && !isOwner && !noParcels && !!view;
-  const canRent = rentable && !notTaken && periodIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
+  const canRent = rentable && !notTaken && offeredIndex !== null && wallet.session.kind === "web3" && !!wallet.signer && !wrongNetwork && manaOption?.state.kind === "ready" && revalidation !== "checking";
   const byWallet = wallet.session.kind === "web3" && !byEmail;
   // Who will deploy to the LAND while it is rented: the tenant, unless Review's Change named another for this account. Shown
   // while the wallet is on another account too, which renting refuses.
-  const operator = wallet.account ? (operatorFor && sameAddress(operatorFor.account, wallet.account) ? operatorFor.operator : wallet.account.toLowerCase()) : null;
-  // What the dialog's steps show: once the account sent something, the listing and period it sent it with.
-  const stepPeriod = started && sentWith ? (sentWith.rental.periods[sentWith.periodIndex] ?? null) : period;
+  const operator = named ?? (wallet.account ? wallet.account.toLowerCase() : null);
+  // What the dialog's steps show: from Confirm on, the terms confirmed.
+  const stepPeriod = confirmed ? (confirmed.rental.periods[confirmed.periodIndex] ?? null) : period;
   const stepTotal = stepPeriod ? pricePerRent(stepPeriod) : null;
+  const stepOperator = confirmed ? confirmed.operator : operator;
   const details: ShopRentDetails | null =
-    stepPeriod && stepTotal !== null && operator
+    stepPeriod && stepTotal !== null && stepOperator
       ? {
           period: `${stepPeriod.maxDays} ${stepPeriod.maxDays === 1 ? "day" : "days"} · until ${shortDateText(now + stepPeriod.maxDays * DAY_MS)}`,
           total: manaText(stepTotal),
-          operator: sameAddress(operator, wallet.account) ? `You · ${shortAddress(operator)}` : shortAddress(operator),
+          operator: operatorText(stepOperator, wallet.account),
         }
       : null;
+  // Review's Continue: Confirm opens on the rent as Review shows it.
+  const openConfirm = () => {
+    if (!rental || period === null || periodIndex === null || !wallet.provider || !wallet.signer || !operator) return;
+    const next: RentTerms = {
+      account: wallet.signer,
+      provider: wallet.provider,
+      chainId,
+      rental,
+      openRentalId: result.nft.openRentalId ?? rental.id,
+      periodIndex,
+      totalWei: pricePerRent(period),
+      operator,
+      parcels,
+    };
+    // A total typed for the same rent stays, as after Back.
+    change(me, (draft) => ({ phase: { kind: "confirm" }, terms: next, typed: draft.terms && sameTerms(draft.terms, next) ? draft.typed : "" }));
+  };
 
-  // A wallet's rent: Confirm's Continue reads everything and sends the MANA approval when one is needed, and stops before the
-  // rental; Rent reads everything again and sends the rental.
+  // A wallet's rent, on the terms confirmed: Confirm's Continue reads everything and sends the MANA approval when one is
+  // needed, and stops before the rental; Rent reads everything again and sends the rental, and never asks for an approval.
   const send = async (at: SendingStep) => {
-    if (!rental || periodIndex === null || !wallet.provider || !wallet.signer || !operator || !sameAddress(wallet.signer, wallet.account)) return;
-    const provider = wallet.provider;
-    const tenant = wallet.signer;
+    if (!terms || !wallet.signer) return;
+    if (!holds(terms)) return change(me, () => ({ phase: { kind: "select", changed: true }, typed: "", terms: null }));
+    const { account: tenant, rental: listing, totalWei } = terms;
     const sentAs = accountKind;
-    const period = rental.periods[periodIndex]!;
+    const period = listing.periods[terms.periodIndex]!;
     let hash: string | null = null;
     let since: number | null = null;
-    const approvedBefore = at === "rent" && !!sentWith?.approved && sentWith.rental.id === rental.id && sentWith.periodIndex === periodIndex;
-    setSentWith({ rental, periodIndex, approved: approvedBefore });
-    setPhase({ kind: "renting", account: tenant, at, stage: "checking", txHash: null });
+    const mine = (next: Partial<RentDraft>) => change(tenant, () => next);
+    mine({ phase: { kind: "renting", at, stage: "checking", txHash: null } });
     const input = {
-      provider,
+      provider: terms.provider,
       review: rentAttempts.begin(),
       account: tenant,
-      asset: { chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId ?? rental.id },
-      rental,
-      periodIndex,
-      operator,
-      agreedWei: pricePerRent(period),
-      approvedBefore,
-      parcels: d.kind === "estate" ? d.parcels : undefined,
+      asset: { chainId: terms.chainId, contractAddress, tokenId, openRentalId: terms.openRentalId },
+      rental: listing,
+      periodIndex: terms.periodIndex,
+      operator: terms.operator,
+      agreedWei: totalWei,
+      approvedBefore: approved,
+      onApproved: () => mine({ approved: true }),
+      parcels: terms.parcels,
       client: props.client,
       reader: props.reader,
       poll: props.timing?.poll,
@@ -416,17 +527,20 @@ export default function RentPage(props: RentPageProps) {
         hash = h;
         since = (props.now ?? Date.now)();
       },
-      onStage: (stage: RentalTxStage, h?: string) => setPhase({ kind: "renting", account: tenant, at, stage, txHash: h ?? hash }),
+      onStage: (stage: RentalTxStage, h?: string) => mine({ phase: { kind: "renting", at, stage, txHash: h ?? hash } }),
     };
     try {
       if (at === "confirm") {
         const ready = await acceptRentalListing({ ...input, stopBeforeRent: true });
-        if (ready.approval) setSentWith((sent) => (sent ? { ...sent, approved: true } : sent));
-        return setPhase(ready.approval ? { kind: "approved", account: tenant, txHash: ready.approval } : { kind: "ready", account: tenant });
+        return mine(ready.approval ? { phase: { kind: "approved", txHash: ready.approval } } : { phase: { kind: "ready" } });
       }
-      const out = await acceptRentalListing(input);
-      setPhase({ kind: "done", account: tenant, rental: out.rental, txHash: out.txHash, days: period.maxDays, since });
+      const out = await acceptRentalListing({ ...input, rentOnly: true });
+      mine({ phase: { kind: "done", rental: out.rental, days: period.maxDays, since }, approved: false });
     } catch (e) {
+      // The account or the wallet changed before the wallet was asked: nothing more was sent, and it is reviewed again.
+      if (e instanceof ReviewEndedError) return mine({ phase: { kind: "select", changed: true }, typed: "", terms: null });
+      // The authorization was spent or taken back since: a new one is the tenant's to confirm, never asked for by Rent.
+      if (e instanceof AllowanceShortError) return mine({ phase: { kind: "confirm", note: RENT_ALLOWANCE_SHORT }, typed: "", approved: false });
       // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
       if (e instanceof RentalUnavailableError) {
         taken.reload();
@@ -436,16 +550,20 @@ export default function RentPage(props: RentPageProps) {
       // A rental that confirmed while the index lags is not a failure, and one still confirming is reported once the watch
       // sees it end without confirming.
       if (outcome.kind !== "indexing" && outcome.kind !== "pending") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: sentAs });
-      if (outcome.kind !== "pending") return setPhase({ kind: "outcome", account: tenant, at, outcome, txHash: hash });
+      if (outcome.kind !== "pending")
+        return mine({
+          phase: { kind: "outcome", at, outcome: outcome.kind === "declined" && approved ? { ...outcome, text: DECLINED_RENTAL } : outcome, txHash: hash },
+          ...(e instanceof AllowanceClearedError ? { approved: false } : {}),
+        });
       const { txHash, clears, allows } = outcome;
-      const { rentals } = landNetwork(chainId);
+      const { rentals } = landNetwork(terms.chainId);
       const look = () =>
         hash
-          ? lookAtRental(rental, txHash, tenant, period.maxDays)
+          ? lookAtRental(listing, txHash, tenant, period.maxDays)
           : clears
-            ? lookAtClearing(chainId as ChainId, txHash, tenant, rentals)
-            : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, allows ?? pricePerRent(period));
-      setPhase({ kind: "pending", account: tenant, txHash, rented: hash ? rental : null, days: period.maxDays, since, sentAs, clears, look, error: e });
+            ? lookAtClearing(terms.chainId as ChainId, txHash, tenant, rentals)
+            : lookAtApproval(terms.chainId as ChainId, txHash, tenant, rentals, allows ?? totalWei);
+      mine({ phase: { kind: "pending", txHash, chainId: terms.chainId, rented: hash ? listing : null, days: period.maxDays, since, sentAs, clears, look, error: e }, ...(hash ? {} : { approved: false }) });
     }
   };
 
@@ -489,6 +607,12 @@ export default function RentPage(props: RentPageProps) {
         Checking the price, availability and ownership again for this wallet…
       </Alert>,
     );
+  else if (byWallet && shown.kind === "select" && shown.changed)
+    blockers.push(
+      <Alert key="changed" tone="warning" role="alert">
+        Your wallet or the listing changed after you confirmed this rental, so it wasn&apos;t sent. Review it again before renting.{approved ? " Your MANA authorization stays." : ""}
+      </Alert>,
+    );
   else if (byWallet && revalidation === "changed")
     blockers.push(
       <Alert key="changed" tone="warning" role="alert">
@@ -514,7 +638,7 @@ export default function RentPage(props: RentPageProps) {
         key="outcome"
         outcome={shown.outcome}
         txUrl={shown.txHash ? txHref(chainId, shown.txHash) : null}
-        onTryAgain={() => setPhase(at === "confirm" ? { kind: "confirm" } : { kind: "ready", account: shown.account })}
+        onTryAgain={() => setPhase(at === "confirm" ? { kind: "confirm" } : { kind: "ready" })}
         onPeriods={() => setPhase({ kind: "select" })}
         onRefresh={asset.reload}
       />
@@ -527,9 +651,9 @@ export default function RentPage(props: RentPageProps) {
 
   let dialog: ReactNode = null;
   // Its owner hasn't let the Rentals contract take it: nothing to rent, unless what the account started is still on screen.
-  const cant = rentable && notTaken && (!started || shown.kind === "outcome") && !renting;
+  const cant = rentable && notTaken && shown.kind !== "renting" && shown.kind !== "pending" && !renting;
   if (cant) {
-    dialog = <ShopRentDialog item={item} step={{ kind: "cant", reason: shown.kind === "outcome" && shown.outcome.kind === "failed" ? shown.outcome.text : NOT_TAKEN }} onClose={close} />;
+    dialog = <ShopRentDialog item={item} step={{ kind: "cant", reason: shown.kind === "outcome" && shown.outcome.kind === "failed" ? shown.outcome.text : approved ? `${NOT_TAKEN} ${AUTHORIZATION_STAYS}` : NOT_TAKEN }} onClose={close} />;
   } else if (byEmail && renting && rentingFor) {
     dialog = (
       <EthereumRent
@@ -538,9 +662,9 @@ export default function RentPage(props: RentPageProps) {
         shown={"kind" in renting ? undefined : item}
         now={now}
         onBack={() => endRent(rentingFor)}
-        onRented={(txUrl, days, since) => {
+        onRented={(_txUrl, days, since) => {
           endRent(rentingFor);
-          setPhase({ kind: "done", account: rentingFor.account, rental: rental ?? ("rental" in renting ? renting.rental : null), txHash: null, txUrl, days, since });
+          change(rentingFor.account, () => ({ phase: { kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), days, since } }));
           asset.reload();
         }}
         onClose={() => endRent(rentingFor)}
@@ -594,7 +718,7 @@ export default function RentPage(props: RentPageProps) {
         onClose={close}
       />
     );
-  } else if (byWallet && (started ? !!sentWith : !!rental && rentable)) {
+  } else if (byWallet && (shown.kind === "approved" || shown.kind === "ready" ? !!terms && open : started ? !!terms : !!rental && rentable)) {
     let step: ShopRentStep | null = null;
     let notice: ReactNode = undefined;
     if (shown.kind === "operator" && wallet.signer) {
@@ -604,8 +728,7 @@ export default function RentPage(props: RentPageProps) {
           account={tenant}
           subject={result.nft.name}
           onContinue={(chosen) => {
-            setOperatorFor({ account: tenant, operator: chosen });
-            setPhase({ kind: "review" });
+            change(tenant, () => ({ operator: chosen, typed: "", phase: { kind: "review" } }));
           }}
           onClose={() => setPhase({ kind: "review" })}
         />
@@ -617,7 +740,7 @@ export default function RentPage(props: RentPageProps) {
         details: { ...details, onChangeOperator: () => setPhase({ kind: "operator" }) },
         hideOperatorNote: notice !== undefined,
         canContinue: canRent,
-        onContinue: () => setPhase({ kind: "confirm" }),
+        onContinue: openConfirm,
         onBack: () => setPhase({ kind: "select" }),
       };
     } else if ((shown.kind === "confirm" || (shown.kind === "renting" && shown.at === "confirm") || (shown.kind === "outcome" && shown.at === "confirm")) && details && stepTotal !== null) {
@@ -625,9 +748,9 @@ export default function RentPage(props: RentPageProps) {
         kind: "confirm",
         details,
         typed,
-        onTyped: setTyped,
-        typedError: typedManaProblem(typed),
-        canContinue: canRent && shown.kind === "confirm" && parseTypedMana(typed) === total,
+        onTyped: (value) => change(me, () => ({ typed: value })),
+        typedError: retypedManaProblem(typed),
+        canContinue: canRent && shown.kind === "confirm" && !!terms && holds(terms) && parseRetypedMana(typed) === terms.totalWei,
         onContinue: () => void send("confirm"),
         busy: shown.kind === "renting" ? STAGE_TEXT[shown.stage] : undefined,
         onBack: () => {
@@ -645,15 +768,14 @@ export default function RentPage(props: RentPageProps) {
       );
     } else if ((shown.kind === "approved" || (shownPending && !shownPending.rented)) && stepTotal !== null) {
       const txHash = shown.kind === "approved" ? shown.txHash : shownPending!.txHash;
-      const account = shown.kind === "approved" ? shown.account : shownPending!.account;
       step = {
         kind: "approval",
         total: manaText(stepTotal),
         balance: balance.data != null ? manaText(balance.data) : undefined,
         confirmed: shown.kind === "approved",
-        txHref: txHash ? txHref(chainId, txHash) : undefined,
+        txHref: txHref(chainId, txHash),
         hint: shownPending && !nonceKnown(shownPending.txHash) ? RELOAD_IF_CANCELLED.trim() : undefined,
-        onContinue: () => setPhase({ kind: "ready", account }),
+        onContinue: () => setPhase({ kind: "ready" }),
         onBack: () => setPhase({ kind: "confirm" }),
       };
     } else if ((shown.kind === "ready" || (shown.kind === "renting" && shown.at === "rent") || (shown.kind === "outcome" && shown.at === "rent") || (shownPending && shownPending.rented)) && details && stepPeriod) {
@@ -663,7 +785,7 @@ export default function RentPage(props: RentPageProps) {
         days: stepPeriod.maxDays,
         busy: shown.kind === "renting" ? STAGE_TEXT[shown.stage] : undefined,
         sent: !!shownPending,
-        canRent: canRent && shown.kind === "ready",
+        canRent: canRent && shown.kind === "ready" && !!terms && holds(terms),
         onRent: () => void send("rent"),
         onBack: () => {
           rentAttempts.end();
@@ -713,6 +835,7 @@ export default function RentPage(props: RentPageProps) {
       </p>
       {/* What stopped the tenant's rental, such as the listing expiring, stays once the page reads it again with no listing to show the dialog on. */}
       {dialog === null && shown.kind === "outcome" && shown.outcome.kind === "failed" ? <p>{shown.outcome.text}</p> : null}
+      {dialog === null && (shown.kind === "approved" || shown.kind === "ready") && approved ? <p>{AUTHORIZATION_STAYS}</p> : null}
     </>
   ) : partOfEstate ? (
     <p>It's not possible to rent a parcel that belongs to an Estate. Rent the Estate instead from its page.</p>
@@ -819,6 +942,16 @@ function RentOutcome({
     </Alert>
   );
 }
+
+/** What a listing is accepted with (`listingTuple`), and its own id: a listing that differs in any of it is another one. */
+const listingKey = (r: RentalListing) =>
+  JSON.stringify([r.id, r.chainId, r.contractAddress.toLowerCase(), r.tokenId, r.lessor?.toLowerCase() ?? null, r.expiration, r.nonces, r.periods.map((p) => [p.minDays, p.maxDays, p.pricePerDay]), r.signature]);
+const sameListing = (a: RentalListing, b: RentalListing) => a === b || listingKey(a) === listingKey(b);
+const parcelsKey = (parcels: RentTerms["parcels"]) => (parcels ? parcels.map((p) => `${p.x},${p.y}`).sort().join(" ") : "");
+const sameParcels = (a: RentTerms["parcels"], b: RentTerms["parcels"]) => a === b || parcelsKey(a) === parcelsKey(b);
+/** Whether two reviews confirm the same rent. */
+const sameTerms = (a: RentTerms, b: RentTerms) =>
+  sameAddress(a.account, b.account) && a.provider === b.provider && sameListing(a.rental, b.rental) && a.periodIndex === b.periodIndex && sameAddress(a.operator, b.operator) && sameParcels(a.parcels, b.parcels);
 
 /** Whether `rental` lists the LAND or Estate this page shows. */
 function listsThisLand(rental: RentalListing, chainId: number, contractAddress: string, tokenId: string): boolean {

@@ -4,6 +4,7 @@
 
 import { ShopManaMark as ManaMark, useCurrencyName, useCurrencyTipsOn } from "@dcl/one-ui";
 import accessibility from "../ShopAccessibility.module.css";
+import { sameAddress, shortAddress } from "@shop/model/address";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import "./land.css";
 
@@ -43,6 +44,11 @@ export const manaNetwork = (network?: string) => (network === "MATIC" || network
 /** The MANA a figure beside an (aria-hidden) mark is in, for assistive technology: " MANA on Ethereum". */
 export function ManaName({ network = "ethereum" }: { network?: "ethereum" | "polygon" }) {
   return <span className={accessibility.visuallyHidden}> {useCurrencyName({ network })}</span>;
+}
+
+/** Who will operate a rented LAND: the account itself by its short address, anyone else by the whole one, to be checked. */
+export function operatorText(operator: string, account: string | null | undefined): string {
+  return sameAddress(operator, account) ? `You · ${shortAddress(operator)}` : operator;
 }
 
 const DATE = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "long", day: "numeric" });

@@ -29,7 +29,10 @@
     color: var(--dcl-text-primary);
   }
 
+  /* An operator's whole address breaks inside its row. */
   .value {
+    min-width: 0;
+    overflow-wrap: anywhere;
     text-align: end;
   }
 

@@ -11,8 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 
 import { readEstateAsShown } from "@shop/land/estate";
 import { chainLabel, type ChainId } from "@shop/model/chain";
-import { shortAddress, sameAddress } from "@shop/model/address";
-import { parseTypedMana, typedManaProblem } from "@shop/model/money";
+import { parseRetypedMana, retypedManaProblem } from "@shop/model/money";
 import { DAY_MS, pricePerRent } from "@shop/land/rentalTerms";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import type { RentalListing } from "@shop/land/rentalTerms";
@@ -24,7 +23,7 @@ import { useEthereumPurchase, type EthereumPurchaseEnv } from "../market/ethereu
 import { rentKey, type EthereumPurchase } from "../market/ethereum/venue";
 import { AddressCard } from "../market/components/tokenDialog";
 import { otherChain } from "../market/purchase/recipient";
-import { Mana, manaText, shortDateText } from "./format";
+import { Mana, manaText, operatorText, shortDateText } from "./format";
 import { RentOperator } from "./RentOperator";
 import { useResource } from "./useResource";
 
@@ -132,7 +131,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
     const details: ShopRentDetails = {
       period: `${days} ${days === 1 ? "day" : "days"} · until ${shortDateText((now ?? Date.now()) + days * DAY_MS)}`,
       total: manaText(price),
-      operator: operator && account && sameAddress(operator, account) ? `You · ${shortAddress(operator)}` : operator ? shortAddress(operator) : "",
+      operator: operator ? operatorText(operator, account) : "",
       fee: review ? <RentFee fee={review.fee} usd={view.usd} /> : "Checking…",
     };
     const dialog = (step: ShopRentStep, notice?: ReactNode) => (
@@ -183,9 +182,10 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
           details,
           typed,
           onTyped: setTyped,
-          typedError: typedManaProblem(typed),
-          sends: review && !review.steps.includes("approve") ? "rent" : "approval-and-rent",
-          canContinue: ready && parseTypedMana(typed) === price,
+          typedError: retypedManaProblem(typed),
+          // Nothing of it until the review has read what is left to send.
+          sends: !review ? undefined : review.steps.includes("approve") ? "approval-and-rent" : "rent",
+          canContinue: ready && parseRetypedMana(typed) === price,
           onContinue: () => {
             setConfirmed(true);
             void view.confirm();
@@ -216,6 +216,8 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
         subject={item.name}
         onContinue={(chosen) => {
           setNamed(chosen);
+          // Confirm asks for the total again for the rent as it is now.
+          setTyped("");
           setChanging(false);
           setStage("review");
         }}

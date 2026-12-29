@@ -120,6 +120,34 @@ describe("an email account's rent on Ethereum", () => {
     expect(await screen.findByText("Type the total to confirm. We’ll pay the rent.")).toBeInTheDocument();
   });
 
+  it("should not say what it sends while the review is still being read", async () => {
+    open();
+    await rent();
+    fireEvent.click(await enabledButton("Continue"));
+    await screen.findByText("Type the total to confirm. We’ll approve the MANA and pay the rent.");
+    show({ review: null });
+    // Typing draws the step again, with the review being read.
+    fireEvent.change(screen.getByLabelText("Enter 30 to confirm"), { target: { value: "30" } });
+    expect(await screen.findByText("Type the total to confirm the price of your rental.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("should take the total as it is shown, with its thousands comma, and no other comma", async () => {
+    show({ review: { ...REVIEW, price: 12345n * 10n ** 17n } as EthereumPurchaseView["review"] });
+    open();
+    await rent();
+    fireEvent.click(await enabledButton("Continue"));
+    const field = await screen.findByLabelText("Enter 1,234.5 to confirm");
+    for (const other of ["12,34.5", "1,2345", "1.234,5"]) {
+      fireEvent.change(field, { target: { value: other } });
+      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    }
+    for (const same of ["1234.5", "1,234.5"]) {
+      fireEvent.change(field, { target: { value: same } });
+      expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+    }
+  });
+
   it("should go back from Review to the periods, with nothing sent", async () => {
     open();
     await rent();
@@ -620,7 +648,7 @@ describe("an email account's rent on Ethereum", () => {
         expect(field).toHaveValue(TENANT);
         expect(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" })).toBeChecked();
         const hint = within(dialog).getByTestId("shop-rent-operator-hint");
-        expect(hint).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. To use another wallet, untick the box.");
+        expect(hint).toHaveTextContent("The operator can deploy scenes to this LAND while you rent it. To use another address, untick the box.");
         expect(field.getAttribute("aria-describedby")?.split(" ")).toContain(hint.id);
       });
       expect(lastPurchase()).toMatchObject({ kind: "rent", operator: TENANT.toLowerCase() });
@@ -633,6 +661,7 @@ describe("an email account's rent on Ethereum", () => {
       const dialog = await screen.findByRole("dialog", { name: /Choose the operator/ });
       fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
       const field = within(dialog).getByRole("textbox", { name: "Operator address" });
+      expect(dialog).not.toHaveTextContent(/wallet/i);
       expect(field).toBeEnabled();
       expect(field).toHaveValue("");
       expect(field).not.toHaveAttribute("aria-invalid", "true");
@@ -648,8 +677,8 @@ describe("an email account's rent on Ethereum", () => {
     it.each([
       ["no address", "0x12", "Enter a valid address."],
       ["a mistyped capital", CHECKSUMMED.replace("aAeb", "aaEb"), "Check this address: one of its characters looks mistyped."],
-      ["a burn address", "0x000000000000000000000000000000000000dEaD", "This address can't be the LAND's operator. Enter a wallet address."],
-      ["the Rentals contract", NET.rentals, "This address can't be the LAND's operator. Enter a wallet address."],
+      ["a burn address", "0x000000000000000000000000000000000000dEaD", "This address can't be the LAND's operator. Enter another address."],
+      ["the Rentals contract", NET.rentals, "This address can't be the LAND's operator. Enter another address."],
     ])("should refuse %s once it is typed, and send nothing", async (_, text, error) => {
       open();
       await rent();
@@ -658,6 +687,7 @@ describe("an email account's rent on Ethereum", () => {
       fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
       type(dialog, text);
       expect(dialog).toHaveTextContent(error);
+      expect(dialog).not.toHaveTextContent(/wallet/i);
       expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
       expect(new Set(operatorsSeen())).toEqual(new Set([TENANT.toLowerCase()]));
     });
@@ -675,8 +705,42 @@ describe("an email account's rent on Ethereum", () => {
       });
       expect(lastPurchase()).toMatchObject({ kind: "rent", operator: WALLET });
       const review = await screen.findByRole("dialog");
-      expect(within(review).getByTestId("rent-details")).toHaveTextContent(`Operator${shortAddress(WALLET)} Change`);
+      expect(within(review).getByTestId("rent-details")).toHaveTextContent(`Operator${WALLET} Change`);
       expect(within(review).queryByRole("alert")).toBeNull();
+    });
+
+    it("should show whole addresses on Review and Confirm, so two with the same ends are told apart", async () => {
+      const twin = `${WALLET.slice(0, 10)}${"0".repeat(24)}${WALLET.slice(-8)}`;
+      expect(shortAddress(twin)).toBe(shortAddress(WALLET));
+      for (const address of [WALLET, twin]) {
+        show({ review: { ...REVIEW, rent: { operator: address, days: 30, contract: false, onPolygon: false } } as EthereumPurchaseView["review"] });
+        open();
+        await rent();
+        await changeOperator((dialog) => {
+          fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
+          type(dialog, address);
+        });
+        expect(await screen.findByTestId("rent-details")).toHaveTextContent(`Operator${address} Change`);
+        fireEvent.click(await enabledButton("Continue"));
+        expect(await screen.findByLabelText("Enter 30 to confirm")).toBeInTheDocument();
+        expect(screen.getByTestId("rent-details")).toHaveTextContent(`Operator${address}`);
+        cleanup();
+      }
+    });
+
+    it("should ask for the total again once another operator is named", async () => {
+      open();
+      await rent();
+      fireEvent.click(await enabledButton("Continue"));
+      fireEvent.change(await screen.findByLabelText("Enter 30 to confirm"), { target: { value: "30" } });
+      fireEvent.click(await enabledButton("Back"));
+      await changeOperator((dialog) => {
+        fireEvent.click(within(dialog).getByRole("checkbox", { name: "I will be the operator of this LAND" }));
+        type(dialog, WALLET);
+      });
+      fireEvent.click(await enabledButton("Continue"));
+      expect(await screen.findByLabelText("Enter 30 to confirm")).toHaveValue("");
+      expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     });
 
     it.each([
