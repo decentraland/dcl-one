@@ -13,7 +13,7 @@ import { markOfferCancelled, offerKey, reserveOfferCancel, resetCancelledOffersF
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ capable: true, kind: "web2", trades: false }));
-vi.mock("../emailTrading", () => ({ useEmailTrading: () => "off", useTradesOnEthereum: () => s.trades }));
+vi.mock("../emailTrading", () => ({ useEmailTrading: () => "off", useTradesOnEthereum: () => s.trades, useTradesAfterSignIn: () => false }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.capable }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: s.kind, account: ACCOUNT } }) }));
 vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: { bid: { tradeId: string }; item: { name: string } }) => <><p>cancelling {bid.tradeId}</p><p>item: {item.name}</p></> }));

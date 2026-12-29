@@ -22,6 +22,7 @@ import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
+import { useSignerAway } from "../signerAway";
 import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
@@ -54,11 +55,13 @@ export function useSignsInApp(): boolean {
 
 /**
  * Whether the account's writes go through the relay only (`marketplaceSession`'s web2): they never fall back to a
- * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks.
+ * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks. An
+ * account that signed in with a wallet that isn't here isn't one: nothing signs for it until it connects one.
  */
 export function useRelaysOnly(): boolean {
   const wallet = useShopWallet();
-  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
+  const away = useSignerAway();
+  return away !== "web3" && marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
 }
 
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {

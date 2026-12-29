@@ -349,6 +349,29 @@ describe("testnetWallet", () => {
     await assert.rejects(wallet.request({ method: "personal_sign", params: [login, wallet.address] }), /asked to act for/);
     assert.match(wallet.wanted.at(-1)!.why!, /asked for what it never does/);
   });
+  it("names no account while it is locked, signs and sends nothing, and still says its chain", async () => {
+    const rpc = fakeRpc();
+    const w = testnetWallet({ key: KEY, transport: rpc.transport });
+    await w.request({ method: "eth_requestAccounts" });
+    const asked: string[] = [];
+    w.onAsked = async (what) => void asked.push(what);
+    w.locked = true;
+    assert.deepEqual([await w.request({ method: "eth_accounts" }), await w.request({ method: "eth_chainId" })], [[], "0x13882"]);
+    // Whatever a page asks of it meanwhile fails the step.
+    for (const [method, params] of [["eth_requestAccounts", []], ["wallet_requestPermissions", []], ["wallet_switchEthereumChain", [{ chainId: "0xaa36a7" }]]] as const) {
+      await assert.rejects(w.request({ method, params: [...params] }), { code: 4001 });
+    }
+    assert.deepEqual([asked, w.wanted.map((x) => [x.declined, x.why])], [Array(3).fill("to be unlocked"), Array(3).fill([true, "the wallet was asked to be unlocked, which this step does not expect"])]);
+    assert.equal(w.chainId(), 80002);
+    const to = `0x${"ab".repeat(20)}`;
+    for (const [method, params] of [["personal_sign", [login, w.address]], ["eth_signTypedData_v4", [w.address, typed({ salt: 80002 })]], ["eth_sendTransaction", [{ from: w.address, to }]]] as const) {
+      await assert.rejects(w.request({ method, params: [...params] }), { code: 4100 });
+      assert.match(w.wanted.at(-1)!.why!, /while it is locked/);
+    }
+    assert.deepEqual([w.bound, w.sent, rpc.calls], [[], [], []]);
+    w.locked = false;
+    assert.deepEqual(await w.request({ method: "eth_accounts" }), [w.address]);
+  });
   it("counts a transaction that the node never answered for, and none that was never sent", async () => {
     const silent = new HttpRequestError({ url: "https://rpc.example.com" });
     for (const [fails, why, lost] of [["eth_sendRawTransaction", silent, 1], ["eth_sendRawTransaction", new RpcRequestError({ url: "https://rpc.example.com", body: {}, error: { code: -32000, message: "insufficient funds for gas * price + value" } }), 0], ["eth_getBlockByNumber", silent, 0], ["eth_estimateGas", silent, 0], ["eth_getTransactionCount", silent, 0]] as const) {
