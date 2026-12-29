@@ -16,6 +16,7 @@ export type ShopEthereumFunds = {
 
 export type ShopEthereumCheckState = 'ready' | 'short' | 'unknown'
 
+/** `detail` is one line, or two split by a line break (the email account's fee: about it, then the most and the balance). */
 export type ShopEthereumCheck = { state: ShopEthereumCheckState; detail: string }
 
 export type ShopEthereumCheckRows = { mana: ShopEthereumCheck; eth: ShopEthereumCheck; ready: boolean }
@@ -148,9 +149,9 @@ function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: Sho
   return {
     // A node takes a transaction only when the balance covers its most, so that is the figure checked.
     state: eth.balance >= eth.maxFee ? 'ready' : 'short',
-    detail: usd
-      ? `About ${shown.likely} ETH (${usd}) · up to ${shown.max} ETH · you have ${shown.held}`
-      : `About ${shown.likely} ETH (up to ${shown.max}) · you have ${shown.held}`
+    // Two lines, each figure with its unit, the dollars right after the one they convert; the same two without a rate, so
+    // the row keeps its height when one arrives.
+    detail: `About ${shown.likely} ETH${usd ? ` (${usd})` : ''}\nUp to ${shown.max} ETH · you have ${shown.held}`
   }
 }
 

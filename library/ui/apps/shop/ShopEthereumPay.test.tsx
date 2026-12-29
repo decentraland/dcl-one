@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ShopEthereumChecks } from './ShopEthereumChecks'
+import { ShopEthereumFundsCheck } from './ShopEthereumFundsCheck'
 import { ShopEthereumReview } from './ShopEthereumReview'
 import { ShopEthereumSend } from './ShopEthereumSend'
 import type { ShopEthereumFunds } from './shopEthereumFunds'
@@ -25,18 +26,30 @@ describe('ShopEthereumChecks', () => {
     render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={onContinue} onRetry={noop} onClose={noop} />)
     expect(screen.getByTestId('ethereum-checks')).toHaveTextContent('This item is sold on Ethereum.')
     expect(row('MANA on Ethereum')).toHaveTextContent('120 needed · you have 150 Ready')
-    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (up to 0.0038) · you have 0.021 Ready')
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH Up to 0.0038 ETH · you have 0.021 Ready')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(onContinue).toHaveBeenCalledOnce()
   })
 
   it('should show the network fee in USD too once ETH/USD is known, and in ETH alone before', () => {
     const { rerender } = render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
-    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (up to 0.0038) · you have 0.021 Ready')
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH Up to 0.0038 ETH · you have 0.021 Ready')
     rerender(<ShopEthereumChecks subject="This item" funds={funds()} ethUsd={USD.eth} onContinue={noop} onRetry={noop} onClose={noop} />)
-    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09) · up to 0.0038 ETH · you have 0.021 Ready')
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09) Up to 0.0038 ETH · you have 0.021 Ready')
     // Only the fee: the MANA row shows no USD.
     expect(row('MANA on Ethereum')).not.toHaveTextContent('$')
+  })
+
+  it("should draw an email account's fee on two lines with or without the rate, and a wallet's on one", () => {
+    const { rerender } = render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
+    // The same two lines before the rate arrives and after: the row keeps its height.
+    expect(row('ETH for the network fee').querySelectorAll('br')).toHaveLength(1)
+    rerender(<ShopEthereumChecks subject="This item" funds={funds()} ethUsd={USD.eth} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(row('ETH for the network fee').querySelectorAll('br')).toHaveLength(1)
+    expect(row('MANA on Ethereum').querySelectorAll('br')).toHaveLength(0)
+    rerender(<ShopEthereumFundsCheck funds={{ mana: { needed: 0n, balance: 0n }, eth: funds().eth }} feeOnly walletFee ethUsd={USD.eth} onRetry={noop} />)
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09) · you have 0.021')
+    expect(row('ETH for the network fee').querySelectorAll('br')).toHaveLength(0)
   })
 
   it('should name a rent for what it is', () => {

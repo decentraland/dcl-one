@@ -47,6 +47,18 @@ type RowProps = {
   focusOwner: MutableRefObject<string | null>
 }
 
+/** A check's detail, its line break drawn as one: a space before it keeps the two sentences apart when read out. */
+function DetailLines({ text }: { text: string }) {
+  const [first, second] = text.split('\n')
+  if (second === undefined) return <>{text}</>
+  return (
+    <span>
+      {first} <br />
+      {second}
+    </span>
+  )
+}
+
 function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
   const text = useRef<HTMLSpanElement>(null)
   const acts = check !== null && (check.state === 'unknown' || (check.state === 'short' && buy !== undefined))
@@ -90,7 +102,7 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
           <span className={styles.checkLabel}>{label}</span>
           <span className={styles.checkDetail} data-state={state}>
             {state === 'short' || state === 'unknown' ? <GeneralWarning size={14} aria-hidden="true" focusable="false" /> : null}
-            {check?.detail ?? 'Checking…'}
+            <DetailLines text={check?.detail ?? 'Checking…'} />
           </span>
         </span>
       </span>
