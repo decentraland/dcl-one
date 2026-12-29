@@ -5191,8 +5191,10 @@ mod tests {
         g.ambient_brightness = 10;
         config.reset_outdated_settings();
 
-        let mut medium = GraphicsSettings::default();
-        medium.ambient_brightness = 10;
+        let medium = GraphicsSettings {
+            ambient_brightness: 10,
+            ..Default::default()
+        };
         assert_eq!(
             serde_json::to_value(&config.graphics).unwrap(),
             serde_json::to_value(&medium).unwrap()
