@@ -282,7 +282,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
         <section className="shop-lb-map" aria-label="LAND map">
           {tiles.status === "error" ? (
             <Alert
-              tone="error"
+              tone={tiles.error instanceof MapNotReadyError ? "warning" : "error"}
               actions={
                 <>
                   <Button size="sm" variant="secondary" onClick={tiles.reload}>

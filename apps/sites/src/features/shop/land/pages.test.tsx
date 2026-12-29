@@ -28,6 +28,7 @@ vi.mock("../mana/BuyManaModal", () => ({
 
 import { erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
+import { EstateUpgradeWarning } from "./LandSections";
 import LandsPage from "./LandsPage";
 import ManageAsset from "./ManageAsset";
 import RentalTxModal from "./RentalTxModal";
@@ -59,9 +60,9 @@ function noCredits() {
   expect((document.body.textContent ?? "").replaceAll(/credit or debit card/gi, "")).not.toMatch(/credit/i);
 }
 
-/** The notice that tells a session without a web3 wallet what LAND needs (the MANA notice is a note too). */
 /** The tone of the notice that says this. */
 const tone = (text: string | RegExp) => screen.getByText(text).closest("[data-tone]")?.getAttribute("data-tone");
+/** The notice that tells a session without a web3 wallet what LAND needs (the MANA notice is a note too). */
 const walletNote = () => screen.queryAllByRole("note").find((n) => /web3 wallet/.test(n.textContent ?? "")) ?? null;
 
 /** jsdom has no canvas: gives the LAND map a 2D context and returns the count of parcels its last paint marked as on sale or for rent. */
@@ -656,6 +657,7 @@ describe("/shop/lands", () => {
         </QueryClientProvider>,
       );
       expect(await screen.findByText("The LAND map could not be loaded.")).toBeInTheDocument();
+      expect(tone("The LAND map could not be loaded.")).toBe("error");
       expect(document.querySelector(".shop-lb-maptop__age")).toBeNull();
       expect(screen.queryByText(/Updated/)).toBeNull();
     } finally {
@@ -710,11 +712,43 @@ describe("/shop/lands", () => {
     expect(map.querySelector("canvas")).toBeNull();
   });
 
+  it("says that the next page couldn't be loaded, and loads it on a press", async () => {
+    let observed: ((entries: { isIntersecting: boolean }[]) => void) | null = null;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+          observed = cb;
+        }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    let down = true;
+    const page = (n: number) => Array.from({ length: 24 }, (_, i) => parcelResult({ x: n * 100 + i, y: 0 }));
+    renderLands("web3", "/shop/lands", {
+      "GET /shop-api/v1/nfts": (_req, url) => (url.searchParams.get("skip") === "0" ? { body: { data: page(0), total: 48 } } : down ? { status: 500, body: {} } : { body: { data: page(1), total: 48 } }),
+    });
+    await waitFor(() => expect(observed).toBeTypeOf("function"));
+    act(() => observed!([{ isIntersecting: true }]));
+    expect(await screen.findByText("More LAND could not be loaded.")).toBeInTheDocument();
+    expect(tone("More LAND could not be loaded.")).toBe("error");
+    expect(screen.getAllByTestId("land-card")).toHaveLength(24);
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText("More LAND could not be loaded.")).toBeNull());
+    act(() => observed!([{ isIntersecting: true }]));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(48));
+  });
+
   it("reports a map that is not ready", async () => {
     renderLands("web3", "/shop/lands?isMap=true", {}, async () => {
       throw new MapNotReadyError();
     });
     expect(await screen.findByText("The LAND map is catching up and cannot be shown yet.")).toBeInTheDocument();
+    expect(tone(/The LAND map is catching up/)).toBe("warning");
     fireEvent.click(screen.getByRole("button", { name: "Show the list instead" }));
     await screen.findByRole("region", { name: "LAND results" });
   });
@@ -1306,6 +1340,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     await within(dialog).findByText(/still confirming/);
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(await screen.findByText(/Your claim was sent, and this page doesn't show it yet/)).toBeInTheDocument();
+    expect(tone(/Your claim was sent, and this page doesn't show it yet/)).toBe("info");
   };
 
   it("holds a listing whose removal is still confirming, and lets it go once the network reverts it", async () => {
@@ -1595,6 +1630,38 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     owner = OWNER;
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByRole("button", { name: "List for rent" })).toBeInTheDocument();
+  });
+
+  it("asks the owner to switch the wallet to the LAND's network", async () => {
+    renderManage("web3", parcelResult(), {}, fakeWallet({ account: OWNER, chainId: 137 }));
+    expect(await screen.findByText(/Your wallet is on Polygon\. Managing this parcel runs on Ethereum\./)).toBeInTheDocument();
+    expect(tone(/Your wallet is on Polygon/)).toBe("warning");
+    expect(screen.getByRole("button", { name: "Switch to Ethereum" })).toBeEnabled();
+  });
+
+  it("says that a LAND with an open listing is still to be claimed back", async () => {
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental: rentalListing() }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await screen.findByText(/You have an active listing, but the parcel is still unclaimed/)).toBeInTheDocument();
+    expect(tone(/is still unclaimed/)).toBe("info");
+    // It is listed already: only the claim is offered.
+    expect(await enabledButton("Claim Parcel")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "List for rent again" })).toBeNull();
+  });
+
+  it("says that an Estate has been dissolved", async () => {
+    renderManage("web3", estateResult({ parcels: [] }), {}, fakeWallet({ account: OWNER, chainId: 1 }));
+    expect(await screen.findByText("This Estate has been dissolved.")).toBeInTheDocument();
+    expect(tone("This Estate has been dissolved.")).toBe("warning");
+  });
+
+  it.each([
+    ["its owner", true, "This listing is no longer available. You need to recreate it."],
+    ["anyone else", false, "This listing is no longer available. The seller needs to recreate it."],
+  ])("tells %s that the listing of a large Estate has to be made again", (_, isOwnListing, text) => {
+    const parcels = Array.from({ length: 20 }, (_, i) => ({ x: i, y: 10 }));
+    render(<EstateUpgradeWarning result={estateResult({ parcels })} listingCreatedAt={1_700_000_000} isOwnListing={isOwnListing} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(text);
+    expect(screen.getByRole("alert")).toHaveAttribute("data-tone", "warning");
   });
 
   it("says the page may be old when it can't be read again, and reads it on a press", async () => {
