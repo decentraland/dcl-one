@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000
+Subject: log libwebrtc from info up
+Origin: https://github.com/livekit/rust-sdks/commit/e804c7feaffe2c52deb8d79434e558ccf1226d08
+Date: 2026-12-26T19:07:28+00:00
+
+---
+diff --git a/webrtc-sys/src/webrtc.cpp b/webrtc-sys/src/webrtc.cpp
+index b70034cbfc989ba8aecfd91ead0d229429334fd8..1dd7929bea0993ad2598fdb3f9657fdd2c67d0c4 100644
+--- a/webrtc-sys/src/webrtc.cpp
++++ b/webrtc-sys/src/webrtc.cpp
+@@ -160,7 +160,9 @@ LogSink::LogSink(
+   webrtc::LogMessage::SetLogToStderr(false);
+   webrtc::LogMessage::LogToDebug(webrtc::LoggingSeverity::LS_NONE);
+ 
+-  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_VERBOSE);
++  // Not LS_VERBOSE: with it every SCTP packet is formatted as text on the network
++  // thread before the Rust log facade can drop it.
++  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_INFO);
+ }
+ 
+ LogSink::~LogSink() {
