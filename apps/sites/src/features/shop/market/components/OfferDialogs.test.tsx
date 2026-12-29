@@ -371,6 +371,22 @@ describe("AcceptOfferDialog", () => {
     expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
   });
 
+  it("should read out why, and keep the focus in the dialog, when it is known while the amount is being typed", async () => {
+    // The first read doesn't answer, so the review is on screen when the next one does.
+    buyer = "unread";
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await review({}, fakeWallet(), 8, { client });
+    const typed = await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" });
+    act(() => typed.focus());
+    fireEvent.change(typed, { target: { value: "8" } });
+    buyer = { holds: 7, allows: 8 };
+    await act(() => client.invalidateQueries({ queryKey: ["offer-buyer-short"] }));
+    // An alert: a status put on the page with its words already in it isn't read out.
+    expect(await screen.findByRole("alert")).toHaveTextContent("The buyer doesn't have enough MANA for this offer right now.");
+    expect(typed).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /^Accept offer/ })).toHaveFocus();
+  });
+
   it("should keep the review while what the buyer can pay can't be read, ask for nothing, and offer another try", async () => {
     buyer = "unread";
     const { wallet, locked } = await review();

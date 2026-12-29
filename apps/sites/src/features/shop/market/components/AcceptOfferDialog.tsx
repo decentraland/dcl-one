@@ -264,7 +264,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
     signerBlock ??
     (reported ? { text: REPORTED_LINE } : null) ??
     (managed && prepared.kind === "refused" ? { text: refusedText(prepared.error) } : null) ??
-    (short.data ? { text: `${BUYER_SHORT[short.data]} You can accept it later if they fix it before the offer ends.` } : null) ??
+    (short.data ? { text: `${BUYER_SHORT[short.data]} You can accept it later if they fix it before the offer ends.`, interrupts: true } : null) ??
     listed ??
     (managed && prepared.kind === "unread"
       ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
