@@ -62,6 +62,12 @@ describe('event labels', () => {
     expect(scheduleDates(event)).toHaveLength(2)
   })
 
+  it('lists the next ten dates of an event that came with more', () => {
+    const next = new Date(2026, 8, 9, 18)
+    const hours = Array.from({ length: 40 }, (_, i) => new Date(next.getTime() + i * 60 * 60_000))
+    expect(scheduleDates(eventAt('a', next, { recurrent_dates: hours.map((d) => d.toISOString()) }))).toEqual(hours.slice(0, 10))
+  })
+
   it('names the place from the places service, or the scene when it has none', () => {
     const land = eventAt('a', now, { x: 3, y: 4, scene_name: 'Scene' })
     expect(eventPlaceText(land, undefined)).toBe('Scene (3,4)')
@@ -76,16 +82,12 @@ describe('event ranges', () => {
     expect(rangeParam(new Date(Date.UTC(2026, 8, 8, 3, 4, 5, 678)))).toBe('2026-09-08T03:04:05Z')
   })
 
-  it('reads a calendar from the day before its first to the last second of its last day', () => {
-    const range = calendarRange(today, 5)
-    expect(range.from).toBe(rangeParam(addDays(today, -1)))
-    expect(range.to).toBe(rangeParam(new Date(addDays(today, 5).getTime() - 1000)))
+  it('reads a calendar up to the last second of its last day, whatever each event started before it', () => {
+    expect(calendarRange(today, 5)).toEqual({ to: rangeParam(new Date(addDays(today, 5).getTime() - 1000)) })
   })
 
-  it('reads a day from its midnight to its last second', () => {
-    const range = dayRange(today)
-    expect(range.from).toBe(rangeParam(today))
-    expect(range.to).toBe(rangeParam(new Date(addDays(today, 1).getTime() - 1000)))
+  it('reads a day up to its last second', () => {
+    expect(dayRange(today)).toEqual({ to: rangeParam(new Date(addDays(today, 1).getTime() - 1000)) })
   })
 })
 

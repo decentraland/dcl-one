@@ -14,6 +14,7 @@ import {
   type PublicClient
 } from 'viem'
 import { estimateGas, getTransaction } from 'viem/actions'
+import { noteMined } from '@web-core/shop-rpc'
 import { catalystUrl } from '../../catalyst/bases'
 import { config } from '../config'
 import { encodeContractCall, type ContractCall, type ContractData } from '../chain/contracts'
@@ -47,7 +48,14 @@ async function getReadClient(chainId: number): Promise<PublicClient> {
   const network = RPC_NETWORKS[chainId]
   const url = network && `${config.get('RPC_URL')}/${network}`
   if (!url) throw new Error(`No RPC url configured for chain ${chainId}`)
-  const client = createPublicClient({ transport: http(url) })
+  // The block a receipt names is kept, for the site header's MANA balances, read again after a publish.
+  const client = createPublicClient({ transport: http(url) }).extend(base => ({
+    getTransactionReceipt: async (args: { hash: Hash }) => {
+      const receipt = await base.getTransactionReceipt(args)
+      noteMined(chainId, receipt.blockNumber)
+      return receipt
+    }
+  }))
   readClients.set(chainId, client)
   return client
 }
