@@ -61,6 +61,11 @@ export function useSitesShopHost(): ShopWalletHost {
   return useMemo<ShopWalletHost>(() => {
     const walletKind = typeof window === "undefined" ? null : currentWalletKind(identity);
     const signIn = (opts?: { returnTo?: string }) => openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
+    // Signing in again leaves the page: Magic's logout gets to finish first, and the visitor comes back to where they pressed.
+    const signInAfresh = (opts?: { returnTo?: string }) => {
+      const redirectTo = opts?.returnTo ?? returnTo.current;
+      void disconnect().then(() => openSignIn({ redirectTo }));
+    };
     return {
       identity,
       walletKind,
@@ -71,12 +76,11 @@ export function useSitesShopHost(): ShopWalletHost {
           : identity && managedSignerFor(identity.signer)
             ? () => managedShopProvider(identity.signer, undefined, undefined, shopEthereumSend, shopEthereumOffer, shopResale)
             : null,
-      onSignIn: signIn,
+      // The login page sends an account that is signed in straight back. One whose in-app signer isn't here needs a new
+      // sign-in to get it, so the one it has ends first.
+      onSignIn: (opts) => (identity && walletKind === "managed" && !managedSignerFor(identity.signer) ? signInAfresh(opts) : signIn(opts)),
       onConnectWallet: () => signIn(),
-      // Signing in again leaves the page: Magic's logout gets to finish first.
-      onSwitchAccount: () => {
-        void disconnect().then(() => signIn());
-      },
+      onSwitchAccount: () => signInAfresh(),
       resolving: !hydrated,
       web3Usable: typeof window === "undefined" || !identity ? true : web3Usable(identity),
     };

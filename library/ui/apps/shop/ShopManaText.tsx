@@ -10,6 +10,8 @@ type ShopManaTextProps = {
   amount?: string
   /** `hidden` when the sentence already named MANA for an amount before this one. */
   unit?: 'shown' | 'hidden'
+  /** `false` for a line about both networks: its mark names neither on hover. */
+  tip?: boolean
 }
 
 /**
@@ -17,10 +19,10 @@ type ShopManaTextProps = {
  * For a line that says which currency is paid or received (its first mention) and for an amount in a sentence. Buttons,
  * titles, errors, waits and column names write the word alone.
  */
-export function ShopManaText({ network, amount, unit = 'shown' }: ShopManaTextProps) {
+export function ShopManaText({ network, amount, unit = 'shown', tip }: ShopManaTextProps) {
   return (
     <span className={styles.root}>
-      <ShopManaMark network={network} className={styles.mark} />
+      <ShopManaMark network={network} className={styles.mark} tip={tip} />
       {[amount, unit === 'shown' ? 'MANA' : undefined].filter(Boolean).join(' ')}
     </span>
   )

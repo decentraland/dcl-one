@@ -1,6 +1,7 @@
 // from: shop@053885fd:app/src/pages/MyStore.tsx (the overview: the tiles, best-selling items and recent sales)
 
 import { useContext, useMemo, useState, type ReactNode } from 'react'
+import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { GeneralExternalLink } from '../../../foundations/icons/general'
@@ -335,14 +336,19 @@ export function StoreRecentSales({
       {rows.length === 0 && status === 'loading' ? (
         <StoreEmpty testId="store-sales-loading">{t('myStore.salesLoading')}</StoreEmpty>
       ) : rows.length === 0 && status === 'failed' ? (
-        <div className={styles.failed} role="alert" data-testid="store-sales-error">
-          <StoreEmpty>{t('myStore.salesError')}</StoreEmpty>
-          {onRetry ? (
-            <Button size="sm" variant="secondary" onClick={onRetry}>
-              {t('myStore.retry')}
-            </Button>
-          ) : null}
-        </div>
+        <Alert
+          tone="error"
+          data-testid="store-sales-error"
+          actions={
+            onRetry ? (
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                {t('myStore.retry')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {t('myStore.salesError')}
+        </Alert>
       ) : rows.length === 0 ? (
         <StoreEmpty>{t('myStore.noSales')}</StoreEmpty>
       ) : (

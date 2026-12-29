@@ -37,7 +37,7 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import { fetchRentalListings } from "@shop/land/rentalListings";
-import { fetchBidsByAsset } from "@shop/market/lib/api";
+import { fetchBidsOnToken } from "@shop/market/lib/api";
 import type { Bid, Sale } from "@shop/market/lib/api";
 import type { Tiles } from "@shop/land/tiles";
 import { fetchTiles } from "../../land/tiles";
@@ -51,6 +51,7 @@ import { useSeo } from "../../discovery/catalogue-document";
 
 import { useManaRate } from "../../credits/hooks";
 import { manaWeiToUsdCents } from "@shop/checkout/lib/currency";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import LegacyOrderBuy from "./LegacyOrderBuy";
@@ -195,23 +196,18 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   if (!result) {
     const outage = nft.error ? indexOutage(nft.error) : null;
     return (
-      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.isLoading ? "loading" : nft.error ? "error" : "missing"} aria-busy={nft.isLoading || undefined}>
+      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.error ? "error" : "missing"}>
         <BackLink to={backTo} />
-        <div className="shop-landtoken__header shop-landtoken__header--empty" />
-        {nft.isLoading ? null : (
-          <div className="shop-landtoken__container">
-            <div className="shop-landtoken__notice" role={nft.error ? "alert" : "status"}>
-              <p>{nft.error ? (outage?.message ?? "This LAND could not be loaded.") : "This LAND was not found."}</p>
-              {nft.error ? (
-                <Button variant="secondary" size="md" onClick={() => nft.refetch()}>
-                  Try again
-                </Button>
-              ) : (
-                <Link className="shop-landtoken__link" to={backTo}>
-                  BROWSE LAND
-                </Link>
-              )}
-            </div>
+        {nft.error ? (
+          <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={() => nft.refetch()}>Try again</Button>}>
+            {outage ? "This LAND cannot be shown right now. This is a delay in our index." : "This LAND could not be loaded."}
+          </Alert>
+        ) : (
+          <div className="shop-landtoken__notice" role="status">
+            <p>This LAND was not found.</p>
+            <Link className="shop-landtoken__link" to={backTo}>
+              BROWSE LAND
+            </Link>
           </div>
         )}
       </div>
@@ -327,7 +323,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} />
+      <LandActivity chainId={nft.chainId} contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} reported={reported} name={nft.name} onSignIn={onSignIn} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
@@ -472,6 +468,7 @@ function LandActivity({
   partOfEstate,
   reported,
   name,
+  onSignIn,
 }: {
   chainId: number;
   contractAddress: string;
@@ -482,6 +479,7 @@ function LandActivity({
   partOfEstate: boolean;
   reported: boolean;
   name: string;
+  onSignIn?: () => void;
 }) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
@@ -517,7 +515,15 @@ function LandActivity({
                 icon={<ShopOffer size={32} aria-hidden="true" />}
                 title="There are no offers yet"
                 subtitle={offersLine}
-                action={!invite ? null : <SpaButtonLink to={shopPath("tokenBid", params)}>Make an offer</SpaButtonLink>}
+                action={
+                  !invite ? null : account ? (
+                    <SpaButtonLink to={shopPath("tokenBid", params)}>Make an offer</SpaButtonLink>
+                  ) : (
+                    <Button size="md" variant="secondary" onClick={() => onSignIn?.()}>
+                      Make an offer
+                    </Button>
+                  )
+                }
               />
             }
             failed={(retry) => <ActivityFailed what="offers" onRetry={retry} />}
@@ -767,7 +773,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
-      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
+      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} className="shop-landtoken__sale-note" /> : null}
       {rentalOpen && maxPrice ? (
         <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
           <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
@@ -788,7 +794,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
               </div>
             </div>
             {rental ? <PeriodPicker periods={rental.periods} value={period} onChange={setPeriod} /> : null}
-            {!isOwner && web3 && !reported ? (
+            {/* An email account that can send on Ethereum rents it from its own address, on the rent page. */}
+            {!isOwner && (web3 || byEmail) && !reported ? (
               <LinkButton
                 to={`${shopPath("tokenRent", params)}${period !== null ? `?period=${period}` : ""}`}
                 testId="land-rent"
@@ -871,6 +878,17 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                         {lockedReason}
                       </span>
                     </>
+                  ) : !account ? (
+                    <Button
+                      className="shop-landtoken__wide"
+                      variant="secondary"
+                      contentLayout="center"
+                      startIcon={<img src={offerIcon} alt="" width={24} height={24} />}
+                      onClick={() => onSignIn?.()}
+                      data-testid="make-offer"
+                    >
+                      Make an offer
+                    </Button>
                   ) : (
                     <LinkButton to={shopPath("tokenBid", params)} testId="make-offer" variant="secondary" icon={<img src={offerIcon} alt="" width={24} height={24} />}>
                       Make an offer
@@ -886,16 +904,16 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             Manage
           </LinkButton>
         ) : null}
-        {isOwner && !web3 && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
-          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
+        {isOwner && !web3 && offersHere && order ? (
+          // An email account takes its listing down from its own address. The item page's own button is hidden on a LAND.
+          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="text">
             Remove listing
           </LinkButton>
         ) : null}
         {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. Nor for an Estate with
             no parcels, which its registry doesn't transfer. */}
         {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !noLand && !isHeldByRentals(asset) ? (
-          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
+          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="dark">
             Transfer
           </LinkButton>
         ) : null}
@@ -1031,7 +1049,7 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
 const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
 /** A full-width Button that goes to a page of the Shop; `unavailable` keeps it in reach, with its reason, going nowhere. */
-function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
+function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary" | "dark" | "text"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
   return (
@@ -1240,7 +1258,7 @@ function BidList({
   /** Shown when the read fails, given another try. */
   failed?: (retry: () => void) => ReactNode;
 }) {
-  const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
+  const bids = useShopQuery(["land-bids", contractAddress, tokenId], (signal) => fetchBidsOnToken(shopClient(), contractAddress, tokenId, { signal, sleep: defaultSleep }));
   // Updating, accepting and cancelling a LAND bid are Ethereum transactions (useLandActions).
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
@@ -1250,7 +1268,7 @@ function BidList({
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
   const accepting = useAcceptingOffer(tokenKey({ chainId, contractAddress, tokenId }));
-  const rows: Bid[] = bids.data?.results ?? [];
+  const rows: Bid[] = bids.data ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
     return bids.data ? <>{empty}</> : null;

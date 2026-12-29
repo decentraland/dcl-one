@@ -1028,6 +1028,55 @@ async fn a_confirmation_the_provider_did_not_take_is_not_counted() {
     }
 }
 
+/// The mails of an address that one network may ask for are counted by the pinned client address.
+#[tokio::test]
+async fn a_confirmation_counts_for_the_network_that_asks() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let set = "/notifications/set-email";
+    let ask = async |email: &str, ip: Option<&str>| {
+        let wallet = alloy::signers::local::PrivateKeySigner::random();
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let mut headers = signed_headers_by(&wallet, "put", set, signer, true, &now).await;
+        if let Some(ip) = ip {
+            headers.insert("x-real-ip", ip.parse().unwrap());
+        }
+        let body = Some(json!({ "email": email }));
+        send(app(state.clone()), "PUT", set, headers, body).await.0
+    };
+    // No mailer is configured: a request within its budgets fails there, and is given back.
+    let admitted = StatusCode::INTERNAL_SERVER_ERROR;
+    // An internal address is no client's: its share, used up too, refuses nobody.
+    for (network, internal, same, others) in [
+        (
+            "203.0.113.9",
+            "10.0.0.5",
+            ["203.0.113.9", "::ffff:203.0.113.9"],
+            [Some("203.0.113.10"), Some("10.0.0.5"), None],
+        ),
+        (
+            "2001:db8:1::/48",
+            "fd00::/48",
+            ["2001:db8:1::5", "2001:db8:1:2::5"],
+            [Some("2001:db8:2::5"), Some("fd00::5"), None],
+        ),
+    ] {
+        let email = format!("new-{}@example.com", Uuid::new_v4().simple());
+        for asker in [network, internal] {
+            super::store::test_support::use_up_share(state.store.pool(), &email, asker).await;
+        }
+        for ip in same {
+            let status = ask(&email, Some(ip)).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{ip}");
+        }
+        for ip in others {
+            assert_eq!(ask(&email, ip).await, admitted, "{ip:?}");
+        }
+    }
+}
+
 /// The profile is read before a mail is counted, and not to clear or refuse an address.
 #[tokio::test]
 async fn a_request_that_ends_during_the_profile_read_counts_no_mail() {
@@ -1512,6 +1561,88 @@ async fn unsubscribe_links_are_refused_while_social_writes_are_disabled() {
             .email
             .is_none(),
         "nothing was written"
+    );
+}
+
+/// A body with one setting changes that one: the flags and types it leaves
+/// out keep what is stored, such as an email link's opt-out.
+#[tokio::test]
+async fn a_body_with_one_setting_keeps_the_others() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let (event, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let warehouse = Router::new().fallback(move |axum::Json(sent): axum::Json<Value>| {
+        event.send(sent).unwrap();
+        async { StatusCode::OK }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, warehouse).await });
+    let settings = crate::analytics::Settings {
+        context: Some("fixture".into()),
+        api_url: Some(url),
+        api_token: Some("fixture-token".into()),
+        environment: Some("fixture".into()),
+        request_timeout_ms: None,
+    };
+    let http = crate::http::Outbound::for_tests();
+    state.set_analytics(
+        crate::analytics::Analytics::new(&http, settings)
+            .unwrap()
+            .unwrap(),
+    );
+    let path = "/notifications/subscription";
+    let me = alloy::signers::local::PrivateKeySigner::random();
+    let address = Address::parse(&format!("{:#x}", me.address())).unwrap();
+    let mut put = async |body: Value| {
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let signer = r#"{"signer":"dcl:explorer"}"#;
+        let headers = signed_headers_by(&me, "put", path, signer, true, &now).await;
+        let (status, _) = send(app(state.clone()), "PUT", path, headers, Some(body)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let subscription = state.store.get_subscription(&address).await.unwrap();
+        let details = subscription.details;
+        let sent = tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, events.recv());
+        let sent = sent.await.expect("hang guard: no event").unwrap();
+        assert_eq!(
+            sent["body"]["subscription_details"], details,
+            "the event has them all"
+        );
+        (
+            details["ignore_all_email"].as_bool().unwrap(),
+            details["ignore_all_in_app"].as_bool().unwrap(),
+            details["message_type"]["bid_received"]["email"]
+                .as_bool()
+                .unwrap(),
+        )
+    };
+    let bids = |email: bool| json!({ "bid_received": { "email": email, "in_app": true } });
+    assert_eq!(
+        put(json!({ "message_type": bids(false) })).await,
+        (false, false, false),
+        "the first write of an account"
+    );
+    state.store.unsubscribe_email(&address, None).await.unwrap();
+    assert_eq!(
+        put(json!({ "message_type": bids(true) })).await,
+        (true, false, true)
+    );
+    assert_eq!(
+        put(json!({ "ignore_all_in_app": true, "message_type": {} })).await,
+        (true, true, true)
+    );
+    let whole = json!({ "ignore_all_email": false, "ignore_all_in_app": false, "message_type": bids(false) });
+    assert_eq!(put(whole).await, (false, false, false));
+    sqlx::query("UPDATE social.subscriptions SET details='null' WHERE address=$1")
+        .bind(&address)
+        .execute(state.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        put(json!({ "ignore_all_email": true, "message_type": bids(false) })).await,
+        (true, false, false),
+        "a stored document that is no object"
     );
 }
 

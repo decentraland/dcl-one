@@ -1,9 +1,9 @@
 //! The balance moves: the settlement's spend (earned first, reject-if-short
 //! under the wallet lock, the outstanding authorizations counted against the
-//! budget) and revoke (paid first, floored at zero, the shortfall reported).
-//! Every move writes its `credits.ledger` rows in the same transaction as the
-//! balance update, from the same NUMERIC values, filtered by a NUMERIC `> 0`
-//! predicate.
+//! budget unless the credit still held its price) and revoke (paid first,
+//! floored at zero, the shortfall reported). Every move writes its
+//! `credits.ledger` rows in the same transaction as the balance update, from
+//! the same NUMERIC values, filtered by a NUMERIC `> 0` predicate.
 //!
 //! Every earlier version of this decided in Rust with
 //! `portion.parse::<f64>().unwrap_or(0.0) > 0.0` while the effect was applied
@@ -91,7 +91,9 @@ impl Credits {
 
     /// The debit of a usage settlement: the credit was authorized and used on
     /// chain, so the operator's block, which refuses new pledges, does not
-    /// hold it back.
+    /// hold it back. Nor do the wallet's other open pledges when the credit
+    /// `was_held`: its price was set aside beside theirs. A debit that had no
+    /// hold leaves them covered.
     pub(crate) async fn settle_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -99,6 +101,7 @@ impl Credits {
         amount: &str,
         tx_ref: &str,
         idempotency_key: Option<&str>,
+        was_held: bool,
     ) -> Result<GrantOutcome, ApiError> {
         let amount = CreditAmount::parse_non_negative(amount)?;
         if amount.is_zero() {
@@ -163,7 +166,7 @@ impl Credits {
             "SELECT available::text AS available, \
                     (available - COALESCE(( \
                          SELECT SUM(usd_cents) FROM credits.authorizations \
-                         WHERE address = $1 AND status IN ('authorized', 'retired') \
+                         WHERE address = $1 AND status IN ('authorized', 'retired') AND NOT $4 \
                      ), 0)::numeric / $3::numeric >= $2::numeric) AS sufficient, \
                     LEAST(earned_available, $2::numeric)::text AS earned_spent, \
                     ($2::numeric - LEAST(earned_available, $2::numeric))::text AS paid_spent \
@@ -172,6 +175,7 @@ impl Credits {
         .bind(address)
         .bind(amount)
         .bind(UsdCents::CENTS_PER_CREDIT)
+        .bind(was_held)
         .fetch_optional(&mut **tx)
         .await?;
 

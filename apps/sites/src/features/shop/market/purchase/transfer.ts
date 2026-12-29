@@ -28,7 +28,7 @@ export class RecipientRefusesError extends Error {
 }
 
 /** Capitals and small letters together carry a checksum (EIP-55); an address all in one case carries none. */
-function mistyped(address: string): boolean {
+export function mistyped(address: string): boolean {
   const digits = address.slice(2);
   return digits !== digits.toLowerCase() && digits !== digits.toUpperCase() && !isAddress(address, { strict: true });
 }

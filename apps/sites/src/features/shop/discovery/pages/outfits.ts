@@ -5,6 +5,7 @@ import { ENDPOINTS } from "@shop/api/endpoints";
 import type { AuthIdentity } from "@web-core/auth/identity";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { slotOf } from "@shop/discovery/lib/outfit";
+import { isEthereumItem } from "@shop/discovery/lib/pricing";
 import { outfitItemKey, outfitRefKey, outfitRefOf, parseOutfitItemRef, type OutfitItemRef } from "@shop/discovery/lib/outfitRef";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -144,7 +145,8 @@ export function outfitRadialGradient(outfit: Pick<Outfit, "gradientFrom" | "grad
 
 export type OutfitItemState = "purchasable" | "unavailable" | "own_listing" | "in_cart";
 
-export function isListingUnavailable(item: Pick<CatalogItem, "priceCredits" | "tokenId" | "available" | "manaWei" | "onSale">): boolean {
+export function isListingUnavailable(item: Pick<CatalogItem, "priceCredits" | "tokenId" | "available" | "manaWei" | "onSale" | "listingType" | "chainId">): boolean {
+  if (isEthereumItem(item)) return true;
   if (item.onSale === false) return true;
   if (item.priceCredits <= 0 && !item.manaWei) return true;
   return !item.tokenId && typeof item.available === "number" && item.available <= 0;

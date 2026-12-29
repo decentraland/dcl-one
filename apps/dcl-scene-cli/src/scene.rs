@@ -2,7 +2,7 @@ use crate::ux::{TrySteps, UserError};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const DRIVER_COMMON: &str = include_str!("templates/driver-common.mjs");
 
@@ -134,6 +134,19 @@ impl Project {
                 TrySteps::one("add \"main\": \"bin/index.js\" to scene.json"),
             )
             .why("\"main\" names the bundle file the explorer loads")
+            .into());
+        }
+        if Path::new(main)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(UserError::new(
+                format!(
+                    "scene.json \"main\" must be a relative path inside the scene folder (got \"{main}\")"
+                ),
+                TrySteps::one("set \"main\": \"bin/index.js\" in scene.json"),
+            )
+            .why("the bundle is built into the scene folder and published from it")
             .into());
         }
         if self.root.join(main).is_dir() {
@@ -525,6 +538,28 @@ mod tests {
             "*\n!deploy-target\n",
             "a second visit rewrites nothing"
         );
+    }
+
+    /// `main` names a file under the scene folder: a path that climbs out
+    /// of it or starts at the filesystem root is refused before any use.
+    #[test]
+    fn main_is_a_relative_path_inside_the_scene_folder() {
+        let t = Tmp::new("main-inside");
+        let main_of = |main: &str| {
+            Project {
+                root: t.0.clone(),
+                scene_json: serde_json::json!({ "main": main }),
+            }
+            .main_output()
+        };
+        for inside in ["bin/index.js", "./bin/index.js", "index.js"] {
+            assert_eq!(main_of(inside).unwrap(), inside);
+        }
+        let absolute = t.0.join("bin/index.js").display().to_string();
+        for outside in ["../outside.js", "bin/../../outside.js", absolute.as_str()] {
+            let err = main_of(outside).unwrap_err().to_string();
+            assert!(err.contains("relative path inside"), "{outside}: {err}");
+        }
     }
 
     #[test]

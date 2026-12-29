@@ -534,9 +534,9 @@ async fn the_widget_sends_the_callers_options_under_the_servers_own() {
 }
 
 /// A checkout names its token in `nftData` or in the call it pays for; a
-/// reported one is refused either way, and another parcel is not.
+/// reported or a flagged one is refused either way, and another parcel is not.
 #[tokio::test]
-async fn a_reported_token_is_not_bought_through_the_widget() {
+async fn a_reported_or_flagged_token_is_not_bought_through_the_widget() {
     use alloy_sol_types::SolCall as _;
     let Some(db) = OwnDb::create("transak_widget_reported").await else {
         return;
@@ -545,8 +545,10 @@ async fn a_reported_token_is_not_bought_through_the_widget() {
     let app = replica(&db.pool, &url);
     let land = crate::land_authz::LAND_MAINNET.land_registry;
     let reported = crate::reported::a_reported_parcel();
+    super::super::moderation::tests::flag(&db.pool, "ethereum", land, "token", "2").await;
     for (parcel, want) in [
         (reported.as_str(), StatusCode::FORBIDDEN),
+        ("2", StatusCode::FORBIDDEN),
         ("1", StatusCode::OK),
     ] {
         let order = crate::evm::abi::executeOrderCall {
