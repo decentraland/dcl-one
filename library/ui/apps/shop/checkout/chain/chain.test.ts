@@ -35,6 +35,7 @@ import {
   relaySignedMetaTransaction,
   SignatureDeclinedError,
 } from "./metatx";
+import { minedThrough, noteMined } from "../../../../../web-core/shop-rpc";
 import { createRpcReader, defaultSleep, waitForReceipt, type ChainReader } from "./rpc";
 import { RefusedBeforeWallet, accountCodeKind, isWalletRefusal, sendAndConfirm, TxPendingError, TxRevertedError } from "./wallet";
 
@@ -755,6 +756,28 @@ describe("the RPC reader", () => {
     };
     expect(await waits()).toEqual([...Array(30).fill(500), 2_000, 2_000, 2_000]);
     expect(new Set(await waits(5_000))).toEqual(new Set([5_000]));
+  });
+});
+
+describe("the newest block a receipt told this page of", () => {
+  const receiptIn = (blockNumber: string, status = "0x1") =>
+    createRpcReader({ url: () => "http://rpc.test", fetchImpl: (async () => Response.json({ result: { transactionHash: "0x01", status, blockNumber } })) as typeof fetch }).receipt(CHAIN.AMOY, "0x01");
+
+  it("is kept by chain, a revert's too, and never goes back", async () => {
+    expect(minedThrough(CHAIN.AMOY)).toBeUndefined();
+    await receiptIn("0x10");
+    expect(minedThrough(CHAIN.AMOY)).toBe(16n);
+    await receiptIn("0x12", "0x0");
+    await receiptIn("0x11");
+    expect(minedThrough(CHAIN.AMOY)).toBe(18n);
+    expect(minedThrough(CHAIN.SEPOLIA)).toBeUndefined();
+  });
+
+  it("is not taken from what is no block", () => {
+    for (const block of [undefined, null, "", "latest", 7, "7"]) noteMined(CHAIN.SEPOLIA, block);
+    expect(minedThrough(CHAIN.SEPOLIA)).toBeUndefined();
+    noteMined(CHAIN.SEPOLIA, 7n);
+    expect(minedThrough(CHAIN.SEPOLIA)).toBe(7n);
   });
 });
 

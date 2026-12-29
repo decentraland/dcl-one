@@ -41,8 +41,11 @@ export function useManaPayment(account: string | null, chainId: ChainId, price: 
 /** Read out while the purchase waits for the balance; on screen, Buy shows it. */
 export const CHECKING_MANA = "Checking your MANA balance…";
 
-/** How the purchase is paid, or why it can't be yet: the balance couldn't be read, or falls short of the price. */
-export function ManaPaymentNote({ payment, chainId }: { payment: ManaPayment; chainId: ChainId }) {
+/**
+ * How the purchase is paid, or why it can't be yet: the balance couldn't be read, or falls short of the price.
+ * `feeShort`: the wallet's ETH doesn't cover the network fee, and its own notice (`WalletFeeNote`) says how it is paid.
+ */
+export function ManaPaymentNote({ payment, chainId, feeShort = false }: { payment: ManaPayment; chainId: ChainId; feeShort?: boolean }) {
   if (payment.failed) {
     return (
       <Alert
@@ -60,6 +63,7 @@ export function ManaPaymentNote({ payment, chainId }: { payment: ManaPayment; ch
     );
   }
   if (payment.short !== null) return <ManaShortWarning balance={payment.short} chainId={chainId} />;
+  if (feeShort) return null;
   return (
     <Alert tone="info">
       Paid with <ShopManaText network={manaNetworkOf(chainId)} /> from your wallet on <b>{chainLabel(chainId)}</b>. Your wallet also pays the network fee.

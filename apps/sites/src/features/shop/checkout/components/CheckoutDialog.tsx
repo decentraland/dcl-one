@@ -73,9 +73,8 @@ export const LeaveHoldReleased = createContext(false);
 
 /**
  * While `busy`, the browser asks before the page is left, which would leave a purchase being sent unwatched. Each dialog
- * calls it, not its shell: Buy now keeps it through the approval step drawn in the shell's place, while the cart's page
- * stops drawing its dialog during an approval, so the cart holds only while it processes. It changes with the screen, before
- * that is drawn: a purchase shown as running already asks, and one shown as over no longer does.
+ * calls it, not its shell: Buy now asks from its press of Buy, and the cart only once the payment is authorized. It changes
+ * with the screen, before that is drawn: a purchase shown as running already asks, and one shown as over no longer does.
  */
 export function useLeaveHold(busy: boolean) {
   const released = useContext(LeaveHoldReleased);
@@ -147,6 +146,9 @@ export function DialogShell(props: {
   testId: string;
   busy: boolean;
   onClose(): void;
+  /** Both true unless given: a step whose loss costs the buyer the purchase is left by its close button. */
+  closeOnBackdrop?: boolean;
+  closeOnEscape?: boolean;
   /** The processing and loading screens keep the card's full height. */
   tall?: boolean;
   /** The packs that finish a purchase need the design's wider card (791px). */
@@ -171,9 +173,8 @@ export function DialogShell(props: {
   children: ReactNode;
 }) {
   // The status region stays empty through the dialog's first paint, then holds the current status: a region inserted with
-  // its text already in it (the shell coming back from a wallet approval, the cart's dialog opening on a running
-  // purchase) is not read out, and an effect alone runs in the same task as the click that opened the dialog. A step
-  // that ends before that paint is never read.
+  // its text already in it (the cart's dialog opening on a running purchase) is not read out, and an effect alone runs in
+  // the same task as the click that opened the dialog. A step that ends before that paint is never read.
   const [painted, setPainted] = useState(false);
   useEffect(() => {
     let frame = requestAnimationFrame(() => {
@@ -227,6 +228,8 @@ export function DialogShell(props: {
       className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
+      closeOnBackdrop={props.closeOnBackdrop}
+      closeOnEscape={props.closeOnEscape}
       initialFocusRef={dialogRef}
       returnFocusRef={props.returnFocusRef}
       onClose={props.onClose}
@@ -634,9 +637,10 @@ export function PendingBody({ text, wait, testId, checking = false, children }: 
 
 /**
  * Figma `shop-purchase-modal` processing: the 48px logo, then what is happening in heading/4 over the progress bar 8px
- * under it, indeterminate since a purchase's duration is unknown, and named by that text. `children`: what can be done meanwhile.
+ * under it, indeterminate since a purchase's duration is unknown, and named by that text. `count`: which of several
+ * payments it is ("1/2"), beside the bar; the dialog's status says it aloud. `children`: what can be done meanwhile.
  */
-export function ProcessingBody({ text, children }: { text: string; children?: ReactNode }) {
+export function ProcessingBody({ text, count, children }: { text: string; count?: string; children?: ReactNode }) {
   const textId = useId();
   return (
     <DialogBody processing>
@@ -645,7 +649,7 @@ export function ProcessingBody({ text, children }: { text: string; children?: Re
         <div className={styles.processing} id={textId}>
           {text}
         </div>
-        <ProgressBar aria-labelledby={textId} indeterminate className={styles.progress} />
+        <ProgressBar aria-labelledby={textId} indeterminate valueLabel={count} className={styles.progress} />
       </div>
       {children}
     </DialogBody>

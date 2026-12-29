@@ -18,11 +18,12 @@ export const sameToken = (a: { chainId: number; contractAddress: string; tokenId
 /** Which listing a token has. One with no id can't be told from another, so nothing is taken down for it. */
 export type ListingRef = { kind: "trade" | "order"; id: string };
 
-/** `dead`: a signed listing this page already saw cancelled, which the index may still list for a while. It has none. */
-export function listingOf(token: Pick<MyAsset, "isOnSale" | "listing">, dead: (tradeId: string) => boolean = () => false): ListingRef | null {
+/** `dead`: whether this page already saw a listing taken down, by its id, which the index may still list for a while. It has none. */
+export function listingOf(token: Pick<MyAsset, "isOnSale" | "listing">, dead: (id: string) => boolean = () => false): ListingRef | null {
   if (!token.isOnSale || !token.listing) return null;
-  if (token.listing.tradeId) return dead(token.listing.tradeId) ? null : { kind: "trade", id: token.listing.tradeId };
-  return { kind: "order", id: token.listing.orderId };
+  const { tradeId, orderId } = token.listing;
+  if (dead(tradeId || orderId)) return null;
+  return tradeId ? { kind: "trade", id: tradeId } : { kind: "order", id: orderId };
 }
 
 export const sameListing = (a: ListingRef | null, b: ListingRef | null): boolean => a?.kind === b?.kind && a?.id === b?.id;
@@ -160,9 +161,9 @@ export function orderKey(order: SellerOrder): string {
   return [order.chainId, order.marketplaceAddress.toLowerCase(), order.tradeId ? "trade" : "order", order.tradeId || order.id].join(":");
 }
 
-/** Exclude receipts already confirmed on this page even while the index still shows a signed listing. */
-export function liveOrders(orders: SellerOrder[], dead: (tradeId: string) => boolean, removed?: ListingRef | null): SellerOrder[] {
-  return orders.filter((row) => !(row.tradeId && dead(row.tradeId)) && !(removed && sameListing(orderRef(row), removed)));
+/** Leaves out what this page already saw taken down (`dead`, by its id), even while the index still shows it. */
+export function liveOrders(orders: SellerOrder[], dead: (id: string) => boolean, removed?: ListingRef | null): SellerOrder[] {
+  return orders.filter((row) => !dead(orderRef(row).id) && !(removed && sameListing(orderRef(row), removed)));
 }
 
 /** The index may omit a still-open order on another marketplace. An empty book alone cannot prove the token is off sale. */

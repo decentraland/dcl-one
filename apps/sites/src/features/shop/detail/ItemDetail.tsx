@@ -5,7 +5,7 @@
 //       v2 ui3/src/marketplace/pages/MkAssetDetailView.tsx, MkAssetPage.tsx (superseded)
 // Licence of the Marketplace parts: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 
-import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
 import { Alert, Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow, GeneralRightArrow, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, Skeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
@@ -683,6 +683,7 @@ export default function ItemDetail() {
   // The offer dialog opened in place from the Offers tab (below).
   const [offering, setOffering] = useState(false);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
+  const buttonsNoteId = useId();
   // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
@@ -820,16 +821,13 @@ export default function ItemDetail() {
   }
   if (identityError && !current.name) {
     return (
-      <div className="shop-page" data-testid="item-error">
+      <div className="shop-pdp-error" data-testid="item-error">
         {unavailable ? (
           <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={retryIdentity} />
         ) : (
-          <div className="shop-page__error" role="alert">
-            <p>{t("itemDetail.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={retryIdentity}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" actions={<Button variant="secondary" size="sm" onClick={retryIdentity}>{t("loadMore.retry")}</Button>}>
+            {t("itemDetail.loadError")}
+          </Alert>
         )}
       </div>
     );
@@ -881,8 +879,9 @@ export default function ItemDetail() {
   const canReprice = !reported && (marketplaceWeb3 || emailTrades);
   // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
   const canSell = !reported && (canReprice || tradesOnEthereum);
-  // What an email account signed on Ethereum it takes down from its own address there (RemoveEthereumListing).
-  const canRemove = marketplaceWeb3 || emailTrades || (sendsOnEthereum && !!listingRef.tradeId);
+  // On Ethereum an email account takes its listing down from its own address (RemoveEthereumListing), a NAME's too: no buyer's
+  // reclaim is involved.
+  const canRemove = marketplaceWeb3 || emailTrades || (byEmail && current.chainId === landChainId());
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -938,9 +937,12 @@ export default function ItemDetail() {
         : null,
   };
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
-  const offersResale = canBuyResale && hasResales;
-  // With only this account's own copies in that list there is nothing for it to buy: the button leads there and says no more.
-  const onlyOwnResales = offersResale && [...resales, ...(classicQ.data ?? [])].every((r) => sameAddress(r.seller, account));
+  const othersResale = [...resales, ...(classicQ.data ?? [])].some((r) => !sameAddress(r.seller, account));
+  // Without someone else's copy in what is read so far, the rest says whether there is one to buy.
+  const readsResales = canBuyResale && !othersResale && !listingsRead.loaded && !listingsRead.failed;
+  const offersResale = canBuyResale && hasResales && !readsResales;
+  // Every copy on sale is this account's own: there is none it can buy.
+  const onlyOwnResales = offersResale && !othersResale && listingsRead.loaded;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
   // The offer dialog opens in place from the Offers tab, on a token or on an item of a Polygon collection (an item's
   // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
@@ -958,15 +960,14 @@ export default function ItemDetail() {
         <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
         </Button>
-        {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
       </div>
     ) : null;
   // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
   const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
-  // It goes above Make offer, which waits for it: a button that came later would push the other from under the pointer.
-  const awaitsResales = canBuyResale && !offersResale && !isTokenRoute && network === "ethereum" && !listingsRead.loaded && !listingsRead.failed;
+  // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
+  const awaitsResales = readsResales && !isTokenRoute && network === "ethereum";
   // LAND and a NAME are one of a kind, not a copy of an item.
   const isCopy = isTokenRoute && !isLand && current.category !== "ens";
   // Only an item, and so its copies, has one.
@@ -982,17 +983,32 @@ export default function ItemDetail() {
     .join(" ");
   const buyResale = offersResale ? (
     <Button
-      variant={!resaleLeads ? "text" : onlyOwnResales ? "secondary" : "primary"}
+      variant={resaleLeads ? "primary" : "text"}
       size="lg"
       className="shop-pdp__resale"
-      startIcon={onlyOwnResales ? undefined : <ShopSale size={20} aria-hidden="true" />}
+      startIcon={<ShopSale size={20} aria-hidden="true" />}
       data-testid="buy-resale"
       aria-controls="shop-resales"
+      aria-disabled={onlyOwnResales || undefined}
+      aria-describedby={onlyOwnResales ? buttonsNoteId : undefined}
       onClick={openResales}
     >
-      {pdpText(onlyOwnResales ? "itemDetail.viewListings" : "itemDetail.buyResale")}
+      {pdpText("itemDetail.buyResale")}
     </Button>
   ) : null;
+  /** Whether Notify me or a resale goes under Make offer. */
+  const hasLinks = notifies || (!!buyResale && !resaleLeads);
+  // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
+  const saysOfButtons = [
+    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: resales.length + (classicQ.data?.length ?? 0) }) : null,
+    makeOffer && picksCopy ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
+  ].filter(Boolean);
+  const buttonsNote =
+    saysOfButtons.length > 0 ? (
+      <Alert tone="info" id={buttonsNoteId} data-testid="buttons-note">
+        {saysOfButtons.join(" ")}
+      </Alert>
+    ) : null;
   const reportedNotice = reported ? (
     <Alert tone="warning" data-testid="token-reported">
       {REPORTED_LINE}
@@ -1283,7 +1299,7 @@ export default function ItemDetail() {
               ) : (
                 // Figma pdp-buy-section, type=not-on-sale: "Not for Sale" and why, the stock (or that it is out), then notify me
                 // and the resale, then a few similar items on sale.
-                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")} aria-busy={awaitsResales || undefined}>
+                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")}>
                   <div className="shop-pdp__status">
                     <div className="shop-pay__price" data-variant="none" data-testid="item-price">
                       <span>{t("itemDetail.notForSale")}</span>
@@ -1314,12 +1330,19 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                   {resaleLeads ? buyResale : null}
-                  {awaitsResales ? <Skeleton tone="neutral" className="shop-pdp__resale-wait" data-testid="resales-loading" /> : makeOffer}
-                  {notifies || (buyResale && !resaleLeads) ? (
+                  {awaitsResales ? (
+                    <div aria-busy="true" data-testid="resales-loading">
+                      <Skeleton className="shop-pdp__resale-wait" />
+                    </div>
+                  ) : null}
+                  {makeOffer}
+                  {hasLinks ? null : buttonsNote}
+                  {hasLinks ? (
                     <div className="shop-pdp__ctas">
                       {/* The alert is the item's: on one copy's page it would not tell of that copy. */}
                       {notifies ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
                       {resaleLeads ? null : buyResale}
+                      {buttonsNote}
                     </div>
                   ) : null}
                   {similar.length > 0 ? (

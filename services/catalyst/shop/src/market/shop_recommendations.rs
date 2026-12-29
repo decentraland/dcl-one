@@ -260,7 +260,7 @@ fn take_unchecked<'a>(
     }
 }
 
-/// What the trending rounds read a batch of keys' rows with. Every batch
+/// What the trending and suggested rounds read a batch of keys' rows with. Every batch
 /// of one hydration must read the same snapshot, or the rounds can
 /// disagree.
 pub(super) trait HydrateKeys {
@@ -576,6 +576,64 @@ async fn resolve_profile<'a>(
         .collect())
 }
 
+/// A page of twelve can check 36 keys, then 128, then 512. Bigger
+/// pages take their larger first lookup out of the same total budget.
+const SUGGESTED_MAX_KEYS: usize = 676;
+const SUGGESTED_WIDEN_FOR: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Only a short page that reached the first score limit can need a tail.
+pub(super) fn suggested_tail_limit(
+    limit: usize,
+    checked: usize,
+    eligible: usize,
+    seeds: usize,
+) -> usize {
+    if eligible >= limit || checked < limit * 3 {
+        return 0;
+    }
+    let edges = seeds * super::super::neighbours::NEIGHBORS_PER_ITEM;
+    edges.min(SUGGESTED_MAX_KEYS).saturating_sub(checked)
+}
+
+/// Fetch consecutive score ranges on one snapshot. The lookup returns only
+/// eligible rows, in no particular order. The caller takes the shortlist in
+/// score order, including when the last batch has more rows than it needs.
+pub(super) async fn hydrate_suggested<H: HydrateKeys>(
+    scored: &[super::super::neighbours::Scored],
+    target: usize,
+    hydrator: &mut H,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<HashMap<String, UnifiedItem>, H::Error> {
+    let mut by_key = HashMap::new();
+    let mut remaining = scored;
+    // The first score query returns at most 120 keys and fits in one
+    // lookup. The tail gets at most two. Let a started query complete on
+    // its snapshot so the trending floor can still read it.
+    for size in [128, 512] {
+        if by_key.len() >= target
+            || remaining.is_empty()
+            || deadline.is_some_and(|end| tokio::time::Instant::now() >= end)
+        {
+            break;
+        }
+        let (batch, rest) = remaining.split_at(size.min(remaining.len()));
+        remaining = rest;
+        let keys = batch
+            .iter()
+            .filter_map(|s| {
+                let (contract, item) = s.id.rsplit_once('-')?;
+                Some((s.network.clone(), contract.to_string(), item.to_string()))
+            })
+            .collect();
+        for row in hydrator.hydrate(keys).await? {
+            let Some(item) = &row.item_id else { continue };
+            let id = format!("{}-{item}", row.contract_address);
+            by_key.insert(item_key(row.network.db_name(), &id), row);
+        }
+    }
+    Ok(by_key)
+}
+
 /// `/v3/catalog/suggested`: the co-ownership neighbours (`neighbours`) of a
 /// weighted profile (the items the wallet holds, the caller's favourites,
 /// the `equipped` ids or URNs, the request's `seeds`), minus the profile and
@@ -696,36 +754,44 @@ pub(super) async fn personal_rows(
     skip.extend(profile.iter().map(|(key, _)| key.clone()));
     // Every item the wallet holds stays out, not only the holdings its
     // seeds were drawn from.
-    let scored = super::super::neighbours::weighted_neighbours_of(
+    use super::super::neighbours::weighted_neighbours_of;
+    let target = limit * 3;
+    let mut scored = weighted_neighbours_of(
         &mut *read.tx,
         &seeds,
         &skip,
         profile_for,
-        crate::market::casts::len_i64(limit * 3),
+        crate::market::casts::len_i64(target),
     )
     .await?;
-    if scored.is_empty() {
-        return Ok(Vec::new());
+    let mut hydrator = super::KeysOnRead {
+        state,
+        read,
+        filters,
+        rate,
+    };
+    let mut by_key = hydrate_suggested(&scored, target, &mut hydrator, None).await?;
+
+    // A full page keeps the original top-N query and diversity pool. Only
+    // score the tail if the page is short and the first limit may have
+    // hidden more edges. Exclude every checked key on its own network,
+    // including the ones that failed the listing check.
+    let tail_limit = suggested_tail_limit(limit, scored.len(), by_key.len(), seeds.len());
+    if tail_limit > 0 {
+        let deadline = tokio::time::Instant::now() + SUGGESTED_WIDEN_FOR;
+        skip.extend(scored.iter().map(|s| item_key(&s.network, &s.id)));
+        let tail = weighted_neighbours_of(
+            &mut *hydrator.read.tx,
+            &seeds,
+            &skip,
+            profile_for,
+            crate::market::casts::len_i64(tail_limit),
+        )
+        .await?;
+        let missing = target - by_key.len();
+        by_key.extend(hydrate_suggested(&tail, missing, &mut hydrator, Some(deadline)).await?);
+        scored.extend(tail);
     }
-    let keys: Vec<ItemKey> = scored
-        .iter()
-        .filter_map(|s| {
-            let (contract, item) = s.id.rsplit_once('-')?;
-            Some((s.network.clone(), contract.to_string(), item.to_string()))
-        })
-        .collect();
-    let hydrated = super::items_by_keys(state, read, &keys, filters, rate).await?;
-    let by_key: HashMap<String, &UnifiedItem> = hydrated
-        .iter()
-        .map(|i| {
-            let id = format!(
-                "{}-{}",
-                i.contract_address,
-                i.item_id.clone().unwrap_or_default()
-            );
-            (item_key(i.network.db_name(), &id), i)
-        })
-        .collect();
     let candidates: Vec<RailCandidate> = scored
         .iter()
         .filter_map(|s| {
@@ -745,11 +811,12 @@ pub(super) async fn personal_rows(
                 score: s.score,
             })
         })
+        .take(target)
         .collect();
     Ok(rerank_for_diversity(candidates, limit, wearable_ratio)
         .into_iter()
         .filter_map(|c| {
-            let item = (*by_key.get(&c.id)?).clone();
+            let item = by_key.remove(&c.id)?;
             let source = profile
                 .iter()
                 .find(|(key, _)| Some(key) == c.trigger.as_ref())

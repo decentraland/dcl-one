@@ -1,12 +1,15 @@
 // What the catalogue's use cases share: how a variant is written, what the ones that can't run yet wait for, and the
 // checks that many of them make.
+import { parseEther } from "viem";
+import { signIn } from "./actor.mts";
 import type { StepTools } from "./evidence.mts";
 import { isSet, permit, type Permission } from "./direct.mts";
+import { AMOY } from "./places.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { seesAllowance, seesMana } from "./stage.mts";
 
-/** The tests have an inbox. What it lacks is the code: the service that sends it doesn't take the site's address yet. */
-export const INBOX = "the sign-in by email, which the service behind it doesn't take from this site yet";
+export const INBOX = "its steps for an account that signs in by email";
 export const MOCK_CARD = "the site's mock card, so test accounts can have Credits";
 export const STRIPE = "Stripe in test mode, with the card flag on";
 export const TRANSAK = "Transak, which the site has no settings for";
@@ -59,7 +62,32 @@ export type Variant = Omit<Scenario, "id" | "uc" | "title"> & { v: string; title
 /** A use case's variants, numbered as in the catalogue. */
 export const variants = (uc: string, title: string, list: Variant[]): Scenario[] => list.map(({ v, ...rest }) => ({ ...rest, id: `${uc}${v}`, uc: `${uc}${v}`, title: `${title}: ${rest.title}` }));
 
-/** An email or a social account can't be made without its inbox: the sign-in page is as far as it goes. */
+export const STAGED_FUNDS = "Staged: the MANA of the email account, which holds none. Only this run's window sees it.";
+/** A signs in on the page itself, with the code that comes to its inbox. */
+export const signsInByEmail = (c: Context): Step => ({
+  name: "A signs in with the code from the email", part: "given",
+  actor: "A",
+  run: (s) => signIn(c.a, c.sites, 5_000, s),
+});
+/** The page shows it to hold this much, in a run that sends nothing. */
+export const seesFunds = (c: Context, x: Person, mana: string, at = AMOY): Step => ({
+  name: `${x.name} holds ${mana} MANA`, part: "given",
+  actor: "Staged",
+  async run() {
+    if (!x.wallet.holds) throw new Error("what an account holds is staged only in a run that sends nothing");
+    await seesMana(x.page, x.address, parseEther(mana), at);
+  },
+});
+
+export const STAGED_PERMISSION = "Staged: its permission to spend that MANA, too.";
+/** The page shows it to let `spender` spend 5 MANA, in a run that sends nothing. */
+export const seesPermission = (c: Context, x: Person, spender: string, where: string, at = AMOY): Step => ({
+  name: `${x.name} lets ${where} spend its MANA`, part: "given",
+  actor: "Staged",
+  run: () => seesAllowance(x, spender, parseEther("5"), at),
+});
+
+/** Before its steps are written, the sign-in page is as far as an email or a social account goes. */
 export const emailAccount = (c: Context, then: string[]): Step[] => [
   {
     name: "A opens the sign-in page, which offers an email", part: "given",
