@@ -8,7 +8,7 @@ press first and the release last. It then believes the key is up while you hold 
 
 ## Start (macOS and Windows)
 
-You need desktop Chrome (up to date), Node 24, pnpm and the GitHub CLI (`gh auth login` done).
+You need desktop Chrome (up to date), Node 20 or newer, pnpm and the GitHub CLI (`gh auth login` done).
 
 ```
 git clone --depth 1 --filter=blob:none --sparse --branch wip/il-4322-hunt-en https://github.com/decentraland/dcl-one.git stuck-key-hunt
@@ -43,7 +43,7 @@ On a Mac these keys may need **Fn**. The buttons at the top of the page do the s
 
 ## What you see
 
-- Yellow **CAUGHT**: the release and the next press landed in one frame.
+- Yellow **CAUGHT**: the release and the next press landed in one frame. It turns red at once if the key sticks.
 - Red **STUCK**: you hold the key, but the scene believes it is up.
 - **Expected to catch**: how many catches your pauses should give at the frame times you had. Compare it with Caught.
 
