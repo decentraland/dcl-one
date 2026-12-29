@@ -1,6 +1,6 @@
 # Decentraland Creator Hub Monorepo
 
-[![CI Status](https://github.com/decentraland/dcl-one/actions/workflows/creator-hub-ci.yml/badge.svg)](https://github.com/decentraland/dcl-one/actions/workflows/creator-hub-ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Node Version](https://img.shields.io/badge/node-%3E%3D22.x-brightgreen.svg)](https://nodejs.org/) [![Made for Decentraland](https://img.shields.io/badge/Made%20for-Decentraland-ff0099.svg)](https://decentraland.org/)
+[![CI Status](https://github.com/decentraland/dcl-one/actions/workflows/creator-hub-ci.yml/badge.svg)](https://github.com/decentraland/dcl-one/actions/workflows/creator-hub-ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Node Version](https://img.shields.io/badge/node-%3E%3D24.x-brightgreen.svg)](https://nodejs.org/) [![Made for Decentraland](https://img.shields.io/badge/Made%20for-Decentraland-ff0099.svg)](https://decentraland.org/)
 
 ## Table of Contents
 
@@ -89,7 +89,7 @@ creator-hub/
 
 Before starting, ensure you have the following installed:
 
-- **Node.js** 22.x or higher ([Download](https://nodejs.org/))
+- **Node.js** 24.x or higher ([Download](https://nodejs.org/))
 - **pnpm**, at the version `package.json` pins (`corepack enable` provides it)
 - **Git** ([Download](https://git-scm.com/downloads))
 - **Docker** (optional, required for local asset-packs content server development)
@@ -332,11 +332,7 @@ A run on `main` publishes the installers only when the merged pull request has t
 
 ### Test Workflow (`tests.yml`)
 
-Runs comprehensive testing:
-
-- **Unit Tests** - Runs on Ubuntu with Node.js 22
-- **E2E Tests** - Runs on macOS and Windows with Playwright
-- **Cross-platform Testing** - Tests both packages
+Runs the unit tests on Ubuntu with Node.js 24. The Playwright suites run from `e2e.yml`: the inspector's on Ubuntu, the Creator Hub's on macOS.
 
 ### Asset Packs Workflow (`asset-packs.yml`)
 
@@ -630,14 +626,14 @@ make protoc          # Regenerate proto files
 **Node Version Mismatch**:
 
 ```bash
-node --version  # Should be 22.x or higher
+node --version  # Should be 24.x or higher
 ```
 
 Use [nvm](https://github.com/nvm-sh/nvm) to manage Node.js versions:
 
 ```bash
-nvm install 22
-nvm use 22
+nvm install 24
+nvm use 24
 ```
 
 #### Docker Issues (Asset Packs)

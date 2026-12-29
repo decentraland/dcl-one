@@ -19,10 +19,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import AuthorizeStep from "../../checkout/components/AuthorizeStep";
 import {
   CompleteBody,
   DialogAsset,
@@ -40,16 +40,19 @@ import {
   PendingBody,
   ProcessingBody,
   useLeaveHold,
+  type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
+import { authorizationOf, paymentSent, PURCHASE_STEPS_TITLE, PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { buyNowNamespace } from "@shop/checkout/persistenceKeys";
+import { manaNetworkOf } from "../../market/components/kit";
 import { unanswered, UNANSWERED_TEXT } from "../../checkout/unanswered";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
-import { chainLabel, isPolygon } from "@shop/model/chain";
+import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, creditsFloor, manaWei, ZERO_CENTS, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { belowRelayMinimum, manaChainOf } from "@shop/payment/rule";
@@ -57,7 +60,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { purchaseStopped } from "../reportedToken";
 import { backpackDeepLink, jumpUrl } from "../lib/jump";
 import styles from "./BuyModal.module.css";
-import { useCombinedBuy } from "./CombinedBuy";
+import { splitAuthorization, useCombinedBuy } from "./CombinedBuy";
 import PaymentMethodStep, { type StepRail, type StepRails } from "./PaymentMethodStep";
 
 const TEXT = {
@@ -73,6 +76,7 @@ const TEXT = {
   stillConfirming: "Your purchase is still being confirmed. It can take a few minutes; nothing is charged twice.",
   checkAgain: "Check again",
   connectWallet: "Connect wallet",
+  signIn: "Sign in",
   switchAccount: "Sign in with this wallet",
   unbuyable: "This item can't be bought as it is right now.",
   success: "Your purchase was successful! You can find it in My Items.",
@@ -182,8 +186,7 @@ function clearWhenSent(cart: CartStore, buyerCart: CartStore, buyer: string | nu
   watched.add(cart);
   const token = { chainId: asset.chainId, contractAddress: asset.contract, tokenId: asset.token.tokenId };
   cart.subscribe(() => {
-    const sent = cart.getSnapshot().checkout?.groups.some((g) => g.status === "pending" || g.status === "confirmed" || (g.status === "submitted" && g.txHash !== null));
-    if (sent) removeSentToken(buyerCart, buyer, token);
+    if (cart.getSnapshot().checkout?.groups.some(groupSent)) removeSentToken(buyerCart, buyer, token);
   });
 }
 
@@ -271,7 +274,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const manaOnly = view ? view.manaOnly : line.asset.token.kind !== "item";
   const pricedOffer = cartLine ? (co.offers[cartLine.id] ?? null) : null;
   const manaChain = pricedOffer ? manaChainOf(pricedOffer) : line.asset.chainId;
-  const manaNetwork = isPolygon(manaChain) ? "polygon" : "ethereum";
+  const manaNetwork = manaNetworkOf(manaChain);
   const manaShort = manaOnly && mana?.state.kind === "insufficientMana" ? mana.state : null;
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
@@ -383,8 +386,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     }
     onClose();
   };
-  // The browser asking before leaving a purchase being sent, held through the approval step drawn in the shell's place.
-  // The shell (`Modal`) moves the focus in, back in after that step, and back to Buy now.
+  // The browser asking before leaving a purchase being sent, held through its steps too.
   useLeaveHold(busy);
 
   // Back from a top-up: the buyer already confirmed, so the purchase goes on as soon as it is priced, once, if it is the
@@ -412,7 +414,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // Why Buy waits (HELD). Not while a new price is what Buy waits for: pressing it agrees to that price. A price that rose
   // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
   // its own line.
-  const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
+  const reason = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
+  // An email account whose sign-in can't sign: signing in again takes the place of Buy. A listing that changed can't be
+  // bought from here even so, and its notice is all there is to say.
+  const signedOff = reason?.kind === "reconnect" && co.session.kind === "web2";
+  const held = signedOff && changed ? null : reason;
+  const signInAgain = signedOff && !changed ? co.wallet.host?.onSignIn : undefined;
   const pay = () => {
     if (changed) return;
     if (reviewRepriced) {
@@ -451,49 +458,39 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     else if (chosen === selected) void co.confirm();
   };
 
-  if (run.kind === "approve") {
-    if (changed) return null;
-    return <AuthorizeStep closeOnEscape={false} auth={run.auth} requiredWei={combined.agreed?.manaWei} grant={combined.grant} onAuthorized={combined.approved} onCancel={combined.declined} />;
-  }
+  // MANA the purchase's contract may not take yet: Authorize, then Buy. The page moving to another listing ends the first.
+  const name = display.name || TEXT.itemFallback;
+  const asked = changed ? null : (splitAuthorization(combined, name) ?? (co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], () => name)));
+  const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
-  if (co.approval && !changed) {
-    return (
-      <AuthorizeStep
-        closeOnEscape={false}
-        auth={co.approval.request.auth}
-        step={{ index: co.approval.request.index, total: co.approval.request.total }}
-        requiredWei={co.approval.request.requiredWei}
-        direct={co.approval.request.direct}
-        grant={co.approval.grant}
-        onAuthorized={() => co.approval?.resolve(true)}
-        onCancel={() => co.approval?.resolve(false)}
-      />
-    );
-  }
-
-  const title = phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
+  const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);
   const pendingText = splitSent ? combined.unsent || TEXT.stillConfirming : lost ? UNANSWERED_TEXT[lost] : TEXT.stillConfirming;
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
-  const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
+  // The steps read out their own.
+  const status = steps ? "" : phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
   const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
-  const balance = manaOnly
-    ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: manaNetwork as "polygon" | "ethereum" }
-    : { credits: spendable };
+  const balance: DialogBalance =
+    steps || manaOnly
+      ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: steps ? manaNetworkOf(steps.asked.auth.chainId) : manaNetwork }
+      : { credits: spendable };
   return (
     <DialogShell
       title={title}
       titleIcon={phase === "complete" ? <GeneralVerified size={32} /> : undefined}
-      subject={display.name || TEXT.itemFallback}
+      subject={name}
+      titled={!!steps}
       balance={balance}
       testId="buy-modal"
-      busy={busy}
-      onClose={close}
-      tall={phase === "processing" || phase === "loading"}
+      busy={steps ? steps.busy : busy}
+      onClose={steps ? steps.asked.onCancel : close}
+      closeOnBackdrop={!steps}
+      closeOnEscape={!steps}
+      tall={!steps && (phase === "processing" || phase === "loading")}
       wide={phase === "nofunds"}
-      phase={phase}
+      phase={steps?.at ?? phase}
       method={methodMode}
       status={status}
     >
@@ -509,6 +506,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             initial={rail}
             ready={stepReady && !changed}
             onBuy={buyWith}
+            onSignIn={signInAgain && (() => signInAgain())}
             onClose={close}
             header={false}
             notice={
@@ -627,14 +625,22 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               <DialogButton variant="secondary" onClick={close}>
                 {TEXT.cancel}
               </DialogButton>
-              <DialogButton variant="primary" onClick={pay} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
-                {TEXT.buy}
-              </DialogButton>
+              {signInAgain ? (
+                <DialogButton variant="primary" onClick={() => signInAgain()} data-testid="buy-modal-sign-in">
+                  {TEXT.signIn}
+                </DialogButton>
+              ) : (
+                <DialogButton variant="primary" onClick={pay} disabled={changed || !!manaShort || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
+                  {TEXT.buy}
+                </DialogButton>
+              )}
             </DialogCtas>
           </DialogBody>
         ) : null}
 
-        {phase === "processing" ? (
+        {steps ? (
+          <PurchaseStepsBody steps={steps} sent={(run.kind === "working" && !!run.sent) || !!co.checkout?.groups.some(paymentSent)} managed={co.session.kind === "web2"} />
+        ) : phase === "processing" ? (
           <ProcessingBody text={processingText} />
         ) : null}
 

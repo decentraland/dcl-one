@@ -85,6 +85,10 @@ make bevy-web   # or bevy-headless
 
 ## Test
 
+For a local change, preview the selection with `make test-affected PLAN=1` and
+run it with `make test-affected`. See [focused tests](docs/development.md#focused-tests)
+for the supported projects, limits and checks that need separate commands.
+
 `make catalyst-test` runs the service workspace; the suites that touch a database
 or the message bus read `CATALYST_TEST_DATABASE_URL` (a PostgreSQL the tests may
 create databases in), `PULSE_NATS_SERVER_BIN` and `ARCHIPELAGO_NATS_SERVER_BIN`,

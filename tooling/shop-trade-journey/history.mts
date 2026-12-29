@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
 import { launch } from "./lib/browser.mts";
-import { batchesIn, holdsRuns, inOrder, kept, overlap, packMissing, packOf, packPath, realPlace, renderHistory } from "./lib/history.mts";
+import { batchesIn, holdsRuns, inOrder, kept, noLinks, overlap, packMissing, packOf, packPath, realPlace, renderHistory } from "./lib/history.mts";
 
 /** What a host may take in one file. */
 const MAX_MIB = 32;
@@ -21,6 +21,7 @@ if (overlap(realPlace(from), realPlace(join(to, "runs")))) throw new Error("the 
 if (holdsRuns(join(to, "runs"))) throw new Error("the folder to make already holds runs of its own, with their run.json");
 const batches = inOrder(batchesIn(from), values.top);
 const runs = batches.flatMap((b, age) => b.rows.flatMap((r) => ("run" in r ? [kept(r, age)] : [])));
+for (const path of [join(to, "runs"), join(to, "index.html"), ...runs.map((r) => join(from, r.folder))]) noLinks(path);
 const videos = runs.flatMap((r) => r.videos.map((v) => `${r.folder}/${v}`));
 const packs = runs.filter((r) => r.pictures.length);
 const files = [...videos.map((v) => `runs/${v}`), ...packs.map((r) => packPath(r.folder))];

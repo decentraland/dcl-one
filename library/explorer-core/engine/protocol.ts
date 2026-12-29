@@ -2899,7 +2899,7 @@ export interface GetOutfitsRequest {
   kind: 'getOutfits'
 }
 
-/** Save the player's CURRENT look into a slot (scene captures getPlayer(); re-emits outfits). */
+/** Save the Backpack's look into a slot, putting away an outfit on preview first (re-emits outfits). */
 export interface SaveOutfitRequest {
   kind: 'saveOutfit'
   slot: number

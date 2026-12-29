@@ -99,8 +99,12 @@ export type ShopCardProps = {
   badges?: ReactNode
   /** The price as the caller decided it: a `ShopCardPrice`, or the caller's own price line. */
   price?: ReactNode
-  /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
-  priceAlign?: 'start' | 'end'
+  /**
+   * `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `bottom` puts it
+   * closer to the tags and, where it still doesn't fit beside them, at the card's bottom on a wide window, so a row of
+   * such cards keeps its prices on one line. `end` by default.
+   */
+  priceAlign?: 'start' | 'end' | 'bottom'
   /**
    * The price is a status (Not for sale, Sold out) rather than an amount: a smaller grey label that keeps to the tags'
    * row, wrapping inside its own box when they leave it little room, rather than dropping under them.
@@ -367,7 +371,7 @@ function ShopCardBody({
         <span
           className={styles.meta}
           data-chips={actions != null || undefined}
-          data-price-align={priceAlign === 'start' ? 'start' : undefined}
+          data-price-align={priceAlign === 'end' ? undefined : priceAlign}
           data-price-status={priceStatus || undefined}
         >
           <span className={styles.tags}>

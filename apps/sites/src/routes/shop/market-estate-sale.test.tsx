@@ -16,7 +16,7 @@ import { reviewAttempt } from "@shop/model/review";
 import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { nftRow } from "@/features/shop/market/fixtures";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
-import { mountShop } from "./market-test-harness";
+import { mountShop, permissionNote } from "./market-test-harness";
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 
@@ -201,7 +201,8 @@ describe("putting an Estate up again at another price", () => {
     await sell();
     await authorize();
     await signIt();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} Its current listing wasn't taken down. The Marketplace stays authorized for your Estates.`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(`${says} Its current listing wasn't taken down.`);
+    expect(permissionNote()).toBe("The Marketplace can still move your Estates. You can turn that off in the Shop settings.");
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     // Its signed listing was for the parcels it had: it may be no offer any more.
     expect(dialog().queryByText(/still for sale/)).toBeNull();
