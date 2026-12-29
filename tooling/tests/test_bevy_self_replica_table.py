@@ -957,6 +957,23 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertLessEqual(got['m10_c3_p99'], 1.1 + 1e-6)
         self.assertAlmostEqual(got['m10_c3_p1'], 1.0, delta=1e-3)
 
+    def test_m10_c3_leaves_out_a_hard_reset_on_the_frame_its_window_ends_toward(self):
+        # 1.2 s jogs at 4 m/s with 0.6 s pauses; the playhead 1 s behind until one flagged hard reset moves it 0.7 s
+        # forward. Where the window's end falls between frames (59.94 and 75 frames a second), r(t) reads it toward
+        # the reset frame: that window is no clear second, so a ghost played at rate 1 reads 1
+        def at(t):
+            x, start = 0.0, 0.5
+            while start < t:
+                x += 4.0 * (min(t, start + 1.2) - start)
+                start += 1.8
+            return x, 0.0, 0.0, -90.0, True
+        for fps in (59.94, 75, 60):
+            with self.subTest(fps=fps):
+                got = self.perceive(at=at, until=12.0, fps=fps, tau_of=lambda t: t - (1.0 if t < 6.2 else 0.3),
+                                    play=lambda tau, fps=fps: {'hardReset': 5.9 <= tau + 1e-9 < 5.9 + 1 / fps})['-']
+                self.assertEqual(got['m10_hard_resets'], 1)
+                self.assertAlmostEqual(got['m10_c3_p99'], 1.0, delta=1e-3)
+
     def test_m11_a_ghost_facing_30_degrees_off_its_way(self):
         got = self.perceive(at=run_along_x, until=8.0, ghost=lambda tau, v: (*v[:3], v[3] + 30.0, v[4]))['-']
         self.assertAlmostEqual(got['m11_lat_obs_p95'], 2.0, delta=0.01)

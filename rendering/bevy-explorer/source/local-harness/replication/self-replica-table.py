@@ -173,8 +173,8 @@ same time as v_o, up to the playhead.
        past their end, P95 and largest (no bar: not tightened).
   M10  the rate's largest change from one frame to the next (`play.rate`; a hard reset or a frame
        without a rate starts over), C3 r(t) = (playhead(t + 0.5 s) - playhead(t - 0.5 s)) / 1 s over
-       steady frames whose whole second has the player moving and no hard reset, P1 >= 0.90 and
-       P99 <= 1.06, and the hard resets.
+       steady frames whose whole second, up to the frame its end is read toward, has the player moving
+       and no hard reset, P1 >= 0.90 and P99 <= 1.06, and the hard resets.
   M11  the sideways speed |v| |sin(yaw - course)| of the ghost (v_o) and of the player (frame to frame, at
        the same steady frames' playheads), moving at >= 0.5 m/s: P95 and the share above
        0.2 m/s. The foot slip against the clip's tempo needs each clip's stride (n/a).
@@ -1186,7 +1186,7 @@ def tempo(rec, ctx, F, sel):
     """M10: the playback rate's largest change from one frame to the next (`play.rate`, as the rig's
     `largest_step`: where the player moves at the playhead; a hard reset or a frame without a rate starts it
     over), C3 r(t) = (tau(t + 0.5) - tau(t - 0.5)) / 1 s at P1 and P99 (the player moving for the whole second,
-    with no hard reset in it), and the hard resets."""
+    with no hard reset in it or on the frame its end is read toward), and the hard resets."""
     gt, tau, masked = rec.g_t, ctx["tau"], ctx["masked"]
     rate, hard = rec.g_rate, rec.g_hard
     step, last = NAN, None
@@ -1200,7 +1200,9 @@ def tempo(rec, ctx, F, sel):
     half = C3_SPAN / 2
     r = (np.interp(gt + half, gt, tau) - np.interp(gt - half, gt, tau)) / C3_SPAN
     bad_t = gt[(F["sp_s"] < MOVING) | hard | masked]
-    clear = np.searchsorted(bad_t, gt + half, side="right") == np.searchsorted(bad_t, gt - half)
+    # up to the frame r(t) reads the window's end toward: a hard reset there moves the playhead read between frames
+    ends = gt[np.searchsorted(gt, gt + half).clip(max=gt.size - 1)]
+    clear = np.searchsorted(bad_t, ends, side="right") == np.searchsorted(bad_t, gt - half)
     ok = (gt - half >= gt[0]) & (gt + half <= gt[-1]) & clear & sel & F["steady"]
     return {"m10_rate_step": step, "m10_c3_p1": q(r[ok], 1), "m10_c3_p99": q(r[ok], 99),
             "m10_hard_resets": int((hard & sel).sum())}
