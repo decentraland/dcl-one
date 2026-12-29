@@ -116,7 +116,9 @@ class Pages {
     this.#at[x].allows.market = false;
   }
   stops(x: Who, what: Allowed) {
-    this.relayed(x, `Stops letting ${CALLED[what]}`, "relayed: disallow", "Nothing: it turns a permission off.");
+    const does = `Stops letting ${CALLED[what]}`;
+    if (this.entry.on === "Sepolia") this.send("use case", x, does, "disallow");
+    else this.relayed(x, does, "relayed: disallow", "Nothing: it turns a permission off.");
     this.#at[x].allows[what] = false;
   }
   has(x: Who) {
@@ -383,7 +385,7 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   },
   "UC-21g": (p) => {
     p.given("A", "market", true);
-    p.send("use case", "A", "Stops letting the marketplace spend its MANA", "disallow");
+    p.stops("A", "market");
   },
   "UC-25c": listedBy("A", (p) => {
     p.allowsLess("B");

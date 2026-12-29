@@ -30,6 +30,10 @@ describe("the plan", () => {
     // A day after a batch that put it back, renting the LAND out again needs it once more.
     assert.deepEqual([sent("UC-30b"), sent("UC-30b", both({ allows: { holds: true } }))], [["UC-30b setup: A, allow items", "UC-30b cleanup: A, take a rental down", "end, Sepolia cleanup: A, disallow"], ["UC-30b cleanup: A, take a rental down"]]);
   });
+  it("doesn't turn off again what a use case turned off", () => {
+    assert.deepEqual(sent("UC-21g", both()), ["UC-21g setup: A, allow MANA", "UC-21g use case: A, disallow"]);
+    assert.deepEqual(sent("UC-21g", both({ allows: { market: true } })), ["UC-21g use case: A, disallow", "end, Sepolia cleanup: A, allow MANA"]);
+  });
   it("counts what MANA allowed up to an amount takes to set, and to put back", () => {
     const market = (allows: "partly" | boolean) => sent("UC-27a", both({}, { allows: { market: allows } })).filter((t) => t.includes(": B, ") && /allow/.test(t));
     // Sepolia's MANA takes another amount only from none.
