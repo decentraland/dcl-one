@@ -467,6 +467,15 @@ describe("an order that took the place of the one reviewed", () => {
     expect(asked(wallet)).toEqual([]);
   });
 
+  it("isn't bought by a review that found none, unless the page has its ID", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    listen();
+    for (const id of ["order-1", undefined]) await expect(buyThat(wallet, id, { found: {} })).rejects.toMatchObject({ name: "SellerPermissionUnreadError" });
+    expect(asked(wallet)).toEqual([]);
+    await buyThat(wallet, REVIEWED, { found: {} });
+    expect(asked(wallet)).toEqual(["executeOrder"]);
+  });
+
   it("isn't bought when nobody answers which one there is", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
     chain.listing.order = STALL;

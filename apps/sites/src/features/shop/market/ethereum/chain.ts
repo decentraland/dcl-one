@@ -45,12 +45,12 @@ const BLOCK_TRIES = 8;
 
 /**
  * The head, once it is `floor` or past it: the RPC answers from many nodes, and one that lags would show the chain before
- * a transaction of ours that is already mined. Null when no answer got there.
+ * a transaction of ours that is already mined. Null when no answer got there. A `floor` that moves is read at each answer.
  */
-export async function headAtLeast(chainId: EthereumChainId, floor: bigint, sleep: Sleep): Promise<bigint | null> {
+export async function headAtLeast(chainId: EthereumChainId, floor: bigint | (() => bigint), sleep: Sleep): Promise<bigint | null> {
   for (let tries = 1; ; tries++) {
     const head = await headBlock(chainId);
-    if (head >= floor) {
+    if (head >= (typeof floor === "bigint" ? floor : floor())) {
       noteHead(chainId, head);
       return head;
     }

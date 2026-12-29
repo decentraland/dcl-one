@@ -40,7 +40,7 @@ import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, ri
 import { actionAgain, actionDone, removalOf, type ActionDone } from "./actions";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
+import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWith, rentFactsOf, rentTerms, readsStand, rivals, saleFloor, screenStep, spenderLabel, transferredToken, transfersOf, venueOf, venueState, waitsForNobody, whyItFailed, type EthereumPurchase, type RentFacts } from "./venue";
 
 /**
  * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
@@ -228,6 +228,9 @@ const doneKindOf = (purchase: EthereumPurchase): Done["kind"] | undefined =>
   purchase.kind === "cancel" ? "cancelled" : purchase.kind === "transfer" ? "transferred" : isRent(purchase) ? "rented" : purchase.kind === "action" ? actionDone(purchase.action) : undefined;
 
 const UNKNOWN_FUNDS: ShopEthereumFunds = { mana: { needed: 0n, balance: null }, eth: null };
+
+/** How many times a review is read before it is left unread, as newer blocks come while it is. */
+const REVIEW_TRIES = 3;
 
 /** One purchase's store: its view, and the actions the screens call. */
 export class EthereumPurchaseStore {
@@ -610,7 +613,7 @@ export class EthereumPurchaseStore {
   /** The head, no older than the account's last mined step; null when no node answers one. */
   private head(): Promise<bigint | null> {
     const { account, chainId, records, sleep } = this.deps;
-    return headAtLeast(chainId, saleFloor(this.purchase.kind, chainId, minedFloor(records.show(account), chainId)), sleep);
+    return headAtLeast(chainId, () => saleFloor(this.purchase.kind, chainId, minedFloor(records.show(account), chainId)), sleep);
   }
 
   /** The account's records, with what the chain says of the unresolved ones read again and kept. A failed read keeps them. */
@@ -743,7 +746,7 @@ export class EthereumPurchaseStore {
   }
 
   /** Reads what `purchase` needs: the one object given, as the page may pass a newer one meanwhile. */
-  private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
+  private async makePlan(purchase: EthereumPurchase, tries = REVIEW_TRIES): Promise<Planned> {
     const { chainId, account } = this.deps;
     const another = waitsForNobody(this.key) ? await this.rival() : await this.behindAnother();
     if (another !== null) return { kind: "behind", another: another.hash, earlierTransfer: another.earlierTransfer, funds: UNKNOWN_FUNDS };
@@ -770,6 +773,8 @@ export class EthereumPurchaseStore {
       elsewhere !== null ? onceBlockIsThere(() => codeAt(chainId, elsewhere, block), sleep).catch(() => null) : "0x",
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
     ]);
+    // A sale read before a block seen meanwhile is read again, whole, at a newer one.
+    if (state.kind === "live" && !readsStand(asked.kind, chainId, block)) return tries > 1 ? this.makePlan(purchase, tries - 1) : unknown(needed);
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
     // An order is bought as this review found it: every step has to find that one still.
     const venue =

@@ -1134,3 +1134,46 @@ describe("LegacyOrderBuy while its seller lets no marketplace take it", () => {
     await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   });
 });
+
+describe("LegacyOrderBuy, closed and opened again while its first check is still being read", () => {
+  const [A, B] = [`0x${"0a".repeat(32)}`, `0x${"0b".repeat(32)}`];
+
+  it("buys only the order its own check found", async () => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    /** Each check waits for its answer, which names the order on chain then. */
+    const checks: ((id: string) => Promise<void>)[] = [];
+    vi.mocked(orderSellerPermission).mockImplementation(
+      ({ found }) =>
+        new Promise((resolve) =>
+          checks.push(async (id) => {
+            Object.assign(found!, { id, seller: BOOK.reseller });
+            await act(async () => resolve("on"));
+          }),
+        ),
+    );
+    const order = { id: "order-1", marketplaceAddress: `0x${"1".repeat(40)}`, price: PRICE.toString(), chainId: 137 };
+    const demo = buyerDemo();
+    const page = (opening: number | null) => (
+      <DemoShell demo={demo} path={`/shop/token/${BOOK.collection}/42`}>
+        {opening === null ? null : <LegacyOrderBuy key={opening} name="Vintage Jacket" contractAddress={BOOK.collection} tokenId="42" order={order} quoted={null} onClose={() => {}} />}
+      </DemoShell>
+    );
+    const { rerender } = render(page(1));
+    await waitFor(() => expect(checks).toHaveLength(1));
+    rerender(page(null));
+    rerender(page(2));
+    await waitFor(() => expect(checks).toHaveLength(2));
+
+    // The first opening's answer, for order A, enables nothing here.
+    await checks[0]!(A);
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).not.toHaveBeenCalled();
+    // By now B took its place, and this review is of B.
+    await checks[1]!(B);
+    await waitFor(() => expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true"));
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).toHaveBeenCalledOnce();
+    expect(vi.mocked(executeLegacyOrder).mock.lastCall![0].found).toEqual({ id: B, seller: BOOK.reseller });
+  });
+});

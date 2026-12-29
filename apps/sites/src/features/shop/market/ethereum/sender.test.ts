@@ -1,3 +1,4 @@
+import { noteHead } from "@web-core/shop-rpc";
 import { decodeFunctionData, encodeFunctionResult, getAbiItem, keccak256, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { setShopClient } from "@shop/api/document-client";
 import type { ShopClient } from "@shop/api/shop";
@@ -547,6 +548,73 @@ describe("the Ethereum purchase sender", () => {
       chain.block = 202n;
       chain.calls.set(ALL, yes);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+    });
+
+    /** Another read of this page finds a newer block, while `during` is answered from the one before. */
+    const newerDuring = (during: "the head" | "a permission", from = 1) => {
+      let asks = 0;
+      const seen = () => void (++asks === from && noteHead(TEST_CHAIN, 201n));
+      if (during === "a permission")
+        chain.calls.set(ALL, () => {
+          seen();
+          return yes;
+        });
+      else {
+        const { block } = chain;
+        Object.defineProperty(chain, "block", {
+          configurable: true,
+          get: () => {
+            seen();
+            return block;
+          },
+        });
+      }
+    };
+
+    it.each((["trade", "legacy"] as const).flatMap((kind) => (["the head", "a permission"] as const).map((during) => [kind, during] as const)))("should sign nothing for a %s on a permission older than a block found while %s was read", async (kind, during) => {
+      chain.block = 200n;
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      newerDuring(during);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable" });
+      expect([signer.signed, chain.sent, records.read(signer.address)]).toEqual([[], [], []]);
+    });
+
+    it("should sign nothing when the newer block is found right before the wallet signs", async () => {
+      chain.block = 200n;
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      const sign = signer.signTransaction.bind(signer);
+      signer.signTransaction = async (tx, ask) => {
+        noteHead(TEST_CHAIN, 201n);
+        return sign(tx, ask);
+      };
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable" });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+    });
+
+    it.each(["trade", "legacy"] as const)("should send nothing signed for a %s when the last permission comes late, from before a newer block", async (kind) => {
+      chain.block = 200n;
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      const sign = signer.signTransaction.bind(signer);
+      let answer = (_: Hex) => {};
+      signer.signTransaction = async (tx, ask) => {
+        const raw = await sign(tx, ask);
+        chain.calls.set(ALL, () => new Promise<Hex>((resolve) => (answer = resolve)) as unknown as Hex);
+        chain.asked.length = 0;
+        return raw;
+      };
+      const failed = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: unknown) => e);
+      await vi.waitFor(() => expect(signer.signed).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 20));
+      noteHead(TEST_CHAIN, 201n);
+      answer(yes);
+      expect(await failed).toMatchObject({ reason: "unreadable" });
+      expect([chain.sent, records.read(signer.address)]).toEqual([[], []]);
+      // At a head that got there it goes out.
+      signer.signTransaction = sign;
+      chain.block = 201n;
+      chain.calls.set(ALL, yes);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+      expect(chain.sent).toHaveLength(1);
     });
 
     it("should not wait for one permission once the other is read as given", async () => {

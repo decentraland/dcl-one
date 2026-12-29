@@ -260,6 +260,9 @@ export const saleFloor = (kind: EthereumPurchase["kind"] | EthereumVenue["kind"]
   return seen > floor ? seen : floor;
 };
 
+/** Whether what was read at `block` for a purchase of this kind can still be told: no newer block was seen since, for a sale. */
+export const readsStand = (kind: EthereumPurchase["kind"] | EthereumVenue["kind"], chainId: EthereumChainId, block: bigint): boolean => saleFloor(kind, chainId, block) === block;
+
 /**
  * The venue the guard checks, or null when the purchase can't be bought from here (another chain, a contract outside
  * the book, a USD-pegged trade without a quote, an Estate without its fingerprint, one known only from its records).

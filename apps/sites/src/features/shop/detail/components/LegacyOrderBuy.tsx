@@ -90,6 +90,9 @@ type Phase =
   | Extract<PurchaseFailure, { kind: "error" }>
   | (Exclude<PurchaseFailure, { kind: "error" }> & { look: () => Promise<TxLook> });
 
+/** How many reviews this page has opened: each one's number tells its check from the others'. */
+let openings = 0;
+
 export default function LegacyOrderBuy({ name, display, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, parcels, reader, changed: listingChanged = false, reported = false, watchMs }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
@@ -117,10 +120,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ? WALLET_ON_ANOTHER_ACCOUNT
       : estate.blocked;
   const listing = [chainId, order.marketplaceAddress.toLowerCase(), contractAddress.toLowerCase(), tokenId, order.price, order.id];
-  // The order this dialog found on chain, held to by its purchase: another one may take its place at the same price.
+  // The order this dialog found on chain, held to by its purchase: another one may take its place at the same price. The check
+  // that finds it is this dialog's own, never one another opening started.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- one for each listing the page shows
-  const found = useMemo<OrderFound>(() => ({}), [listing.join("|")]);
-  const seller = useSellerPermission(listing, () =>
+  const { found, opening } = useMemo(() => ({ found: {} as OrderFound, opening: ++openings }), [listing.join("|")]);
+  const seller = useSellerPermission([...listing, opening], () =>
     orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id, found }),
   );
   const stopped = changed || blocked ? null : seller.stop;

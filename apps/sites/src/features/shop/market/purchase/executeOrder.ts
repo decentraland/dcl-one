@@ -14,6 +14,7 @@ import { chainLabel, chainName, type ChainId, isPolygon } from "@shop/model/chai
 import { withCapHeadroom, type ManaWei } from "@shop/model/money";
 import type { Order } from "@shop/market/lib/api";
 import { LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, marketplaceForTrade, orderBook } from "@shop/market/lib/contracts";
+import { orderIdOf } from "@shop/market/lib/sendIntent";
 import { ensureManaAllowance } from "../lib/mana";
 import { readNonce, sendMetaTransaction } from "../lib/metaTx";
 import { refuseReported, ReportedTokenError } from "../lib/reported";
@@ -175,6 +176,8 @@ export async function executeLegacyOrder(opts: {
   const buyer = await buyerOf(opts);
   const reviewed = { chainId, marketplace: venue, contractAddress, tokenId, price };
   const found = opts.found ?? {};
+  // A review that found no order says nothing of which one the buyer saw.
+  if (opts.found && !opts.found.id && orderIdOf(opts.order.id) === null) throw new SellerPermissionUnreadError();
   const refuseEnded = async () => {
     const sellable = orderSellerPermission({ ...reviewed, id: opts.order.id, found }, opts.wait);
     await refuseEndedOrder({ ...reviewed, fingerprint: opts.fingerprint }, opts.wait?.readTimeoutMs);

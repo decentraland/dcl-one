@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { noteHead } from "@web-core/shop-rpc";
 import { keccak256, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -657,6 +658,43 @@ describe("an email account's Ethereum purchase", () => {
       await s.confirm();
       expect(s.snapshot().send).toMatchObject({ kind: "failed", cause: "listing-ended" });
       expect(chain.sent).toEqual([]);
+    });
+  });
+
+  describe("when a newer block is found while a sale is reviewed", () => {
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    const LAND: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } };
+    const ALL = `${net.land.toLowerCase()}:0xe985e9c5`;
+    const allowed = (yes: boolean) => `0x${(yes ? "1" : "0").padStart(64, "0")}` as Hex;
+
+    beforeEach(() => {
+      scriptSeller(chain, net.land, SELLER);
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, 5n, 4_000_000_000n]);
+    });
+
+    it("should review it again there, where its seller no longer sells it", async () => {
+      chain.calls.set(ALL, (call) => {
+        if (call.block! >= 101n) return allowed(false);
+        chain.block = 101n;
+        noteHead(TEST_CHAIN, 101n);
+        return allowed(true);
+      });
+      const s = store(LAND);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "not-selling" } });
+    });
+
+    it("should offer nothing when one is found at every try", async () => {
+      let reads = 0;
+      chain.calls.set(ALL, () => {
+        reads++;
+        chain.block += 1n;
+        noteHead(TEST_CHAIN, chain.block);
+        return allowed(true);
+      });
+      const s = store(LAND);
+      await s.refresh();
+      expect([s.snapshot().review, reads]).toEqual([null, 3]);
     });
   });
 
