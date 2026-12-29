@@ -97,23 +97,37 @@ function Pack({ pack, index, group, picked, bonus, recommended, onPick, onBuy }:
   );
 }
 
-function PackGrid({ packs, loading, onSelect }: { packs: CreditPack[]; loading: boolean; onSelect(pack: CreditPack): void }) {
+/** How many packs the Shop sells: the cards held while they load. */
+const WAITING = [0, 1, 2, 3];
+
+/**
+ * The packs, each in a place its skeleton holds while they load. The skeletons stay under the cards that take over from
+ * them, so one fades into the other (creditspage.css).
+ */
+export function PackGrid({ packs, loading, onSelect }: { packs: CreditPack[]; loading: boolean; onSelect(pack: CreditPack): void }) {
   const group = useId();
   const [picked, setPicked] = useState<string | null>(null);
-  if (loading) {
-    return (
-      <div className="shop-credits__grid" role="status" aria-label={`Loading ${CURRENCY.name} packs\u2026`}>
-        {[0, 1, 2, 3].map((i) => (
-          <Skeleton key={i} className="shop-credits__skeleton" tone="overlay" data-testid="pack-skeleton" />
-        ))}
-      </div>
-    );
-  }
+  // Packs that were here from the start have nothing to fade from.
+  const [waited] = useState(loading);
   const recommended = recommendedPackId(packs);
   return (
-    <div className="shop-credits__grid" role="group" aria-label={`${CURRENCY.name} packs`}>
-      {packs.map((pack, i) => (
-        <Pack key={pack.id} pack={pack} index={i} group={group} picked={picked === pack.id} bonus={packBonus(pack, packs)} recommended={pack.id === recommended} onPick={setPicked} onBuy={onSelect} />
+    <div
+      className="shop-credits__grid"
+      role={loading ? "status" : "group"}
+      aria-label={loading ? `Loading ${CURRENCY.name} packs\u2026` : `${CURRENCY.name} packs`}
+      data-waited={waited || undefined}
+    >
+      {(loading ? WAITING : packs).map((pack, i) => (
+        <div key={i} className="shop-credits__place">
+          {waited ? (
+            <div className="shop-credits__wait" data-over={!loading || undefined} data-testid={loading ? "pack-skeleton" : undefined}>
+              <Skeleton className="shop-credits__skeleton" tone="neutral" />
+            </div>
+          ) : null}
+          {typeof pack === "number" ? null : (
+            <Pack key={pack.id} pack={pack} index={i} group={group} picked={picked === pack.id} bonus={packBonus(pack, packs)} recommended={pack.id === recommended} onPick={setPicked} onBuy={onSelect} />
+          )}
+        </div>
       ))}
     </div>
   );
