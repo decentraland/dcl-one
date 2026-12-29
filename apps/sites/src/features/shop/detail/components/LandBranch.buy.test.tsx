@@ -294,6 +294,31 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(screen.queryByTestId("order-buy")).toBeNull();
   });
 
+  it("follows the purchase to its end before another wallet can buy, and shows it nothing of it", async () => {
+    const executor = vi.mocked(listing === "trade" ? buyTradeWithMana : executeLegacyOrder);
+    executor.mockClear();
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    const before = await openBuy();
+    act(() => signInAs(BOOK.reseller, "web3"));
+    const buy = within(screen.getByTestId("bought")).getByTestId("land-buy");
+    expect(buy).toHaveAttribute("aria-busy", "true");
+    expect(buy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(buy);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => settle());
+    expect(screen.queryByTestId("order-complete")).toBeNull();
+    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await buyReady(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
+    expect(executor).toHaveBeenCalledOnce();
+  });
+
   it("with the sale still confirming, keeps the notice up, then reads that LAND again once it closes, and not its neighbour", async () => {
     purchaseEnds(async (opts) => {
       opts.onSubmitted?.(SALE);

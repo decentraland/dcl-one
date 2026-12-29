@@ -711,6 +711,7 @@ export default function ItemDetail() {
   const [buyingOrder, setBuyingOrder] = useState<{ openedBy: string; order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // A resale signed on Ethereum, bought from the wallet in its own dialog, as LAND's is.
   const [buyingTrade, setBuyingTrade] = useState<{ openedBy: string; tradeId: string; tokenId: string; quoted: ManaWei; reviewed: string | null } | null>(null);
+  const walletReview = buyingOrder ?? buyingTrade;
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
   const { arm: readOrderAgainOnClose, fire: readIfOrdered } = useReadOnClose(invalidateShopQueries);
@@ -907,7 +908,8 @@ export default function ItemDetail() {
   const params2 = { contractAddress, tokenId: routeTokenId ?? "" };
 
   const onBuy = (method: PaymentMethod) => {
-    if (!cartInput) return;
+    // One at a time: a purchase another sign-in sent from here is followed to its end first (lib/reviewer.ts).
+    if (!cartInput || walletReview) return;
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
       setBuyingOrder({ openedBy: reviewer, order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
@@ -1304,6 +1306,7 @@ export default function ItemDetail() {
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onEthereum={onEthereum.offered ? onEthereum : null}
+                  buyWaits={!!walletReview && walletReview.openedBy !== reviewer}
                   onAddToCart={isTokenRoute || isResale(current) ? undefined : onAddToCart}
                   onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
@@ -1467,7 +1470,7 @@ export default function ItemDetail() {
           closeOrderBuy();
         }}
       >
-        <Suspense fallback={<ReviewLoading openedBy={(buyingOrder ?? buyingTrade)?.openedBy} onClose={closeOrderBuy} />}>
+        <Suspense fallback={<ReviewLoading openedBy={walletReview?.openedBy} onClose={closeOrderBuy} />}>
           {buyNow && (buyNow.line || (inPlace && liveBuyLine)) ? (
             <BuyModal
               line={buyNow.line ?? liveBuyLine!}

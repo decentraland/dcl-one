@@ -81,6 +81,8 @@ export type PaymentPanelProps = {
    * An email account pays this MANA on Ethereum from its own address: Buy opens that purchase. `underWay`: one is on its way, and Buy shows it.
    */
   onEthereum?: { open(): void; underWay: boolean } | null;
+  /** The page still follows a purchase of this that another sign-in sent here: Buy waits for it. */
+  buyWaits?: boolean;
 };
 
 type OptionRow = { method: PaymentMethod; view: PaymentOptionView | null; state: OptionState };
@@ -249,7 +251,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         </Button>
       );
     return (
-      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer)} disabled={!ready} data-testid={id("buy")}>
+      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer)} disabled={!ready} loading={ready && props.buyWaits} data-testid={id("buy")}>
         {buyLabel}
       </Button>
     );

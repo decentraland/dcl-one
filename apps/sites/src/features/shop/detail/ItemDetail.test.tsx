@@ -4,6 +4,7 @@ import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { buyTradeWithMana, executeLegacyOrder } from "@/features/shop/market/purchase/executeOrder";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bid } from "../market/fixtures";
 import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "../market/store/cancelledOffers";
@@ -109,6 +110,11 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
 
 const capability = vi.hoisted(() => ({ on: false }));
 const ethereumPay = vi.hoisted(() => ({ props: null as object | null }));
+// The wallet's purchases, as they are unless a test says how one ends.
+vi.mock("@/features/shop/market/purchase/executeOrder", async (original) => {
+  const actual = await original<typeof import("@/features/shop/market/purchase/executeOrder")>();
+  return { ...actual, buyTradeWithMana: vi.fn(actual.buyTradeWithMana), executeLegacyOrder: vi.fn(actual.executeLegacyOrder) };
+});
 vi.mock("./components/EthereumPay", () => ({
   default: (props: { open: boolean }) => {
     ethereumPay.props = props;
@@ -1580,6 +1586,94 @@ describe("the token route (one existing copy)", () => {
       expect(screen.queryByTestId(dialog)).toBeNull();
       expect(asked.filter((method) => !["eth_accounts", "eth_chainId"].includes(method))).toEqual([]);
     });
+  });
+
+  it.each<[string, string | null]>([
+    ["a signed listing", "trade-eth-42"],
+    ["an older order", null],
+  ])("follows the purchase of %s to its end before another wallet can buy, and shows it nothing of it", async (_kind, tradeId) => {
+    onTestFinished(marketplaceOn());
+    const PRICE = 12n * 10n ** 18n;
+    const SALE = `0x${"d".repeat(64)}`;
+    const wallet = fakeWallet({ chainId: 1 });
+    manaOnEthereum(wallet.address);
+    onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    const executor = vi.mocked(tradeId ? buyTradeWithMana : executeLegacyOrder);
+    executor.mockClear();
+    executor.mockImplementationOnce(async (opts: { onSubmitted?: (hash: string) => void }) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    let reads = 0;
+    const row = catalogFixtures.tokenNft();
+    const order = { id: "order-42", marketplaceAddress: BOOK.ethMarketplace.contract, price: PRICE.toString(), chainId: 1, tradeId, owner: row.nft.owner };
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => {
+        if (!url.searchParams.get("tokenId") || url.searchParams.get("owner")) return { data: [], total: 0 };
+        reads += 1;
+        return { data: [{ ...row, nft: { ...row.nft, chainId: 1, network: "ETHEREUM" }, order }], total: 1 };
+      },
+      "/v1/trades/trade-eth-42": {
+        ok: true,
+        data: {
+          ...resaleTrade({
+            id: "trade-eth-42",
+            chainId: CHAIN.ETHEREUM,
+            network: "ETHEREUM",
+            contract: BOOK.ethMarketplace.contract,
+            sent: [{ assetType: TRADE_ASSET.ERC721, contractAddress: COLLECTION, tokenId: TOKEN_ID, extra: "0x" }],
+            received: [{ assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(CHAIN.ETHEREUM).address, amount: PRICE.toString(), extra: "0x", beneficiary: RESELLER as EvmAddress }],
+          }),
+          createdAt: Date.now(),
+        },
+      },
+    });
+    const asset = tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID);
+    const offers: OfferSource = async (queries, session) => {
+      const offer = serverOffer({ asset, kind: "wearable", sale: "secondary", price: { manaWei: PRICE as ManaWei }, venues: { mana: BOOK.ethMarketplace }, call: tradeId ? { kind: "accept" } : { kind: "one", asset } } as never, session)!;
+      return Object.fromEntries(queries.map((q) => [q.key, offer]));
+    };
+    const first = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
+    const other = fakeWallet({ chainId: 1, key: `0x${"2".repeat(64)}` });
+    let signIn!: (host: typeof first) => void;
+    const Page = () => {
+      const [host, setHost] = useState(first);
+      signIn = setHost;
+      return (
+        <ShopWalletProvider host={host}>
+          <ItemDetailRoute />
+        </ShopWalletProvider>
+      );
+    };
+    render(
+      <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} host={first} client={client} offers={offers}>
+        <Page />
+      </ShopHarness>,
+    );
+    const button = await screen.findByTestId("cta-buy");
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    const confirm = await screen.findByTestId("order-buy");
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await waitFor(() => expect(confirm).not.toHaveAttribute("aria-busy", "true"));
+    await act(async () => fireEvent.click(confirm));
+    expect(executor).toHaveBeenCalledOnce();
+    act(() => signIn(fixtureHost("web3", other.address as EvmAddress, { provider: () => other })));
+    await waitFor(() => expect(screen.getByTestId("cta-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("cta-buy")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByTestId("cta-buy"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const before = reads;
+    await act(async () => settle());
+    expect(screen.queryByTestId("order-complete")).toBeNull();
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByTestId("cta-buy")).not.toHaveAttribute("aria-disabled", "true"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(executor).toHaveBeenCalledOnce();
+    expect(other.sent).toEqual([]);
   });
 
   describe("for an email account that can send on Ethereum", () => {
