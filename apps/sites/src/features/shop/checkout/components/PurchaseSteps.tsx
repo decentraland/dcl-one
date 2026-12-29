@@ -200,6 +200,9 @@ export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSte
         permission={{
           of: "mana",
           network: manaNetworkOf(auth.chainId),
+          // No purchase reaches this step off the relay's chain yet. One that does has more to say: how many approvals the wallet asks
+          // for (`DirectApproval`'s `replaces` and `heldClearing`, `grantDirect`'s `onLeg`), and why the amount is above the price
+          // (`usdPegged`).
           ...(exact ? { for: "purchase" } : { for: "purchases", count }),
           total: formatMana(amount, { group: true }),
           contract: { name: contract?.displayName ?? contract?.name ?? auth.spenderAddress, href: explorerAddressUrl(auth.chainId, auth.spenderAddress) ?? undefined },

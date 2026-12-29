@@ -283,6 +283,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
           {tiles.status === "error" ? (
             <Alert
               tone={tiles.error instanceof MapNotReadyError ? "warning" : "error"}
+              role="alert"
               actions={
                 <>
                   <Button size="sm" variant="secondary" onClick={tiles.reload}>

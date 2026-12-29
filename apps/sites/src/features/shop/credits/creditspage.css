@@ -72,6 +72,11 @@
   width: 100%;
 }
 
+/* As wide as the packs' own columns. */
+.shop-credits__note {
+  max-width: 1480px;
+}
+
 .shop-credits__pack {
   display: grid;
   cursor: pointer;
@@ -222,6 +227,9 @@
     grid-template-columns: repeat(2, minmax(0, 352px));
     row-gap: 40px;
   }
+  .shop-credits__note {
+    max-width: 728px;
+  }
 }
 
 @media (max-width: 767px) {
@@ -240,6 +248,9 @@
   .shop-credits__grid {
     grid-template-columns: minmax(0, 358px);
     gap: 20px;
+  }
+  .shop-credits__note {
+    max-width: 358px;
   }
   .shop-credits__skeleton {
     height: 88px;
