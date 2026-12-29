@@ -1396,29 +1396,31 @@ async fn interrupted_acquisition_commit_closes_its_backend_before_any_membership
         }
         // For cancellation and timeout, COMMIT's completion remains withheld
         // while the armed owner closes. Releasing the relay cannot mask a leak.
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)",
-                )
+        let closed = crate::shared::test_wait::until(async || {
+            sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)")
                 .bind(before)
                 .fetch_one(&rig.pool)
                 .await
-                .unwrap();
-                if !exists {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
+                .unwrap()
         })
-        .await
-        .expect("an unconfirmed acquisition COMMIT must close its armed backend");
-        let probe = acquire_membership(&rig.pool, id)
+        .await;
+        assert!(
+            closed,
+            "{outcome}: an unconfirmed acquisition COMMIT must close its armed backend"
+        );
+        let probe = super::super::write_support::TEST_MEMBERSHIP_LIMITS
+            .scope(
+                (
+                    crate::shared::test_wait::HANG_GUARD,
+                    "SET LOCAL lock_timeout = '30s'",
+                ),
+                acquire_membership(&rig.pool, id),
+            )
             .await
             .expect("an independent same-key caller must obtain the released native lock");
         drop(probe);
         let (after, restored_timeout): (i32, String) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            crate::shared::test_wait::HANG_GUARD,
             sqlx::query_as("SELECT pg_backend_pid(), current_setting('lock_timeout')")
                 .fetch_one(&writers),
         )
