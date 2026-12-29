@@ -57,6 +57,12 @@ describe("when matching an on-chain order of an email account", () => {
     }
   });
 
+  it("should take the one Ethereum's marketplace holds, which its account takes down from its own address", async () => {
+    const [ethereum] = orderMarketplaces(CHAIN.ETHEREUM);
+    const over = { chainId: CHAIN.ETHEREUM, marketplaceAddress: ethereum! };
+    expect(await matchOrder(row(over), { ...TOKEN, chainId: CHAIN.ETHEREUM }, SELLER)).toMatchObject({ id: ID.toLowerCase(), trade: null, reviewed: { venue: ethereum, priceWei: 5n, usdPegged: false } });
+  });
+
   it("should read a date the book holds in milliseconds as its row does, and keep the one read from the book for a row its list lacks", async () => {
     expiry = SECONDS * 1000n;
     expect(await matchOrder(row(), TOKEN, SELLER)).toMatchObject({ reviewed: { expiration: expiry } });
@@ -68,7 +74,7 @@ describe("when matching an on-chain order of an email account", () => {
   it.each<[string, Partial<SellerOrder>, { chainId?: number }?]>([
     ["of a signed listing", { tradeId: "t-1" }],
     ["on another contract", { marketplaceAddress: latestOffChainMarketplace(CHAIN.POLYGON).address }],
-    ["on Ethereum", { chainId: CHAIN.ETHEREUM, marketplaceAddress: orderMarketplaces(CHAIN.ETHEREUM)[0]! }, { chainId: CHAIN.ETHEREUM }],
+    ["on another network's marketplace", { chainId: CHAIN.ETHEREUM }, { chainId: CHAIN.ETHEREUM }],
     ["of another token", { tokenId: "8" }],
     ["of another account", { owner: WEARABLES }],
     ["with another id", { id: `0x${"c2".repeat(32)}` }],

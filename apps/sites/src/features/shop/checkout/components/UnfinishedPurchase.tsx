@@ -75,7 +75,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, results,
   titleId: string;
   /** Every payment of the checkout, done or not. */
   payments: GroupProgress[];
-  /** The ones Resume sends, priced as it charges them. One whose price can't be told isn't here. */
+  /** The ones not sent yet, priced as Resume charges them. One whose price can't be told isn't here. */
   unpaid: CartGroup[];
   results: Record<string, GroupResult>;
   lines: CartLine[];

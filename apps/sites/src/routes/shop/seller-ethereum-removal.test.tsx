@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
-import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
@@ -32,12 +33,16 @@ vi.mock("@/features/shop/discovery/pages/Overview", () => ({ default: () => <p>t
 
 const FLAG = "dapps-shop-ethereum-by-email";
 const MARKET = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
+const OLDER = LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address;
+const ORDER = `0x${"7A".repeat(32)}`;
 const LISTED_UNTIL = Date.UTC(2099, 0, 15, 12);
 const ID = "105312";
 const PAGE = `/shop/token/${BOOK.land}/${ID}/cancel`;
 const ETH = { likelyFee: 10n ** 14n, maxFee: 2n * 10n ** 14n, balance: 10n ** 18n };
 let did: { refresh: ReturnType<typeof vi.fn>; confirm: ReturnType<typeof vi.fn>; confirmFee: ReturnType<typeof vi.fn> };
 let restoreChain: (() => void) | null = null;
+/** What the older marketplace holds for the parcel: id, seller, contract, price and end in seconds. */
+let kept: unknown[];
 
 const show = (over: Record<string, unknown> = {}) => {
   s.view = { funds: { mana: { needed: 0n, balance: 0n }, eth: ETH }, review: { fee: { likely: ETH.likelyFee, max: ETH.maxFee }, steps: ["buy"] }, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, ...did, ...over };
@@ -55,6 +60,7 @@ beforeEach(() => {
     contracts: {
       ...Object.fromEntries(deployedOffChainMarketplaces(CHAIN.ETHEREUM).map((m) => [m.address, { abi: MARKETPLACE_ABI, answer: () => 0n }])),
       [BOOK.land]: { abi: ERC721_ABI, answer: () => true },
+      [OLDER]: { abi: LEGACY_MARKETPLACE_ABI, answer: () => kept },
       [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n },
     },
   });
@@ -82,6 +88,16 @@ async function signedListing(wallet: FakeWallet, over: Partial<Trade> = {}): Pro
   wallet.signed.length = 0;
   return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
 }
+/** The parcel's older listing at 5 MANA, as the marketplace holds it, and its row. */
+const older = (wallet: FakeWallet, over: object = {}) => {
+  kept = [ORDER.toLowerCase(), wallet.address, BOOK.land, 5n * 10n ** 18n, BigInt(LISTED_UNTIL / 1000)];
+  return rowOf(wallet, { id: ORDER, tradeId: null, marketplaceAddress: OLDER, ...over });
+};
+/** The parcel, on sale with that listing alone. */
+const parcelOfOlder = (wallet: FakeWallet) => {
+  const row = parcel(wallet);
+  return { ...row, order: { ...row.order!, id: ORDER, tradeId: null, marketplaceAddress: OLDER } } as unknown as ReturnType<typeof nftRow>;
+};
 const reads = (...answers: Trade[]): FakeRoute => {
   let n = 0;
   return { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: answers[Math.min(n++, answers.length - 1)] } }) };
@@ -344,11 +360,130 @@ describe("when an email account takes its listing on Ethereum down from its own 
     expect(handed()).toBeUndefined();
   });
 
-  it("should leave an older kind of listing to a web3 wallet", async () => {
+  describe("and it is an older one", () => {
+    const REMOVAL = { name: "removeOrder", args: { marketplace: OLDER.toLowerCase(), token: { contract: BOOK.land.toLowerCase(), tokenId: BigInt(ID) }, order: ORDER.toLowerCase() } };
+
+    it("should show its price, the fee and the free way out, and send its removal once confirmed", async () => {
+      const wallet = account();
+      mount(wallet, [nfts(parcelOfOlder(wallet)), book(older(wallet))]);
+      const dialog = await confirm();
+      expect(dialog.getByText("5")).toBeInTheDocument();
+      expect(dialog.getByTestId("shop-remove-fee")).toHaveTextContent("Network feeabout 0.0001 ETH · up to 0.0002 ETH");
+      expect(dialog.getByTestId("shop-remove-expires")).toHaveTextContent(/the listing ends by itself on .*2099, at no cost\./);
+      expect(handed()).toMatchObject({ kind: "action", chainId: 1, item: { name: "Parcel 12,-4" }, action: { ...REMOVAL, args: { ...REMOVAL.args, seller: wallet.address.toLowerCase() } } });
+      fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
+      expect(did.confirm).toHaveBeenCalledOnce();
+      expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
+    });
+
+    it.each<[string, () => unknown]>([
+      ["another price", () => (kept[3] = 4n * 10n ** 18n)],
+      ["another listing", () => (kept[0] = `0x${"8b".repeat(32)}`)],
+      ["somebody else's", () => (kept[1] = BOOK.reseller)],
+    ])("should hand nothing over when the marketplace holds %s", async (_, change) => {
+      const wallet = account();
+      const row = older(wallet);
+      change();
+      mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      expect(await blocked()).toHaveTextContent("We couldn't match the listing of Parcel 12,-4 to the one shown here, so nothing was sent.");
+      expect(handed()).toBeUndefined();
+    });
+
+    it.each([
+      ["say that it was removed, and take the token off sale", false],
+      ["say that another one was removed instead, and leave this one as it was", true],
+    ])("should %s", async (_, another) => {
+      const wallet = account();
+      const patched = vi.spyOn(manageCache, "patchManageCaches");
+      const view = mount(wallet, [nfts(parcelOfOlder(wallet)), book(older(wallet))]);
+      fireEvent.click((await confirm()).getByRole("button", { name: "Remove listing" }));
+      show({ done: { kind: "unlisted", steps: [], ...(another ? { another: true } : {}) } });
+      view.setHost({});
+      if (another) {
+        expect(await screen.findByTestId("shop-remove-another")).toHaveTextContent("Another listing of Parcel 12,-4 was removed instead of this one. Check My items to see if it's still for sale.");
+        expect(screen.queryByText("Listing removed!")).toBeNull();
+      } else expect(await screen.findByTestId("shop-remove-done")).toHaveTextContent("Nobody can buy Parcel 12,-4 from that listing anymore.");
+      expect(view.client.getQueryData(["cancelled-listings"]) ?? []).toEqual(another ? [] : [ORDER]);
+      expect(patched).toHaveBeenCalledTimes(another ? 0 : 1);
+      patched.mockRestore();
+    });
+
+    // Opened again after a reload, with the marketplace already without it and the Shop still listing it.
+    const sent = (wallet: FakeWallet, over: object) => {
+      kept = [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n];
+      const record = { purchase: `1:action:removeOrder:${BOOK.land.toLowerCase()}:${ID}:${ORDER.toLowerCase()}`, step: "buy", attempt: "0f", hash: `0x${"cd".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now(), ...over };
+      localStorage.setItem(`dcl:shop:eth-sends:v1:${wallet.address.toLowerCase()}`, JSON.stringify([record]));
+    };
+    it.each<[string, object]>([
+      ["still on its way", {}],
+      ["mined", { outcome: "success", settledAt: Date.now(), block: "90", removed: ORDER.toLowerCase() }],
+    ])("should follow the removal it sent before, %s, and send nothing again", async (_, over) => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, over);
+      show({ review: null });
+      const view = mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      await waitFor(() => expect(handed()?.action).toMatchObject(REMOVAL));
+      expect(screen.getByText("Checking active listings…")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-remove-confirm")).toBeNull();
+      show({ done: { kind: "unlisted", steps: [] } });
+      view.setHost({});
+      expect(await screen.findByTestId("shop-remove-done")).toHaveTextContent("Nobody can buy Parcel 12,-4 from that listing anymore.");
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, object]>([
+      ["failed", { outcome: "reverted", settledAt: Date.now(), block: "90" }],
+      ["was of another listing", { purchase: `1:action:removeOrder:${BOOK.land.toLowerCase()}:${ID}:0x${"8b".repeat(32)}` }],
+    ])("should not follow a removal that %s", async (_, over) => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, over);
+      mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      expect(await blocked()).toHaveTextContent("We couldn't match the listing of Parcel 12,-4 to the one shown here, so nothing was sent.");
+      expect(handed()).toBeUndefined();
+    });
+
+    it("should not offer to confirm it when the purchase reads the listing as still there", async () => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, {});
+      mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      await waitFor(() => expect(handed()?.action).toMatchObject(REMOVAL));
+      expect(await blocked()).toHaveTextContent("We couldn't match the listing of Parcel 12,-4 to the one shown here, so nothing was sent.");
+    });
+
+    it("should send the one chosen when it also has a signed one", async () => {
+      const wallet = account();
+      const trade = await signedListing(wallet);
+      mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), older(wallet)), reads(trade)]);
+      const dialog = await confirm();
+      fireEvent.click(dialog.getAllByRole("radio")[1]!);
+      await waitFor(() => expect(handed()?.action).toMatchObject(REMOVAL));
+      fireEvent.click(dialog.getAllByRole("radio")[0]!);
+      await waitFor(() => expect(handed()?.action).toMatchObject({ name: "unlist" }));
+    });
+  });
+
+  it.each([
+    ["it signed", false],
+    ["of an older kind", true],
+  ])("should take down a NAME's listing too, one %s", async (_, isOlder) => {
     const wallet = account();
-    mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet, { tradeId: null, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address }))]);
-    expect(await blocked()).toHaveTextContent("Parcel 12,-4 is on sale with an older kind of listing, so it can't be removed from this account.");
-    expect(handed()).toBeUndefined();
+    const contract = landNetwork(CHAIN.ETHEREUM).nameRegistrar;
+    const row = nftRow({ tokenId: ID, name: "pepin", category: "ens", contract, owner: wallet.address, onSale: { price: MANA(5), tradeId: "old-1" } });
+    row.order!.expiresAt = LISTED_UNTIL;
+    if (isOlder) Object.assign(row.order!, { id: ORDER, tradeId: null, marketplaceAddress: OLDER });
+    kept = [ORDER.toLowerCase(), wallet.address, contract, 5n * 10n ** 18n, BigInt(LISTED_UNTIL / 1000)];
+    const signed = await createManaListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: contract, tokenId: ID, chainId: CHAIN.ETHEREUM }, priceWei: 5n * 10n ** 18n, expiresAtMs: LISTED_UNTIL });
+    wallet.signed.length = 0;
+    mount(wallet, [nfts(row), book({ ...row.order!, ...(isOlder ? {} : { marketplaceAddress: MARKET }) }), reads({ ...signed, id: "old-1", contract: MARKET } as Trade)], `/shop/token/${contract}/${ID}/cancel`);
+    const dialog = await confirm();
+    expect(dialog.getByText("5")).toBeInTheDocument();
+    expect(handed()).toMatchObject({ kind: "action", chainId: 1, action: { name: isOlder ? "removeOrder" : "unlist", args: { token: { contract: contract.toLowerCase(), tokenId: BigInt(ID) } } } });
+    fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
   });
 
   it("should say it isn't available once the switch goes off, in the dialog it had open", async () => {
