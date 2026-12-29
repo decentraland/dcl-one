@@ -171,9 +171,9 @@ enum Miss {
     PosHeight,
 }
 
-/// A perception measure a cell is held to: its key ([`perception::ROWS`]), its bar, the highest
-/// network level the bar holds at (`None`: every level) and whether the bar is a floor. Each bar
-/// is a threshold of motion perception ([`perception`]'s module documentation):
+/// A perception measure a cell is held to: its key ([`perception::ROWS`]), its bar and the highest
+/// network level the bar holds at (`None`: every level). The bar is a floor on a measure whose
+/// least is its worst ([`perception::Row::least_is_worst`]). Each bar is a threshold of motion perception ([`perception`]'s module documentation):
 /// - M1: the velocity jump's 99th percentile at most 0.4 m/s, on smooth motion, in the events'
 ///   windows and over the start apart;
 /// - M2: under 0.5 episodes past 0.13 m/s and none past 0.4 m/s a second of smooth motion;
@@ -197,7 +197,6 @@ struct Held {
     key: &'static str,
     limit: f64,
     up_to: Option<u8>,
-    floor: bool,
 }
 
 const fn held(miss: Miss, key: &'static str, limit: f64, up_to: Option<u8>) -> Held {
@@ -206,17 +205,6 @@ const fn held(miss: Miss, key: &'static str, limit: f64, up_to: Option<u8>) -> H
         key,
         limit,
         up_to,
-        floor: false,
-    }
-}
-
-const fn floor(miss: Miss, key: &'static str, limit: f64) -> Held {
-    Held {
-        miss,
-        key,
-        limit,
-        up_to: None,
-        floor: true,
     }
 }
 
@@ -236,7 +224,7 @@ const HELD: &[Held] = &[
     held(Miss::StopBack, "m6_v_back", 0.4, None),
     held(Miss::TakeOffLag, "m7_lag_frames", 1.0, None),
     held(Miss::TakeOffDip, "m7_dip_cm", 1.0, None),
-    floor(Miss::GravityLow, "m7_g_min", 0.92),
+    held(Miss::GravityLow, "m7_g_min", 0.92, None),
     held(Miss::GravityHigh, "m7_g_max", 1.30, None),
     held(Miss::Backward, "m8_backward", 0.0, Some(2)),
     held(Miss::Freeze, "m8_freeze", 0.0, Some(2)),
@@ -245,7 +233,7 @@ const HELD: &[Held] = &[
     held(Miss::Heading, "m9_heading_pct", 0.0, Some(1)),
     held(Miss::TurnOver, "m9_turn_over", 5.0, None),
     held(Miss::TurnLag, "m9_turn_lag_ms", 30.0, None),
-    floor(Miss::TempoLow, "m10_c3_p1", 0.90),
+    held(Miss::TempoLow, "m10_c3_p1", 0.90, None),
     held(Miss::TempoHigh, "m10_c3_p99", 1.06, None),
     held(Miss::PosAcross, "m13_h_p95", 10.0, Some(1)),
     held(Miss::PosHeight, "m13_v_p95", 10.0, Some(1)),
@@ -539,7 +527,7 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
         }
         let row = perception::row(key);
         let words = format!("{} {value:.*}", row.label, row.decimals.max(1));
-        let sign = if held.floor { -1.0 } else { 1.0 };
+        let sign = if row.least_is_worst() { -1.0 } else { 1.0 };
         add(held.miss, sign * value, sign * held.limit, words);
     }
     measures

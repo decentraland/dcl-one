@@ -128,6 +128,13 @@ pub struct Row {
     worst: Worst,
 }
 
+impl Row {
+    /// Whether the measure's least is its worst, so a bar on it is a floor.
+    pub fn least_is_worst(&self) -> bool {
+        self.worst == Worst::Least
+    }
+}
+
 const fn most(key: &'static str, label: &'static str, decimals: usize) -> Row {
     Row {
         key,
