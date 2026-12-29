@@ -793,6 +793,9 @@ describe('ShopEthereumSend for a rent', () => {
       />
     )
     expect(screen.getByRole('status')).toHaveTextContent('Someone else rented it first. Nothing more was sent.')
-    expect(screen.getByTestId('ethereum-send')).toHaveTextContent('The approval stays: a new try skips it.')
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent(
+      "On Ethereum the fee is paid even when a step fails. The MANA stays authorized: another rental at the same price or less won't ask for it again."
+    )
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/approval stays|new try skips/)
   })
 })

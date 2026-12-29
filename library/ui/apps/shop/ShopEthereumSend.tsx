@@ -389,6 +389,9 @@ const EARLIER_RENT_REPLACEABLE = 'This is the rental you sent earlier. To rent w
 /** `charged`: the MANA authorization went through, and stays. */
 const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent.", after: 'Nothing more was sent.' } as const
 
+/** A rent's MANA authorization is for its own price: a rental of this LAND or another skips it only at that price or less. */
+const RENT_APPROVAL_STAYS = "The MANA stays authorized: another rental at the same price or less won't ask for it again."
+
 const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
 
 /**
@@ -728,7 +731,7 @@ function Body({
     const turnedDown = state.steps.some((step) => step.state === 'failed')
     const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits !== false)
     const approved = approvedIn(state) && !rentSaysApprovalStays(state, purpose)
-    const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
+    const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? (purpose === 'rent' ? RENT_APPROVAL_STAYS : 'The approval stays: a new try skips it.') : null]
       .filter(Boolean)
       .join(' ')
     // Behind another send of the account's, which its link opens: why a new try waits for it, unless the lead already says so.
