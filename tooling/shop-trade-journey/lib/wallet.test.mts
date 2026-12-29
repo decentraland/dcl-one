@@ -349,6 +349,18 @@ describe("testnetWallet", () => {
     await assert.rejects(wallet.request({ method: "personal_sign", params: [login, wallet.address] }), /asked to act for/);
     assert.match(wallet.wanted.at(-1)!.why!, /asked for what it never does/);
   });
+  it("fails the step that asks its other account to connect or to change network, unless that one is signing in", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+    await wallet.request({ method: "eth_requestAccounts" });
+    const other = `0x${"bb".repeat(20)}` as Hex;
+    const asks = [["eth_requestAccounts", []], ["wallet_requestPermissions", []], ["wallet_switchEthereumChain", [{ chainId: "0xaa36a7" }]]] as const;
+    Object.assign(wallet, { switchedTo: other, signsIn: true });
+    for (const [method, params] of asks) await wallet.request({ method, params: [...params] });
+    assert.deepEqual([wallet.wanted, wallet.chainId()], [[], 11155111]);
+    delete wallet.signsIn;
+    for (const [method, params] of asks) await assert.rejects(wallet.request({ method, params: [...params] }), { code: 4001 });
+    assert.deepEqual(wallet.wanted.map((x) => [x.asked.what, x.declined]), [["to connect its other account", true], ["to connect its other account", true], ["to change its network", true]]);
+  });
   it("names no account while it is locked, signs and sends nothing, and still says its chain", async () => {
     const rpc = fakeRpc();
     const w = testnetWallet({ key: KEY, transport: rpc.transport });

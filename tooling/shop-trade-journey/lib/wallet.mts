@@ -161,15 +161,16 @@ export function testnetWallet(opts: {
   // Like a person's wallet, it names its account only to a site it was connected to.
   let connected = false;
   const rejected = () => new WalletRefusal("User rejected the request.");
-  /** What a locked wallet can't do before the person unlocks it, which no step expects. */
-  const unlocked = async () => {
-    if (!wallet.locked) return;
-    wallet.wanted.push({ asked: { what: "to be unlocked" }, declined: true, why: "the wallet was asked to be unlocked, which this step does not expect", answered: Promise.resolve() });
-    await wallet.onAsked?.("to be unlocked");
+  /** `what` needs the person when the wallet is locked, or on another account that isn't signing in. No step expects it. */
+  const undisturbed = async (what: string) => {
+    const asked = wallet.locked ? "to be unlocked" : wallet.switchedTo && !wallet.signsIn ? what : null;
+    if (!asked) return;
+    wallet.wanted.push({ asked: { what: asked }, declined: true, why: `the wallet was asked ${asked}, which this step does not expect`, answered: Promise.resolve() });
+    await wallet.onAsked?.(asked);
     throw rejected();
   };
   const connect = async () => {
-    await unlocked();
+    await undisturbed("to connect its other account");
     if (!connected) await wallet.onAsked?.("to connect to the site");
     if (!connected && wallet.refuses === true) throw rejected();
     connected = true;
@@ -274,7 +275,7 @@ export function testnetWallet(opts: {
         return String(current);
       case "wallet_switchEthereumChain": {
         const [{ chainId }] = params as [{ chainId: string }];
-        await unlocked();
+        await undisturbed("to change its network");
         current = testnet(Number.parseInt(chainId, 16)).id;
         wallet.onChainChanged?.(current);
         return null;

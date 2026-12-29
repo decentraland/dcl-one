@@ -260,7 +260,7 @@ The run types the code that is mailed to the account, which it reads from an inb
 
 It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
 or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
-and once more on the page in the case that is about it. It holds nothing, so what it holds is staged, and these cases send
+and again in each case that is about signing in, one at a time. It holds nothing, so what it holds is staged, and these cases send
 nothing with `--spend-gas` either: they are left out of it.
 
 ### Sending
