@@ -148,6 +148,13 @@ export type PendingApproval = {
 /** A payment of the interrupted checkout that isn't sent yet. `held`: the buyer's Credits or MANA don't let a resume take it now. */
 export type UnpaidGroup = CartGroup & { held: boolean };
 
+/**
+ * Why a resume can't take a payment of the interrupted checkout: `resold`, its items are sold another way since (moved from
+ * the collection's store to a listing, say), which the cart buys as they are sold now; `method`, the buyer can't pay them in
+ * its currency now (a web2 account with no MANA left).
+ */
+export type NotTaken = "resold" | "method";
+
 export type CheckoutView = {
   wallet: ShopWalletState;
   session: Session;
@@ -190,8 +197,8 @@ export type CheckoutView = {
   canResume: boolean;
   /** The interrupted checkout's payments not sent yet, on their stored method and priced now, with what holds each one. */
   unpaid: UnpaidGroup[];
-  /** Those whose items can be paid on their stored method, but are sold another way since (`keyId`): a resume doesn't take them. */
-  resold: string[];
+  /** Why a resume can't take the ones that aren't in `unpaid`, by `keyId`. */
+  notTaken: Record<string, NotTaken>;
   /** A confirmation or a resume is checking the last prices: `checkout` is still as it was before it. */
   settling: boolean;
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
@@ -499,23 +506,25 @@ export function useCheckout(
   const storedGroups = useCallback(
     (taken: (status: GroupProgress["status"]) => boolean) => {
       const same: CartGroup[] = [];
-      const resold: string[] = [];
+      const notTaken: Record<string, NotTaken> = {};
       for (const stored of checkout?.groups ?? []) {
         if (!taken(stored.status)) continue;
         const own = lines.filter((l) => stored.lineIds.includes(l.id));
         if (own.length === 0) continue;
         const priced = priceCart(own.map((line) => ({ ...line, method: stored.key.method })));
-        if (priced.refused.length > 0) continue;
+        if (priced.refused.length > 0) {
+          if (priced.refused.some((r) => r.code === "methodNotAllowed" && !(manaReading && r.method === "mana"))) notTaken[stored.keyId] = "method";
+          continue;
+        }
         const group = priced.groups.find((g) => g.keyId === stored.keyId);
         if (group && priced.groups.length === 1) same.push(group);
-        // Its creator moved it from the collection's store to a listing, say: the same item, bought through another contract.
-        else resold.push(stored.keyId);
+        else notTaken[stored.keyId] = "resold";
       }
-      return { same, resold };
+      return { same, notTaken };
     },
-    [checkout, lines, priceCart],
+    [checkout, lines, priceCart, manaReading],
   );
-  const { same: resumeGroups, resold } = useMemo(
+  const { same: resumeGroups, notTaken } = useMemo(
     () => storedGroups((status) => status !== "confirmed" && status !== "submitted" && status !== "pending"),
     [storedGroups],
   );
@@ -1138,7 +1147,7 @@ export function useCheckout(
     canConfirm,
     canResume,
     unpaid,
-    resold,
+    notTaken,
     settling,
     setMethod: (lineId, method) => services.cart.setMethod(lineId, method),
     setQuantity: (lineId, quantity) => {

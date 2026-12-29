@@ -379,7 +379,7 @@ function CartScreen() {
                 titleId={titleIds.unfinished}
                 payments={co.checkout!.groups}
                 unpaid={co.unpaid}
-                resold={co.resold}
+                notTaken={co.notTaken}
                 results={co.results}
                 lines={co.lines}
                 canSendAgain={!!services.locks}

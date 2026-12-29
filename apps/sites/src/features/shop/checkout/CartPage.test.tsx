@@ -2298,6 +2298,42 @@ describe("the cart page", () => {
     expect(await screen.findByTestId("pay-with-credits")).toBeEnabled();
   });
 
+  it.each(["credits", "mana"] as const)("web2: says why Resume is off when the only item, to be paid in %s, is sold another way now", async (method) => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const demo = createDemo({
+      session: "web2",
+      lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Moved Hat", method }],
+      checkout: (_lines, cart) => {
+        const [moved] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: moved, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never });
+        expect(part.groups).toHaveLength(1);
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    const notice = await screen.findByTestId("cart-unfinished");
+    await waitFor(() => expect(notice).toHaveTextContent(/Not paid yet: Moved Hat, to be paid in .*\. Resume can't pay for it: the way it's sold has changed\./));
+    expect(screen.getByTestId("resume-checkout")).toBeDisabled();
+  });
+
+  it("web2: says why Resume is off when the MANA it was to be paid with is all gone", async () => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const demo = createDemo({
+      session: "web2",
+      lines: [{ offer: (s) => storeMint(s), name: "Hat", method: "mana" }],
+      checkout: (_lines, cart) => {
+        const [hat] = cart.getSnapshot().lines as [CartLine];
+        return newCheckout(BOOK.buyer, partitionCart([{ line: hat, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never }).groups, Date.now(), "interrupted");
+      },
+    });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 0n);
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    const notice = await screen.findByTestId("cart-unfinished");
+    await waitFor(() => expect(notice).toHaveTextContent(/Not paid yet: Hat, to be paid in .*\. It can't be paid in MANA right now\./));
+    expect(screen.getByTestId("resume-checkout")).toBeDisabled();
+  });
+
   it("web2: a resume that sends no MANA isn't held by the relay or the MANA balance", async () => {
     const session = { kind: "web2", account: BOOK.buyer } as const;
     const own = creatorTrade().sent[0]!;

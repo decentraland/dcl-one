@@ -35,7 +35,7 @@ const priced = (of: GroupProgress, total: object = of.key.method === "credits" ?
 
 function show(payments: GroupProgress[], over: Partial<Props> = {}) {
   const spies = { onCheckAgain: vi.fn(), onResume: vi.fn(), onStartOver: vi.fn() };
-  const drawn = (of: GroupProgress[]) => <UnfinishedPurchase titleId="t" payments={of} unpaid={of.map((p) => priced(p))} resold={[]} results={{}} lines={lines} canSendAgain managed={false} canResume signedIn {...spies} {...over} />;
+  const drawn = (of: GroupProgress[]) => <UnfinishedPurchase titleId="t" payments={of} unpaid={of.map((p) => priced(p))} notTaken={{}} results={{}} lines={lines} canSendAgain managed={false} canResume signedIn {...spies} {...over} />;
   const view = render(drawn(payments));
   const notice = screen.getByTestId("cart-unfinished");
   const [title, message] = [...notice.querySelectorAll("p")].map((p) => p.textContent);
@@ -106,11 +106,18 @@ describe("the notice of a purchase with one payment", () => {
   });
 
   it.each([
-    ["Credits", "credits", "Not paid yet: Black Sun Glasses, to be paid in Credits. Resume leaves it out: the way it's sold has changed."],
-    ["MANA", "mana", "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. Resume leaves it out: the way it's sold has changed."],
-  ] as const)("says that Resume leaves out a payment in %s whose item is sold another way now", (_, method, message) => {
+    ["Credits", "credits", true, "Not paid yet: Black Sun Glasses, to be paid in Credits. Resume leaves it out: the way it's sold has changed."],
+    ["MANA", "mana", true, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. Resume leaves it out: the way it's sold has changed."],
+    ["Credits, with nothing else to resume", "credits", false, "Not paid yet: Black Sun Glasses, to be paid in Credits. Resume can't pay for it: the way it's sold has changed."],
+    ["MANA, with nothing else to resume", "mana", false, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. Resume can't pay for it: the way it's sold has changed."],
+  ] as const)("says that Resume doesn't take a payment in %s whose item is sold another way now", (_, method, canResume, message) => {
     const only = payment("idle", {}, method);
-    expect(show([only], { unpaid: [], resold: [only.keyId] }).message).toBe(message);
+    expect(show([only], { unpaid: [], notTaken: { [only.keyId]: "resold" }, canResume }).message).toBe(message);
+  });
+
+  it("says why Resume is off when its MANA is all gone", () => {
+    const only = payment("idle", {}, "mana");
+    expect(show([only], { unpaid: [], notTaken: { [only.keyId]: "method" }, canResume: false }).message).toBe("Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. It can't be paid in MANA right now.");
   });
 
   it.each([
@@ -142,7 +149,7 @@ describe("the notice of a purchase with one payment", () => {
     const sent = payment("submitted");
     expect(show([sent], { managed: true }).message).toBe("Sent. Waiting for an answer…");
     const results: Props["results"] = { [sent.keyId]: { status: "pending", txHash: null, wait: "Try again in 5 minutes." } };
-    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} resold={[]} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onStartOver={() => {}} />);
+    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} notTaken={{}} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onStartOver={() => {}} />);
     expect(screen.getByText("Payment unconfirmed. Check My Items before retrying. Try again in 5 minutes.")).toBeVisible();
   });
 });
