@@ -74,8 +74,12 @@ const notInActivity = (c: Context): Step => ({
   name: "The site has the pack as abandoned, and Activity doesn't list it", part: "then",
   actor: "A",
   async run(s) {
-    const packs = await packsOf(c.a.key, c.a.address, c.sites);
-    if (packs.join() !== "abandoned") throw new Error(`the site has its packs as: ${packs.join(", ") || "none"}`);
+    // The page says that it was cancelled before the site has asked Stripe and written it down.
+    await s.wait("the site to have the pack as abandoned", async () => {
+      const packs = await packsOf(c.a.key, c.a.address, c.sites);
+      if (packs.join() === "abandoned") return true;
+      if (packs.join() !== "initiated") throw new Error(`the site has its packs as: ${packs.join(", ") || "none"}`);
+    }, PAGE_MS);
     const { page } = c.a;
     // Another of its lists may fail, and then it says so: what counts here is that it read the packs.
     const read = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname.endsWith("/credit-orders") && r.ok(), { timeout: PAGE_MS });
