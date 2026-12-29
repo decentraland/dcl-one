@@ -1,4 +1,4 @@
-/* The number of changes and the button share the end of the row: one goes when the other comes. */
+/* The number of changes and the button share a place, before the lock: one goes when the other comes. */
 .tools {
   position: relative;
   display: flex;
@@ -6,22 +6,21 @@
   align-items: center;
   justify-content: flex-end;
   height: 20px;
-  margin-left: -4px;
 }
 
 /* A long name ends in dots, so that the lock and the eye are where they are on every row. */
 :global(.selectable-area):has(> .tools) {
   min-width: 0;
+  container: copy-row / inline-size;
 }
 
 :global(.item):hover .canOpen,
 .canOpen:has(.open:focus-visible) {
-  min-width: 38px;
+  min-width: 16px;
 }
 
 .tools + :global(.action-area) {
   flex: none;
-  margin-left: -6px;
 }
 
 /* The name gets the room of the lock and the eye while neither of them shows. */
@@ -49,23 +48,25 @@
 .open {
   position: absolute;
   right: 0;
-  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
   margin: 0;
-  padding: 0 6px;
+  padding: 0;
   border: none;
-  border-radius: 5px;
-  background-color: var(--blueprint-tint-strong);
-  color: var(--blueprint-text);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
+  border-radius: 4px;
+  background: none;
+  color: var(--blueprint);
   opacity: 0;
   cursor: pointer;
 }
 
 .open:hover {
-  background-color: var(--blueprint);
-  color: var(--base-20);
+  background-color: var(--white-10);
+  color: var(--blueprint-text);
 }
 
 :global(.item):hover .open,
@@ -81,4 +82,21 @@
 .open:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring);
   outline-offset: 1px;
+}
+
+/* Where the name would have no room beside the button, the name stays. Double-click and Enter open
+   the blueprint too. */
+@container copy-row (max-width: 115px) {
+  :global(.selectable-area) > :has(+ .tools) {
+    min-width: 24px;
+  }
+
+  :global(.item):hover .canOpen {
+    min-width: 0;
+  }
+
+  :global(.item):hover .canOpen .changes,
+  .open {
+    display: none;
+  }
 }

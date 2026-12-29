@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Entity } from '@dcl/ecs';
+import { TbLogin2 } from 'react-icons/tb';
 
 import { withSdk } from '../../hoc/withSdk';
 import { findCopy } from '../../lib/sdk/blueprints';
@@ -37,15 +38,18 @@ export const CopyRowTools = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
         <button
           type="button"
           className={styles.open}
-          aria-label={`Open the ${blueprint.name} blueprint`}
-          title="Open the blueprint (double-click)"
+          aria-label="Open blueprint"
+          title="Open blueprint (Enter)"
           onClick={event => {
             // The row would select the copy.
             event.stopPropagation();
             blueprints.tabs?.open(blueprint.id, entity);
           }}
         >
-          Open
+          <TbLogin2
+            size={12}
+            aria-hidden
+          />
         </button>
       )}
     </span>

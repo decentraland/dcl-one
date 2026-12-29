@@ -15,17 +15,21 @@ const ROOT = 0;
 const countNamed = (name: string) =>
   page.locator(`.Hierarchy .Tree[data-test-label^="${name}"]`).count();
 
-/** How far the lock and the eye of a row are from its end, while the pointer is over it. */
-const readActions = async (id: number) => {
+/** The row of an entity, with the pointer over it. */
+const hoverRow = async (id: number) => {
   const row = page.locator(`.Hierarchy .Tree[data-test-id="${id}"] > .item`);
   await row.hover();
-  return row.evaluate(item => {
+  return row;
+};
+
+/** How far the lock and the eye of a row are from its end, while the pointer is over it. */
+const readActions = async (id: number) =>
+  (await hoverRow(id)).evaluate(item => {
     const end = item.getBoundingClientRect().right;
     return [...item.querySelectorAll('.action-area .action-button')].map(action =>
       Math.round(end - action.getBoundingClientRect().right),
     );
   });
-};
 
 const undo = () => page.locator('.Toolbar .undo').click();
 const redo = () => page.locator('.Toolbar .redo').click();
@@ -207,6 +211,37 @@ test.describe('Blueprints', () => {
     const [ofPlain, ofCopy] = [await readActions(plain), await readActions(copy)];
     expect(ofPlain).toHaveLength(2);
     expect(ofCopy).toEqual(ofPlain);
+  });
+
+  test('open a blueprint from an icon before the lock, beside the name in a narrow tree', async () => {
+    const row = await hoverRow(await Hierarchy.getId('A name that is too long for its row'));
+    const open = row.getByRole('button', { name: 'Open blueprint' });
+    const lock = row.getByRole('button', { name: 'Lock item' });
+    const [ofOpen, ofLock] = [(await open.boundingBox())!, (await lock.boundingBox())!];
+    expect([ofOpen.width, ofOpen.height, ofOpen.y]).toEqual([
+      ofLock.width,
+      ofLock.height,
+      ofLock.y,
+    ]);
+    expect(ofLock.x - ofOpen.x).toBe(24);
+
+    // In a narrow tree the name gets shorter, and in one with no room for both it is the name that
+    // stays.
+    const tree = page.locator('.Hierarchy');
+    const name = row.locator('.selectable-area > div').first();
+    await tree.evaluate(element => (element.style.width = '180px'));
+    const ofName = (await name.boundingBox())!;
+    expect(ofName.width).toBeGreaterThanOrEqual(16);
+    expect(ofName.x + ofName.width).toBeLessThan((await open.boundingBox())!.x);
+    await tree.evaluate(element => (element.style.width = '144px'));
+    await expect(open).toBeHidden();
+    expect((await name.boundingBox())!.width).toBeGreaterThanOrEqual(24);
+    await tree.evaluate(element => element.style.removeProperty('width'));
+
+    await open.click();
+    const tab = page.getByRole('tablist', { name: 'Open in the editor' }).getByRole('tab').last();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect(tab).not.toHaveText('Scene');
   });
 
   test('show none of it with the switch off', async () => {
