@@ -1081,9 +1081,9 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
   })
 
   it.each([
-    ['a refusal', 'cannot-receive', "The contract at that address can't receive this, so the new try wasn't sent."],
-    ['no reason', undefined, 'The new try was stopped before it was sent.'],
-  ] as const)('should say the new try wasn\'t sent, read again after a step was turned down, with %s', (_, cause, says) => {
+    ['a refusal', 'cannot-receive', "The contract at that address can't receive this, so nothing more was sent."],
+    ['no reason', undefined, 'Nothing more was sent.'],
+  ] as const)('should say nothing more was sent, read again after a step was turned down, with %s', (_, cause, says) => {
     const state = {
       kind: 'failed',
       reason: 'rejected',
@@ -1098,7 +1098,7 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('the transfer wasn')
   })
 
-  it("should say the new try wasn't sent, with an earlier transfer still out, read again after a step was turned down", () => {
+  it("should say nothing more was sent, with an earlier transfer still out, read again after a step was turned down", () => {
     const state = {
       kind: 'failed',
       reason: 'rejected',
@@ -1109,7 +1109,7 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
       ]
     } as const
     render(<ShopEthereumSend purpose="transfer" state={state} stillOut={['0xabc']} onClose={noop} />)
-    expect(screen.getByRole('status')).toHaveTextContent("The contract at that address can't receive this, so the new try wasn't sent. What you sent before to 0xabc can still go through.")
+    expect(screen.getByRole('status')).toHaveTextContent("The contract at that address can't receive this, so nothing more was sent. What you sent before to 0xabc can still go through.")
   })
 
   it('should offer to dismiss a purchase Ethereum no longer knows when nothing is on sale to try again', () => {
