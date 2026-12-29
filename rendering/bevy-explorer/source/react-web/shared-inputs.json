@@ -10486,6 +10486,10 @@
         {
           "name": "NOTICE",
           "kind": "regular"
+        },
+        {
+          "name": "TwemojiCountryFlags.woff2",
+          "kind": "regular"
         }
       ]
     },
@@ -19289,7 +19293,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "6ca780d0fd83ee2012eafb61d150f36269a3bcefa86fa71c6994c0d75282f523"
+      "sha256": "f342f97e5d5bc3121360d0a2557e365e7a36e30931fbeebd9d6353054fc77262"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -22482,6 +22486,10 @@
     {
       "path": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
+    },
+    {
+      "path": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "sha256": "9f04f14429bb6a9f415c7a4dd902a918d7e81a4f7526c415496fdb063954e3b8"
     },
     {
       "path": "library/ui/assets/general-alert.svg",
@@ -112047,6 +112055,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
       "kind": "test:asset"
     },
     {
