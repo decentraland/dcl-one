@@ -968,7 +968,7 @@ export default function ItemDetail() {
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
   const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
-  // It goes above Make offer, which waits for it: a button that came later would push the other from under the pointer.
+  // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
   const awaitsResales = readsResales && !isTokenRoute && network === "ethereum";
   // LAND and a NAME are one of a kind, not a copy of an item.
   const isCopy = isTokenRoute && !isLand && current.category !== "ens";
@@ -1003,7 +1003,7 @@ export default function ItemDetail() {
   // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
   const saysOfButtons = [
     onlyOwnResales ? pdpText("itemDetail.ownResales", { count: resales.length + (classicQ.data?.length ?? 0) }) : null,
-    makeOffer && picksCopy && !awaitsResales ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
+    makeOffer && picksCopy ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
   ].filter(Boolean);
   const buttonsNote =
     saysOfButtons.length > 0 ? (
@@ -1301,7 +1301,7 @@ export default function ItemDetail() {
               ) : (
                 // Figma pdp-buy-section, type=not-on-sale: "Not for Sale" and why, the stock (or that it is out), then notify me
                 // and the resale, then a few similar items on sale.
-                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")} aria-busy={awaitsResales || undefined}>
+                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")}>
                   <div className="shop-pdp__status">
                     <div className="shop-pay__price" data-variant="none" data-testid="item-price">
                       <span>{t("itemDetail.notForSale")}</span>
@@ -1332,7 +1332,12 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                   {resaleLeads ? buyResale : null}
-                  {awaitsResales ? <Skeleton tone="neutral" className="shop-pdp__resale-wait" data-testid="resales-loading" /> : makeOffer}
+                  {awaitsResales ? (
+                    <div aria-busy="true" data-testid="resales-loading">
+                      <Skeleton className="shop-pdp__resale-wait" />
+                    </div>
+                  ) : null}
+                  {makeOffer}
                   {hasLinks ? null : buttonsNote}
                   {hasLinks ? (
                     <div className="shop-pdp__ctas">

@@ -913,17 +913,21 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     it.each([
       ["a copy is on resale", true],
       ["none is", false],
-    ])("should keep its buttons' place on Ethereum until it knows whether %s", async (_, copies) => {
+    ])("should keep Buy resale's place on Ethereum, over a Make offer that works, until it knows whether %s", async (_, copies) => {
       let answer = () => {};
       show(ETHEREUM, copies, "web3", new Promise<void>((resolve) => (answer = resolve)));
       const section = await screen.findByTestId("detail-not-for-sale");
-      expect(within(section).getByTestId("resales-loading")).toBeInTheDocument();
-      expect(section).toHaveAttribute("aria-busy", "true");
-      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
-      expect(within(section).queryByTestId("buttons-note")).toBeNull();
+      const place = within(section).getByTestId("resales-loading");
+      expect(place).toHaveAttribute("aria-busy", "true");
+      expect(within(section).queryByTestId("buy-resale")).toBeNull();
+      const offer = within(section).getByTestId("cta-make-offer");
+      expect(offer).toBeEnabled();
+      expect(place.compareDocumentPosition(offer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(within(section).getByTestId("buttons-note")).toHaveTextContent(/^Offers on this item are made on one copy\. Pick it from its owners\.$/);
       await act(async () => answer());
-      expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
-      expect(within(section).queryByTestId("resales-loading")).toBeNull();
+      await waitFor(() => expect(within(section).queryByTestId("resales-loading")).toBeNull());
+      // The same button, where it was.
+      expect(within(section).getByTestId("cta-make-offer")).toBe(offer);
       expect(!!within(section).queryByTestId("buy-resale")).toBe(copies);
     });
 
@@ -931,7 +935,6 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       show(ETHEREUM, true, "web2");
       const section = await screen.findByTestId("detail-not-for-sale");
       expect(within(section).queryByTestId("resales-loading")).toBeNull();
-      expect(section).not.toHaveAttribute("aria-busy");
       expect(within(section).queryByTestId("buy-resale")).toBeNull();
       // Nor the offer, so nothing is said of how it is made.
       expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
