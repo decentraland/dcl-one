@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 
-import { Button, EmptyState, ShopBrowseLayout as BrowseLayout, ShopCollectionHero, ShopFilterBar as FilterBar, ShopIndexNotice as IndexNotice, ShopLoadMore as LoadMore, ShopSkeletonCards, type ShopFilterChip as FilterChip, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ShopBrowseLayout as BrowseLayout, ShopCollectionHero, ShopFilterBar as FilterBar, ShopIndexNotice as IndexNotice, ShopLoadMore as LoadMore, ShopSkeletonCards, type ShopFilterChip as FilterChip, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { fetchCatalogItems, fetchCollection, fetchItemsNotForSale } from "@shop/discovery/api";
@@ -142,12 +142,9 @@ export default function Collection() {
         <FilterBar sort={sortOption.key} sortOptions={sortOptions} onSort={(v) => setFilters({ sort: v })} total={grid.total} loading={loading} onOpenFilters={() => setFiltersOpen(true)} chips={chips} onClearChips={clearFilters} />
         {unavailable ? <IndexNotice freshness={unavailable} what={title} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness} what={title} />}
         {grid.error && !unavailable ? (
-          <div className="shop-page__error" role="alert" data-testid="collection-error">
-            <p>{t("collection.error")}</p>
-            <Button variant="secondary" size="sm" onClick={grid.refetch}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" className="shop-page__error" data-testid="collection-error" actions={<Button variant="secondary" size="sm" onClick={grid.refetch}>{t("loadMore.retry")}</Button>}>
+            {t("collection.error")}
+          </Alert>
         ) : null}
         {!loading && !grid.error && grid.items.length === 0 ? (
           <EmptyState appearance="shop" titleAs="h2" data-testid="collection-empty" title={t("assets.empty.title")} subtitle={t("collection.empty")} actions={<Button size="md" onClick={clearFilters}>{t("filterBar.clearAll")}</Button>} />

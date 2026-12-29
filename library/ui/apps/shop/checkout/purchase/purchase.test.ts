@@ -863,6 +863,171 @@ describe("a Credits payment whose answer was lost, checked in the buyer's purcha
   });
 });
 
+describe("a Credits payment whose transaction has no receipt, checked in the buyer's purchases", () => {
+  const CREDIT = `0x${"a1".repeat(32)}`;
+  const HASH = `0x${"b".repeat(64)}`;
+  const START = Date.UTC(2026, 0, 1);
+  const MINUTE = 60_000;
+  /** The fake node's credit expires this long after it was authorized. */
+  const EXPIRY = 15 * MINUTE;
+  const line = (status: string, more: Record<string, unknown> = {}) => ({ id: `${CREDIT}:0`, status, usdCents: 100, createdAt: 1, submittedTxHash: `0x${"f".repeat(64)}`, ...more });
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The group paid, its transaction never mined; `node` is what the node lists of it, or how its history fails. */
+  async function sent() {
+    const node: { lines: unknown[]; down: boolean } = { lines: [line("PENDING")], down: false };
+    const h = await harness({ confirm: "none", handlers: { userPurchases: () => (node.down ? { status: 503, body: { error: "try again" } } : { purchases: node.lines, total: node.lines.length }) } });
+    const evidence = createFakeEvidence(h.chain);
+    const finalizedTime = vi.spyOn(evidence, "finalizedTime");
+    const deps: CheckoutDeps = { ...h.deps, manaEvidence: evidence };
+    const paid = await runGroup(deps, h.group, h.resolved);
+    expect(paid).toEqual({ status: "pending", txHash: expect.stringMatching(/^0x/) });
+    /** The same cart in another tab, or after a reload. */
+    const tab = () => {
+      const store = createCartStore({ storage: () => h.storage });
+      store.scopeTo(BOOK.buyer);
+      const tabDeps = { ...deps, store };
+      const group = () => store.getSnapshot().checkout!.groups[0]!;
+      return { store, group, pay: () => runGroup(tabDeps, h.group, h.resolved), check: () => watchGroup(tabDeps, group()) };
+    };
+    const asked = (name: string) => h.shop.log.filter((r) => r.name === name).length;
+    return { h, deps, node, finalizedTime, paid, tab, asked, group: () => statusOf(h), check: () => watchGroup(deps, statusOf(h)) };
+  }
+
+  it("is bought once its credit was spent, in the transaction that spent it", async () => {
+    const s = await sent();
+    s.node.lines = [line("SETTLED", { txHash: HASH })];
+    expect(await s.check()).toEqual({ status: "confirmed", txHash: HASH });
+    expect(s.group()).toMatchObject({ status: "confirmed", txHash: HASH });
+  });
+
+  it("ends as not bought 15 minutes after the chain proved its credit expired unspent, and the buyer can pay again with another", async () => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    later(EXPIRY);
+    expect(await s.check()).toEqual(s.paid);
+    later(15 * MINUTE - 1);
+    expect(await s.check()).toEqual(s.paid);
+    expect(await runGroup(s.deps, s.h.group, s.h.resolved)).toEqual({ status: "skipped", reason: "pending" });
+    later(1);
+    expect(await s.check()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("Nothing was bought") }, released: [] });
+    expect(s.group().status).toBe("failed");
+    expect(s.asked("cancelCreditAuthorizations")).toBe(0);
+    expect(s.h.relay.posts).toHaveLength(1);
+    await runGroup(s.deps, s.h.group, s.h.resolved);
+    expect(s.asked("authorizeCreditBatch")).toBe(2);
+    // The next payment waits for its own credit's expiry, not the last one's.
+    expect(s.group()).toMatchObject({ status: "pending", creditExpiresAt: (Date.now() + EXPIRY) / 1000 });
+    expect(s.group().creditOverAt).toBeUndefined();
+  });
+
+  it("keeps what an earlier check saw across a reload", async () => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    later(EXPIRY);
+    expect(await s.tab().check()).toEqual(s.paid);
+    later(15 * MINUTE);
+    expect(await s.tab().check()).toMatchObject({ status: "failed" });
+  });
+
+  it("is still confirmed by a late receipt while it waits", async () => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    later(EXPIRY);
+    await s.check();
+    s.h.chain.receipts.set(s.group().txHash!.toLowerCase(), "success");
+    later(15 * MINUTE);
+    expect(await s.check()).toMatchObject({ status: "confirmed" });
+  });
+
+  it("asks for its purchases once a check, and for the chain's time only once they read as expired past its expiry", async () => {
+    const s = await sent();
+    await s.check();
+    expect([s.asked("userPurchases"), s.finalizedTime.mock.calls.length]).toEqual([1, 0]);
+    s.node.lines = [line("EXPIRED")];
+    await s.check();
+    expect([s.asked("userPurchases"), s.finalizedTime.mock.calls.length]).toEqual([2, 0]);
+    later(EXPIRY);
+    await s.check();
+    expect([s.asked("userPurchases"), s.finalizedTime.mock.calls.length]).toEqual([3, 1]);
+  });
+
+  /** What stands in the way of an ending, seen at the expiry and again long after. */
+  it.each<[string, (s: Awaited<ReturnType<typeof sent>>) => void]>([
+    ["its credit is still reserved", (s) => void (s.node.lines = [line("PENDING")])],
+    ["only one of its lines reads as expired", (s) => void (s.node.lines = [line("EXPIRED"), { ...line("PENDING"), id: `${CREDIT}:1` }])],
+    ["its credit isn't listed", (s) => void (s.node.lines = [])],
+    ["the history can't be read", (s) => void (s.node.down = true)],
+    ["the chain's finalized block is before the expiry", (s) => void (s.h.chain.chainTime = (START + EXPIRY) / 1000 - 1)],
+    ["the chain's time can't be read", (s) => void s.finalizedTime.mockRejectedValue(new Error("RPC down"))],
+    ["its credit's expiry was never stored", (s) => s.h.store.replaceCheckout({ ...s.h.store.getSnapshot().checkout!, groups: [{ ...s.group(), creditExpiresAt: undefined }] })],
+  ])("stays pending, and can't be paid again, while %s", async (_case, arrange) => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    arrange(s);
+    for (const wait of [EXPIRY, 60 * MINUTE]) {
+      later(wait);
+      expect(await s.check()).toEqual(s.paid);
+    }
+    expect(s.group().status).toBe("pending");
+    expect(s.group().creditOverAt).toBeUndefined();
+    expect(await runGroup(s.deps, s.h.group, s.h.resolved)).toEqual({ status: "skipped", reason: "pending" });
+  });
+
+  it("ended by another tab, ends the same here, and isn't written back once that tab let it go", async () => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    const [other, late] = [s.tab(), s.tab()];
+    later(EXPIRY);
+    await s.check();
+    later(15 * MINUTE);
+    const ended = await s.check();
+    expect(ended).toMatchObject({ status: "failed" });
+    expect(await other.check()).toEqual(ended);
+    s.h.store.replaceCheckout(null);
+    expect((await late.check()).status).not.toBe("failed");
+    expect([...s.h.storage.data.keys()].filter((k) => k.includes("checkout"))).toEqual([]);
+  });
+
+  it("ended and paid for again by another tab, isn't ended or paid for from this one's copy", async () => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    later(EXPIRY);
+    await s.check();
+    // Both hold what the first check saw.
+    const [other, stale] = [s.tab(), s.tab()];
+    later(15 * MINUTE);
+    expect(await other.check()).toMatchObject({ status: "failed" });
+    s.h.relay.state.confirm = "success";
+    const relayed = s.h.relay.posts.length;
+    await other.pay();
+    s.h.chain.receipts.set(other.group().txHash!.toLowerCase(), "success");
+    expect(await other.check()).toMatchObject({ status: "confirmed" });
+    other.store.removeLines(other.group().lineIds);
+    other.store.replaceCheckout(null);
+    expect(s.h.relay.posts).toHaveLength(relayed + 1);
+    expect(await stale.check()).toEqual(s.paid);
+    expect([...s.h.storage.data.keys()].filter((k) => k.includes("checkout"))).toEqual([]);
+    expect(await stale.pay()).toMatchObject({ status: "skipped" });
+    expect(s.asked("authorizeCreditBatch")).toBe(2);
+    expect(s.h.relay.posts).toHaveLength(relayed + 1);
+  });
+
+  it("is left to a caller that reads the credit's record itself", async () => {
+    const s = await sent();
+    s.node.lines = [line("SETTLED", { txHash: HASH })];
+    expect(await watchGroup(s.h.deps, s.group())).toEqual(s.paid);
+    expect(s.asked("userPurchases")).toBe(0);
+  });
+});
+
 /** Two credits groups through the one CreditsManager (a store mint and a creator order), each credit its own. */
 async function pairHarness(opts: { confirm?: "success" | "none" } = {}) {
   const session = web3();

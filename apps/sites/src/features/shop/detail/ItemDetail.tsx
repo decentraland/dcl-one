@@ -821,16 +821,13 @@ export default function ItemDetail() {
   }
   if (identityError && !current.name) {
     return (
-      <div className="shop-page" data-testid="item-error">
+      <div className="shop-pdp-error" data-testid="item-error">
         {unavailable ? (
           <IndexNotice freshness={unavailable} what={t("itemDetail.itemFallback")} onRetry={retryIdentity} />
         ) : (
-          <div className="shop-page__error" role="alert">
-            <p>{t("itemDetail.loadError")}</p>
-            <Button variant="secondary" size="sm" onClick={retryIdentity}>
-              {t("loadMore.retry")}
-            </Button>
-          </div>
+          <Alert tone="error" actions={<Button variant="secondary" size="sm" onClick={retryIdentity}>{t("loadMore.retry")}</Button>}>
+            {t("itemDetail.loadError")}
+          </Alert>
         )}
       </div>
     );

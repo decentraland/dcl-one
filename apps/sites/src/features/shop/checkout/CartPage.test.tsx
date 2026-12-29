@@ -13,6 +13,7 @@ import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK } from "@shop/payment/fixtures";
+import { shortAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
@@ -151,6 +152,7 @@ describe("what holds the payment, under its buttons", () => {
     ["a missing Credits price", { session: "web2", lines: [{ ...HAT_LINE, offer: unpriced }] }, "The Credits price is unavailable right now", "Try again"],
     ["a changed price", { session: "web3", lines: [HAT_LINE], offers: "repriced" }, "Something changed since you added it", ""],
     ["an item that is gone", { session: "web3", lines: [HAT_LINE, { ...HAT_LINE, offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat" }], offers: "sold" }, "Something changed since you added it", ""],
+    ["a way to pay that isn't offered", { session: "web2", lines: [{ ...HAT_LINE, method: "mana" }] }, "Some items can't be paid the way they're set. See the note on each item.", ""],
   ])("says only that prices can't be checked, when the read after %s fails", async (_found, scenario, title, retry) => {
     let down = false;
     const { demo } = renderCart(scenario, ({ services }) => {
@@ -2773,6 +2775,7 @@ describe("the cart page", () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], walletAccount: BOOK.reseller, checkout: seeded("failed") });
     await screen.findByText("Your wallet switched accounts");
     expect(drawn("Your wallet switched accounts")).toEqual(["warning", "alert"]);
+    expect(screen.getByText(/^You're signed in as/)).toHaveTextContent(`You're signed in as ${shortAddress(BOOK.buyer)}, but your wallet is on ${shortAddress(BOOK.reseller)}.`);
     expect(screen.getByTestId("resume-checkout")).toBeDisabled();
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);

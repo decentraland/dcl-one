@@ -399,6 +399,78 @@ describe("the activity page", () => {
     expect(within(screen.getByTestId("credit-order")).getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
+  it("lists every order that moved money or tried to, and counts only the paid ones as income", async () => {
+    const order = (status: string, createdAt: number) => ({ id: status, provider: "stripe", status, credits: 100, usdCents: 1199, createdAt, packId: "p" });
+    const statuses = ["credited", "processing", "initiated", "reversed", "partially_reversed", "failed", "abandoned"];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: statuses.map((status, i) => order(status, 9 - i)), total: 7 }), sales: () => ({ data: [], total: 0 }) },
+    });
+    await screen.findAllByTestId("credit-order");
+    const rows = screen.getAllByTestId("credit-order").map((row) => [row.querySelector("[data-status]")?.textContent, row.querySelector(".shop-activity__total")?.textContent]);
+    expect(rows).toEqual([
+      ["Completed", "+100 Credits"],
+      ["Processing", "+100 Credits"],
+      ["Unfinished", "100 Credits"],
+      ["Reversed", "100 Credits"],
+      ["Partly reversed", "100 Credits"],
+      ["Failed", "100 Credits"],
+    ]);
+    expect(screen.getAllByRole("button", { name: "Continue" })).toHaveLength(1);
+  });
+
+  describe("the wallet's transactions", () => {
+    const BOUGHT = `0x${"a".repeat(64)}`;
+    const MOVED = `0x${"b".repeat(64)}`;
+    const event = (type: string, id: string, network: string, txHash?: string) => ({ id: `${type}:${id}`, timestamp: 9, network, type, ...(txHash ? { txHash } : {}), contractAddress: BOOK.collection, tokenId: id, details: {} });
+    /** The list's rows, each as its texts and its link. */
+    async function transactions(data: object[], session?: "web2") {
+      renderAt(<ActivityPage />, {
+        ...(session ? { session } : {}),
+        path: "/shop/activity",
+        handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: [] }), sales: () => ({ data: [], total: 0 }), activity: () => ({ data, total: data.length }) },
+      });
+      const list = await screen.findByRole("region", { name: "Wallet transactions" });
+      return within(list)
+        .getAllByRole("listitem")
+        .map((row) => [...[...row.querySelectorAll("span")].map((text) => text.textContent), ...within(row).queryAllByRole("link").map((link) => link.getAttribute("href"))]);
+    }
+
+    it("each is complete, named in words and linked on its own chain; one transaction can move two items", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => errors.mockRestore());
+      const rows = await transactions([
+        event("sale_buyer", "1", "MATIC", BOUGHT),
+        event("sale_seller", "2", "ETHEREUM", BOUGHT),
+        event("bid_placed", "3", "MATIC"),
+        event("transfer_sent", "4", "MATIC", MOVED),
+        event("transfer_sent", "5", "MATIC", MOVED),
+        event("transfer_received", "6", "ETHEREUM", MOVED),
+      ]);
+      expect(rows).toEqual([
+        ["Purchase", "Polygon", "Completed", `https://polygonscan.com/tx/${BOUGHT}`],
+        ["Sale", "Ethereum", "Completed", `https://etherscan.io/tx/${BOUGHT}`],
+        ["Transfer sent", "Polygon", "Completed", `https://polygonscan.com/tx/${MOVED}`],
+        ["Transfer sent", "Polygon", "Completed", `https://polygonscan.com/tx/${MOVED}`],
+        ["Transfer received", "Ethereum", "Completed", `https://etherscan.io/tx/${MOVED}`],
+      ]);
+      expect(errors.mock.calls.join()).not.toContain("same key");
+    });
+
+    it("name no network and link nowhere for a managed wallet", async () => {
+      expect(await transactions([event("sale_buyer", "1", "MATIC", BOUGHT)], "web2")).toEqual([["Purchase", "", "Completed"]]);
+    });
+
+    it("on a deployment of the test networks, are theirs", async () => {
+      (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { settlementChainId: 80002 };
+      onTestFinished(() => void delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__);
+      expect(await transactions([event("sale_buyer", "1", "MATIC", BOUGHT), event("sale_seller", "2", "ETHEREUM", MOVED)])).toEqual([
+        ["Purchase", "Polygon Amoy", "Completed", `https://amoy.polygonscan.com/tx/${BOUGHT}`],
+        ["Sale", "Sepolia", "Completed", `https://sepolia.etherscan.io/tx/${MOVED}`],
+      ]);
+    });
+  });
+
   describe("continuing a Credit purchase nobody paid", () => {
     /** Continue pressed on that order, up to the hand-off to Stripe. */
     async function continueOrder() {
@@ -419,6 +491,44 @@ describe("the activity page", () => {
       await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://checkout.stripe.com/c/pay/again"));
     }
     afterEach(() => sessionStorage.clear());
+
+    it.each([
+      ["processing", "Your payment is still being processed: there is no need to pay again.", "initiated", "Unfinished"],
+      ["abandoned", "This checkout expired.", "abandoned", "Unfinished"],
+      ["failed", "This payment didn't go through.", "initiated", "Unfinished"],
+      ["failed", null, "failed", "Failed"],
+      ["credited", "Already paid: the Credits are on the way.", "processing", "Processing"],
+      ["credited", null, "credited", "Completed"],
+      ["processing", null, "credited", "Completed"],
+      ["credited", null, "reversed", "Reversed"],
+      ["credited", null, "partially_reversed", "Partly reversed"],
+    ])("answered %s, opens no page and says %s of an order now %s", async (status, text, now, pill) => {
+      const openExternal = vi.fn();
+      let listed = "initiated";
+      const reads = vi.fn(() => ({ orders: [{ id: "o-1", provider: "stripe", credits: 100, usdCents: 1199, status: listed, createdAt: 4, packId: "p" }], total: 1 }));
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        openExternal,
+        handlers: {
+          userPurchases: () => ({ purchases: [], total: 0 }),
+          userCreditOrders: reads,
+          resumePackOrder: () => {
+            listed = now;
+            return { status: 409, body: { ok: false, error: "order is no longer payable", status } };
+          },
+          sales: () => ({ data: [], total: 0 }),
+        },
+      });
+      const row = await screen.findByTestId("credit-order");
+      await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Continue" })));
+      if (status !== "abandoned") await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      const card = () => screen.getByTestId("credit-order");
+      await waitFor(() => expect(within(card()).queryByRole("status")?.textContent ?? null).toBe(text));
+      expect(card()).toHaveTextContent(pill);
+      expect(within(card()).queryAllByRole("button")).toHaveLength(now === "initiated" && status !== "abandoned" ? 1 : 0);
+      expect(reads).toHaveBeenCalledTimes(status === "abandoned" ? 1 : 2);
+      expect(openExternal).not.toHaveBeenCalled();
+    });
 
     it("the browser's Back from Stripe finds it ready to press again", async () => {
       await continueOrder();
@@ -460,10 +570,12 @@ describe("the activity page", () => {
       async function twoOrders() {
         const openExternal = vi.fn();
         const answers: Record<string, (answer: unknown) => void> = {};
+        const status = { "o-a": "initiated", "o-b": "initiated" };
         const { signInAs } = renderAt(
           <>
             <Link to="/shop/items">Leave</Link>
             <Link to="/shop/activity?section=listings">Listings</Link>
+            <Link to="/shop/activity">Activity</Link>
             <ActivityPage />
           </>,
           {
@@ -473,8 +585,8 @@ describe("the activity page", () => {
               userPurchases: () => ({ purchases: [], total: 0 }),
               userCreditOrders: () => ({
                 orders: [
-                  { id: "o-b", credits: 260, usdCents: 2999, status: "initiated", createdAt: 5 },
-                  { id: "o-a", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 },
+                  { id: "o-b", credits: 260, usdCents: 2999, status: status["o-b"], createdAt: 5 },
+                  { id: "o-a", credits: 100, usdCents: 1199, status: status["o-a"], createdAt: 4 },
                 ],
                 total: 2,
               }),
@@ -488,6 +600,7 @@ describe("the activity page", () => {
         return {
           openExternal,
           signInAs,
+          status,
           card,
           async press(id: "o-a" | "o-b") {
             await act(async () => fireEvent.click(within(card(id)).getByRole("button", { name: "Continue" })));
@@ -518,6 +631,37 @@ describe("the activity page", () => {
         await page.answer("o-b");
         expect(page.openExternal.mock.calls).toEqual([[stripe("o-b")]]);
         expect(backOfB()).toBe(ITEM);
+      });
+
+      it("one that expired after the other was pressed leaves the list", async () => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.press("o-b");
+        page.status["o-a"] = "abandoned";
+        await page.answer("o-a", { status: 409, body: { error: "order is no longer payable", status: "abandoned" } });
+        await waitFor(() => expect(screen.getAllByTestId("credit-order")).toHaveLength(1));
+        expect(page.card("o-b")).toHaveTextContent("Opening…");
+      });
+
+      it.each<[string, (page: Awaited<ReturnType<typeof twoOrders>>) => unknown]>([
+        ["the other is pressed", (page) => page.press("o-b")],
+        [
+          "the buyer leaves the list and comes back",
+          async () => {
+            await act(async () => fireEvent.click(screen.getByRole("link", { name: "Listings" })));
+            await act(async () => fireEvent.click(screen.getByRole("link", { name: "Activity" })));
+          },
+        ],
+      ])("one that expired stays, with no Continue, until %s", async (_, next) => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        page.status["o-a"] = "abandoned";
+        await page.answer("o-a", { status: 409, body: { error: "order is no longer payable", status: "abandoned" } });
+        expect(page.card("o-a")).toHaveTextContent("This checkout expired.");
+        expect(within(page.card("o-a")).queryByRole("button")).toBeNull();
+        await next(page);
+        await waitFor(() => expect(screen.getAllByTestId("credit-order")).toHaveLength(1));
+        expect(page.card("o-b")).toHaveTextContent("260");
       });
 
       it("one that opens drops the other's way back", async () => {

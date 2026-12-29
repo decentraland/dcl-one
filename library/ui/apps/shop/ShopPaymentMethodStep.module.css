@@ -96,19 +96,6 @@
   }
 
   /* What to read before confirming, tinted like the dialog's own warning. */
-  .notice {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    margin: 0;
-    background: var(--shop-warning-wash, rgba(255, 162, 90, 0.3));
-    border-radius: var(--shop-radius-btn, 8px);
-    padding: 16px;
-    font-size: 14px;
-    line-height: 1.334;
-    color: var(--pms-soft-white);
-  }
-
   /* Cancel and Buy: the same width, 12px apart, 8px more than the step's own gap above them (32px in all). */
   .actions {
     display: flex;

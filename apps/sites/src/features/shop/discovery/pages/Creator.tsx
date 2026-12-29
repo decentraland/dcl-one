@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import { Button, EmptyState, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { fetchCatalogItems, fetchCreatorCollections, fetchItemsNotForSale, type CollectionSummary } from "@shop/discovery/api";
@@ -177,12 +177,9 @@ export default function Creator() {
             </div>
             {unavailable ? <IndexNotice freshness={unavailable} what={t("creator.collections")} onRetry={collections.refetch} /> : null}
             {collections.error && !unavailable ? (
-              <div className="shop-page__error" role="alert">
-                <p>{t("creator.error")}</p>
-                <Button variant="secondary" size="sm" onClick={collections.refetch}>
-                  {t("loadMore.retry")}
-                </Button>
-              </div>
+              <Alert tone="error" className="shop-page__error" actions={<Button variant="secondary" size="sm" onClick={collections.refetch}>{t("loadMore.retry")}</Button>}>
+                {t("creator.error")}
+              </Alert>
             ) : !collections.isLoading && collections.items.length === 0 && !unavailable ? (
               <EmptyState
                 appearance="shop"
@@ -214,12 +211,9 @@ export default function Creator() {
             <FilterBar sort={sortOption.key} sortOptions={sortOptions} onSort={(v) => setFilters({ sort: v })} total={grid.total} loading={view === "skeletons"} onOpenFilters={() => setFiltersOpen(true)} chips={chips} onClearChips={clearFilters} />
             {unavailable ? <IndexNotice freshness={unavailable} what={name} onRetry={grid.refetch} /> : <IndexNotice freshness={grid.meta?.freshness} what={name} />}
             {view === "error" && !unavailable ? (
-              <div className="shop-page__error" role="alert" data-testid="creator-error">
-                <p>{t("creator.error")}</p>
-                <Button variant="secondary" size="sm" onClick={() => (grid.error ? grid.refetch() : baseline.refetch())}>
-                  {t("loadMore.retry")}
-                </Button>
-              </div>
+              <Alert tone="error" className="shop-page__error" data-testid="creator-error" actions={<Button variant="secondary" size="sm" onClick={() => (grid.error ? grid.refetch() : baseline.refetch())}>{t("loadMore.retry")}</Button>}>
+                {t("creator.error")}
+              </Alert>
             ) : view === "no-creations" ? (
               <EmptyState appearance="shop" titleAs="h2" data-testid="creator-empty" icon={illustration(itemsEmptyIllustration)} title={t("creator.emptyNoCreationsTitle")} subtitle={t("creator.emptyNoCreations")} actions={exploreCta} />
             ) : view === "filters" ? (
