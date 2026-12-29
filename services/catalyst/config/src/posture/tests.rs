@@ -1541,6 +1541,7 @@ fn the_asset_bundle_function_is_off_under_every_posture() {
             "{}",
             posture.name()
         );
+        assert_eq!(expanded(posture, &[])["ABGEN_WORKER_URL"], "");
         assert_eq!(
             expanded(posture, &[])["ABGEN_RESULT_CDN"],
             "",
@@ -1552,7 +1553,8 @@ fn the_asset_bundle_function_is_off_under_every_posture() {
             (ENV, posture.name()),
         ]);
         assert!(
-            Config::non_empty(&c.admin.abgen_lambda_function).is_none(),
+            Config::non_empty(&c.admin.abgen_lambda_function).is_none()
+                && Config::non_empty(&c.admin.abgen_worker_url).is_none(),
             "{}",
             posture.name()
         );

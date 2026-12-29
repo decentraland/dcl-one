@@ -28,15 +28,26 @@ impl EntityOutcome {
 }
 
 pub fn make_proxy(cfg: &Config, content_server: &str) -> std::sync::Arc<abgen::live::Proxy> {
-    abgen::live::Proxy::new(abgen::live::ProxyConfig {
-        catalyst_url: content_server.to_string(),
-        cache_dir: cfg.cache_dir.clone(),
-        version: cfg.version.clone(),
-        wearable_version: cfg.wearable_version.clone(),
-        deps_digest: true,
-        use_space: true,
-        ..Default::default()
-    })
+    make_proxy_with_store(cfg, content_server, None)
+}
+
+pub fn make_proxy_with_store(
+    cfg: &Config,
+    content_server: &str,
+    store: Option<std::sync::Arc<abgen::space::Space>>,
+) -> std::sync::Arc<abgen::live::Proxy> {
+    abgen::live::Proxy::new_with_space(
+        abgen::live::ProxyConfig {
+            catalyst_url: content_server.to_string(),
+            cache_dir: cfg.cache_dir.clone(),
+            version: cfg.version.clone(),
+            wearable_version: cfg.wearable_version.clone(),
+            deps_digest: true,
+            use_space: true,
+            ..Default::default()
+        },
+        store,
+    )
 }
 
 struct TexCacheClearGuard;

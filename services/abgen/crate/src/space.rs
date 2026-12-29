@@ -2,6 +2,7 @@ use crate::dates::{civil_from_days, days_from_civil};
 use crate::Result;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +30,11 @@ pub(crate) enum CredsSource {
     },
 }
 
+enum Backend {
+    Remote(CredsSource),
+    Directory(PathBuf),
+}
+
 pub struct Space {
     pub scheme: String,
 
@@ -40,7 +46,7 @@ pub struct Space {
 
     pub path_style: bool,
     pub read_only: bool,
-    creds: CredsSource,
+    backend: Backend,
 }
 
 pub(crate) fn agent() -> &'static ureq::Agent {
@@ -309,7 +315,54 @@ impl CredsSource {
     }
 }
 
+/// Replace one complete file in the same directory. The worker also uses
+/// this for its queue before acknowledging an accepted submission.
+pub fn persist_file(path: &Path, body: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| crate::anyhow!("missing parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(body)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// The store root is private to the worker. Never accept path components
+/// that could reach the spool, a temporary file or an absolute path.
+pub fn object_path(root: &Path, key: &str) -> Result<PathBuf> {
+    if key.split('/').any(|part| {
+        part.is_empty()
+            || part.starts_with('.')
+            || part.contains(['\\', ':'])
+            || part.chars().any(char::is_control)
+    }) {
+        crate::bail!("invalid object key");
+    }
+    Ok(root.join(key))
+}
+
 impl Space {
+    pub(crate) fn is_directory(&self) -> bool {
+        matches!(self.backend, Backend::Directory(_))
+    }
+
+    pub fn directory(root: PathBuf) -> Self {
+        Self {
+            scheme: "file".into(),
+            host: String::new(),
+            region: String::new(),
+            bucket: None,
+            path_style: false,
+            read_only: false,
+            backend: Backend::Directory(root),
+        }
+    }
+
     pub fn from_env() -> Option<Space> {
         let first = |vars: &[&str]| {
             vars.iter()
@@ -341,7 +394,7 @@ impl Space {
             bucket,
             path_style,
             read_only,
-            creds,
+            backend: Backend::Remote(creds),
         })
     }
 
@@ -363,16 +416,19 @@ impl Space {
             bucket: bucket.map(str::to_string),
             path_style,
             read_only,
-            creds: CredsSource::Static(ResolvedCreds {
+            backend: Backend::Remote(CredsSource::Static(ResolvedCreds {
                 access_key: access_key.to_string(),
                 secret_key: secret_key.to_string(),
                 session_token: None,
-            }),
+            })),
         }
     }
 
     pub fn creds_source(&self) -> &'static str {
-        match &self.creds {
+        let Backend::Remote(creds) = &self.backend else {
+            return "directory";
+        };
+        match creds {
             CredsSource::Static(c) if c.session_token.is_some() => "static-env+session-token",
             CredsSource::Static(_) => "static-env",
             CredsSource::Container { .. } => "ecs-container-role",
@@ -380,7 +436,10 @@ impl Space {
     }
 
     fn creds(&self) -> Result<ResolvedCreds> {
-        self.creds.resolve()
+        let Backend::Remote(creds) = &self.backend else {
+            crate::bail!("local storage has no network credentials")
+        };
+        creds.resolve()
     }
 }
 
@@ -510,6 +569,13 @@ impl Space {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        if let Backend::Directory(root) = &self.backend {
+            return match std::fs::read(object_path(root, key)?) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            };
+        }
         match self.call_get(key)? {
             Ok(r) => {
                 let mut buf = Vec::new();
@@ -526,6 +592,13 @@ impl Space {
     }
 
     pub fn head(&self, key: &str) -> Result<bool> {
+        if let Backend::Directory(root) = &self.backend {
+            return match std::fs::metadata(object_path(root, key)?) {
+                Ok(info) => Ok(info.is_file()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(e.into()),
+            };
+        }
         let c = self.creds()?;
         let payload_hash = sha256_hex(b"");
         let (date, amz) = timestamps();
@@ -551,6 +624,9 @@ impl Space {
     }
 
     pub fn get_status(&self, key: &str) -> Result<u16> {
+        if self.is_directory() {
+            return Ok(if self.head(key)? { 200 } else { 404 });
+        }
         match self.call_get(key)? {
             Ok(r) => Ok(r.status().as_u16()),
             Err(ureq::Error::StatusCode(code)) => Ok(code),
@@ -563,6 +639,9 @@ impl Space {
             return Err(crate::anyhow!(
                 "space is read-only (ABGEN_S3_READ_ONLY): refusing PUT {key}"
             ));
+        }
+        if let Backend::Directory(root) = &self.backend {
+            return persist_file(&object_path(root, key)?, body);
         }
         let headers = object_headers(key);
         let c = self.creds()?;
@@ -617,11 +696,11 @@ mod tests {
             bucket: Some("bucket".to_string()),
             path_style: false,
             read_only,
-            creds: CredsSource::Static(ResolvedCreds {
+            backend: Backend::Remote(CredsSource::Static(ResolvedCreds {
                 access_key: "AKIATEST".to_string(),
                 secret_key: "secret".to_string(),
                 session_token: session_token.map(str::to_string),
-            }),
+            })),
         }
     }
 
@@ -630,14 +709,8 @@ mod tests {
         let with = test_space(false, Some("tok123"));
         let without = test_space(false, None);
         let hash = sha256_hex(b"");
-        let cw = match &with.creds {
-            CredsSource::Static(c) => c.clone(),
-            _ => unreachable!(),
-        };
-        let co = match &without.creds {
-            CredsSource::Static(c) => c.clone(),
-            _ => unreachable!(),
-        };
+        let cw = with.creds().unwrap();
+        let co = without.creds().unwrap();
         let a1 = with.authorize(&cw, "GET", "k", &hash, "20260101T000000Z", "20260101");
         let a2 = without.authorize(&co, "GET", "k", &hash, "20260101T000000Z", "20260101");
         assert!(a1.contains("x-amz-security-token"));
@@ -967,10 +1040,7 @@ mod tests {
             ps.path(key),
             "/bkt/v41/dcl/universal%20render%20pipeline/lit_ignore_windows"
         );
-        let c = match &ps.creds {
-            CredsSource::Static(c) => c.clone(),
-            _ => unreachable!(),
-        };
+        let c = ps.creds().unwrap();
         let hash = sha256_hex(b"");
         let a1 = ps.authorize(&c, "GET", key, &hash, "20260101T000000Z", "20260101");
         let a2 = ps.authorize(

@@ -118,6 +118,7 @@ tracing = "0.1"
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tempfile = "3"
 # KTX2 writer (`ktx2_write`, Bevy variants lane): libzstd, bundled and built by zstd-sys. Variant
 # bytes are CIDs, so both are pinned exactly: `zstd-sys =2.0.16` bundles libzstd 1.5.7, and a
 # different libzstd release may compress the same input to different bytes at the same level.

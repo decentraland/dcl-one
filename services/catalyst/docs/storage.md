@@ -530,7 +530,7 @@ old, with the queued rebakes in `bake_queue_rebakes`.
 request stores what it fetched. With `false`, requests serve from the sources
 and the stored copies but write neither the `ASSET_BUNDLES_DIR` mount nor
 manifest rows and retire nothing; use it when the conversion job
-(`ABGEN_LAMBDA_FUNCTION`) is the only publisher.
+(`ABGEN_LAMBDA_FUNCTION` or `ABGEN_WORKER_URL`) is the only publisher.
 
 A denied entity's shared `v<n>/assets/…` bundles are retired with its
 manifest when no live manifest lists them; an entity merely not held keeps

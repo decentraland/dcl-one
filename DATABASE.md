@@ -16270,10 +16270,10 @@ replaced deployment to its successor by primary key.
 
 `ops.abgen_conversion` (`schemas/60_ops.sql`, owned by the root crate, since
 its job reads the content and worlds tables) is the queue of the hand-off of
-this node's own scene, wearable and emote publishes to the abgen function named by
-`ABGEN_LAMBDA_FUNCTION`. One row per entity (`entity_id` is the primary key),
+this node's own scene, wearable and emote publishes to the selected ABGen
+converter (`ABGEN_LAMBDA_FUNCTION` or `ABGEN_WORKER_URL`). One row per entity (`entity_id` is the primary key),
 `kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
-function answered 202: accepted, not converted), `converted` (the result was
+converter accepted the job with HTTP 202), `converted` (the result was
 found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
 `attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene, and that address followed by `:items` for a wearable or an emote; set when the row is inserted), `sent_at`
 (when the last send was accepted), `queued_at` (when the row was inserted or last
@@ -16314,7 +16314,7 @@ seconds while a source fills its bound, then one every 60 seconds and one soon
 after each wake-up (at most one every two seconds). Sends are serial and at
 most one a second, ten a pass, and a pass ends at its first retryable or
 refused send, which also pauses all sending (below), so a node's history is
-sent over time and an unreachable function costs one bounded send each pause. A pass reads `content.local_entities` and its deployments by primary
+sent over time and an unreachable converter costs one bounded send each pause. A pass reads `content.local_entities` and its deployments by primary
 key and anti-joins the queue's primary key: a table of the node's active local
 scenes, wearables and emotes plus the open rows. `content.local_entities` itself
 holds every local scene ever deployed and the wearables and emotes that still
@@ -16409,31 +16409,33 @@ Invariants:
   pacing wait is skipped on shutdown, so a send normally finishes before the
   process stops. Delivery is at least once: a process stopped mid-send, or a
   `finish` that fails after a 202, sends the entity again when its claim
-  expires, and the function treats a repeated entity as already converted. A row
+  expires, and the converter can reuse results on redelivery. A row
   claimed past 12 times that way ends `failed` unsent, for an operator to
   requeue. A send whose answer was lost after the request was made (a timeout, or
-  a connection that broke after it was made) is ambiguous, since the function may
+  a connection that broke after it was made) is ambiguous, since the converter may
   have queued the event: the row returns to `queued` and sending pauses, but the
   attempt stays counted, so the same bound ends it `failed` rather than invoking
-  the function for it without limit.
+  the converter for it without limit.
 - 202 is `sent`: `sends` is counted, `sent_at` set and the first check due five
   minutes later. 408, 429, 5xx, a timeout and a transport error describe the
-  function or the network, not the entity: the row returns to `queued` and all
+  converter or the network, not the entity: the row returns to `queued` and all
   sending pauses (below), with the attempt uncounted for 408, 429, 5xx and a
   connection that could not be made, and counted for a timeout or a connection
   that broke after it was made (the paragraph above); a status that is no success,
   4xx or 5xx (a 200, a redirect) is `failed`. A 5xx answer keeps a capped body;
   the other answers, 429 and 408 included, keep the status and the error type
   (`x-amzn-errortype`) only.
-- Lambda drops a failed asynchronous event after two retries and tells nobody,
-  so a `sent` row is verified, by the leased job only, against the upstream
-  results CDN (`ABGEN_RESULT_CDN`, the address the function publishes to, read
+- Lambda can discard an event after two retries. A self-hosted worker
+  can fail after persisting a job. It coalesces pending duplicates, answers
+  429 when both slots are full and replays interrupted work on restart for
+  up to three starts. Only the leased job verifies a `sent` row against the
+  results CDN (`ABGEN_RESULT_CDN`, the address the converter publishes to, read
   directly: not `ABGEN_UPSTREAM_AB_CDN`, a different CDN, and not the node's own
   `/ab-cdn` route, which caches an absent answer). The result is the manifest of each
   platform, `manifest/<entityId>_mac.json` then `manifest/<entityId>_windows.json`,
   which the converter writes after that platform's bundles, a scene with no
   convertible model included; a world scene, a wearable and an emote use the
-  same keys. The function refuses, with no manifest and no failure manifest, an
+  same keys. The converter refuses, with no manifest and no failure manifest, an
   entity that a content server on its own owner list also holds; the node does
   not see the refusal and asks no other server, so such a row is verified like
   any other: `converted` if that server's pipeline publishes the manifests at
@@ -16443,7 +16445,7 @@ Invariants:
   `Last-Modified` header is later than `sent_at` is the final answer for that send
   (below) when `answered = sends - 1`, that is, when every earlier send was itself
   answered by a failure manifest; after a send that the window ended, which the
-  function may still run, a manifest may be that send's, so it counts as not yet,
+  converter may still run, a manifest may be that send's, so it counts as not yet,
   as does one with no readable date or an earlier one. The Bevy lane's
   manifest is not read: its failure does not fail the conversion. 404 and 403
   mean not yet; any other status, a transport error and an unreadable manifest
@@ -16507,9 +16509,9 @@ Invariants:
   listed files' reads from the CDN: tens a day.
 - A refused configuration (no credentials, or any 4xx other than 408 and 429: 400,
   401, 403, 404, 409, ...; the request is the same two strings for every
-  entity, so such an answer describes the function or the identity) and a retryable
+  entity, so such an answer describes the converter or the identity) and a retryable
   failure (408, 429, 5xx, a connection that could not be made) are the node's or the
-  function's, not the entity's: the row returns to `queued` with its attempt
+  converter's, not the entity's: the row returns to `queued` with its attempt
   uncounted and the reason in `last_error`, and all sending pauses, the pause doubling
   from 10 s to ten minutes and starting over after the next 202, so an outage of any
   length spends no row's attempts and fails no row. A timeout or a connection that
@@ -16526,7 +16528,7 @@ Invariants:
   the `failed` rows, and nothing else (no entity id, no `last_error`). It is
   unauthenticated, read-only and `Cache-Control: public, max-age=10`, answers
   on every `serve` replica from the table, not from the holder's gauges, and
-  with `ABGEN_LAMBDA_FUNCTION` unset answers `"enabled": false` and zeros
+  with neither backend configured answers `"enabled": false` and zeros
   without a query. `skipped` and `converted` rows are in none of the counts.
 - The row carries no credential and no URL; the content address is derived at
   send time from `PUBLIC_URL` and the row's `kind`.

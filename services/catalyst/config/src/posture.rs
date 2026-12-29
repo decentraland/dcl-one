@@ -704,6 +704,7 @@ const ROWS: &[Row] = &[
     ),
     // The asset-bundle function is the operator's call under every posture.
     same("upstreams", "ABGEN_LAMBDA_FUNCTION", ""),
+    same("upstreams", "ABGEN_WORKER_URL", ""),
     same("upstreams", "ABGEN_RESULT_CDN", ""),
     // The ADR-250 scheme (`{base}/{zoom}/{x},{y}.jpg`) is genesis.city's; this
     // node's `/satellite/{z}/{x}/{y}` pyramid is another, so an island or
