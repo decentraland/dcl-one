@@ -279,7 +279,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
         <h1 className="shop-lb__sr">LAND</h1>
         <LandManaModal />
         <LandManaNotice className="shop-lb-mananote" />
-        <section className="shop-lb-map" aria-label="LAND map">
+        <section className={`shop-lb-map${tiles.status === "error" ? " shop-lb-map--failed" : ""}`} aria-label="LAND map">
           {tiles.status === "error" ? (
             <Alert
               tone={tiles.error instanceof MapNotReadyError ? "warning" : "error"}
