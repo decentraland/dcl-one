@@ -65,6 +65,7 @@ pub(crate) const MAX_ANSWER_BYTES: usize = 32 << 20;
 pub struct Domains {
     pub credits: Option<crate::shop::credits::SharedState>,
     pub price: Option<crate::price::SharedState>,
+    pub market: Option<crate::shop::market::SharedState>,
     pub comms: Option<crate::comms::gatekeeper::SharedState>,
     pub social_rpc: Option<Arc<crate::social::rpc::State>>,
     pub communities: Option<crate::social::communities::SharedState>,
@@ -389,6 +390,18 @@ pub(super) fn routes() -> axum::Router<SharedState> {
             "/admin/api/price/override-delete",
             post(super::economy::price_override_delete),
         )
+        .route(
+            "/admin/api/market/asset-flag-list",
+            post(super::economy::asset_flag_list),
+        )
+        .route(
+            "/admin/api/market/asset-flag-set",
+            post(super::economy::asset_flag_set),
+        )
+        .route(
+            "/admin/api/market/asset-flag-clear",
+            post(super::economy::asset_flag_clear),
+        )
         .route("/admin/api/social/user-ban", post(super::social::user_ban))
         .route(
             "/admin/api/social/user-unban",
@@ -671,6 +684,9 @@ pub const CONSOLE_ROUTES: &[&str] = &[
     "/admin/api/credits/user-block",
     "/admin/api/price/override-set",
     "/admin/api/price/override-delete",
+    "/admin/api/market/asset-flag-list",
+    "/admin/api/market/asset-flag-set",
+    "/admin/api/market/asset-flag-clear",
     "/admin/api/social/user-ban",
     "/admin/api/social/user-unban",
     "/admin/api/social/user-warning",

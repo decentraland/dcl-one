@@ -2,7 +2,7 @@
 // host's own pages (sites) can apply it without the Shop's components.
 import { assetKindOf } from "../discovery/cardPrice";
 import type { CartLine } from "../model/purchase";
-import { isPolygon } from "../model/chain";
+import { isEthereum, isPolygon } from "../model/chain";
 import type { Session } from "../model/settlement";
 
 /** Access stays pending while the wallet or flag could still change the answer. */
@@ -51,6 +51,11 @@ export function needsMarketplace(line: CartLine): boolean {
   if (line.listing.rentalId) return true;
   if (line.asset.token.kind === "item") return false;
   return !(assetKindOf(line.display.category ?? "") === "name" && !!line.listing.name);
+}
+
+/** A line saved in the cart before for an item on Ethereum, where only copies are sold (`isEthereumItem`). */
+export function isEthereumItemLine(line: CartLine): boolean {
+  return line.asset.token.kind === "item" && isEthereum(line.asset.chainId);
 }
 
 /** The listings a visitor is offered: every kind with the Marketplace, creators' primary sales only without it. */

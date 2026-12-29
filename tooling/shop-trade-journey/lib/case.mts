@@ -1,0 +1,79 @@
+// What the catalogue's use cases share: how a variant is written, what the ones that can't run yet wait for, and the
+// checks that many of them make.
+import type { StepTools } from "./evidence.mts";
+import { isOn, permit, type Permission } from "./direct.mts";
+import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
+
+export const INBOX = "an email inbox the tests can read";
+export const MOCK_CARD = "the site's mock card, so test accounts can have Credits";
+export const STRIPE = "Stripe in test mode, with the card flag on";
+export const CREATOR = "a third wallet with an approved collection on Amoy, to act as the creator";
+export const GAS = "a pass that spends gas: it needs a transfer or a cancellation to really happen on chain";
+export const WHO_PAID = "a pass that spends gas: only a payment that is made shows who paid for it";
+export const TWO_DAYS = "two runs, a day apart: it has to expire by itself";
+export const DOLLARS = "dollar prices can't be checked on this site";
+
+/** The permission as the case needs it: turned on or off in a run that sends, and only looked at in one that doesn't. */
+export async function startsWith(c: Context, x: Person, p: Permission, on: boolean): Promise<string> {
+  const changed = c.gas && (await permit(c, x, p, on));
+  if (!c.gas && (await isOn(c, x, p)) !== on) throw new Error(`the permission is ${on ? "off" : "on"}`);
+  return `The permission is ${on ? "on" : "off"}${changed ? ", which it wasn't before" : ""}`;
+}
+/** `x` starts with, or without, the permission for a contract to spend its MANA. */
+export const manaPermission = (c: Context, x: Person, spender: string, where: string, on: boolean): Step => ({
+  name: `${x.name} ${on ? "lets" : "doesn't let"} ${where} spend its MANA`, part: "given",
+  actor: "Chain",
+  run: () => startsWith(c, x, { what: "MANA", for: spender }, on),
+});
+/** What only a run that sends can show: without gas, all of it waits for one. */
+export const needsGas = (v: Variant, blocked: string): Variant => ({ ...v, blocked, steps: (c) => v.steps(c).map((s) => (c.gas ? s : { ...s, blocked: true as const })) });
+/** A step that waits for something the site or the tests don't have yet. */
+export const later = (name: string, part: Step["part"], actor: string): Step => ({ name, part, actor, blocked: true, run: () => Promise.reject(new Error("blocked")) });
+
+/** An item of the catalogue for a case, found when it runs: what is on sale there changes. */
+export async function pick(sites: string, what: string, query: string, fits: (r: ItemRow) => boolean): Promise<ItemRow> {
+  const found = (await catalogue(sites, query)).find(fits);
+  if (!found) throw new Error(`the site has no ${what} today`);
+  return found;
+}
+export const asItem = (r: ItemRow): Item => ({ contract: r.contractAddress.toLowerCase(), itemId: r.itemId });
+export const fromStore = (r: ItemRow) => r.priceCurrency === "MANA" && !r.tradeId && r.available > 0;
+
+/** What follows a purchase of one item, whichever way it was paid. */
+export const owned = (c: Context, x: Person, token: () => Token): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()]) });
+
+export const errorSaid = async (x: Person, s: StepTools): Promise<string> => {
+  await appears(x.page, s, x.page.getByTestId("buy-error"));
+  return text(x.page, "buy-error");
+};
+/** The dialog that says why it can't go on: its words, with the one that must be there. */
+export const mustSay = (words: string, wanted: RegExp) => {
+  if (!wanted.test(words)) throw new Error(`the Shop says “${words}”`);
+  return `The Shop says “${words}”`;
+};
+export type Variant = Omit<Scenario, "id" | "uc" | "title"> & { v: string; title: string };
+/** A use case's variants, numbered as in the catalogue. */
+export const variants = (uc: string, title: string, list: Variant[]): Scenario[] => list.map(({ v, ...rest }) => ({ ...rest, id: `${uc}${v}`, uc: `${uc}${v}`, title: `${title}: ${rest.title}` }));
+
+/** An email or a social account can't be made without its inbox: the sign-in page is as far as it goes. */
+export const emailAccount = (c: Context, then: string[]): Step[] => [
+  {
+    name: "A opens the sign-in page, which offers an email", part: "given",
+    actor: "A",
+    async run(s) {
+      await c.a.page.goto(`${c.sites}/shop`);
+      await c.a.page.getByRole("button", { name: "Sign in" }).or(c.a.page.getByRole("link", { name: "Sign in" })).first().click();
+      await c.a.page.waitForURL(/\/auth\/login/, { timeout: PAGE_MS });
+      await c.a.page.getByTestId("login-page").waitFor({ timeout: PAGE_MS });
+      await s.shot("the sign-in page");
+      if (!(await c.a.page.getByRole("textbox").or(c.a.page.getByRole("button", { name: /email/i })).first().isVisible())) throw new Error("the sign-in page offers no email");
+    },
+  },
+  ...then.map((name, n) => later(name, n < then.length - 1 ? "when" : "then", "A")),
+];
+export const byEmail = (v: string, title: string, blocked: string, then: string[], role = "buys the item"): Variant => ({ v, title, roles: { a: `${role} with an email account` }, signedOut: ["a"], blocked, steps: (c) => emailAccount(c, then) });
+export const waits = (v: string, title: string, blocked: string, given: string, when: string, then: string, roles: Scenario["roles"] = { a: "buys the item" }): Variant => ({
+  v, title, roles, blocked, steps: () => [later(given, "given", "A"), later(when, "when", "A"), later(then, "then", "A")],
+});
+

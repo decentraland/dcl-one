@@ -13,6 +13,7 @@ import { RARITIES } from "@shop/discovery/lib/rarity";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
 import salesEmptyIllustration from "../../components/empty-art/sales-empty.svg?url";
 import { shopPath } from "@shop/route-pages";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useMyStoreAccess, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { fetchImportable } from "../../seller/lib/import";
@@ -182,7 +183,7 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
   const [showArchived, setShowArchived] = useState(false);
   const archived = useArchivedBids(address);
   const navigate = useNavigate();
-  const query = useQuery({ queryKey: ["bids-by-address", address], queryFn: () => fetchBidsByAddress(shopClient(), address) });
+  const query = useQuery({ queryKey: ["bids-by-address", address], queryFn: ({ signal }) => fetchBidsByAddress(shopClient(), address, { signal, sleep: defaultSleep }) });
   const listed = tab === "received" ? query.data?.received : query.data?.made;
   const assetKeys = useMemo(() => [...new Set(listed?.map(bidAssetKey))].sort(), [listed]);
   const assets = useQuery({
@@ -217,7 +218,7 @@ export function BidsSection({ address, bidId = null }: { address: string; bidId?
       ) : (
         <ShopBidList label={tab === "received" ? "Bids received" : "Bids made"} accountLabel={tab === "received" ? "From" : "To"}>
           {rows.map((bid) => (
-            <BidRow key={bid.id} bid={bid} asset={assets.data?.[bidAssetKey(bid)] ?? (assets.isPending || assets.isPlaceholderData ? undefined : null)} viewer={address} archived={archived.includes(bid.id)} />
+            <BidRow key={`${bid.chainId}:${bid.id}`} bid={bid} asset={assets.data?.[bidAssetKey(bid)] ?? (assets.isPending || assets.isPlaceholderData ? undefined : null)} viewer={address} archived={archived.includes(bid.id)} />
           ))}
         </ShopBidList>
       )}

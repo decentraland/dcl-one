@@ -373,6 +373,8 @@ export async function acceptBid(opts: {
   onStep?: (step: AcceptStep) => void;
   /** The permission went through in this attempt, and stays whatever follows. */
   onPermission?: () => void;
+  /** It is missing now, whatever an earlier attempt was given. */
+  onPermissionMissing?: () => void;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
@@ -441,7 +443,7 @@ async function sellToOffer(opts: Parameters<typeof acceptBid>[0], permissionOnly
     const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     const given = await guardStep(
       intentProvider(opts.provider, permission, () => review.live()),
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, given: opts.authorized, beforeAsk, onAsk: ask }).catch(pendingIsThePermission)),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, given: opts.authorized, onMissing: opts.onPermissionMissing, beforeAsk, onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (given !== null) opts.onPermission?.();
@@ -572,6 +574,8 @@ export async function acceptPreparedOffer(opts: {
   onStep: (step: AcceptStep) => void;
   /** The permission was given in this attempt: it stays, however the acceptance ends. */
   onPermission: () => void;
+  /** It is missing now, whatever an earlier attempt was given. */
+  onPermissionMissing?: () => void;
   onSubmitted?: (hash: string) => void;
   wait?: WaitOptions;
 }): Promise<string> {
@@ -604,6 +608,7 @@ export async function acceptPreparedOffer(opts: {
         wait,
         account,
         shown: opts.approvalShown,
+        onMissing: opts.onPermissionMissing,
         beforeAsk: async () => {
           await refuseReported({ chainId, contractAddress: bid.contractAddress, tokenId: String(bid.tokenId) });
           await recheck();
