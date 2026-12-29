@@ -675,6 +675,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   unity-explorer stores no community history. A new DM or DM reaction from them is not stored,
   since a DM history is never trimmed. A DM thread stored before the block is read back whole:
   hiding it would reveal that the other side blocked you, who is otherwise shown as offline.
+- **Reaction limit on a chat message.** A message holds 18 different emoji, whoever added them, as
+  in unity-explorer. A read of community history leaves blocked authors' reactions out before it
+  applies the limit, so an unblock can bring back enough earlier emoji to put a later one, the
+  local user's included, past it. That one stays stored but is not shown, and can't be taken back
+  until an emoji the message shows is freed.
 - **Situational reactions.** An emoji picked from the chat's Reactions button rises over the
   avatar with unity-explorer's numbers (lifetimes, speeds, sizes, the follow, the sway, the size
   curve) and travels as its rfc4 `Reaction`, with these differences. The particle fades by alpha,

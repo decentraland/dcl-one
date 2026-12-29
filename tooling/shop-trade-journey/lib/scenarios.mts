@@ -62,6 +62,10 @@ export type Scenario = {
   email?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
+  /** What no other use case that names it can use at the same time. */
+  shares?: string;
+  /** Its windows leave no video: they go through a page that shows a private address. */
+  unfilmed?: true;
   /** What it waits for. Its steps go as far as they can without it. */
   blocked?: string;
   /** What it leaves out or stands in for, on its report. */
@@ -265,12 +269,13 @@ export async function landNotForSale(x: Person): Promise<void> {
   if (await x.page.getByTestId("land-buy").isVisible()) throw new Error(`the LAND's page still offers ${x.name} to buy it`);
 }
 
-/** The shelf of My items for what isn't an item's copy. */
+/** The shelf of My items for what isn't a wearable, which is what it opens on. */
+export const EMOTES = "?section=emotes";
 const shelfOf = (t: Token) => (isLand(t) ? "?section=land" : lower(t.contract) === SEPOLIA_NAMES ? "?section=names" : "");
-export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
+export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[], shelf = shelfOf(tokens[0]!)): Promise<void> {
   const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
   await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
-    await x.page.goto(`${c.sites}/shop/my-items${shelfOf(tokens[0]!)}`);
+    await x.page.goto(`${c.sites}/shop/my-items${shelf}`);
     return Promise.all(tiles.map((t) => t.waitFor({ timeout: 20_000 }))).then(() => true as const, () => undefined);
   }, INDEXED_MS);
   await tiles[0]!.scrollIntoViewIfNeeded();

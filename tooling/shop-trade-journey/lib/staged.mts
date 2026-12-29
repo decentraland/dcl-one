@@ -93,15 +93,19 @@ const saleOf = (s: Staged) => ({
 
 /**
  * Adds `s` to what the site answers this page, wherever the site itself would name it. The function it returns takes it
- * away again, as if it had been taken down. A page can have several.
+ * away again, as if it had been taken down: the site then lists it nowhere, and still answers for it by its id, as one that
+ * was cancelled. A page can have several.
  */
 export async function showStaged(page: Page, s: Staged): Promise<() => Promise<void>> {
   untraced.add(page);
   const wants = (q: URLSearchParams, name: string, value: string) => !q.has(name) || lower(q.get(name)!) === value;
   const about = (q: URLSearchParams) => wants(q, "contractAddress", lower(s.token.contract)) && wants(q, "tokenId", s.token.tokenId);
   const matches = (url: URL) => /\/v1\/(nfts|orders|bids|purchase-offers)$/.test(url.pathname) || url.pathname.endsWith(`/v1/trades/${s.id}`);
+  let up = true;
   const handler = guarded(async (route) => {
     const url = new URL(route.request().url());
+    if (route.request().method() === "GET" && url.pathname.endsWith(`/v1/trades/${s.id}`)) return route.fulfill({ json: { ok: true, data: { ...s.trade, status: up ? "open" : "cancelled" } } });
+    if (!up) return route.fallback();
     if (route.request().method() === "POST" && url.pathname.endsWith("/purchase-offers")) {
       const lines = (route.request().postDataJSON() as { lines: { listing?: { tradeId?: string } }[] }).lines;
       const at = lines.findIndex((l) => l.listing?.tradeId === s.id);
@@ -113,7 +117,6 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
       return route.fulfill({ status: 200, json: real }).catch(() => {});
     }
     if (route.request().method() !== "GET") return route.fallback();
-    if (url.pathname.endsWith(`/v1/trades/${s.id}`)) return route.fulfill({ json: { ok: true, data: s.trade } });
     const q = url.searchParams;
     const path = url.pathname.split("/").at(-1)!;
     const here = path === "bids" ? s.kind === "offer" && about(q) && wants(q, "bidder", s.by) && wants(q, "seller", s.owner) && wants(q, "status", "open")
@@ -145,7 +148,7 @@ export async function showStaged(page: Page, s: Staged): Promise<() => Promise<v
     await route.fulfill({ status: 200, json: body }).catch(() => {});
   });
   await page.route(matches, handler);
-  return () => page.unroute(matches, handler);
+  return async () => void (up = false);
 }
 
 /** A rental listing as the site keeps it. */

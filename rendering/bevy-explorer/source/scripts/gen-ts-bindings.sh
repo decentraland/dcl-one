@@ -3,8 +3,9 @@
 # structs in crates/system_api_types, into library/explorer-core/engine/generated (+ a barrel index.ts),
 # the one tracked copy both HUD hosts (react-web and Sites /play) compile.
 # Also writes the web param TABLE (crates/system_api_types/src/web_params.rs → webParamTable.ts)
-# and the language table (languages.rs → languageTable.ts): the `export_` filter catches both
-# ts-rs's export_bindings_* tests and those table exports.
+# the language table (languages.rs → languageTable.ts) and the chat limits (lib.rs →
+# chatLimits.ts): the `export_` filter catches both ts-rs's export_bindings_* tests and those
+# exports.
 # Called by `just ts-bindings`, apps/bevy-explorer/build-web.py and bevy-explorer-desktop.yml
 # before the react-web / bridge-scene builds; commit the output when the Rust structs change.
 set -eu

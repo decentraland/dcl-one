@@ -28,7 +28,7 @@ use comms::{
 };
 use console::PendingConsoleResponses;
 use platform::{DmHistoryEntry, DmHistoryReaction};
-use system_bridge::{DmHistoryEntryData, DmReactionData, SystemApi};
+use system_bridge::{DmHistoryEntryData, DmReactionData, SystemApi, MAX_MESSAGE_REACTIONS};
 use wallet::Wallet;
 
 enum DmStoreOp {
@@ -145,10 +145,6 @@ fn blocked_authors(ban_block: &BanBlock) -> HashSet<String> {
         Blocks::Unavailable { .. } => HashSet::new(),
     }
 }
-
-/// How many different emoji a chat message can hold, whoever added them. The HUD keeps the same
-/// number for live reactions (`MAX_MESSAGE_REACTIONS` in `explorer-core`).
-const MAX_MESSAGE_REACTIONS: usize = 18;
 
 /// The stored DMs, oldest first, each with the reactions recorded after it. A new emoji past a
 /// message's limit is dropped.
@@ -447,7 +443,7 @@ mod tests {
     use comms::chat_reaction::chat_message_id;
     use platform::{DmHistoryEntry, DmHistoryReaction};
 
-    use super::{history_key, visible_history};
+    use super::{history_key, visible_history, MAX_MESSAGE_REACTIONS};
 
     fn message(from: &str, sent_at: f64, text: &str) -> DmHistoryEntry {
         DmHistoryEntry {
@@ -498,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_keeps_its_first_18_emoji() {
+    fn a_message_keeps_its_first_emoji_up_to_the_limit() {
         let me = Address::repeat_byte(1);
         let (me_key, other_key) = (
             format!("{me:#x}"),
@@ -515,11 +511,11 @@ mod tests {
         };
 
         let mut entries = vec![message(&me_key, 1.0, "hi")];
-        entries.extend((0..18).map(|n| react(&me_key, &format!("e{n}"))));
+        entries.extend((0..MAX_MESSAGE_REACTIONS).map(|n| react(&me_key, &format!("e{n}"))));
         entries.push(react(&other_key, "late"));
         entries.push(react(&other_key, "e0"));
         let kept = emoji(&entries);
-        assert_eq!(kept.len(), 18);
+        assert_eq!(kept.len(), MAX_MESSAGE_REACTIONS);
         assert_eq!(kept[0], ("e0".to_owned(), 2));
         assert!(kept.iter().all(|(e, _)| e != "late"));
 
@@ -528,8 +524,8 @@ mod tests {
         gone.reaction.as_mut().unwrap().remove = true;
         entries.extend([gone, react(&other_key, "next")]);
         let kept = emoji(&entries);
-        assert_eq!(kept.len(), 18);
-        assert_eq!(kept[17], ("next".to_owned(), 1));
+        assert_eq!(kept.len(), MAX_MESSAGE_REACTIONS);
+        assert_eq!(kept[MAX_MESSAGE_REACTIONS - 1], ("next".to_owned(), 1));
     }
 
     #[test]

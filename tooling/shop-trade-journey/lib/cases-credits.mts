@@ -12,13 +12,13 @@ import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
 export const STAGED_CREDIT = "Staged: the site's answer when the page asks it for the Credits, so none are held.";
 export const STAGED_CREDITS = "Staged: the Credits of the email account, which has none. Only this run's window sees them.";
-/** The page shows it to have this many, in a run that sends nothing. */
-export const holdsCredits = (c: Context, x: Person, credits: number): Step => ({
+/** The page shows it to have this many, in a run that sends nothing. `grows`: and what it buys afterwards. */
+export const holdsCredits = (c: Context, x: Person, credits: number, grows = false): Step => ({
   name: `${x.name} has ${credits} Credits`, part: "given",
   actor: "Staged",
   async run() {
     if (!x.wallet.holds) throw new Error("what an account has is staged only in a run that sends nothing");
-    await seesCredits(x, credits);
+    await seesCredits(x, credits, grows);
   },
 });
 /** A run that sends nothing asks the site for no Credits either: its page gets made-up ones. */

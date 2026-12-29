@@ -4,7 +4,7 @@ import { CASES } from "./cases.mts";
 import { SEPOLIA_LAND } from "./contracts.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { eachOf, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
+import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -89,8 +89,8 @@ describe("the use cases in a run that sends", () => {
     t.mock.method(globalThis, "fetch", async () => Response.json({ data: { results: [{ tokenId: "1", startedAt: Date.now() - 2 * 86_400_000, rentedDays: 1 }] } }));
     for (const id of ["UC-30a", "UC-30b"]) assert.equal(await waits(id), null);
   });
-  it("are all the ones with something to send, except Credits with MANA, which only runs without gas, an offer on someone else's item, and an account by email, which has no funds", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-03a", "UC-16c", "UC-43a", "UC-44a"]);
+  it("are all the ones with something to send, except Credits with MANA, which only runs without gas, what a card pays for, an offer on someone else's item, and an account by email, which has no funds", () => {
+    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-03a", "UC-04b", "UC-07f", "UC-16c", "UC-43a", "UC-44a"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);
@@ -169,5 +169,20 @@ describe("shownAsOwner", () => {
   it("asks nothing of the LAND index for a wearable", async (t) => {
     const { told, status } = await shows(t, other, 99, { contract: `0x${"cc".repeat(20)}`, tokenId: "7" });
     assert.deepEqual([told instanceof Waiting, status], [false, 0]);
+  });
+});
+
+describe("My items", () => {
+  const opened = async (contract: string, shelf?: string) => {
+    let at = "";
+    const tile = { first: () => tile, waitFor: async () => {}, scrollIntoViewIfNeeded: async () => {} };
+    const page = { goto: async (url: string) => void (at = url), locator: () => tile };
+    await inMyItems({ sites: "https://shop.example" } as never, { wait: async (_: string, ready: () => Promise<unknown>) => ready() } as never, { name: "A", page } as unknown as Person, [{ contract, tokenId: "1" } as Token], shelf);
+    return at.slice("https://shop.example/shop/my-items".length);
+  };
+  it("opens on what the token is, since it starts with the wearables", async () => {
+    assert.equal(await opened("0x0a"), "");
+    assert.equal(await opened(SEPOLIA_LAND), "?section=land");
+    assert.equal(await opened("0x0a", EMOTES), "?section=emotes");
   });
 });

@@ -14,7 +14,7 @@ import { EmojiButton } from './EmojiButton'
 import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
 import { ConversationMenu, HoldChat, MENU_LAYER, SetChatMenuOpen } from './ConversationMenu'
-import { HeartIcon } from './ChatIcons'
+import { HeartIcon, MessageDots } from './ChatIcons'
 import { MessageMenu } from './MessageMenu'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
@@ -24,7 +24,8 @@ import { displaySender, isSystem, memberLabel, senderColor, shortAddr, splitName
 import { EMOJI_BY_CODE, EMOJI_BY_GLYPH, QUICK_REACTIONS, loadRecents, type Emoji } from './emojiData'
 import { MessageText } from './chatText'
 import { mentionsMe } from '@explorer-core/features/chat/chatParse'
-import { CHAT_REACTIONS_SETTING, MAX_MESSAGE_REACTIONS } from '@explorer-core/features/chat/reactions'
+import { MAX_MESSAGE_REACTIONS } from '@explorer-core/engine/generated'
+import { CHAT_REACTIONS_SETTING } from '@explorer-core/features/chat/reactions'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { autoTranslates, clearAutoTranslate, getTranslation, hasTranslatableText, languageName, requestTranslation, showOriginal, type Translation } from '@explorer-core/features/chat/translation'
 import { track } from '@explorer-core/lib/analytics'
@@ -488,9 +489,11 @@ export function MemberRow({
   /** Shown instead of the status: a community member's role ("Owner", "Moderator"). */
   role?: string
   speaking?: boolean
-  /** Open this person's profile card at the click. */
-  onOpen?: (user: ChatUser, x: number, y: number) => void
+  /** Open this person's profile card at the click; `onClosed` runs when that card closes. */
+  onOpen?: (user: ChatUser, x: number, y: number, onClosed?: () => void) => void
 }): React.JSX.Element {
+  // the dots stay while the card they opened is up, though the pointer has left the row
+  const [optionsOpen, setOptionsOpen] = useState(false)
   const { base } = splitName(memberLabel(member))
   const color = senderColor(member.address, memberLabel(member))
   const user: ChatUser = { address: member.address, name: memberLabel(member), picture: member.picture }
@@ -505,21 +508,31 @@ export function MemberRow({
     const r = e.currentTarget.getBoundingClientRect()
     onOpen?.(user, r.right, r.top)
   }
+  const openOptions = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    const r = e.currentTarget.getBoundingClientRect()
+    setOptionsOpen(true)
+    onOpen?.(user, r.right, r.top, () => setOptionsOpen(false))
+  }
   return (
-    <div className={styles.memberRow} role="button" tabIndex={0} aria-label={`View ${base}`} onClick={open} onContextMenu={open} onKeyDown={openFromKey}>
-      <Avatar src={member.picture} name={base} color={color} size={40} framed status="online" dotPosition="top" />
-      <div className={styles.memberInfo}>
-        <MemberName member={member} />
-        <span className={styles.memberStatus}>
-          {speaking ? (
-            <>
-              <VoiceBars /> Speaking
-            </>
-          ) : (
-            roleLabel(role) ?? 'Online'
-          )}
-        </span>
+    <div className={styles.memberRow} onContextMenu={open}>
+      <div className={styles.memberOpen} role="button" tabIndex={0} aria-label={`View ${base}`} onClick={open} onKeyDown={openFromKey}>
+        <Avatar src={member.picture} name={base} color={color} size={40} framed status="online" dotPosition="top" />
+        <div className={styles.memberInfo}>
+          <MemberName member={member} />
+          <span className={styles.memberStatus}>
+            {speaking ? (
+              <>
+                <VoiceBars /> Speaking
+              </>
+            ) : (
+              roleLabel(role) ?? 'Online'
+            )}
+          </span>
+        </div>
       </div>
+      <button type="button" className={styles.memberOptions} aria-label={`Options for ${base}`} aria-haspopup="dialog" aria-expanded={optionsOpen} onClick={openOptions}>
+        <MessageDots />
+      </button>
     </div>
   )
 }
@@ -540,7 +553,7 @@ function MembersOverlay({
   empty?: string
   members: MemberEntry[]
   speaking: ReadonlySet<string>
-  onOpen: (user: ChatUser, x: number, y: number) => void
+  onOpen: (user: ChatUser, x: number, y: number, onClosed?: () => void) => void
   onBack: () => void
   onClose: () => void
 }): React.JSX.Element {
@@ -928,18 +941,21 @@ export function Chat({
   }
 
   // Profile viewer: clicking a name/avatar/@mention opens the shared profile card at the click.
-  const openProfile = useCallback((user: ChatUser, x: number, y: number): void => {
+  const openProfile = useCallback((user: ChatUser, x: number, y: number, onClosed?: () => void): void => {
     const card = ++cardSeq.current
     setCardOpen(true)
     // The card closes before its layer unmounts and hands the focus back to the opener (a members
     // row): read the focus after that handover, or the chat goes idle for one render and the members
     // view resets, so one Cancel would close two layers. A card opened meanwhile keeps the chat active.
     openProfileCard(user.address, x, y, {
-      onClose: () => setTimeout(() => {
-        if (card !== cardSeq.current) return
-        syncWithin()
-        setCardOpen(false)
-      }, 0)
+      onClose: () => {
+        onClosed?.()
+        setTimeout(() => {
+          if (card !== cardSeq.current) return
+          syncWithin()
+          setCardOpen(false)
+        }, 0)
+      }
     })
   }, [syncWithin])
   // The HUD passes fresh arrows each render; read them through refs so bubbles stay memoized.

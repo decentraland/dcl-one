@@ -990,31 +990,7 @@ const NAMES = [
   ]),
   ...variants("UC-33", "Buy, sell and transfer a used NAME", [
     waits("a", "sell it, and buy it", NAME, "B has a NAME on sale", "A buys it", "A owns it on chain", { a: "buys the NAME" }),
-    {
-      v: "b", title: "an email account opens one that is on sale", roles: { a: "looks at a NAME with an email account" }, email: true,
-      steps: (c) => [
-        {
-          name: "A opens a NAME that is on sale, sees its price, and is told that it takes a web3 wallet", part: "then",
-          actor: "A",
-          async run(s) {
-            const [row] = (await shopApi<{ data?: ResaleRow[] }>(c.sites, "nfts?category=ens&isOnSale=true&first=1"))?.data ?? [];
-            if (!row) throw new Error("the site has no NAME on sale today");
-            const { page } = c.a;
-            await page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId: row.nft.tokenId }));
-            const price = page.getByTestId("item-price").first();
-            await appears(page, s, price);
-            await s.shot("the NAME, on sale");
-            if (await page.getByRole("button", { name: /^Buy with MANA$/i }).count()) throw new Error("the page offers to buy it");
-            const wanted = Number(formatEther(BigInt(row.order!.price)));
-            const [said, main] = [await price.innerText(), await page.locator("main").innerText()].map((t) => t.replace(/\s+/g, " ").trim()) as [string, string];
-            if (Number(said.replaceAll(",", "").match(/\d+(\.\d+)?/)?.[0]) !== wanted) throw new Error(`it is on sale for ${wanted} MANA, and the page says “${said}”`);
-            const why = "Buying a used NAME needs a web3 wallet.";
-            if (!main.includes(why)) throw new Error(`the page shows its price, and doesn't say “${why}”`);
-            return `“${row.nft.name}”, for ${wanted} MANA: the Shop says “${why}”`;
-          },
-        },
-      ],
-    },
+    byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
     waits("c", "transfer it", NAME, "A owns a NAME", "A transfers it to B", "B owns it on chain", { a: "owns the NAME" }),
     byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
     waits("e", "change its price, and take it down", NAME, "A has a NAME on sale", "A changes its price, and then takes it down", "It can't be bought any more", { a: "owns the NAME" }),

@@ -565,6 +565,27 @@ describe("the NAME buy dialog", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("a wallet that moved to another account is told so, sends nothing, and pays once it is back", async () => {
+    const connect = vi.fn();
+    const { wallet } = setup({ session: "web3", balanceCents: 1_000, host: { onConnectWallet: connect } });
+    const dialog = await open();
+    const [, mana] = await rows(dialog);
+    await waitFor(() => expect(mana).toBeChecked());
+    reenter(dialog, "Nacho");
+    act(() => wallet.emit("accountsChanged", [`0x${"cc".repeat(20)}`]));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const failed = await screen.findByRole("dialog", { name: "Something went wrong" });
+    expect(failed).toHaveTextContent("Your wallet is on another account than the one you're signed in with. Switch it back, or sign in with it.");
+    expect(within(failed).queryByRole("button", { name: "Connect a wallet" })).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+    act(() => wallet.emit("accountsChanged", [BUYER]));
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    const again = await screen.findByRole("dialog");
+    fireEvent.click(await within(again).findByRole("button", { name: "Buy" }));
+    await waitFor(() => expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]));
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it("short on Credits while Ethereum MANA can pay: the Credits row is disabled and BUY pays with MANA", async () => {
     setup({ session: "web3", balanceCents: 1_000 });
     const dialog = await open();
