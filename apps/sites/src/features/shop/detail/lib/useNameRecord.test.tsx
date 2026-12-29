@@ -33,6 +33,18 @@ it.each([
   await waitFor(() => expect(now.current.record).toBe(record));
 });
 
+it("should say nothing of what an earlier page read until it reads again", async () => {
+  chain.own.mockResolvedValue(true);
+  const earlier = renderHook(() => useNameRecord(NAME, ACCOUNT), { wrapper });
+  await waitFor(() => expect(earlier.result.current.record).toBe("taken"));
+  earlier.unmount();
+  chain.own.mockResolvedValue(false);
+  const seen: string[] = [];
+  const now = renderHook(() => (seen.push(useNameRecord(NAME, ACCOUNT).record), seen.at(-1)), { wrapper }).result;
+  await waitFor(() => expect(now.current).toBe("open"));
+  expect(seen).not.toContain("taken");
+});
+
 it("should read nothing with no NAME of the account's", () => {
   expect(read(null).current.record).toBe("reading");
   expect(chain.own).not.toHaveBeenCalled();

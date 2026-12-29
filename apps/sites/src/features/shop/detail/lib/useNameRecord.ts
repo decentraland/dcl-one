@@ -29,5 +29,6 @@ export function useNameRecord(name: { chainId: number; contractAddress: string; 
     retry: false,
     refetchOnWindowFocus: false,
   });
-  return { record: read.isError ? "unread" : read.data === undefined ? "reading" : read.data ? "taken" : "open", checking: read.isFetching, check: () => void read.refetch(), took: () => void qc.cancelQueries({ queryKey }).then(() => qc.setQueryData(queryKey, true)) };
+  // What an earlier page or purchase read says nothing of now.
+  return { record: read.isError ? "unread" : read.data === undefined || !read.isFetchedAfterMount ? "reading" : read.data ? "taken" : "open", checking: read.isFetching, check: () => void read.refetch(), took: () => void qc.cancelQueries({ queryKey }).then(() => qc.setQueryData(queryKey, true)) };
 }

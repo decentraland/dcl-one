@@ -55,7 +55,7 @@ import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/sugges
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { useBuysOnEthereum, useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useEthereumByEmail } from "../market/ethereum/capability";
-import { useEthereumAfterSignIn, useSignerAway } from "../market/signerAway";
+import { useEthereumAfterSignIn, useSignerAway, useWalletAccount } from "../market/signerAway";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
@@ -91,7 +91,8 @@ import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
 import { isResale, listingTypeFor, relayedTransfer } from "@shop/market/access-rule";
-import { landCategoryOf } from "@shop/land/contracts";
+import { landCategoryOf, nameRegistrarOn } from "@shop/land/contracts";
+import type { TakeRecordOpener } from "../market/components/TakeRecordDialog";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -727,9 +728,10 @@ export default function ItemDetail() {
   // A web3 account, also with its wallet not here.
   const byWallet = marketplaceWeb3 || (marketplacePublic && signerAway === "web3");
   // A used NAME comes with its ENS record in somebody else's hands until its owner takes it over.
-  const takesRecord = isName && !!ownedQ.data && (byWallet || (marketplacePublic && byEmail && current.chainId === landChainId()));
+  const takesRecord = isName && nameRegistrarOn(current.chainId, contractAddress) !== null && !!ownedQ.data && (byWallet || (marketplacePublic && byEmail && current.chainId === landChainId()));
   const { record: ensRecord } = useNameRecord(takesRecord ? { chainId: current.chainId, contractAddress, tokenId: routeTokenId! } : null, account ?? null);
-  const [takingRecord, setTakingRecord] = useState(false);
+  const [takingRecord, setTakingRecord] = useState<TakeRecordOpener | null>(null);
+  const walletAccount = useWalletAccount();
   const onEthereum = useEthereumPay({
     reported,
     // LAND's own page (LandBranch) follows its purchases.
@@ -1218,7 +1220,7 @@ export default function ItemDetail() {
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
                   {reportedNotice}
                   {ensRecord === "open" ? (
-                    <Alert tone="warning" control={<Button size="sm" variant="secondary" onClick={() => setTakingRecord(true)} data-testid="owner-take-record">Take over ENS record</Button>}>
+                    <Alert tone="warning" control={<Button size="sm" variant="secondary" onClick={() => account && setTakingRecord({ account, byWallet: walletAccount })} data-testid="owner-take-record">Take over ENS record</Button>}>
                       Another account decides where this NAME points.
                     </Alert>
                   ) : null}
@@ -1467,9 +1469,9 @@ export default function ItemDetail() {
 
       {onEthereum.dialog}
       {takingRecord && routeTokenId ? (
-        <DialogBoundary onClose={() => setTakingRecord(false)}>
+        <DialogBoundary onClose={() => setTakingRecord(null)}>
           <Suspense fallback={null}>
-            <TakeRecordDialog token={{ chainId: current.chainId, contractAddress, tokenId: routeTokenId }} item={nameItem} onClose={() => setTakingRecord(false)} />
+            <TakeRecordDialog token={{ chainId: current.chainId, contractAddress, tokenId: routeTokenId }} item={nameItem} opener={takingRecord} onClose={() => setTakingRecord(null)} />
           </Suspense>
         </DialogBoundary>
       ) : null}

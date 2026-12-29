@@ -1,7 +1,7 @@
 // A used NAME an email account just bought: its ENS record still says where it points, for whoever controlled it before, so
 // taking it over goes right after, with what the account confirmed for it. The NAME is the account's either way: what doesn't
 // go through stays offered here, and on the NAME's page (TakeRecordDialog).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ShopEthereumSend, shopEthereumChecks, type ShopEthereumItem, type ShopEthereumSendState, type ShopEthereumSentStep, type ShopEthereumUsd } from "@dcl/one-ui";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
@@ -31,12 +31,22 @@ type Props = {
 export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed, wallet, onMyItems, onClose, env }: Props) {
   const purchase = useTakeRecord(token, account, item);
   const view = useEthereumPurchase(purchase, env, { staysOnceSent: true });
+  // The page keeps one store per NAME and account, so it may hold how an earlier purchase of this NAME ended: that is read
+  // again before anything here goes by it. One being sent is left to go on.
+  const [opened, setOpened] = useState(false);
+  useLayoutEffect(() => {
+    const { send, done, review } = view;
+    if (done || review || (send && send.kind !== "sending" && confirmed !== null && wallet !== null)) void view.refresh();
+    setOpened(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, before the paint
+  }, []);
   const { record, checking, check, took } = useNameRecord(token, account);
   // `next`: it goes on by itself, as confirmed with the purchase, until it is sent or can't be.
   const [next, setNext] = useState(confirmed !== null && wallet !== null);
   const [asked, setAsked] = useState(false);
   const looks = useRef(0);
-  const { send, review, busy, done } = view;
+  const { send, review, busy, done } = opened ? view : { send: null, review: null, busy: true, done: null };
+  const { refresh } = view;
   const unseen = send?.kind === "failed" && send.reason === "rejected" && send.cause === "moved";
   const looksAgain = unseen && looks.current < LOOKS.times;
   const read = !busy && view.funds !== "checking";
@@ -44,16 +54,17 @@ export function BoughtName({ bought, txUrl, usd, token, account, item, confirmed
     if (!looksAgain || busy) return;
     const timer = setTimeout(() => {
       looks.current += 1;
-      void view.refresh();
+      void refresh();
     }, LOOKS.everyMs);
     return () => clearTimeout(timer);
-  }, [looksAgain, busy, view]);
+  }, [looksAgain, busy, refresh]);
   useEffect(() => {
-    if (!next || looksAgain || !(done || send || read)) return;
+    // A read still on its way keeps what the last one found on screen: only what it answers counts.
+    if (!next || looksAgain || (send?.kind !== "sending" && (busy || !(done || send || read)))) return;
     setNext(false);
     // Only up to what was confirmed: a fee past it is asked for again.
     if (!done && !send && review && review.fee.max <= confirmed! && view.funds !== "checking" && shopEthereumChecks(view.funds).eth.state === "ready") void view.confirmWith(wallet, review);
-  }, [next, looksAgain, done, send, read, review, confirmed, wallet, view]);
+  }, [next, looksAgain, busy, done, send, read, review, confirmed, wallet, view]);
   const failed = send?.kind === "failed" && !unseen;
   useEffect(() => {
     if (failed) check();

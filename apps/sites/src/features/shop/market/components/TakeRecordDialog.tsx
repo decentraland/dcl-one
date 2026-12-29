@@ -1,14 +1,15 @@
 // The owner of a NAME takes over its ENS record from whoever controls it, who decides where the NAME points until then: a
 // used NAME comes without it. One transaction on Ethereum, from the owner's wallet or, for an email account, from its own
 // address.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { GeneralVerified, type ShopEthereumItem, type ShopEthereumNameRecord } from "@dcl/one-ui";
+import { GeneralVerified, ShopEthereumNotice, type ShopEthereumItem, type ShopEthereumNameRecord } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError } from "@shop/checkout/lib/errors";
+import { nameRegistrarOn } from "@shop/land/contracts";
 import { isEthereumChain } from "@shop/market/lib/sendIntent";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { registrarAbi } from "@shop/names/name";
@@ -19,7 +20,7 @@ import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
 import { declined, isTxPending, isTxReverted, sendCall, waitForReceipt, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError, watchSends } from "../purchase/outcome";
-import { useEthereumAfterSignIn } from "../signerAway";
+import { useEthereumAfterSignIn, useWalletAccount } from "../signerAway";
 import { useShopProvider } from "./kit";
 import { BlockedBody, TokenAsset, TokenDoneBody, useSignerBlock, useSignInBlock, type Block } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
@@ -109,13 +110,21 @@ export function TakeRecordByEmail({ token, item, account, onClose, env }: Dialog
   const { record, check, took } = useNameRecord(token, account);
   const { view, done, close, screen, fee, ready } = useEthereumAction({ reviewed, account, purpose: "take-record", done: "record-taken", feeTestId: `${TEST_ID}-fee`, onClose, env, retries: true, record });
   const failed = view.send?.kind === "failed";
+  // The first render can hold how an earlier one ended, which is read again before the paint: it says nothing of the record now.
+  const [opened, setOpened] = useState(false);
+  useLayoutEffect(() => setOpened(true), []);
   useEffect(() => {
+    if (!opened) return;
     if (failed) check();
     if (done) took();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as it ends
-  }, [failed, done]);
+  }, [opened, failed, done]);
+  const capable = useEthereumByEmail();
+  const later = useEthereumAfterSignIn();
+  const signIn = useSignInBlock();
   if (done) return <Taken item={item} txUrl={view.txUrl} onClose={close} />;
   if (screen) return screen;
+  if (!capable) return later ? <Blocked item={item} block={signIn} onClose={onClose} /> : <ShopEthereumNotice reason="off" onClose={onClose} />;
   return <Review item={item} fee={fee} ready={ready} busy={view.busy} onConfirm={() => void view.confirm()} onClose={close} />;
 }
 
@@ -132,13 +141,14 @@ function TakeRecordByWallet({ token, item, account, onClose, wait }: DialogProps
   const busy = phase.kind === "working";
   useLeaveHold(busy);
   const confirm = async () => {
-    if (!provider || !account || block || busy) return;
+    const registrar = nameRegistrarOn(token.chainId, token.contractAddress);
+    if (!provider || !account || block || busy || !registrar) return;
     setPhase({ kind: "working", sent: false });
     const watched = watchSends(provider);
     let sent: string | null = null;
     try {
       const owner = account.toLowerCase();
-      sent = await sendCall(watched.provider, { review: attempts.begin(), chainId, to: token.contractAddress, abi: registrarAbi, functionName: "reclaim", args: [BigInt(token.tokenId), owner], account: owner }).catch((e: unknown) => {
+      sent = await sendCall(watched.provider, { review: attempts.begin(), chainId, to: registrar, abi: registrarAbi, functionName: "reclaim", args: [BigInt(token.tokenId), owner], account: owner }).catch((e: unknown) => {
         throw watched.outcome(e);
       });
       setPhase({ kind: "working", sent: true });
@@ -200,15 +210,20 @@ function TakeRecordByWallet({ token, item, account, onClose, wait }: DialogProps
   return <Review item={item} fee={<DialogNote>{`Your wallet pays the network fee on ${network}.`}</DialogNote>} ready onConfirm={() => void confirm()} onClose={onClose} />;
 }
 
-export type TakeRecordDialogProps = { token: Token; item: ShopEthereumItem; onClose(): void; wait?: WaitOptions; env?: EthereumPurchaseEnv };
+/** Who opened it. */
+export type TakeRecordOpener = { account: string; byWallet: boolean };
+export type TakeRecordDialogProps = { token: Token; item: ShopEthereumItem; opener: TakeRecordOpener; onClose(): void; wait?: WaitOptions; env?: EthereumPurchaseEnv };
 
-/** Over the NAME's page, for its owner. Which of the two it is stays as it opened. */
-export default function TakeRecordDialog({ token, item, onClose, wait, env }: TakeRecordDialogProps) {
+/** Over the NAME's page, for its owner, while it is who opened it: any other account, or way to sign in, closes it. */
+export default function TakeRecordDialog({ token, item, opener, onClose, wait, env }: TakeRecordDialogProps) {
   const { account } = useShopWallet();
-  const now = useEthereumByEmail();
-  const later = useEthereumAfterSignIn();
-  const signIn = useSignInBlock();
-  const [byEmail] = useState(now || later);
-  const own = { token, item, account, onClose };
-  return createPortal(!byEmail ? <TakeRecordByWallet key={account} {...own} wait={wait} /> : later ? <Blocked item={item} block={signIn} onClose={onClose} /> : <TakeRecordByEmail key={account} {...own} env={env} />, document.body);
+  const byWallet = useWalletAccount();
+  const own = account === opener.account && byWallet === opener.byWallet && nameRegistrarOn(token.chainId, token.contractAddress) !== null;
+  useEffect(() => {
+    if (!own) onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once it isn't
+  }, [own]);
+  if (!own) return null;
+  const props = { token, item, account, onClose };
+  return createPortal(byWallet ? <TakeRecordByWallet {...props} wait={wait} /> : <TakeRecordByEmail {...props} env={env} />, document.body);
 }

@@ -1941,6 +1941,19 @@ describe("the token route (one existing copy)", () => {
       expect(await screen.findByTestId("take-record")).toHaveTextContent("Nacho Hat.dcl.eth");
     });
 
+    it("says nothing of a record for a contract that isn't the registrar of the NAME's chain", async () => {
+      ensRecord.now = "open";
+      ensRecord.asked = [];
+      onTestFinished(() => void (ensRecord.now = "taken"));
+      const other = `0x${"0f".repeat(20)}`;
+      const row = catalogFixtures.tokenNft(RESELLER, false);
+      const nft = { ...row.nft, chainId: 1, network: "ETHEREUM", category: "ens", contractAddress: other, itemId: null, data: { ens: { subdomain: "nacho" } } };
+      tokenPage({ session: "web3", host: fixtureHost("web3", RESELLER), contract: other, overrides: { "/v1/nfts": { data: [{ ...row, nft }], total: 1 } } });
+      await screen.findByTestId("manage-actions");
+      expect(screen.queryByRole("button", { name: "Take over ENS record" })).toBeNull();
+      expect(ensRecord.asked.filter(Boolean)).toEqual([]);
+    });
+
     it.each([
       ["it is the account's", "web3", false, "taken"],
       ["it couldn't be read", "web3", false, "unread"],

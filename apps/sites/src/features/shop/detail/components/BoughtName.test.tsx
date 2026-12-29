@@ -99,11 +99,44 @@ describe("when the NAME was just bought", () => {
     vi.useFakeTimers();
     show({ review: null, send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } });
     const { again } = mount();
+    did.refresh.mockClear();
     expect(screenNow()).toHaveAttribute("data-state", "sending");
     await act(async () => void vi.advanceTimersByTime(3_000));
     expect(did.refresh).toHaveBeenCalledOnce();
     again({});
     expect(did.confirmWith).toHaveBeenCalledOnce();
+  });
+
+  it("should take it when the last look is the one that sees it, however long it takes", async () => {
+    vi.useFakeTimers();
+    const unseen = { review: null, send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } };
+    show(unseen);
+    const { again } = mount();
+    did.refresh.mockClear();
+    for (let i = 0; i < 5; i++) {
+      await act(async () => void vi.advanceTimersByTime(3_000));
+      // Its answer isn't here yet, and the screen keeps the last one.
+      again({ ...unseen, busy: true, funds: "checking" });
+      expect(screenNow()).toHaveAttribute("data-state", "sending");
+      if (i < 4) again(unseen);
+    }
+    expect(did.refresh).toHaveBeenCalledTimes(5);
+    expect(did.confirmWith).not.toHaveBeenCalled();
+    again({});
+    expect(did.confirmWith).toHaveBeenCalledOnce();
+  });
+
+  it("should count the time to the next look once, whatever draws the dialog meanwhile", async () => {
+    vi.useFakeTimers();
+    const unseen = { review: null, send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } };
+    show(unseen);
+    const { again } = mount();
+    did.refresh.mockClear();
+    for (let i = 0; i < 3; i++) {
+      await act(async () => void vi.advanceTimersByTime(1_000));
+      again(unseen);
+    }
+    expect(did.refresh).toHaveBeenCalledOnce();
   });
 
   it("should stop looking after a few times, with the NAME bought", async () => {
@@ -112,12 +145,48 @@ describe("when the NAME was just bought", () => {
     const unseen = { review: null, send: { kind: "failed", reason: "rejected", cause: "moved", steps: [] } };
     show(unseen);
     const { again } = mount();
+    did.refresh.mockClear();
     for (let i = 0; i < 8; i++) {
       await act(async () => void vi.advanceTimersByTime(3_000));
+      again({ ...unseen, busy: true, funds: "checking" });
       again(unseen);
     }
     expect(did.refresh).toHaveBeenCalledTimes(5);
+    expect(did.confirmWith).not.toHaveBeenCalled();
     expect(screenNow()).toHaveTextContent("We couldn't check who decides where it points.");
+  });
+});
+
+describe("when the page holds how an earlier purchase of the same NAME ended", () => {
+  const OLD = { review: null, done: { kind: "record-taken", steps: [{ step: "take-record", state: "confirmed", fee: 4n }] } };
+  // As the store does: the old end goes at once, and what is so now comes later.
+  const reads = () => did.refresh.mockImplementation(async () => (show({ review: null, funds: "checking", busy: true }), false));
+
+  it("should read the record again, and take it over this time too", () => {
+    reads();
+    show(OLD);
+    const { again } = mount();
+    expect(did.refresh).toHaveBeenCalledOnce();
+    expect(took).not.toHaveBeenCalled();
+    expect(did.confirmWith).not.toHaveBeenCalled();
+    expect(screenNow()).toHaveAttribute("data-state", "sending");
+    again({});
+    expect(did.confirmWith.mock.calls).toEqual([[WALLET, REVIEW]]);
+  });
+
+  it("should not say that the account decides where it points until it is read, with nothing confirmed for it", () => {
+    reads();
+    show(OLD);
+    mount({ confirmed: null, wallet: null });
+    expect(took).not.toHaveBeenCalled();
+    expect(screenNow()).not.toHaveTextContent("you decide where it points");
+  });
+
+  it("should leave one that is being sent to go on", () => {
+    show({ review: null, busy: true, send: { kind: "sending", steps: [{ step: "take-record", state: "sent" }] } });
+    mount();
+    expect(did.refresh).not.toHaveBeenCalled();
+    expect(did.confirmWith).not.toHaveBeenCalled();
   });
 });
 

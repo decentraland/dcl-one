@@ -12,8 +12,9 @@ import { registrarAbi } from "@shop/names/name";
 import { BOOK } from "@shop/payment/fixtures";
 import { fakeChain, fakeWallet, noWait } from "../testing";
 
-const s = vi.hoisted(() => ({ on: false, view: {} as Record<string, unknown>, record: "open" }));
+const s = vi.hoisted(() => ({ on: false, later: false, view: {} as Record<string, unknown>, record: "open" }));
 vi.mock("../ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => s.on }));
+vi.mock("../signerAway", async (original) => ({ ...(await original<object>()), useEthereumAfterSignIn: () => s.later }));
 vi.mock("../ethereum/useEthereumPurchase", async (original) => ({ ...(await original<object>()), useEthereumPurchase: () => s.view }));
 const check = vi.hoisted(() => vi.fn());
 const took = vi.hoisted(() => vi.fn());
@@ -21,36 +22,38 @@ vi.mock("../../detail/lib/useNameRecord", async (original) => ({ ...(await origi
 
 const { default: TakeRecordDialog } = await import("./TakeRecordDialog");
 
+const IDLE_VIEW = { funds: "checking", review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, waitsForAnother: null, refresh: async () => false };
 const HASH = `0x${"1".padStart(64, "0")}`;
 const all = { has: () => true } as unknown as Set<string>;
 const ELSEWHERE = "The NAME is still yours, but another account decides where it points.";
 
-function mount({ email = false, chainId = 1, network = {} }: { email?: boolean; chainId?: number; network?: Parameters<typeof fakeChain>[0] } = {}) {
+function mount({ email = false, openedByWallet = !email, contract = BOOK.registrar.contract, chainId = 1, network = {} }: { email?: boolean; openedByWallet?: boolean; contract?: string; chainId?: number; network?: Parameters<typeof fakeChain>[0] } = {}) {
   const wallet = fakeWallet({ chainId });
   onTestFinished(fakeChain(network));
-  const host: ShopWalletHost = {
+  const host = (email: boolean): ShopWalletHost => ({
     identity: { signer: wallet.address, ephemeral: { address: "0x0000000000000000000000000000000000000001", privateKey: `0x${"11".repeat(32)}` }, expiration: new Date(Date.now() + 3_600_000).toISOString(), authChain: [] },
     walletKind: email ? "managed" : "web3",
     provider: () => wallet,
-  };
+  });
+  let now = host(email);
   const onClose = vi.fn();
   const client = new QueryClient();
   const tree = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ShopWalletProvider host={host}>
-          <TakeRecordDialog token={{ chainId: 1, contractAddress: BOOK.registrar.contract, tokenId: "66" }} item={{ name: "pepin.dcl.eth", kind: "NAME" }} onClose={onClose} wait={noWait} />
+        <ShopWalletProvider host={now}>
+          <TakeRecordDialog token={{ chainId: 1, contractAddress: contract, tokenId: "66" }} item={{ name: "pepin.dcl.eth", kind: "NAME" }} opener={{ account: wallet.address, byWallet: openedByWallet }} onClose={onClose} wait={noWait} />
         </ShopWalletProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(tree());
-  return { wallet, onClose, again: () => view.rerender(tree()) };
+  return { wallet, onClose, again: () => view.rerender(tree()), signInByEmail: () => ((now = host(true)), view.rerender(tree())) };
 }
 const confirm = async () => fireEvent.click(within(await screen.findByTestId("shop-take-record-confirm")).getByRole("button", { name: "Confirm" }));
 
 beforeEach(() => {
-  Object.assign(s, { on: false, record: "open" });
+  Object.assign(s, { on: false, later: false, record: "open", view: { ...IDLE_VIEW } });
   check.mockClear();
   took.mockClear();
 });
@@ -145,4 +148,44 @@ describe("from an email account's own address", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.queryByText(new RegExp(ELSEWHERE))).toBeNull();
   });
+});
+
+describe("when who is signed in isn't who opened it", () => {
+  const said = () => document.body.textContent ?? "";
+
+  it("should close when an email account signs in over a wallet's, asking for no wallet", async () => {
+    const { wallet, onClose, signInByEmail } = mount();
+    await screen.findByTestId("shop-take-record-confirm");
+    signInByEmail();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(said()).not.toMatch(/wallet/i);
+    expect(wallet.sent).toEqual([]);
+  });
+
+  it("should not even open for it when it signed in while the dialog was loading", async () => {
+    const { onClose } = mount({ email: true, openedByWallet: true });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["to sign in again, with its signer gone", true, "Sign in again to continue."],
+    ["that it isn't available, with the switch off", false, "isn't available right now"],
+  ])("should tell an email account that can't send any more %s", (_what, later, text) => {
+    s.later = later;
+    mount({ email: true });
+    expect(screen.getByRole("dialog")).toHaveTextContent(text);
+    expect(said()).not.toMatch(/wallet/i);
+  });
+});
+
+it.each([
+  ["another contract", `0x${"0f".repeat(20)}`],
+  ["another chain's registrar", "0x7518456ae93eb98f3e64571b689c626616bb7f30"],
+])("should ask a wallet nothing for %s", async (_which, contract) => {
+  const { wallet, onClose } = mount({ contract });
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(wallet.sent).toEqual([]);
 });

@@ -1208,6 +1208,21 @@ describe("an account's NAME, whose ENS record it takes over", () => {
     expect(mined).toHaveLength(2);
   });
 
+  it("should say nothing of an earlier end while it reads again, on the same store", async () => {
+    const s = store();
+    await s.refresh();
+    await s.confirm();
+    expect(s.snapshot().done).not.toBeNull();
+    // Given away with its record, and bought back without it.
+    now.controller = SELLER;
+    const reading = s.refresh();
+    expect(s.snapshot()).toMatchObject({ done: null, send: null, review: null, busy: true });
+    expect(await reading).toBe(false);
+    expect(s.snapshot()).toMatchObject({ done: null, review: { steps: ["take-record"] } });
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toHaveLength(2);
+  });
+
   it("should never take it for another account", () => {
     const purchase = { kind: "action", chainId: TEST_CHAIN, action: { name: "takeRecord", args: { owner: SELLER, token: { contract: net.nameRegistrar, tokenId: 9n } } }, item: NAME_ITEM } as EthereumPurchase;
     expect(venueOf(purchase, account, TEST_CHAIN)).toBeNull();
