@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { stringToHex } from "viem";
 import { allSent, leaked, openActor, passLogin, relayFull, switchAccount } from "./actor.mts";
+import { untraced } from "./evidence.mts";
 import { WalletRefusal } from "./wallet.mts";
 
 const KEY = `0x${"11".repeat(32)}` as const;
@@ -51,6 +52,28 @@ describe("who reaches a window's wallet", () => {
     assert.match(await refused(`${SITE}/preview`, false), /a frame of https:\/\/testnet\.example\.com is not the Shop's page/);
     assert.match(await refused("https://other.example.com/shop"), /https:\/\/other\.example\.com is not the Shop's page/);
     assert.match(await refused("about:blank"), /is not the Shop's page/);
+  });
+});
+
+describe("a window of an account that signs in by email", () => {
+  const account = { address: `0x${"ab".repeat(20)}` as const, storage: { cookies: [], origins: [] } };
+  const mail = { address: "tests+buyer@example.com", watch: () => Promise.reject(new Error("not here")) };
+  async function byEmail(o: { account?: typeof account; signedIn?: boolean }) {
+    const got = { binding: 0, scripts: 0, routes: [] as ((url: URL) => boolean)[], context: {} as { storageState?: unknown } };
+    const page = { on: () => {}, evaluate: async () => {} };
+    const context = { setDefaultNavigationTimeout: () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
+    const browser = { newContext: async (options: object) => ((got.context = options), context) } as unknown as Browser;
+    return { got, actor: await openActor(browser, { name: "A", mail, allowedTo: [], sites: SITE, holds: true, ...o }) };
+  }
+  it("has no wallet for the page to find, answers for the site's signer, and leaves no trace", async () => {
+    const { got, actor } = await byEmail({ account, signedIn: true });
+    assert.deepEqual([got.binding, got.scripts, actor.mail, actor.wallet.address, untraced.has(actor.page)], [0, 0, mail, account.address, true]);
+    assert.equal(got.routes.some((matches) => matches(new URL("/internal/thirdweb-sign", SITE))), true);
+    assert.equal(got.context.storageState, account.storage);
+  });
+  it("starts signed out when its step is to sign in, as the account that it has to be", async () => {
+    const { got, actor } = await byEmail({ account });
+    assert.deepEqual([got.context.storageState, actor.wallet.address], [undefined, account.address]);
   });
 });
 

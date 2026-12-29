@@ -149,11 +149,17 @@ pub fn set(obj: &mut Vec<(String, JsValue)>, key: String, value: JsValue) {
     }
 }
 
+/// How deep objects and arrays may nest. The parser recurses once per
+/// level, so the limit keeps its stack use fixed whatever the input; no
+/// scene or package file comes near it.
+const MAX_DEPTH: usize = 128;
+
 pub fn parse(s: &str) -> Result<JsValue> {
     let mut p = Parser {
         s,
         b: s.as_bytes(),
         i: 0,
+        depth: 0,
     };
     p.ws();
     let v = p.value()?;
@@ -168,6 +174,8 @@ struct Parser<'a> {
     s: &'a str,
     b: &'a [u8],
     i: usize,
+    /// Objects and arrays open around the value being read.
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -183,8 +191,8 @@ impl Parser<'_> {
 
     fn value(&mut self) -> Result<JsValue> {
         match self.peek() {
-            Some(b'{') => self.object(),
-            Some(b'[') => self.array(),
+            Some(b'{') => self.nested(Self::object),
+            Some(b'[') => self.nested(Self::array),
             Some(b'"') => Ok(JsValue::String(self.string()?)),
             Some(b't') => {
                 self.lit("true")?;
@@ -201,6 +209,20 @@ impl Parser<'_> {
             Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
             _ => bail!("unexpected input at byte {}", self.i),
         }
+    }
+
+    /// One object or array, counted against [`MAX_DEPTH`].
+    fn nested(&mut self, read: fn(&mut Self) -> Result<JsValue>) -> Result<JsValue> {
+        if self.depth == MAX_DEPTH {
+            bail!(
+                "nested more than {MAX_DEPTH} levels deep at byte {}",
+                self.i
+            );
+        }
+        self.depth += 1;
+        let value = read(self);
+        self.depth -= 1;
+        value
     }
 
     fn lit(&mut self, word: &str) -> Result<()> {
@@ -877,6 +899,27 @@ mod tests {
         assert_eq!(pair, JsValue::String("😀".to_string()));
         assert!(parse(r#""\uD83D""#).is_err());
         assert!(parse(r#""\uDE00""#).is_err());
+    }
+
+    /// Nesting is bounded, and one level past the bound is an error that
+    /// says so, however long the input.
+    #[test]
+    fn nesting_past_the_limit_is_an_error() {
+        let nest = |open: &str, close: &str, levels: usize| {
+            format!("{}1{}", open.repeat(levels), close.repeat(levels))
+        };
+        for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+            assert!(parse(&nest(open, close, MAX_DEPTH)).is_ok());
+            let err = parse(&nest(open, close, MAX_DEPTH + 1))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("nested more than 128 levels deep"), "{err}");
+        }
+        let err = parse(&"[".repeat(1_000_000)).unwrap_err().to_string();
+        assert!(err.contains("nested more than 128 levels deep"), "{err}");
+        // Siblings do not add up: the count follows the open containers.
+        let wide = format!("[{}]", vec!["[[1]]"; 1000].join(","));
+        assert!(parse(&wide).is_ok());
     }
 
     #[test]

@@ -51,8 +51,9 @@
 
   .message {
     display: flex;
-    /* Its 240px, after the icon and the gap. The message takes what the row has left before the buttons grow. */
-    flex: 999 1 calc(240px + 20px + var(--dcl-space-8));
+    /* Its 240px, after the icon and the gap. The message takes what the row has left before the buttons grow: with a
+     * smaller share, they take a fraction of a pixel that an alert as wide as its content needs to stay on one line. */
+    flex: 99999 1 calc(240px + 20px + var(--dcl-space-8));
     gap: var(--dcl-space-8);
     align-items: flex-start;
     min-width: 0;

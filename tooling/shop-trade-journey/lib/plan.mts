@@ -60,6 +60,8 @@ const ONCE = "It works once.";
 
 /** What keeps a use case from running, found as it is followed. */
 class Cant extends Error {}
+/** The same for one that a run wouldn't even start, as it waits for something. */
+class Waits extends Cant {}
 
 class Pages {
   readonly entry: Entry;
@@ -129,7 +131,7 @@ class Pages {
   }
   /** A has a LAND whose rental is over. */
   wasRented() {
-    if (!this.#at.A.ended) throw new Cant("it waits for a LAND of A whose rental is over, and there is none left");
+    if (!this.#at.A.ended) throw new Waits("it waits for a LAND of A whose rental is over, and there is none left");
   }
   claims() {
     this.wasRented();
@@ -468,6 +470,7 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     const on = networkOf(s) === "amoy" ? "Amoy" : "Sepolia";
     const at = now[on];
     const p = new Pages({ id: s.id, title: s.title, on, sends: [], signs: [], moves: [], cancels: [], stays: [] }, at, prices[on]);
+    const before = structuredClone(at);
     const needs = (s.needs ?? TWO_OF_EACH)(price);
     const funds = (x: Who) => ({ to: "0x" as const, name: x, funds: { gas: parseEther(Math.max(at[x].gas, 0).toFixed(6)), mana: parseEther(at[x].mana.toFixed(6)) }, needs: needs[x === "A" ? "a" : "b"] });
     for (const t of planTopUps([funds("A"), funds("B")], target[on])) {
@@ -486,6 +489,13 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     } catch (e) {
       if (!(e instanceof Cant)) throw e;
       p.entry.cant = e.message;
+      // Not started, so neither wallet gets anything for it.
+      if (e instanceof Waits || (s.mayBeFreed && p.entry.sends.every((t) => t.part === "top-up"))) {
+        Object.assign(at.A, before.A);
+        Object.assign(at.B, before.B);
+        p.entry.sends = [];
+        p.entry.moves = [];
+      }
     }
     p.tidies();
     return p.entry;

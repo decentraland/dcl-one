@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Skeleton } from '../../components/Skeleton/Skeleton'
 import type { ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
-import { GeneralWarning } from '../../foundations/icons/general'
 import { ShopCatalogueCreditsAmount } from './ShopCataloguePrice'
 import { ShopCreditsAmount } from './ShopCurrencyAmount'
 import styles from './ShopOutfitDetail.module.css'
@@ -74,14 +74,17 @@ export function ShopOutfitDetail({
             {count} {count === 1 ? 'item' : 'items'} in this outfit
           </p>
           {failed ? (
-            <div>
-              <p role="alert" data-testid="outfit-detail-resolve-error">
-                <GeneralWarning size={16} aria-hidden /> We couldn't load this outfit's items.
-              </p>
-              <Button variant="outline" onClick={onRetry} data-testid="outfit-detail-retry">
-                Try again
-              </Button>
-            </div>
+            <Alert
+              tone="error"
+              data-testid="outfit-detail-resolve-error"
+              actions={
+                <Button variant="secondary" size="sm" onClick={onRetry} data-testid="outfit-detail-retry">
+                  Try again
+                </Button>
+              }
+            >
+              We couldn't load this outfit's items.
+            </Alert>
           ) : (
             <>
               <div className={styles.scroll}>

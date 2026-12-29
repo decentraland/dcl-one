@@ -4160,17 +4160,46 @@ pub struct AssetDescription {
     pub name: Option<String>,
 }
 
+// A LAND data document is optional. Use the same coordinates and membership
+// count as the Shop page even when no document has been published.
+fn notice_name(r: &sqlx::postgres::PgRow, category: &str) -> Option<String> {
+    let name: Option<String> = r.get("name");
+    let label = name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    match category {
+        "parcel" => {
+            let coords = r
+                .get::<Option<i32>, _>("x")
+                .zip(r.get::<Option<i32>, _>("y"));
+            Some(match (label.filter(|n| *n != "Parcel"), coords) {
+                (Some(n), Some((x, y))) => format!("{n} (Parcel {x},{y})"),
+                (None, Some((x, y))) => format!("Parcel {x},{y}"),
+                (n, None) => n.unwrap_or("a parcel").to_owned(),
+            })
+        }
+        "estate" => Some(match label.filter(|n| *n != "Estate") {
+            Some(n) => n.to_owned(),
+            None => match r.get::<Option<i32>, _>("estate_size") {
+                Some(1) => "Estate (1 parcel)".into(),
+                Some(size) if size > 1 => format!("Estate ({size} parcels)"),
+                _ => "an Estate".into(),
+            },
+        }),
+        _ => name,
+    }
+}
+
 fn describe(r: &sqlx::postgres::PgRow, land_image_base: &str) -> AssetDescription {
+    let category: String = r.get("category");
     AssetDescription {
         owner: r.get::<Option<String>, _>("owner").unwrap_or_default(),
         image: land_image_url(
             land_image_base,
-            &r.get::<String, _>("category"),
+            &category,
             r.get::<Option<String>, _>("image").unwrap_or_default(),
         ),
-        category: r.get("category"),
+        name: notice_name(r, &category),
+        category,
         rarity: r.get("rarity"),
-        name: r.get("name"),
     }
 }
 
@@ -4260,9 +4289,9 @@ pub async fn asset_metas(
     let mut out = HashMap::new();
     for (sources, (contracts, tokens)) in groups {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT u.contract, u.token, c.owner, c.image, c.category, c.rarity, c.name \
+            "SELECT u.contract, u.token, c.owner, c.image, c.category, c.rarity, c.name, c.x, c.y, c.estate_size \
              FROM UNNEST($1::text[], $2::text[]) AS u(contract, token) \
-             CROSS JOIN LATERAL (SELECT owner, image, category, rarity, name FROM ({sources}) c \
+             CROSS JOIN LATERAL (SELECT owner, image, category, rarity, name, x, y, estate_size FROM ({sources}) c \
                  WHERE c.contract_address = lower(u.contract) AND c.token_id = u.token::numeric LIMIT 1) c"
         )))
         .bind(&contracts)
@@ -4293,7 +4322,7 @@ pub async fn asset_meta<'e>(
     let contract = contract.to_ascii_lowercase();
     let sources = source_of(net, &contract, chain_id);
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT owner, image, category, rarity, name FROM ({sources}) c WHERE c.contract_address = $1 AND c.token_id = $2::numeric LIMIT 1"
+        "SELECT owner, image, category, rarity, name, x, y, estate_size FROM ({sources}) c WHERE c.contract_address = $1 AND c.token_id = $2::numeric LIMIT 1"
     )))
     .bind(&contract)
     .bind(token_id)

@@ -1,7 +1,7 @@
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
-import { deployedOffChainMarketplaces } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 
 import type { RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract } from "../creators/chain/contracts";
@@ -108,6 +108,11 @@ describe("the typed data an email account's in-app wallet signs", () => {
       expect(asked).toEqual([]);
     });
 
+    it("doesn't sign that call for Ethereum, where the account sends it from its own address", async () => {
+      const ethereum = { name: "Decentraland Marketplace", version: "1", verifyingContract: LEGACY_MARKETPLACE[1]!.address, salt: salt(1) };
+      await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx(ethereum, SALTED, cancelOrder))).rejects.toMatchObject({ name: "WalletError", code: 4100 });
+    });
+
     it("refuses that call on any other contract", async () => {
       await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx({ ...first, verifyingContract: STRANGER }, SALTED, cancelOrder))).rejects.toEqual(refused(/only for Decentraland's contracts/));
     });
@@ -210,11 +215,54 @@ describe("the typed data an email account's in-app wallet signs", () => {
       }
     });
 
-    it("refuses an open-ended MANA approval, even to the marketplace", async () => {
-      const check = managedTypedDataCheck(node().rpc);
-      for (const amount of [maxUint256, 10n ** 27n + 1n]) {
-        await expect(check(metaTx(mana, SALTED, approve(POLYGON_MARKETPLACE_V3, amount)))).rejects.toEqual(refused(/what one purchase or fee needs/));
-      }
+    describe("in full, as the Shop's Authorize step asks", () => {
+      const amoyMana = { name: "Decentraland MANA(PoS)", version: "1", verifyingContract: AMOY_MANA, salt: salt(80002) };
+      // Each network's own contracts that sell for MANA, by address: what is signed is not read off the table that decides it.
+      const POLYGON_SELLERS = {
+        "the store": "0x214ffc0f0103735728dc66b61a22e4f163e275ae",
+        "marketplace V3": POLYGON_MARKETPLACE_V3,
+        "marketplace V2": "0xa40b1d129b8906888720686f3a01921ddf37716f",
+        "marketplace V1": "0x540fb08edb56aae562864b390542c97f562825ba",
+      };
+      const AMOY_SELLERS = {
+        "the store": "0xe36abc9ec616c83caaa386541380829106149d68",
+        "marketplace V3": "0x36fd1434a6c4b8ade80c9847c1d15033ce34488c",
+        "marketplace V2": "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
+        "marketplace V1": "0x6ab20ae56673ed65f520b7be332aeb61b3ed727d",
+      };
+      const networks = [
+        { network: "Polygon", chainId: 137, domain: mana, sellers: POLYGON_SELLERS, foreign: AMOY_SELLERS, legacy: [POLYGON_LEGACY_MARKETPLACE, POLYGON_BIDS] },
+        { network: "Amoy", chainId: 80002, domain: amoyMana, sellers: AMOY_SELLERS, foreign: POLYGON_SELLERS, legacy: [AMOY_LEGACY_MARKETPLACE, AMOY_BIDS] },
+      ];
+      const inFull = (domain: Record<string, unknown>, spender: string, amount = maxUint256) => managedTypedDataCheck(node().rpc)(metaTx(domain, SALTED, approve(spender, amount)));
+
+      describe.each(networks)("on $network", ({ chainId, domain, sellers, foreign, legacy }) => {
+        it.each(Object.entries(sellers))("signs it to %s", async (_name, spender) => {
+          await expect(inFull(domain, spender)).resolves.toBeUndefined();
+        });
+
+        it.each(Object.entries(sellers))("refuses any other amount above a billion MANA to %s", async (_name, spender) => {
+          for (const amount of [10n ** 27n + 1n, maxUint256 - 1n]) await expect(inFull(domain, spender, amount)).rejects.toEqual(refused(/what one purchase or fee needs/));
+        });
+
+        it.each([ContractName.CreditsManager, ContractName.CollectionManager, ContractName.ThirdPartyRegistry])("refuses it to %s, which is approved exactly what it takes", async (name) => {
+          await expect(inFull(domain, getContract(name, chainId).address)).rejects.toEqual(refused(/what one purchase or fee needs/));
+        });
+
+        it("refuses it to anyone else, and to the other network's contracts", async () => {
+          const others = [STRANGER, ACCOUNT, domain.verifyingContract, getContract(ContractName.Forwarder, chainId).address, getContract(ContractName.Committee, chainId).address, ...legacy, ...Object.values(foreign)];
+          for (const spender of others) await expect(inFull(domain, spender), spender).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+        });
+      });
+
+      it.each([
+        ["Ethereum", 1, ETHEREUM_MANA, ETHEREUM_MARKETPLACE_V3],
+        ["Sepolia", 11155111, "0xfa04d2e2ba9aec166c93dfeeba7427b2303befa9", "0x257db44ac97789c16ab277eae87dcde0c246cc9f"],
+      ])("refuses it on %s, to Decentraland's marketplace too", async (_network, chainId, token, marketplace) => {
+        for (const spender of [marketplace, ...Object.values(POLYGON_SELLERS)]) {
+          await expect(inFull({ name: "MANAToken", version: "1", verifyingContract: token, salt: salt(chainId) }, spender)).rejects.toEqual(refused(/only on Polygon/));
+        }
+      });
     });
 
     it("refuses any other MANA call, and typed data on MANA that is no meta-transaction", async () => {

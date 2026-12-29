@@ -28,7 +28,7 @@ import {
   TabsBar,
   type ShopFilterChip as FilterChip,
 } from "@dcl/one-ui";
-import { fetchCatalogItems } from "@shop/discovery/api";
+import type { SaleSort } from "@shop/discovery/api";
 import { t } from "@shop/discovery/intl";
 import { subCategoryLabel } from "@shop/discovery/lib/categories";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
@@ -50,6 +50,7 @@ import {
 } from "@shop/market/lib/accountInventory";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import AssetCard from "../../discovery/components/AssetCard";
+import { useItemsBySale } from "../../discovery/lib/ethereumResales";
 import CreatorHero from "../../discovery/pages/creator/CreatorHero";
 import { EnsureQueryClient, LoadFailure } from "../components/kit";
 import { useTypedSearch } from "../components/useTypedSearch";
@@ -71,7 +72,7 @@ const LISTS: { value: AssetType; label: string }[] = [
 const categoryOf = (section: Section) => (isWearableSection(section) ? "wearable" : isEmoteSection(section) ? "emote" : section === "ens" ? "names" : "");
 const SECTION_OF_CATEGORY: Record<string, Section> = { all: "all", wearable: "wearables", emote: "emotes", names: "ens" };
 
-type Browse = { assetType: AssetType; section: Section; status: FilterStatus; sortBy: string; search: string; rarities: string[] };
+type Browse = { assetType: AssetType; section: Section; status: FilterStatus; sortBy: SaleSort; search: string; rarities: string[] };
 
 export function readBrowse(params: URLSearchParams): Browse {
   const assetType: AssetType = params.get("assetType") === "item" ? "item" : "nft";
@@ -80,7 +81,7 @@ export function readBrowse(params: URLSearchParams): Browse {
   const status: FilterStatus = section === "on_rent" ? "all" : params.get("onlyOnSale") === "true" ? "on_sale" : params.get("onlyNotOnSale") === "true" ? "not_for_sale" : "all";
   const options = sortOptions(assetType, status === "on_sale");
   const raw = params.get("sortBy");
-  const sortBy = options.some((o) => o.value === raw) ? raw! : assetType === "item" ? "newest" : options[0]!.value;
+  const sortBy = options.find((o) => o.value === raw)?.value ?? (assetType === "item" ? "newest" : options[0]!.value);
   const hasRarity = isWearableSection(section) || isEmoteSection(section);
   const rarities = hasRarity ? (params.get("rarities") ?? "").split("_").filter((r) => RARITIES.includes(r)) : [];
   return { assetType, section, status, sortBy, search: params.get("search") ?? "", rarities };
@@ -88,14 +89,15 @@ export function readBrowse(params: URLSearchParams): Browse {
 
 type Page = { kind: "nft"; items: AccountNft[]; total: number } | { kind: "item"; items: CatalogItem[]; total: number };
 
-function useAccountBrowse(address: string, b: Browse) {
+function useAccountBrowse(address: string, b: Browse, { split, waiting, fetchItems }: ReturnType<typeof useItemsBySale>) {
   return useInfiniteQuery({
-    queryKey: ["account-browse", address.toLowerCase(), b],
+    queryKey: ["account-browse", address.toLowerCase(), b, split],
+    enabled: !waiting,
     initialPageParam: 0,
     queryFn: async ({ pageParam }): Promise<Page> => {
       const rarities = b.rarities.length ? b.rarities : undefined;
       if (b.assetType === "item") {
-        const res = await fetchCatalogItems({
+        const res = await fetchItems({
           creator: address.toLowerCase(),
           first: PAGE_SIZE,
           skip: pageParam,
@@ -163,7 +165,10 @@ export function AccountView({ address }: { address: string }) {
   const [params, setParams] = useSearchParams();
   const b = useMemo(() => readBrowse(params), [params]);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const query = useAccountBrowse(address, b);
+  // What an account made is on sale on Ethereum by its owners' copies. The list of what one holds knows its own.
+  const bySale = useItemsBySale(b.assetType === "item" ? b.status : "all", isEmoteSection(b.section) ? "emote" : "wearable");
+  const query = useAccountBrowse(address, b, bySale);
+  const sorts = sortOptions(b.assetType, b.status === "on_sale").filter(({ value }) => !(bySale.split && b.status === "not_for_sale") || value === "newest");
 
   const update = (patch: Record<string, string | null>) =>
     setParams(
@@ -237,7 +242,7 @@ export function AccountView({ address }: { address: string }) {
             <NftCard key={a.id} asset={a} />
           ))}
           {items.map((item, i) => (
-            <AssetCard key={item.id} item={item} source="creator" position={i} />
+            <AssetCard key={item.id} item={item} source="creator" position={i} outdated={query.isRefetchError} />
           ))}
           {query.isPending || query.isFetchingNextPage ? <ShopSkeletonCards count={query.isPending ? 12 : 6} /> : null}
         </div>
@@ -273,7 +278,7 @@ export function AccountView({ address }: { address: string }) {
           <FilterBar
             sort={b.sortBy}
             onSort={(sortBy) => update({ sortBy })}
-            sortOptions={sortOptions(b.assetType, b.status === "on_sale").map(({ value, label }) => ({ key: value, label }))}
+            sortOptions={sorts.map(({ value, label }) => ({ key: value, label }))}
             // A failed read has no count: "0 Items" would read as an empty account.
             total={query.isError && !query.data ? null : (pages[0]?.total ?? 0)}
             loading={query.isPending}

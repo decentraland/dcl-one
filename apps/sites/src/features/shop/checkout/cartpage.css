@@ -199,10 +199,10 @@
 /* Figma cart-summary: Black 20 in a White 10 border, 16px of padding, 24px from the title to the rule. */
 .shop-cart__side {
   /* Under both pinned bars, as the catalogue's filters (ShopBrowseLayout): ShopChrome gives the Shop's height. */
-  --shop-cart-top: calc(var(--site-header-h, 92px) + max(66px, var(--shop-tools-h, 66px)) + 16px);
+  --shop-cart-top: calc(var(--site-header-h, 92px) + max(66px, var(--shop-tools-h, 66px)) + var(--dcl-space-16));
   position: sticky;
   top: var(--shop-cart-top);
-  max-height: calc(100vh - var(--shop-cart-top) - 16px);
+  max-height: calc(100vh - var(--shop-cart-top) - var(--dcl-space-16));
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -295,7 +295,7 @@
 
   /* Room for the fixed summary bar after the footer, so the bar covers neither at the end of the page. */
   .shop-chrome:has(.shop-cart__side) {
-    padding-bottom: 244px;
+    padding-bottom: var(--shop-cart-summary-h, 244px);
   }
 
   .shop-cart__upsell {

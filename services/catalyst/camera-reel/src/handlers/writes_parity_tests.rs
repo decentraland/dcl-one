@@ -726,6 +726,19 @@ async fn invalid_image_names_never_reach_authority_or_redirect() {
 }
 
 #[tokio::test]
+async fn a_store_fault_reading_an_image_answers_a_fixed_message() {
+    let fault = std::io::Error::other("open /srv/blobs/ab12/photo: Input/output error");
+    let response = image_read_error(StorageError::Io(fault)).into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["message"], "failed to read image");
+    assert!(!body.to_string().contains("/srv/blobs"), "{body}");
+}
+
+#[tokio::test]
 async fn image_redirect_routes_preserve_names_and_encode_percent_as_literal() {
     use tower::ServiceExt;
     let pool = sqlx::postgres::PgPoolOptions::new()

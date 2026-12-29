@@ -431,7 +431,7 @@ describe("an email account on a LAND for sale", () => {
   it.each([
     ["what it signed, where it can send on Ethereum", "trade", true, true],
     ["nothing while it can't", "trade", false, false],
-    ["not a legacy order, which is a web3 wallet's", "legacy order", true, false],
+    ["an older listing too", "legacy order", true, true],
   ] as const)("takes its own LAND off sale: %s", async (_, kind, on, shown) => {
     capability.on = on;
     listing = kind;
@@ -466,6 +466,20 @@ describe("an email account on a LAND for sale", () => {
     else expect(screen.queryByTestId("land-manage")).toBeNull();
     // What sells it is there.
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
+  });
+
+  it.each([
+    ["Remove listing", "land-remove", true],
+    ["Transfer", "land-transfer", false],
+  ])("draws Manage and %s, one over the other, each in its own look", async (_, other, onSale) => {
+    capability.on = true;
+    listing = "legacy order";
+    onTestFinished(marketplaceOn());
+    const own = parcel(BOUGHT);
+    const { land } = landNetwork(1);
+    page({ ...own, ...(onSale ? {} : { order: null }), nft: { ...own.nft, contractAddress: land, owner: BOOK.buyer } }, land, [], { "dapps-shop-email-trading": true });
+    const looks = [await screen.findByTestId("land-manage"), await screen.findByTestId(other)].map((button) => button.dataset.variant);
+    expect(looks).toEqual(["secondary", onSale ? "text" : "dark"]);
   });
 
   it.each([

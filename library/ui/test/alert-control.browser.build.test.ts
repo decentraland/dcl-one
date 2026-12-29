@@ -139,6 +139,17 @@ describe('when an Alert has buttons', () => {
     expect(Math.abs(middle(icon) - middle(text))).toBeLessThanOrEqual(1)
   })
 
+  it('should keep the message on one line where the alert is as wide as what it holds', async () => {
+    await at(1440)
+    const { root, text, buttons } = await measureActions('actions-fit')
+    const lineHeight = await b.evaluate<number>(
+      `parseFloat(getComputedStyle(document.querySelector('[data-case="actions-fit"] p')).lineHeight)`
+    )
+    expect(width(root)).toBeLessThan(1000)
+    expect(text.bottom - text.top).toBeLessThan(lineHeight * 1.5)
+    expect(buttons[0]!.left).toBeGreaterThanOrEqual(text.right)
+  })
+
   it.each([1440, 390])(
     'should drop them under the message, sharing its width, in a narrow dialog at %ipx',
     async (viewport) => {

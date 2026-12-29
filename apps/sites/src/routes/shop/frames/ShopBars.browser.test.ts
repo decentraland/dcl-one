@@ -159,9 +159,12 @@ describe("the Shop's pinned bars", () => {
   }, 60_000);
 
   it("on a phone: the cart's fixed summary leaves the end of the page's foot in sight, and an empty cart keeps no room for it", async () => {
-    const { gap, foot, bar } = await cartFoot("#cart-foot", 390, 844);
-    expect(gap).toBe(0);
-    expect(foot).toBeLessThanOrEqual(bar!);
+    for (const hash of ["#cart-foot", "#cart-tall-foot"]) {
+      const { gap, foot, bar } = await cartFoot(hash, 390, 844);
+      expect(gap).toBe(0);
+      // As much room as the summary takes, whatever it holds.
+      expect(Math.abs(foot - bar!)).toBeLessThanOrEqual(1);
+    }
     expect(await cartFoot("#cart-empty-foot", 390, 844)).toEqual({ gap: 0, foot: 844, bar: null });
   }, 60_000);
 

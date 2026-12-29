@@ -1914,7 +1914,7 @@ describe("NAMEs being resold", () => {
         <NamesHub client={client} />
       </ShopHarness>,
     );
-    expect(await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).toBeInTheDocument();
+    expect((await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).closest("[role=status]")).toHaveAttribute("data-tone", "warning");
     expect(document.body.textContent).not.toMatch(/statement bound/);
   });
 

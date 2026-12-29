@@ -112,7 +112,11 @@ export type CartLine = {
 export type GroupStatus = "idle" | "authorizing" | "submitted" | "pending" | "confirmed" | "failed" | "expired";
 
 export type GroupFailure = {
-  /** rejected: the wallet declined; refused: the server refused; reverted: the chain reverted; error: anything else before a broadcast. */
+  /**
+   * rejected: the wallet declined, or a payment with no transaction ended unspent; refused: the server refused; reverted: its
+   * transaction reverted, or can't buy any more (its credit expired unspent, its nonce went to another call, its listing
+   * ended); error: anything else before a broadcast.
+   */
   kind: "rejected" | "refused" | "reverted" | "error";
   message: string;
   /**
@@ -128,7 +132,8 @@ export type GroupFailure = {
 
 /**
  * A MANA payment as it was signed for the relay. Sent again as is it can run at most once, since its signature names one
- * nonce: a group whose answer was lost sends these bytes again, and no others, until it ends.
+ * nonce: a group whose answer was lost, or whose transaction has no receipt, sends these bytes again, and no others, until
+ * it ends.
  */
 export type SignedPayment = {
   /** The contract it runs at, and the signed execution. */
@@ -152,6 +157,10 @@ export type GroupProgress = {
   status: GroupStatus;
   /** Credit salts authorized for the group (credits groups). */
   creditIds: string[];
+  /** When its credit stops being spendable (unix seconds). Absent on a group stored by an older build. */
+  creditExpiresAt?: number;
+  /** When a check first saw its credit expired unspent, its expiry proven by the chain (epoch ms): the wait before the group ends counts from it. */
+  creditOverAt?: number;
   txHash: string | null;
   failure: GroupFailure | null;
   /** Epoch ms of the last transition. */
