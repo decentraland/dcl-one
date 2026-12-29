@@ -27,7 +27,7 @@ import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, typ
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { capAmoy } from "./lib/fees.mts";
-import { forecast, forecastText, type Asked } from "./lib/forecast.mts";
+import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
@@ -233,7 +233,7 @@ async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string): Pro
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
     if (isJourney(s)) continue;
-    const why = s.sends ? await s.pending?.(asked.origin, { gas: true, a: asked.wallets.A, b: asked.wallets.B }) : s.blocked ? `it waits for ${s.blocked}` : "it sends nothing";
+    const why = await leavesOut(s, asked);
     if (why) skipped.push({ id: s.id, title: s.title, why });
     else would.push(s);
   }
