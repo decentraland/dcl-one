@@ -53,6 +53,16 @@ const token = (over: object = {}) => ({ ...toMyAsset(nftRow({ tokenId: "7", item
 const PASSED = 1_600_000_000_000;
 const KEY = tokenKey({ chainId: CHAIN.ETHEREUM, contractAddress: LAND, tokenId: "7" });
 
+/** The next screen once the window is looked at again: over and over, since a dialog starts to listen a moment after it says what it waits for. */
+async function onceLookedAt<T>(next: () => Promise<T>): Promise<T> {
+  const looking = setInterval(() => fireEvent.focus(window), 20);
+  try {
+    return await next();
+  } finally {
+    clearInterval(looking);
+  }
+}
+
 async function offer(over: (trade: Trade) => Trade = (trade) => trade, row: Partial<Bid> = {}): Promise<Bid> {
   const bidder = fakeWallet({ key: `0x${"7".repeat(64)}`, chainId: CHAIN.ETHEREUM } as never);
   const restore = fakeChain({
@@ -236,8 +246,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
       watch.observe(document.body, { childList: true, subtree: true, characterData: true });
       onTestFinished(() => watch.disconnect());
       s.listed = () => [];
-      fireEvent.focus(window);
-      expect(await next()).toBeInTheDocument();
+      expect(await onceLookedAt(next)).toBeInTheDocument();
       expect(said.filter((text) => text.includes("We couldn't check this offer"))).toEqual([]);
       expect(did.confirm).not.toHaveBeenCalled();
     });
@@ -251,8 +260,7 @@ describe("when an email account accepts an offer on Ethereum", () => {
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
       s.listed = () => [];
-      fireEvent.focus(window);
-      expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
+      expect(await onceLookedAt(() => screen.findByTestId("shop-accept-confirm"))).toBeInTheDocument();
       expect(names()).not.toContain("allowSales");
     });
 

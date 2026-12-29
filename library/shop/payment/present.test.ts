@@ -14,6 +14,8 @@ import {
   SESSIONS,
   SIGNED_OUT,
   bundleOrder,
+  cheapMint,
+  cheapResale,
   creatorOrder,
   foreignMint,
   l1Mint,
@@ -29,7 +31,7 @@ import {
   wearableResale,
 } from "./fixtures";
 import { presentPayment, setSplitPaymentForTests, shownRule, type Inconsistency } from "./present";
-import { manaChainOf, present, restrictions } from "./rule";
+import { belowRelayMinimum, manaChainOf, present, restrictions } from "./rule";
 
 function quiet() {
   const issues: Inconsistency[] = [];
@@ -79,10 +81,12 @@ describe("the rule mirror (src/shop/policy.rs tests)", () => {
               if (eligible) {
                 expect(got.default, kase).toBe("credits");
                 expect(got.guidance, kase).toBeNull();
-                // MANA second where the session can pay it: a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
-                expect(got.allowed, kase).toEqual(paysManaExpected(session, chainId) ? ["credits", "mana"] : ["credits"]);
+                // MANA second where the session can pay it: a web3 wallet, or a web2 account on a gasless (Polygon) settlement
+                // the relay takes.
+                const pays = paysManaExpected(session, chainId) && (relayed || session.kind === "web3");
+                expect(got.allowed, kase).toEqual(pays ? ["credits", "mana"] : ["credits"]);
                 expect(got.reasons, kase).toEqual(
-                  paysManaExpected(session, chainId) ? ["creditsFirst", "manaSecond"] : session.kind === "signedOut" ? ["creditsFirst", "signInForCredits"] : ["creditsFirst"],
+                  pays ? ["creditsFirst", "manaSecond"] : session.kind === "signedOut" ? ["creditsFirst", "signInForCredits"] : ["creditsFirst"],
                 );
               } else {
                 expect(got.allowed, kase).toEqual(["mana"]);
@@ -341,6 +345,54 @@ describe("inconsistent server answers are rendered safely and reported", () => {
     presentPayment({ ...honest, eligibility: { ...honest.eligibility, default: "mana" } }, web3());
     restore();
     expect(seen).toHaveBeenCalledWith(expect.objectContaining({ code: "defaultMismatch" }));
+  });
+});
+
+describe("when a price is below the relay's minimum", () => {
+  describe("and the item can be paid with Credits", () => {
+    it("should show an email account holding MANA Credits only, agreeing with the server", () => {
+      const { view, issues } = show(cheapMint(web2()), web2(), { manaBalance: manaFromWhole(50) });
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["credits", "ready"]]);
+      expect(view.reasons).toEqual(["creditsFirst"]);
+      expect(issues).toEqual([]);
+    });
+
+    it("should refuse an email account the MANA it chose before (everyMethod)", () => {
+      expect(show(cheapMint(web2()), web2(), { everyMethod: true }).view.options.map((o) => o.method)).toEqual(["credits"]);
+    });
+
+    it("should keep MANA second for a web3 wallet, alone and with Credits, agreeing with the server", () => {
+      const { view, issues } = show(cheapMint(web3()), web3(), { creditsBalance: usdCents(10), manaBalance: manaFromWhole(50) });
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([
+        ["credits", "topUpRequired"],
+        ["mana", "ready"],
+      ]);
+      expect(view.options[1]!.mixed).toEqual(expect.objectContaining({ credits: 1 }));
+      expect(issues).toEqual([]);
+    });
+  });
+
+  describe("and only MANA pays for the item", () => {
+    it("should ask an email account for a wallet that pays the network fee, agreeing with the server", () => {
+      const { view, issues } = show(cheapResale(web2()), web2(), { manaBalance: manaFromWhole(50) });
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "walletRequired"]]);
+      expect(view.guidance).toEqual({ chainId: CHAIN.POLYGON, nativeGasRequired: true, account: BOOK.buyer });
+      expect(issues).toEqual([]);
+    });
+
+    it("should let a web3 wallet pay it", () => {
+      const { view, issues } = show(cheapResale(web3()), web3(), { manaBalance: manaFromWhole(50) });
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "ready"]]);
+      expect(issues).toEqual([]);
+    });
+  });
+
+  it("should tell it from a legacy order and from an Ethereum sale, whose fee isn't about the price", () => {
+    const paidByWallet = (offer: PurchaseOffer): PurchaseOffer => ({ ...offer, mana: { nativeGasRequired: true } });
+    expect(belowRelayMinimum(cheapResale(web3()))).toBe(true);
+    expect(belowRelayMinimum(wearableResale(web3()))).toBe(false);
+    expect(belowRelayMinimum(paidByWallet(legacyOrder(web3())))).toBe(false);
+    expect(belowRelayMinimum(paidByWallet(nameResale(web3())))).toBe(false);
   });
 });
 

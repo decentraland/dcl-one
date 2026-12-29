@@ -35,6 +35,8 @@ struct Upstream {
     docs: Vec<Value>,
     chains: HashMap<String, Value>,
     blobs: HashMap<String, Vec<u8>>,
+    /// `/entities/active` answers a 500.
+    down: bool,
     total_calls: usize,
     active_calls: usize,
     audit_calls: usize,
@@ -54,7 +56,10 @@ struct Fake {
     source: String,
 }
 
-async fn fake_active(State(f): State<FakeState>, Json(body): Json<Value>) -> Json<Value> {
+async fn fake_active(
+    State(f): State<FakeState>,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
     f.upstream.lock().active_calls += 1;
     f.entered.notify_waiters();
     let _ = f.gate.subscribe().wait_for(|open| *open).await;
@@ -64,6 +69,9 @@ async fn fake_active(State(f): State<FakeState>, Json(body): Json<Value>) -> Jso
         .filter_map(|v| v.as_str().map(str::to_lowercase))
         .collect();
     let st = f.upstream.lock();
+    if st.down {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let docs: Vec<Value> = st
         .docs
         .iter()
@@ -73,7 +81,7 @@ async fn fake_active(State(f): State<FakeState>, Json(body): Json<Value>) -> Jso
         })
         .cloned()
         .collect();
-    Json(Value::Array(docs))
+    Json(Value::Array(docs)).into_response()
 }
 
 async fn fake_audit(
@@ -146,12 +154,17 @@ impl Fixture {
     }
 
     fn with_file(entity_type: &str, pointer: &str, timestamp: i64, file_name: &str) -> Self {
+        Self::on(entity_type, &[pointer], timestamp, file_name)
+    }
+
+    fn on(entity_type: &str, pointers: &[&str], timestamp: i64, file_name: &str) -> Self {
+        let pointer = pointers[0];
         let file = format!("{file_name} of {pointer} {}", unique()).into_bytes();
         let file_hash = hash_bytes_v1(&file);
         let entity = json!({
             "version": "v3",
             "type": entity_type,
-            "pointers": [pointer],
+            "pointers": pointers,
             "timestamp": timestamp,
             "content": [{"file": file_name, "hash": file_hash}],
             "metadata": {"name": pointer}
@@ -173,6 +186,10 @@ impl Fixture {
 
 fn pointer() -> String {
     format!("urn:decentraland:off-chain:read-through:{}", unique())
+}
+
+fn address() -> String {
+    format!("0x{}{}", unique(), &unique()[..8])
 }
 
 fn now_ms() -> i64 {
@@ -309,8 +326,8 @@ impl Node {
         })
     }
 
-    async fn active(&self, body: Value) -> Vec<String> {
-        let resp = build_router(self.state.clone())
+    async fn post_active(&self, body: Value) -> axum::response::Response {
+        build_router(self.state.clone())
             .oneshot(
                 Request::post("/content/entities/active")
                     .header("content-type", "application/json")
@@ -318,7 +335,44 @@ impl Node {
                     .unwrap(),
             )
             .await
+            .unwrap()
+    }
+
+    /// A lookup of an account's document that can't tell whether it exists.
+    async fn assert_unknown(&self, body: Value) {
+        let resp = self.post_active(body).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key("retry-after"));
+    }
+
+    /// A reader with this node's fills and one connection, which goes in turn to whoever waits
+    /// for it.
+    async fn one_connection_reader(&self, fake: &Fake) -> (PgPool, ReadThrough) {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(self.pool.connect_options().as_ref().clone())
+            .await
             .unwrap();
+        let reader = ReadThrough::new(
+            pool.clone(),
+            self.storage.clone(),
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            vec![fake.source.clone()],
+            None,
+            self.read_through.fills.clone(),
+            SyncValidation::AuthChainOnly,
+        );
+        (pool, reader)
+    }
+
+    /// Lets what stands for [`FAILED_TTL`] be asked again now.
+    fn forget_failed_fills(&self) {
+        let mut negative = self.read_through.fills.inner.negative.lock();
+        negative.retain(|_, filled| matches!(filled.found, Found::Held | Found::Nothing));
+    }
+
+    async fn active(&self, body: Value) -> Vec<String> {
+        let resp = self.post_active(body).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -461,7 +515,7 @@ async fn a_masked_lookup_reads_through() {
 async fn a_profile_past_the_sync_age_limit_is_reachable_through_the_profile_lookup() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("profile", &fake, HANG_GUARD, false).await);
-    let address = format!("0x{}{}", unique(), &unique()[..8]);
+    let address = address();
     // 2020-01-01: older than any SYNC_PROFILE_MAX_AGE_DAYS a sync would have kept.
     let profile = Fixture::new("profile", &address, 1_577_836_800_000);
     fake.publish(&profile, &signed_chain(&profile.id).await);
@@ -827,7 +881,7 @@ async fn a_file_the_peers_lack_is_read_from_a_file_source_which_is_never_asked_f
 async fn a_profile_render_is_stored_and_a_missing_one_is_filled_on_read() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("render", &fake, HANG_GUARD, true).await);
-    let address = format!("0x{}{}", unique(), &unique()[..8]);
+    let address = address();
     let profile = Fixture::with_file("profile", &address, now_ms(), "face256.png");
     fake.publish(&profile, &signed_chain(&profile.id).await);
     let docs = node
@@ -911,6 +965,291 @@ async fn a_miss_the_sources_cannot_fill_is_not_asked_again_while_cached() {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     assert_eq!(fake.content_calls(), 1);
+}
+
+/// Only a source that answers can say that an account has no profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lookup_of_one_profile_fails_while_the_source_cannot_tell() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("unknown", &fake, HANG_GUARD, true).await);
+    let held = Fixture::new("profile", &address(), now_ms());
+    let fx = Fixture::new("profile", &address(), now_ms());
+    fake.publish(&held, &signed_chain(&held.id).await);
+    assert_eq!(node.active(json!({"ids": [held.id]})).await.len(), 1);
+    fake.publish(&fx, &signed_chain(&fx.id).await);
+    fake.state.upstream.lock().down = true;
+
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    let outfits = format!("{}:outfits", fx.pointer);
+    let store = format!(
+        "urn:decentraland:off-chain:marketplace-stores:{}",
+        fx.pointer
+    );
+    for own in [outfits, store] {
+        node.assert_unknown(json!({"pointers": [own]})).await;
+    }
+    let by_pointer = format!("/content/entities/profile?pointer={}", fx.pointer);
+    assert_eq!(
+        node.get(&by_pointer).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // What this node holds is answered, also in a list with an entity that is unknown.
+    assert_eq!(
+        node.active(json!({"pointers": [held.pointer]})).await,
+        vec![held.id.clone()]
+    );
+    assert_eq!(
+        node.active(json!({"pointers": [held.pointer, fx.pointer]}))
+            .await,
+        vec![held.id.clone()]
+    );
+    // The Explorer asks for these again at once after an error.
+    for one in [
+        json!({"pointers": [pointer()]}),
+        json!({"pointers": ["12,34"]}),
+        json!({"ids": [fx.id]}),
+    ] {
+        assert!(node.active(one.clone()).await.is_empty(), "{one}");
+    }
+
+    // The source names the entity, but its file can't be had.
+    fake.state.upstream.lock().down = false;
+    let file = fake.state.upstream.lock().blobs.remove(&fx.id).unwrap();
+    node.forget_failed_fills();
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+
+    // Every slot is taken by other fills.
+    fake.state.upstream.lock().blobs.insert(fx.id.clone(), file);
+    node.forget_failed_fills();
+    let slots = node.read_through.fills.inner.permits.clone();
+    let taken = slots.acquire_many(4).await.unwrap();
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    drop(taken);
+
+    // The database takes no new row.
+    let deployments = |change: &str| format!("ALTER TABLE content.deployments {change}");
+    let refuse = deployments("ADD CONSTRAINT no_new_row CHECK (false) NOT VALID");
+    let accept = deployments("DROP CONSTRAINT no_new_row");
+    let run = async |sql| {
+        let ran = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&node.pool)
+            .await;
+        ran.unwrap();
+    };
+    run(refuse).await;
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
+    run(accept).await;
+    node.forget_failed_fills();
+
+    assert_eq!(
+        node.active(json!({"pointers": [fx.pointer]})).await,
+        vec![fx.id.clone()]
+    );
+}
+
+/// An id this node holds as replaced is not active, whatever the source can tell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_entity_is_absent_and_not_unknown() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("replaced", &fake, HANG_GUARD, true).await);
+    let pointer = pointer();
+    let old = Fixture::new("wearable", &pointer, now_ms() - 1_000);
+    let new = Fixture::new("wearable", &pointer, now_ms());
+    fake.publish(&old, &signed_chain(&old.id).await);
+    assert_eq!(node.active(json!({"ids": [old.id]})).await.len(), 1);
+    fake.state.upstream.lock().docs.clear();
+    fake.publish(&new, &signed_chain(&new.id).await);
+    assert_eq!(node.active(json!({"ids": [new.id]})).await.len(), 1);
+
+    // What the first fill learned is over, so this lookup starts another one.
+    node.read_through.fills.inner.negative.lock().clear();
+    fake.state.upstream.lock().down = true;
+    let ids = [old.id.clone()];
+    let (docs, unknown) = node
+        .read_through
+        .active_docs_or_unknown(true, &ids)
+        .await
+        .unwrap();
+    assert_eq!((docs.len(), unknown), (0, false));
+    assert_eq!(node.read_through.fills().counts().started, 3);
+}
+
+/// The source's entity is copied and is already replaced here on another of its pointers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pointer_of_an_entity_that_is_replaced_once_copied_is_absent() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("replaced-copy", &fake, HANG_GUARD, true).await);
+    let (both, only_old) = (pointer(), pointer());
+    let new = Fixture::new("wearable", &both, now_ms());
+    let old = Fixture::on(
+        "wearable",
+        &[&both, &only_old],
+        now_ms() - 1_000,
+        "model.glb",
+    );
+    fake.publish(&new, &signed_chain(&new.id).await);
+    assert_eq!(node.active(json!({"ids": [new.id]})).await.len(), 1);
+    fake.publish(&old, &signed_chain(&old.id).await);
+
+    for _ in 0..2 {
+        let docs = node.active(json!({"pointers": [only_old]})).await;
+        assert!(docs.is_empty(), "{docs:?}");
+    }
+    assert_eq!(node.deployments(&old.id).await, 1);
+    assert_eq!(
+        node.active(json!({"pointers": [both]})).await,
+        vec![new.id.clone()]
+    );
+}
+
+/// One source of two does not answer: the other's "none" is the answer, and for a short while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_absence_a_silent_source_could_deny_is_asked_again_soon() {
+    let (silent, other) = (start_fake().await, start_fake().await);
+    require_test_db!(Some(node) = Node::new("silent", &other, HANG_GUARD, false).await);
+    let mut node = node;
+    node.read_through = Arc::new(ReadThrough::new(
+        node.pool.clone(),
+        node.storage.clone(),
+        crate::sync::test_sync_client(reqwest::Client::new()),
+        vec![silent.source.clone(), other.source.clone()],
+        None,
+        Fills::with_negative_ttl(4, HANG_GUARD, TEST_NEGATIVE_TTL),
+        SyncValidation::AuthChainOnly,
+    ));
+    assert!(node.state.attach_read_through(node.read_through.clone()));
+    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    silent.publish(&fx, &signed_chain(&fx.id).await);
+    silent.state.upstream.lock().down = true;
+
+    let of_fx = json!({"pointers": [fx.pointer]});
+    assert!(node.active(of_fx.clone()).await.is_empty());
+    let key = format!("{POINTER_KEY}{}", fx.pointer);
+    assert_eq!(node.read_through.fills.found(&key), Some(Found::NothingYet));
+    silent.state.upstream.lock().down = false;
+    node.forget_failed_fills();
+    assert_eq!(node.active(of_fx).await, vec![fx.id.clone()]);
+
+    // Both answered.
+    let absent = pointer();
+    let of_absent = json!({"pointers": [absent]});
+    assert!(node.active(of_absent).await.is_empty());
+    let key = format!("{POINTER_KEY}{absent}");
+    assert_eq!(node.read_through.fills.found(&key), Some(Found::Nothing));
+}
+
+/// Another reader's copy lands after this reader looked and before it asks for a fill.
+#[tokio::test]
+async fn a_copy_that_lands_after_the_first_look_is_read() {
+    let fake = start_fake().await;
+    require_test_db!(Some(node) = Node::new("meanwhile", &fake, HANG_GUARD, true).await);
+    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    fake.publish(&fx, &signed_chain(&fx.id).await);
+    let of_fx = json!({"pointers": [fx.pointer]});
+    assert_eq!(node.active(of_fx).await.len(), 1);
+    let hidden = sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
+        .bind(&fx.pointer)
+        .execute(&node.pool)
+        .await;
+    assert_eq!(hidden.unwrap().rows_affected(), 1);
+
+    let (pool, reader) = node.one_connection_reader(&fake).await;
+    let values = [fx.pointer.clone()];
+    let taken = pool.acquire().await.unwrap();
+    let mut read = std::pin::pin!(reader.active_docs_or_unknown(false, &values));
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    let mut turn = std::pin::pin!(pool.acquire());
+    assert!(futures::poll!(turn.as_mut()).is_pending());
+    drop(taken);
+    let lands = async {
+        let mut conn = turn.await.unwrap();
+        sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, 'wearable')")
+            .bind(&fx.pointer)
+            .bind(&fx.id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    };
+    let ((), read) = tokio::join!(lands, read);
+    let (docs, unknown) = read.unwrap();
+    assert_eq!((docs.len(), unknown), (1, false));
+    assert_eq!(fake.active_calls(), 1);
+}
+
+/// The fill ends once the reader's last look has begun, so that look may miss its row.
+#[tokio::test]
+async fn a_fill_that_ends_during_the_last_look_leaves_the_value_unknown() {
+    let fake = start_fake().await;
+    require_test_db!(
+        Some(node) = Node::new("last-look", &fake, Duration::from_millis(50), true).await
+    );
+    fake.state.gate.send_replace(false);
+    let (pool, reader) = node.one_connection_reader(&fake).await;
+    let values = [address()];
+    let taken = pool.acquire().await.unwrap();
+    let mut read = std::pin::pin!(reader.active_docs_or_unknown(false, &values));
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    let mut turn = std::pin::pin!(pool.acquire());
+    assert!(futures::poll!(turn.as_mut()).is_pending());
+    drop(taken);
+
+    // The first look hands the connection over, and past its guard the reader waits for it.
+    let conn = tokio::select! {
+        conn = turn => conn.unwrap(),
+        _ = read.as_mut() => panic!("the reader had no second look"),
+    };
+    let waiting = tokio::time::timeout(Duration::from_millis(500), read.as_mut()).await;
+    assert!(waiting.is_err());
+    let key = negative_key(&format!("{POINTER_KEY}{}", values[0]));
+    let held = Filled {
+        at: Instant::now(),
+        found: Found::Held,
+    };
+    node.read_through
+        .fills
+        .inner
+        .negative
+        .lock()
+        .insert(key, held);
+    drop(conn);
+
+    let (docs, unknown) = read.await.unwrap();
+    assert_eq!((docs.len(), unknown), (0, true));
+}
+
+/// The fill of another of the entity's pointers stores it while this one asks its source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pointer_that_another_fill_stored_meanwhile_is_held() {
+    let (slow, quick) = (start_fake().await, start_fake().await);
+    require_test_db!(Some(node) = Node::new("overtaken", &slow, HANG_GUARD, true).await);
+    let node = Arc::new(node);
+    let (one, two) = (pointer(), pointer());
+    let fx = Fixture::on("wearable", &[&one, &two], now_ms(), "model.glb");
+    let chain = signed_chain(&fx.id).await;
+    slow.publish(&fx, &chain);
+    quick.publish(&fx, &chain);
+    slow.state.gate.send_replace(false);
+
+    let read = {
+        let (node, two) = (node.clone(), two.clone());
+        tokio::spawn(async move { node.active(json!({"pointers": [two]})).await })
+    };
+    slow.until_active_calls(1).await;
+    let other = ReadThrough::new(
+        node.pool.clone(),
+        node.storage.clone(),
+        crate::sync::test_sync_client(reqwest::Client::new()),
+        vec![quick.source.clone()],
+        None,
+        Fills::with_negative_ttl(4, HANG_GUARD, TEST_NEGATIVE_TTL),
+        SyncValidation::AuthChainOnly,
+    );
+    assert_eq!(other.active_docs(false, &[one]).await.unwrap().len(), 1);
+    slow.state.gate.send_replace(true);
+
+    assert_eq!(read.await.unwrap(), vec![fx.id.clone()]);
+    let key = format!("{POINTER_KEY}{two}");
+    assert_eq!(node.read_through.fills.found(&key), Some(Found::Held));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1135,19 +1474,15 @@ async fn two_readers_of_one_miss_make_one_upstream_call_and_store_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reader_answers_the_miss_at_the_guard_and_the_fill_still_lands() {
+async fn a_reader_does_not_wait_past_the_guard_and_the_fill_still_lands() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("guard", &fake, Duration::from_millis(50), true).await);
-    let fx = Fixture::new("wearable", &pointer(), now_ms());
+    let fx = Fixture::new("profile", &address(), now_ms());
     fake.publish(&fx, &signed_chain(&fx.id).await);
     fake.state.gate.send_replace(false);
 
     // The upstream holds until after this answer, so the answer is the guard's.
-    assert!(
-        node.active(json!({"pointers": [fx.pointer]}))
-            .await
-            .is_empty()
-    );
+    node.assert_unknown(json!({"pointers": [fx.pointer]})).await;
     fake.state.gate.send_replace(true);
     tokio::time::timeout(
         HANG_GUARD,
@@ -1182,6 +1517,46 @@ async fn a_negative_entry_expires_after_its_ttl() {
     assert!(fills.fill(vec!["k".into()], fill(runs.clone())).await);
     fills.until(|c| c.finished == 2).await;
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_fill_is_tried_again_sooner_than_an_empty_one() {
+    let fills = Fills::new(1, Duration::from_secs(1));
+    let ask = |found: Found| {
+        fills.fill_within(
+            vec!["k".into()],
+            Duration::from_secs(1),
+            move |own| async move { own.into_iter().map(|key| (key, found)).collect() },
+        )
+    };
+
+    for found in [Found::Unknown, Found::NothingYet] {
+        assert!(ask(found).await);
+        assert_eq!(fills.found("k"), Some(found));
+        assert!(!ask(found).await, "not asked again at once");
+        tokio::time::advance(FAILED_TTL).await;
+    }
+    assert!(ask(Found::Nothing).await);
+    assert_eq!(fills.found("k"), Some(Found::Nothing));
+    tokio::time::advance(FAILED_TTL).await;
+    assert!(!ask(Found::Nothing).await);
+    tokio::time::advance(NEGATIVE_TTL).await;
+    assert_eq!(fills.found("k"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fill_that_panics_or_never_ends_says_nothing_about_its_key() {
+    let fills = Fills::new(2, Duration::from_secs(1));
+    let wait = Duration::from_secs(1);
+    let panics = |_| async { panic!("the fill failed") };
+    assert!(fills.fill_within(vec!["a".into()], wait, panics).await);
+    let hangs = |_| std::future::pending();
+    assert!(fills.fill_within(vec!["b".into()], wait, hangs).await);
+    assert_eq!(fills.found("a"), Some(Found::Unknown));
+    assert_eq!(fills.found("b"), None, "still running");
+    tokio::time::advance(FILL_DEADLINE).await;
+    fills.until(|c| c.finished == 2).await;
+    assert_eq!(fills.found("b"), Some(Found::Unknown));
 }
 
 #[tokio::test]

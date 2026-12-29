@@ -1,7 +1,7 @@
 // The journey's Chromium. CHROMIUM_BIN overrides; otherwise the newest /nix/store chromium, else
 // playwright-core's own download (`npx playwright-core install chromium`).
 import { existsSync, readdirSync } from "node:fs";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Page, type Route } from "playwright-core";
 import { waitUntil } from "../../../library/async/index.ts";
 
 function nixChromium(): string | undefined {
@@ -21,6 +21,24 @@ function nixChromium(): string | undefined {
 export function launch(): Promise<Browser> {
   return chromium.launch({ executablePath: process.env.CHROMIUM_BIN || nixChromium(), headless: true });
 }
+
+/**
+ * The same, drawing with a Mac's own graphics. Software drawing, which headless Chromium does otherwise, can hold a page
+ * with a 3D preview for half a minute before it leaves for the next one.
+ */
+export function launchWithGraphics(): Promise<Browser> {
+  return process.platform === "darwin" && !process.env.CHROMIUM_BIN ? chromium.launch({ channel: "chromium", args: ["--use-angle=metal"], headless: true }) : launch();
+}
+
+/** A handler of a page's requests whose failure stays in that page, whose request fails with it. Playwright would end the
+ * whole process, with every other run in it: a page that closes with a request on its way is enough. */
+export const guarded = (handler: (route: Route) => unknown) => async (route: Route): Promise<void> => {
+  try {
+    await handler(route);
+  } catch {
+    await route.abort().catch(() => {});
+  }
+};
 
 const DISCOUNT_PRICE_TIMEOUT_MS = 3 * 60_000;
 const PAGE_ACTION_TIMEOUT_MS = 30_000;

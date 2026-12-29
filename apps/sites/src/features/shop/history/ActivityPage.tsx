@@ -7,19 +7,25 @@
 //       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
 //       marketplace.activity.tsx.
 import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 
 import { chainLabel } from "@shop/model/chain";
 import { manaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
+import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { fetchUserActivity, fetchUserSales } from "@shop/market/activityReads";
 import { fetchAssetDisplay, fetchTradeDisplay } from "@shop/checkout/lib/api";
 import { formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
+import { keepHandoffsOf } from "../credits/returns";
 import { AccountName } from "../components/AccountName";
 import { creditOrderPill, fetchUserCreditOrders, fetchUserPurchases, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
 import { buildActivityFeed, completeFeed, filterActivity, type ActivityEntry, type ActivityFilter } from "@shop/market/activity";
@@ -130,7 +136,7 @@ function OrderLine({ item }: { item: OrderLineItem }) {
   );
 }
 
-const PILL_TEXT = { SETTLED: "Completed", PENDING: "Processing", FAILED: "Failed", UNFINISHED: "Unfinished", SOLD: "Sold" } as const;
+const PILL_TEXT = { SETTLED: "Completed", PENDING: "Processing", FAILED: "Failed", UNFINISHED: "Unfinished", REVERSED: "Reversed", PARTLY_REVERSED: "Partly reversed", SOLD: "Sold" } as const;
 
 function Card({ date, label, pill, total, lead, action, children, testId }: { date: number; label: string; pill: keyof typeof PILL_TEXT; total: ReactNode; lead?: ReactNode; action?: ReactNode; children?: ReactNode; testId: string }) {
   return (
@@ -188,21 +194,105 @@ function Mana({ wei, chainId }: { wei: string; chainId: number | null }) {
   }
 }
 
-function CreditOrderCard({ order }: { order: CreditOrder }) {
+const RESUME_TEXT = {
+  paid: "Already paid: the Credits are on the way.",
+  processing: "Your payment is still being processed: there is no need to pay again.",
+  expired: "This checkout expired.",
+  failed: "This payment didn't go through.",
+  unavailable: "Couldn't reopen it right now.",
+};
+
+/** What the Continue pressed last is doing: opening the checkout, or why it couldn't. `over`: there is none to go back to. */
+type Continuing = { orderId: string; state: "busy" | "leaving" | { note: string; over: boolean } };
+type ContinueOrder = { continuing: Continuing | null; onContinue: (orderId: string) => void };
+
+/**
+ * Continue, for the last press on the page: only its answer may change what a top-up left behind or leave for Stripe.
+ * Another press ends the wait, and so do leaving `list` (the account's activity) and coming back through the browser's
+ * page cache, which brings the page back as it was left.
+ */
+function useContinueOrder(list: string | null): ContinueOrder {
   const { client, openExternal } = useShopServices();
   const qc = useQueryClient();
-  const [state, setState] = useState<"idle" | "busy" | string>("idle");
-  const pill = creditOrderPill(order.status);
-  async function resume() {
-    setState("busy");
-    const r = await resumeCreditOrder(order.id, client);
-    if (r.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(r.url)) {
+  const presses = useReviewAttempts();
+  const [continuing, setContinuing] = useState<Continuing | null>(null);
+  // Read again, the list leaves an expired order out, and with it what its card says: it waits until the note goes.
+  const owed = useRef(false);
+  const reread = useCallback(() => {
+    owed.current = false;
+    void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
+  }, [qc]);
+  // As the page commits, so no answer lands between another account's page and the end of this one's wait.
+  useLayoutEffect(() => {
+    const stop = () => {
+      presses.end();
+      setContinuing(null);
+      if (owed.current) reread();
+    };
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) stop();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pageshow", onShow);
+      stop();
+    };
+  }, [list, presses, reread]);
+
+  /**
+   * Whether the account's orders still have this one as unpaid, once a read of them under way ends. One that fails, or
+   * takes too long, leaves the orders as they were last read.
+   */
+  async function stillUnpaid(orderId: string): Promise<boolean> {
+    const queryKey = [SHOP_QUERY_KEYS.creditOrders, list];
+    const reading = () => qc.getQueryCache().find({ queryKey, fetchStatus: "fetching" });
+    const readsEnd = async () => {
+      for (let read = reading(); read; read = reading()) await read.promise?.catch(() => undefined);
+    };
+    await bounded(readsEnd(), READ_TIMEOUT_MS).catch(() => undefined);
+    const orders = qc.getQueryData<InfiniteData<{ items: CreditOrder[] }>>(queryKey);
+    return !!orders?.pages.some((page) => page.items.some((order) => order.id === orderId && order.status === "initiated"));
+  }
+
+  async function resume(orderId: string) {
+    const press = presses.begin();
+    if (owed.current) reread();
+    setContinuing({ orderId, state: "busy" });
+    const r = await resumeCreditOrder(orderId, client);
+    const opens = r.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(r.url);
+    const live = press.live();
+    const over = r.kind === "expired";
+    // The order's status may have changed, whoever is still waiting for it.
+    if (live && over) owed.current = true;
+    else if (!opens) reread();
+    if (!live) return;
+    if (opens) {
+      // The orders may have been read again since the press, with this one paid or gone: its card says so, and nothing opens.
+      const unpaid = await stillUnpaid(orderId);
+      if (!press.live()) return;
+      if (!unpaid) return setContinuing(null);
+      // This order finishes nothing another top-up left behind, only what its own did: Buy now's at the price the buyer
+      // confirmed, the cart's waiting for a press. Dropped only now: an order that doesn't open takes nobody's way back.
+      keepHandoffsOf(orderId);
+      setContinuing({ orderId, state: "leaving" });
       openExternal(r.url);
       return;
     }
-    setState(r.kind === "paid" ? "Already paid: the Credits are on the way." : r.kind === "expired" ? "This checkout expired." : "Couldn't reopen it right now.");
-    void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
+    setContinuing({ orderId, state: { note: r.kind === "url" ? RESUME_TEXT.unavailable : RESUME_TEXT[r.kind], over } });
   }
+  return { continuing, onContinue: (orderId) => void resume(orderId) };
+}
+
+function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder } & ContinueOrder) {
+  const pill = creditOrderPill(order.status);
+  const income = pill === "SETTLED" || pill === "PENDING";
+  // What Continue said holds until the order settles: from there its own status says it.
+  const unsettled = order.status === "initiated" || order.status === "processing";
+  const state = unsettled && continuing?.orderId === order.id ? continuing.state : null;
+  // Once a checkout opens, no other may: the page is on its way out, and what the others left behind is already dropped.
+  const leaving = continuing?.state === "leaving";
+  const opening = state === "busy" || state === "leaving";
+  const said = typeof state === "object" ? state : null;
   return (
     <Card
       date={order.createdAt}
@@ -214,35 +304,35 @@ function CreditOrderCard({ order }: { order: CreditOrder }) {
         </span>
       }
       action={
-        order.status === "initiated" ? (
-          <Button variant="secondary" size="sm" onClick={() => void resume()} disabled={state === "busy"} data-testid="resume-order">
-            {state === "busy" ? "Opening…" : "Continue"}
+        order.status === "initiated" && !said?.over ? (
+          <Button variant="secondary" size="sm" onClick={() => onContinue(order.id)} disabled={opening || leaving} data-testid="resume-order">
+            {opening ? "Opening…" : "Continue"}
           </Button>
         ) : null
       }
       total={
-        <span data-kind={pill === "UNFINISHED" ? undefined : "income"}>
-          {pill === "UNFINISHED" ? "" : "+"}
+        <span data-kind={income ? "income" : undefined}>
+          {income ? "+" : ""}
           {formatAmount(order.credits)}
         </span>
       }
       testId="credit-order"
     >
-      {state !== "idle" && state !== "busy" ? (
+      {said ? (
         <p className="shop-activity__note" role="status">
-          {state}
+          {said.note}
         </p>
       ) : null}
     </Card>
   );
 }
 
-function Entry({ entry }: { entry: ActivityEntry }) {
+function Entry({ entry, continueOrder }: { entry: ActivityEntry; continueOrder: ContinueOrder }) {
   switch (entry.kind) {
     case "purchase":
       return <OrderCard order={entry.order} />;
     case "credit":
-      return <CreditOrderCard order={entry.order} />;
+      return <CreditOrderCard order={entry.order} {...continueOrder} />;
     case "mana-purchase":
       return (
         <Card date={entry.createdAt} label="Purchase · paid with MANA" pill="SETTLED" total={<Mana wei={entry.sale.manaWei} chainId={entry.sale.chainId} />} testId="activity-mana-purchase">
@@ -262,23 +352,33 @@ function Entry({ entry }: { entry: ActivityEntry }) {
   }
 }
 
+const WALLET_EVENT_TEXT: Record<string, string> = { sale_buyer: "Purchase", sale_seller: "Sale", transfer_sent: "Transfer sent", transfer_received: "Transfer received" };
+
+/** The chain this deployment uses for a network the node names. */
+function chainOf(network: string): number | null {
+  return network === "MATIC" ? settlementChainId() : network === "ETHEREUM" ? ethereumChainId() : null;
+}
+
 function Transactions({ address }: { address: string }) {
   const { client } = useShopServices();
+  // A managed wallet sees no network and no explorer, as on the page after a purchase.
+  const selfCustody = showsWalletConfirmations(useShopWallet().host?.walletKind ?? null);
   const { data, isError } = useQuery({ queryKey: [SHOP_QUERY_KEYS.activity, "wallet", address], queryFn: () => fetchUserActivity({}, client), staleTime: 30_000, retry: false });
-  const items = (data?.items ?? []).filter((t) => typeof t.txHash === "string");
-  if (isError || items.length === 0) return null;
+  const items = data?.items ?? [];
+  const onChain = items.flatMap((t) => (t.txHash ? [{ ...t, txHash: t.txHash, chainId: selfCustody ? chainOf(t.network) : null }] : []));
+  if (isError || onChain.length === 0) return null;
   return (
     <section className="shop-activity__txs" aria-labelledby="shop-activity-txs">
       <h2 id="shop-activity-txs">Wallet transactions</h2>
       <ul>
-        {items.slice(0, 10).map((t) => {
-          const url = t.txHash && t.chainId ? explorerTxUrl(t.chainId, t.txHash) : null;
+        {onChain.slice(0, 10).map((t) => {
+          const url = t.chainId ? explorerTxUrl(t.chainId, t.txHash) : null;
           return (
-            <li key={t.txHash}>
-              <span>{t.type ?? "Transaction"}</span>
+            <li key={t.id}>
+              <span>{WALLET_EVENT_TEXT[t.type] ?? "Transaction"}</span>
               <span>{t.chainId ? chainLabel(t.chainId) : ""}</span>
-              <span className="shop-activity__pill" data-status={t.status === "confirmed" ? "SETTLED" : t.status === "reverted" ? "FAILED" : "PENDING"}>
-                {t.status ?? "pending"}
+              <span className="shop-activity__pill" data-status="SETTLED">
+                {PILL_TEXT.SETTLED}
               </span>
               {url ? (
                 <a href={url} target="_blank" rel="noopener noreferrer">
@@ -336,6 +436,7 @@ function ActivityScreen() {
   const listings = params.get("section") === "listings" || params.get("view") === "migrate";
   const itemsHref = useHref("/shop/items");
   const openItems = useLinkClickHandler<HTMLAnchorElement>("/shop/items");
+  const continueOrder = useContinueOrder(listings ? null : account);
 
   const purchases = useInfiniteQuery({
     queryKey: [SHOP_QUERY_KEYS.purchases, account],
@@ -508,7 +609,7 @@ function ActivityScreen() {
             ) : null}
             <div className="shop-activity__feed">
               {feed.map((e) => (
-                <Entry key={e.id} entry={e} />
+                <Entry key={e.id} entry={e} continueOrder={continueOrder} />
               ))}
               {loadingMore ? <div className="shop-activity__cardskeleton shop-activity__skeleton" /> : null}
             </div>

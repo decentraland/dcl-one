@@ -9,8 +9,8 @@ import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } fr
 import { profileKeys } from "@/data/lib/profile/queries";
 
 async function refreshApproval(client: QueryClient, id: string, account: string) {
-  const lists = [placesKeys.live(), placesKeys.mine(account), placesKeys.favourites(account)];
-  const catalogueKeys = [placesKeys.browseFeed, ...lists];
+  const pagedKeys = [placesKeys.browseFeed, placesKeys.mine(account), placesKeys.favourites(account)];
+  const catalogueKeys = [placesKeys.live(), ...pagedKeys];
   if (!catalogueKeys.some((key) => client.getQueryCache().findAll({ queryKey: key }).some((entry) => entry.state.data !== undefined))) return;
   const queryKey = ["places", "approval", id];
   // The write returns raw counts. Only the catalogue knows the rate for qualifying votes.
@@ -33,19 +33,16 @@ async function refreshApproval(client: QueryClient, id: string, account: string)
     client.setQueryData(key, data, { updatedAt: state?.dataUpdatedAt });
     if (state?.isInvalidated) void client.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
   }
-  for (const [key, feed] of client.getQueriesData<InfiniteData<DestinationPage>>({ queryKey: placesKeys.browseFeed })) {
+  for (const [key, feed] of pagedKeys.flatMap((queryKey) => client.getQueriesData<InfiniteData<DestinationPage>>({ queryKey }))) {
     if (!feed) continue;
     const pages = feed.pages.map(update);
     if (pages.some((page, index) => page !== feed.pages[index])) {
       updateCache(key, { ...feed, pages });
     }
   }
-  for (const key of lists) {
-    const page = client.getQueryData<DestinationPage>(key);
-    if (!page) continue;
-    const next = update(page);
-    if (next !== page) updateCache(key, next);
-  }
+  const live = client.getQueryData<DestinationPage>(placesKeys.live());
+  const next = live && update(live);
+  if (next && next !== live) updateCache(placesKeys.live(), next);
 }
 
 export function usePlaceViewer(identity: AuthIdentity | null, id: string | undefined, reached = true) {

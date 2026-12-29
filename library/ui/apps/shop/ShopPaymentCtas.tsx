@@ -5,7 +5,7 @@
 // buy more credits never depends on the MANA balance. MANA the buyer holds that cannot pay is shown on a
 // disabled button with its reason, never hidden.
 import { ShopManaMark } from './ShopManaMark'
-import { useId, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Button } from '../../components/Button/Button'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { formatCreditsFull } from '../../../shop/checkout/lib/currency'
@@ -26,7 +26,11 @@ export type PaymentCtasProps = {
   creditsFallback: { label: string; onClick(): void } | null
   /** Held MANA that cannot pay: the disabled MANA button. */
   manaShortfall: { manaWei: ManaWei; chainId: number } | null
+  /** The element that says why it cannot, which the screen draws with whatever else holds the purchase. */
+  manaShortfallReasonId?: string
   busy?: boolean
+  /** The element that says why every button is off, when the screen says it away from them. */
+  busyReasonId?: string
   /** A payment the buttons started is under way: every button says so to assistive tech. */
   working?: boolean
   onPay(rail: CartRail): void
@@ -53,12 +57,13 @@ export function ShopPaymentCtas({
   creditsPrice = null,
   creditsFallback,
   manaShortfall,
+  manaShortfallReasonId,
   busy = false,
+  busyReasonId,
   working = false,
   onPay
 }: PaymentCtasProps) {
   const hasCredits = rails.some((r) => r.method === 'credits')
-  const noteId = useId()
   const price =
     creditsPrice === null ? null : (
       <Price>
@@ -76,6 +81,7 @@ export function ShopPaymentCtas({
           data-testid="pay-with-credits-topup"
           onClick={creditsFallback.onClick}
           disabled={busy}
+          aria-describedby={busyReasonId}
         >
           {creditsFallback.label} {price}
         </Button>
@@ -89,6 +95,7 @@ export function ShopPaymentCtas({
             data-testid="pay-with-credits"
             onClick={() => onPay(rail)}
             disabled={busy}
+            aria-describedby={busyReasonId}
           >
             {creditsLabel} {price}
           </Button>
@@ -101,6 +108,7 @@ export function ShopPaymentCtas({
             data-testid="pay-with-mana"
             onClick={() => onPay(rail)}
             disabled={busy}
+            aria-describedby={busyReasonId}
           >
             Buy with MANA{' '}
             <ManaPrice wei={rail.manaWei} chainId={rail.chainId} />
@@ -108,23 +116,18 @@ export function ShopPaymentCtas({
         )
       )}
       {manaShortfall ? (
-        <>
-          {/* As upstream: the MANA the wallet holds, on a disabled button, with the reason it cannot pay. */}
-          <Button
-            className={styles.btn}
-            variant="secondaryLight"
-            contentLayout="center"
-            data-testid="pay-with-mana-disabled"
-            disabled
-            aria-describedby={noteId}
-          >
-            Buy with MANA{' '}
-            <ManaPrice wei={manaShortfall.manaWei} chainId={manaShortfall.chainId} />
-          </Button>
-          <p className={styles.note} id={noteId} data-testid="mana-shortfall-note">
-            Not enough MANA
-          </p>
-        </>
+        // As upstream: the MANA the wallet holds, on a disabled button.
+        <Button
+          className={styles.btn}
+          variant="secondaryLight"
+          contentLayout="center"
+          data-testid="pay-with-mana-disabled"
+          disabled
+          aria-describedby={[manaShortfallReasonId, busyReasonId].filter(Boolean).join(' ') || undefined}
+        >
+          Buy with MANA{' '}
+          <ManaPrice wei={manaShortfall.manaWei} chainId={manaShortfall.chainId} />
+        </Button>
       ) : null}
     </div>
   )

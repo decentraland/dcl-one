@@ -5,12 +5,16 @@
 //! when it ends, as a link that buffers does. A UDP link notes every packet it receives, as it
 //! arrives, before its fault acts ([`FaultLink::history`]): one it drops before any fault (a
 //! closed port, a half-open or cut flow, an upstream socket it cannot bind) is noted as lost.
+//! [`FaultLink::wire_snapshot`] instead counts traffic at the client-facing socket.
 
 mod history;
 mod tcp;
 mod udp;
 
-pub use history::{Cadence, Fate, Gap, Seen, Silences, Window, cadence, windows};
+pub use history::{
+    Cadence, Fate, Gap, Seen, Silences, Window, WireBandwidth, WireRate, WireSnapshot, cadence,
+    windows,
+};
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -177,6 +181,8 @@ pub(crate) struct Shared {
     /// The link's clock: [`Seen::at`] counts from here.
     pub started: Instant,
     pub history: Mutex<history::History>,
+    /// UDP: datagrams received from or successfully sent to clients.
+    pub client_wire: Mutex<history::ClientWire>,
     /// UDP: the lines that send each direction's packets in order, once the relay has started.
     pub lines: Mutex<Option<udp::Lines>>,
     /// UDP: packets waiting in each direction's line. While one waits, a packet that could go at
@@ -409,6 +415,7 @@ impl FaultLink {
             released: AtomicU64::new(0),
             started: Instant::now(),
             history: Mutex::new(history::History::default()),
+            client_wire: Mutex::new(history::ClientWire::default()),
             lines: Mutex::new(None),
             up_waiting: AtomicUsize::new(0),
             down_waiting: AtomicUsize::new(0),
@@ -434,6 +441,18 @@ impl FaultLink {
                 both
             }
         }
+    }
+
+    /// Snapshot traffic on the client-facing UDP socket, without a packet capture or history
+    /// limit. Uplink counts received datagrams before faults; downlink counts successful sends
+    /// after faults. The IP-byte estimate includes UDP and base IPv4/IPv6 headers, assuming
+    /// unfragmented datagrams without IP options or extension headers. A closed socket cannot
+    /// observe packets that never reach it, and this excludes link-layer and ICMP traffic.
+    pub fn wire_snapshot(&self) -> Result<WireSnapshot> {
+        if self.kind != Kind::Udp {
+            bail!("wire bandwidth is measured only for UDP links");
+        }
+        Ok(self.shared.client_wire.lock().snapshot(self.shared.started))
     }
 
     /// The address a client dials.
