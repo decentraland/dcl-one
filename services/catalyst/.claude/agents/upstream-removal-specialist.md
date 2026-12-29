@@ -71,7 +71,7 @@ For each operation and deployment profile, report the evidence and verdict.
 - List pending imports and explicitly invoked import traffic under **Manual migration**. Give the affected items, user impact, steps and local verification check. Neither a pending import nor traffic confined to an operator's import counts against runtime isolation.
 - List independent services and required moderation feeds as **retained by design** with the reason for keeping them. Their continued use alone does not block content isolation.
 
-In both modes, follow the [Catalyst reporting rules](../../AGENTS.md#rules). Keep security findings and their evidence in the private review workspace and share them privately with the coordinator. Replace internal hostnames, secrets and personal data with placeholders. Keep sanitized task reports in the ignored `.agent-work/` directory at the repository root. Store raw captures privately outside the repository.
+In both modes, follow the [Catalyst reporting rules](../../AGENTS.md#rules). Keep security findings and their evidence in the private review workspace and share them privately with the coordinator. Replace internal hostnames, secrets and personal data with placeholders. Keep sanitized task reports in the ignored `.agent-work/` directory at the repository root and store raw captures privately outside the repository.
 
 For removal, supply a PR-ready summary with before and after results, links pinned to the tested revision, reproducible checks, gaps and relevant tracker references. Identify any tracker items that must remain open.
 

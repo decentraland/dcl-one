@@ -32,7 +32,7 @@ the final import.
 
 Notes:
 
-- The recurrence worker sets `explore.event.recurrence_checked_at` locally. An imported event starts with a NULL check time.
+- The recurrence worker sets `explore.event.recurrence_checked_at` locally. Each import of an event writes its ten source dates and clears the check time, so the worker extends them near their end, also after a second import.
 
 - `raw.total_attendees` is 0 and `raw.latest_attendees` is empty: the RSVPs
   become local rows, which the read path counts on top of the preview.

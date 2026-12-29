@@ -119,6 +119,14 @@ describe('ProgressBar', () => {
       expect(bar.querySelector('.fill')).toBeNull()
     })
 
+    it('shows which step it is beside the track, still with no value', () => {
+      render(<ProgressBar aria-label="Paying" indeterminate valueLabel="1/3" />)
+      expect(screen.getByText('1/3')).toBeVisible()
+      const bar = screen.getByRole('progressbar', { name: 'Paying' })
+      expect(bar.querySelector('.band')).not.toBeNull()
+      expect(bar).not.toHaveAttribute('aria-valuenow')
+    })
+
     it('keeps the size and the attributes it is given', () => {
       render(<ProgressBar aria-label="Working" indeterminate size="sm" data-testid="busy" />)
       expect(screen.getByTestId('busy')).toHaveAttribute('data-size', 'sm')

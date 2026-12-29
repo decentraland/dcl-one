@@ -34,10 +34,16 @@ const db = {
 };
 
 globalThis.indexedDB = { open: () => request(db) };
+let lost = new Promise(() => {});
+// What Chrome throws for a buffer it cannot map, whatever the reason.
+const tooLarge = size =>
+  `createBuffer failed, size (${size}) is too large for the implementation when mappedAtCreation == true`;
 globalThis.GPUAdapter = class {
   async requestDevice() {
     return {
-      lost: new Promise(() => {}),
+      lost,
+      limits: { maxBufferSize: 1 << 28 },
+      createBuffer: ({ size }) => { throw new RangeError(tooLarge(size)); },
       createShaderModule: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipeline: () => ({}),
@@ -114,4 +120,24 @@ test('a burst persists one complete GPU index and the original descriptors', asy
     '[GPU Cache] failed to store pipeline',
     '[GPU Cache] failed to store requiredItems',
   ]);
+});
+
+test('a mapped buffer the browser refuses names memory only when nothing else explains it', async () => {
+  const device = await new GPUAdapter().requestDevice({ label: 'buffers' });
+  const refused = (device, descriptor) => {
+    let message;
+    assert.throws(() => device.createBuffer(descriptor), err => (message = err.message, err instanceof RangeError));
+    assert(message.includes(tooLarge(descriptor.size)));
+    return message;
+  };
+  // the marker is what boot.js reads (MEMORY_ERROR)
+  assert.match(refused(device, { size: 65536, mappedAtCreation: true }), / \(out of memory\)$/);
+  assert.doesNotMatch(refused(device, { size: 65537, mappedAtCreation: true }), /memory/i);
+  assert.doesNotMatch(refused(device, { size: 1 << 29, mappedAtCreation: true }), /memory/i);
+  assert.doesNotMatch(refused(device, { size: 65536 }), /memory/i);
+
+  lost = Promise.resolve({ reason: 'destroyed' });
+  const gone = await new GPUAdapter().requestDevice({ label: 'lost' });
+  await setImmediate();
+  assert.match(refused(gone, { size: 65536, mappedAtCreation: true }), / \(device lost\)$/);
 });

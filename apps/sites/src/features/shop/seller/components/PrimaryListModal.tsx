@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
-import { Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
+import { Alert, Button, CartItem, GeneralVerified, InputWebCreatorTools, ItemThumb, Modal, cardRarity } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { shortAddress } from "@shop/model/address";
 import { sameAddress } from "@shop/model/address";
@@ -223,9 +223,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
               : `First time selling from “${item.collectionName}”? It needs a one-time approval, then you’ll confirm the listing — two quick confirmations. After this, listing more items from this collection is a single step.`}
           </p>
         ) : unread && !write.busy ? (
-          <p className={styles.note} role="alert">
-            We couldn’t check whether this collection is ready to sell. Try again.
-          </p>
+          <Alert tone="error">We couldn’t check whether this collection is ready to sell. Try again.</Alert>
         ) : enabled === true && !write.busy ? (
           <p className={styles.note}>{inApp ? "This collection is ready — publishing is instant." : "This collection is ready — publishing is a single confirmation."}</p>
         ) : null}

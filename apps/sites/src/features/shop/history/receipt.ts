@@ -6,6 +6,9 @@ export type ReceiptLine = {
   method: "credits" | "mana";
   creator?: string;
   category?: string;
+  /** The colour and corner of its card. A receipt stored before they were kept has neither. */
+  wearableCategory?: string;
+  rarity?: string;
   urn?: string;
   contractAddress?: string;
   itemId?: string;

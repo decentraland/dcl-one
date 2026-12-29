@@ -5,9 +5,7 @@ use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use scene_runner::{renderer_context::RendererSceneContext, ContainingScene, SceneEntity};
-use serde_json::json;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub(super) struct MediaDebugPanelPlugin;
 
@@ -74,6 +72,7 @@ fn media_state(
         Has<InScene>,
         Has<ShouldBePlaying<VideoPlayer>>,
         Has<EngineVideo>,
+        Has<Stream>,
     )>,
     audio: Query<(
         Entity,
@@ -115,7 +114,7 @@ fn media_state(
         json!({"type":kind, "entity":entity.id.to_string(), "scene":scenes.get(entity.root).ok().map(|ctx| &ctx.title),
                "inScene":here, "requested":config.playing(), "scheduled":scheduled, "volume":config.volume(), "loop":config.r#loop(), "rate":config.playback_rate()})
     };
-    for (_ent, player, entity, here, scheduled, engine) in &video {
+    for (_ent, player, entity, here, scheduled, engine, live) in &video {
         if Some(entity.root) == parcel && !engine {
             parcel_video += 1;
             parcel_external += usize::from(is_external(player.url()));
@@ -125,6 +124,8 @@ fn media_state(
         item["source"] = json!(source_label(player.url()));
         #[cfg(any(feature = "ffmpeg", feature = "html"))]
         add_sink(&mut item, video_sinks.get(_ent).ok(), &images);
+        // a LiveKit stream is never spatial, whatever its fields say
+        item["spatial"] = spatial_row(player.rolloff().filter(|_| !live));
         if let Ok(receiver) = receivers.get(_ent) {
             item["lastPlaybackState"] = json!(receiver.state.borrow().as_str_name());
             #[cfg(any(feature = "ffmpeg", feature = "html"))]
@@ -145,6 +146,7 @@ fn media_state(
         item["source"] = json!(source_label(player.url()));
         #[cfg(any(feature = "ffmpeg", feature = "html"))]
         add_sink(&mut item, audio_sinks.get(_ent).ok(), &images);
+        item["spatial"] = spatial_row(player.rolloff());
         rows.push(item);
     }
     // AudioSource clips: what the scene asked, where the clip is and the last state it was told
@@ -168,6 +170,17 @@ fn media_state(
     };
     cmd.reply_ok(json!({"backend":backend, "scene":scene, "video":video.iter().len(), "audio":audio.iter().len(), "clipCount":clip_rows.len(), "parcelVideo":parcel_video, "parcelAudio":parcel_audio, "parcelExternal":parcel_external, "players":rows, "clips":clip_rows,
         "unavailable":{"scene":"No loaded scene at the player's parcel."}}).to_string());
+}
+
+/// The distances a spatial player fades between; null when it is heard the same everywhere.
+fn spatial_row(rolloff: Option<Rolloff>) -> Value {
+    match rolloff {
+        Some(Rolloff::Linear {
+            min_distance,
+            max_distance,
+        }) => json!({"minDistance":min_distance, "maxDistance":max_distance}),
+        _ => Value::Null,
+    }
 }
 
 /// How `/media_state` names where a clip is: the asset server's state for it, with a clip the
@@ -209,6 +222,7 @@ fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &A
     row["hasSink"] = json!(sinks.is_some());
     row["lastPlaybackState"] = json!(sinks.map(|s| s.sent_state.as_str_name()));
     row["appliedVolume"] = json!(sinks.and_then(|s| s.sent_volume));
+    row["appliedPanning"] = json!(sinks.and_then(|s| s.sent_panning));
     row["frameRate"] = json!(sinks
         .and_then(|s| s.rate)
         .filter(|hz| hz.is_finite() && *hz > 0.0));
@@ -230,6 +244,7 @@ fn add_sink<T: AVPlayer>(row: &mut Value, sinks: Option<&AVSinks<T>>, images: &A
             .map(|delay| delay.as_secs_f64()));
         row["retryGaveUp"] = json!(retry.map(|r| r.gave_up));
         row["lastError"] = json!(retry.and_then(|r| r.last_error));
+        row["panningRefused"] = json!(retry.map(|r| r.panning_refused));
     }
 }
 

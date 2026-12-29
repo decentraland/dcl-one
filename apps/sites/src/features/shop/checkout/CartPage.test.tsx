@@ -2,8 +2,9 @@
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { useLocation } from "react-router";
-import { decodeFunctionData, type Hex } from "viem";
+import { lazy, type ReactElement, type ReactNode } from "react";
+import { useLocation, useNavigate, type NavigateFunction } from "react-router";
+import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { ERC20_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { newCheckout } from "@shop/cart/machine";
@@ -12,6 +13,7 @@ import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { bundleOrder, creatorOrder, legacyOrder, storeMint, wearableResale, nameResale, parcelResale, serverOffer, BOOK } from "@shop/payment/fixtures";
+import { shortAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
 import { manaFromWhole } from "@shop/model/money";
@@ -19,7 +21,8 @@ import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { checkoutTerms, lineRule, useCheckout } from "./useCheckout";
 import { loadReceipt } from "../history/receipt";
-import { batchAuthorization, createFakeLocks, creatorTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import SuccessPage from "../history/SuccessPage";
+import { batchAuthorization, createFakeLocks, creatorTrade, relayedApproval } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
 import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
@@ -61,7 +64,7 @@ const HAT_LINE: DemoLine = { offer: (s) => storeMint(s), name: "Rainbow Hat" };
 /** One order that sells several items together: MANA only, and the cart sells it. */
 const BUNDLE_LINE: DemoLine = { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Party Bundle" };
 const MIXED: DemoLine[] = [HAT_LINE, BUNDLE_LINE];
-/** An item minted on Ethereum: MANA there, from a web3 wallet. */
+/** An item on Ethereum saved in the cart before: nothing sells it new there. */
 const ETHEREUM_LINE: DemoLine = {
   offer: (s) => serverOffer({ asset: itemAsset(CHAIN.ETHEREUM, BOOK.collection, 7n), kind: "wearable", sale: "primaryMint", price: { manaWei: manaFromWhole(4000) }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, s),
   listing: { tradeId: "trade-ethereum-1" },
@@ -69,6 +72,7 @@ const ETHEREUM_LINE: DemoLine = {
 };
 /** A resale saved in the cart before: it is bought on its own page. */
 const RESALE_LINE: DemoLine = { offer: (s) => wearableResale(s), listing: { tradeId: "trade-resale-1" }, name: "Vintage Jacket" };
+const NOT_SOLD = "This item can't be bought in the Shop. Remove it to continue.";
 const ON_ITS_PAGE = "This is bought on its own page, not in the cart. Go to its page, or remove it to continue.";
 
 const walletSettled = () => act(async () => {});
@@ -95,6 +99,154 @@ const leaving = () => {
   window.dispatchEvent(event);
   return event.defaultPrevented;
 };
+
+/** How the notice with that text is drawn and announced. */
+const drawn = (text: string | RegExp) => {
+  const notice = screen.getByText(text).closest<HTMLElement>("[data-tone]");
+  return notice && [notice.dataset.tone, notice.getAttribute("role")];
+};
+
+describe("what holds the payment, under its buttons", () => {
+  const REASONS = { name: "Why you can't confirm yet" };
+  const SENT: DemoScenario["checkout"] = (_lines, cart) => {
+    const session = { kind: "web3", wallet: BOOK.buyer } as const;
+    const part = partitionCart([{ line: cart.getSnapshot().lines[0]!, offer: storeMint(session) }], session);
+    const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+    state.groups[0] = { ...state.groups[0]!, status: "pending", txHash: `0x${"5".repeat(64)}`, creditIds: ["0xabc"], attempts: 1 };
+    return state;
+  };
+
+  const summary = () => within(screen.getByRole("complementary", { name: "Purchase summary" }));
+  const DOWN: DemoScenario["handlers"] = { userCredits: () => ({ status: 500, body: { error: "down" } }) };
+  const BALANCE = "Your Credits balance can't be loaded right now. Try again in a moment.";
+
+  it("gives every reason in one notice, as a list", async () => {
+    renderCart({ session: "web2", lines: MIXED, handlers: DOWN });
+    await waitFor(() => expect(within(screen.getByRole("list", REASONS)).getAllByRole("listitem").map((r) => r.textContent)).toEqual([BALANCE, "Your MANA balance doesn't cover the items paid in MANA."]));
+    expect(drawn(BALANCE)).toEqual(["warning", "status"]);
+    expect(summary().getAllByRole("status")).toHaveLength(1);
+    await walletSettled();
+  });
+
+  const unpriced: DemoLine["offer"] = (s) => {
+    const offer = storeMint(s);
+    return { ...offer, quotes: offer.quotes.filter((q) => q.method !== "credits"), unavailable: [{ method: "credits" as const, missing: "manaUsdRate" as const }] };
+  };
+  it.each<[string, DemoScenario]>([
+    ["A purchase from this cart is still being confirmed", { session: "web3", lines: [HAT_LINE], checkout: SENT }],
+    ["Your wallet switched accounts", { session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller }],
+    ["Something changed since you added it", { session: "web3", lines: [HAT_LINE], offers: "repriced" }],
+    ["Prices can't be checked right now", { session: "web3", lines: [HAT_LINE], offers: "failing" }],
+    ["The Credits price is unavailable right now", { session: "web2", lines: [{ ...HAT_LINE, offer: unpriced }] }],
+    ["Credits and MANA prices are unavailable right now", { session: "web3", lines: [{ ...HAT_LINE, offer: unpriced }, { ...HAT_LINE, offer: (s) => ({ ...storeMint(s, "wearable", 9n), quotes: [], unavailable: [{ method: "mana", missing: "manaUsdRate" }] }), name: "Other Hat", method: "mana" }] }],
+  ])("leaves to the notice over the cart what it says already, and its buttons point at it: %s", async (title, scenario) => {
+    renderCart(scenario);
+    await screen.findByText(title);
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(title));
+    expect(confirmButton()).toBeDisabled();
+    await waitFor(() => expect(summary().queryByRole("status")).toBeNull());
+    await walletSettled();
+  });
+
+  it.each<[string, DemoScenario, string, string]>([
+    ["a missing Credits price", { session: "web2", lines: [{ ...HAT_LINE, offer: unpriced }] }, "The Credits price is unavailable right now", "Try again"],
+    ["a changed price", { session: "web3", lines: [HAT_LINE], offers: "repriced" }, "Something changed since you added it", ""],
+    ["an item that is gone", { session: "web3", lines: [HAT_LINE, { ...HAT_LINE, offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat" }], offers: "sold" }, "Something changed since you added it", ""],
+    ["a way to pay that isn't offered", { session: "web2", lines: [{ ...HAT_LINE, method: "mana" }] }, "Some items can't be paid the way they're set. See the note on each item.", ""],
+  ])("says only that prices can't be checked, when the read after %s fails", async (_found, scenario, title, retry) => {
+    let down = false;
+    const { demo } = renderCart(scenario, ({ services }) => {
+      const read = services.fetchOffers!;
+      services.fetchOffers = async (...asked) => {
+        if (down) throw new Error("quote route unavailable");
+        return read(...asked);
+      };
+    });
+    await screen.findByText(title);
+    await walletSettled();
+    down = true;
+    if (retry) await clickWhenEnabled(() => screen.getByRole("button", { name: retry }));
+    else act(() => demo.cart.setQuantity(demo.cart.getSnapshot().lines.at(-1)!.id, 2));
+    const outage = "Prices can't be checked right now";
+    await screen.findByText(outage);
+    expect(screen.queryByText(title)).toBeNull();
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(outage));
+    expect(summary().queryByRole("status")).toBeNull();
+    await walletSettled();
+  });
+
+  it("points at every notice over the cart that holds it, and gives only what none of them says", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE], walletAccount: BOOK.reseller, checkout: SENT }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 15n);
+    });
+    const above = "Your wallet switched accounts A purchase from this cart is still being confirmed";
+    const mana = "Your MANA balance doesn't cover this cart.";
+    await screen.findByTestId("cart-unfinished");
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription(above));
+    await waitFor(() => expect(screen.getByTestId("pay-with-mana-disabled")).toHaveAccessibleDescription(`${mana} ${above}`));
+    expect(within(screen.getByRole("list", { name: "Why you can't pay with MANA" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([mana]);
+    await walletSettled();
+  });
+
+  it("while a purchase runs, once it is sent too, says only that it is in progress", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const { demo } = renderCart({ session: "web3", lines: [HAT_LINE], confirm: "none" }, ({ services }) => {
+      services.wait = { ...services.wait, sleep: () => held };
+    });
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+    // Drawn, and announced.
+    await screen.findAllByText("Completing transaction...", undefined, { timeout: 5000 });
+    expect(screen.queryByTestId("cart-unfinished")).toBeNull();
+    expect(summary().getByText("Purchase in progress…")).toBeInTheDocument();
+    expect(summary().queryByRole("list")).toBeNull();
+    expect(summary().queryByText(/still being confirmed/)).toBeNull();
+    for (const hash of demo.chain.transactions.keys()) demo.chain.receipts.set(hash, "success");
+    answer();
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+  });
+
+  it("signed out, says that it asks for the sign-in, unless there is nothing to buy", async () => {
+    const { unmount } = renderCart({ session: "signedOut", lines: [HAT_LINE] });
+    await walletSettled();
+    expect(drawn("You'll be asked to sign in first.")).toEqual(["info", "status"]);
+    unmount();
+    renderCart({ session: "signedOut", lines: [HAT_LINE], offers: "sold" });
+    await screen.findByText(/None of these items are available anymore/);
+    expect(summary().getAllByRole("status")).toHaveLength(1);
+    expect(screen.queryByText("You'll be asked to sign in first.")).toBeNull();
+    await walletSettled();
+  });
+
+  it("an email account's payment that waits for an answer never sends it to a wallet", async () => {
+    renderCart({ session: "web2", lines: [HAT_LINE], checkout: (lines, cart) => {
+      const state = SENT!(lines, cart)!;
+      state.groups[0] = { ...state.groups[0]!, status: "submitted", txHash: null };
+      return state;
+    } });
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent("Sent. Waiting for an answer…");
+    await walletSettled();
+  });
+
+  it("counts the payments in the purchase window when there are several", async () => {
+    renderCart({ session: "web3", lines: MIXED }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 50n * 10n ** 18n);
+      d.wallet.next = "hold";
+    });
+    await clickWhenEnabled(confirmButton);
+    expect(await screen.findByRole("progressbar")).toHaveTextContent("1/2");
+  });
+
+  it("says prices are being checked as plain text: it is progress, not a reason", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE] }, (d) => {
+      d.services.fetchOffers = () => new Promise(() => {});
+    });
+    await screen.findByText("Checking prices and availability…");
+    expect(drawn("Checking prices and availability…")).toBeNull();
+    expect(screen.queryByRole("list", REASONS)).toBeNull();
+    await walletSettled();
+  });
+});
 
 describe("a cart line's heart", () => {
   const FAILED = "We couldn't update your favorites. Press the heart to try again.";
@@ -129,7 +281,8 @@ describe("a cart line's heart", () => {
     const { found, press } = heart(() => answer);
     await walletSettled();
     await press();
-    expect(await screen.findByText(message)).toHaveAttribute("role", "alert");
+    await screen.findByText(message);
+    expect(drawn(message)).toEqual(["error", "alert"]);
     expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
     answer = found;
     await press();
@@ -248,10 +401,9 @@ describe("the cart line, drawn as upstream's", () => {
     await walletSettled();
   });
 
-  it("signed out, the summary shows no confirmation group: there is nothing to confirm before sign-in", async () => {
+  it("signed out, the summary asks for the sign-in alone", async () => {
     renderCart({ session: "signedOut", lines: MIXED });
     await walletSettled();
-    expect(screen.queryAllByTestId("checkout-group")).toEqual([]);
     expect(screen.getByText("You'll be asked to sign in first.")).toBeTruthy();
   });
 
@@ -299,25 +451,126 @@ describe("the cart page", () => {
     expect(screen.queryByRole("radio")).toBeNull();
     expect(within(bundle).getByTestId("cart-line-payment")).toHaveTextContent("Paid in MANA on Polygon. This listing sells several items together, so it is sold in MANA.");
     expect(within(bundle).getByTestId("cart-line-payment").textContent).not.toMatch(/credit/i);
+    expect(within(bundle).getByTestId("cart-line-payment")).toHaveAttribute("data-tone", "info");
     expect(screen.getByTestId("total-credits").textContent).toContain("12");
     expect(screen.getByTestId("total-mana-137").textContent).toMatch(/2\s*MANA on Polygon/);
-    // No group before checkout, as upstream; the bundle takes the credits rail away, so the button is Checkout.
-    expect(screen.queryAllByTestId("checkout-group")).toHaveLength(0);
+    // The bundle takes the credits rail away, so the button is Checkout.
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
     // Two currencies pay it, so the button names no figure.
     expect(screen.getByTestId("pay-with-credits-topup")).toHaveAccessibleName("Checkout");
 
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
+    // The purchase's own dialog, with the MANA it is paid from. It holds no leave question before the MANA is authorized.
+    const dialog = within(screen.getByRole("dialog", { name: "Complete your purchase" }));
+    expect(leaving()).toBe(false);
+    expect(dialog.getByTestId("cart-checkout-balance")).toHaveTextContent("MANA balance:");
     // The contract the step names is the marketplace the bundle settles on: by the name a person reads, linked to its address.
-    expect(screen.getByTestId("authorize-step-contract").textContent).toBe("Decentraland Marketplace");
-    expect(screen.getByTestId("authorize-step-contract").getAttribute("href")).toBe(`https://polygonscan.com/address/${BOOK.marketplace.contract}`);
+    expect(dialog.getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" })).toHaveAttribute("href", `https://polygonscan.com/address/${BOOK.marketplace.contract}`);
+    expect(dialog.getByRole("heading", { name: "Authorize MANA" })).toBeTruthy();
+    expect(dialog.getByText("Only the first time for this contract").parentElement!.parentElement).toHaveTextContent("This purchase takes 2 MANA. It stays authorized for later purchases too, until you turn it off in Settings.");
+    // A press outside the card isn't an answer: the purchase stays.
+    const card = screen.getByTestId("cart-checkout");
+    fireEvent.pointerDown(card, { clientX: 10, clientY: 10 });
+    fireEvent.click(card, { clientX: 10, clientY: 10 });
+    expect(approve).toBeInTheDocument();
     await act(async () => fireEvent.click(approve));
     await screen.findByText("SUCCESS PAGE");
     expect(demo.cart.getSnapshot().lines).toEqual([]);
     expect(demo.cart.getSnapshot().checkout).toBeNull();
     const auth = demo.shop.log.find((r) => r.name === "authorizeCreditBatch")!;
     expect((auth.body as { items: { usdPriceCents: number }[] }).items).toEqual([{ usdPriceCents: 115, contractAddress: BOOK.collection, itemId: "7" }]);
+  });
+
+  it("keeps the purchase on screen until the receipt's page has loaded, never an empty cart", async () => {
+    let open!: (page: { default: () => ReactElement }) => void;
+    const Success = lazy(() => new Promise<{ default: () => ReactElement }>((resolve) => (open = resolve)));
+    const demo = createDemo({ session: "web3", lines: [HAT_LINE] });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <Success /> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    const cart = screen.getByRole("main");
+    await clickWhenEnabled(confirmButton);
+    await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
+    await act(async () => {});
+    expect(screen.queryByTestId("cart-empty")).toBeNull();
+    // The very same one, not another that starts its dialog over.
+    expect(screen.getByRole("main")).toBe(cart);
+    expect(screen.getByTestId("cart-checkout")).toBeTruthy();
+    expect(screen.getByText("Rainbow Hat")).toBeTruthy();
+    // The purchase is done, so the page can be left while the receipt's is on its way.
+    await waitFor(() => expect(leaving()).toBe(false));
+    expect(screen.getByTestId("cart-checkout")).toBeTruthy();
+    await act(async () => open({ default: () => <p>SUCCESS PAGE</p> }));
+    expect(await screen.findByText("SUCCESS PAGE")).toBeTruthy();
+  });
+
+  it("shows the purchase's second step in the same dialog while the wallet signs it, and holds the page then", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo } = renderCart({ session: "web3", lines: [MIXED[1]!] });
+    // The wallet answers the authorization, and holds the purchase it is asked for next.
+    const request = demo.wallet.request.bind(demo.wallet);
+    let signed = 0;
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await clickWhenEnabled(confirmButton);
+    const approve = await screen.findByTestId("authorize-step-action");
+    const dialog = screen.getByTestId("cart-checkout");
+    await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(signed).toBe(2), { timeout: 5000 });
+    expect(screen.getByTestId("cart-checkout")).toBe(dialog);
+    expect(within(dialog).getByRole("group", { name: "Buy Party Bundle" })).toHaveTextContent("Now confirm the purchase in your wallet: Party Bundle for 2 MANA.");
+    expect(leaving()).toBe(true);
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    await act(async () => demo.wallet.release());
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
+  it("says that a payment was sent once the relay has it, whatever became of the one before it", async () => {
+    onTestFinished(marketplaceOn());
+    let answer = () => {};
+    let taken = Promise.resolve();
+    // Credits pay for the hat first, then MANA for the bundle.
+    const { demo } = renderCart({ session: "web3", lines: MIXED }, (d) => {
+      const relayed = d.services.fetchImpl!;
+      d.services.fetchImpl = (async (...args: Parameters<typeof relayed>) => (await taken, relayed(...args))) as typeof relayed;
+    });
+    await clickWhenEnabled(confirmButton);
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    expect(demo.cart.getSnapshot().checkout?.groups.map((g) => g.status)).toEqual(["confirmed", "authorizing"]);
+    const request = demo.wallet.request.bind(demo.wallet);
+    let signed = 0;
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(signed).toBe(2), { timeout: 5000 });
+    const buying = within(screen.getByTestId("cart-checkout")).getByRole("group", { name: "Buy Party Bundle" });
+    expect(buying).toHaveTextContent("Now confirm the purchase in your wallet: Party Bundle for 2 MANA.");
+    taken = new Promise<void>((resolve) => (answer = resolve));
+    await act(async () => demo.wallet.release());
+    await waitFor(() => expect(buying).toHaveTextContent("Your purchase was sent: Party Bundle for 2 MANA."));
+    await act(async () => answer());
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
+  it("shows each item bought on the receipt as the cart had it: its rarity's glow and its category", async () => {
+    const demo = createDemo({ session: "web3", lines: [{ ...HAT_LINE, category: "wearable", wearableCategory: "mask", rarity: "epic" }] });
+    render(
+      <DemoShell demo={demo} routes={{ "/shop/success": <SuccessPage /> }}>
+        <CartPage />
+      </DemoShell>,
+    );
+    await clickWhenEnabled(confirmButton);
+    const done = await screen.findByTestId("success-done", undefined, { timeout: 5000 });
+    expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Rainbow Hat", category: "wearable", wearableCategory: "mask", rarity: "epic" })]);
+    const [card] = within(done).getAllByRole("listitem");
+    expect(card!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
   });
 
   it("off the relay's chain, the step asks for the most the sale can pull, and the wallet approves exactly that before the sale", async () => {
@@ -346,12 +599,8 @@ describe("the cart page", () => {
     });
     await clickWhenEnabled(confirmButton);
     const approve = await screen.findByTestId("authorize-step-action");
-    // The cart's page draws no checkout dialog while the wallet approves, so it holds no leave question then.
-    expect(screen.queryByTestId("cart-checkout")).toBeNull();
-    expect(leaving()).toBe(false);
     // The bundle's price is set in US dollars: 2 MANA now, and up to 2% more at settlement.
-    expect(screen.getByTestId("authorize-step").textContent).toContain("spend up to 2.04 MANA from your wallet");
-    expect(screen.getByTestId("authorize-step-pegged")).toBeTruthy();
+    expect(screen.getByText("Only what this purchase needs").parentElement!.parentElement).toHaveTextContent("Up to 2.04 MANA");
     await act(async () => fireEvent.click(approve));
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
     const [grant, sale] = demo.wallet.sent;
@@ -635,7 +884,7 @@ describe("the cart page", () => {
   it("price-check outage: the choices stay, the reason is shown, nothing can be bought", async () => {
     renderCart({ session: "web3", lines: MIXED, offers: "outage" });
     expect(screen.getByRole("alert", { name: "" }).textContent ?? "").toBeDefined();
-    expect(screen.getByText("Prices can't be checked right now")).toBeTruthy();
+    expect(drawn("Prices can't be checked right now")).toEqual(["warning", "alert"]);
     expect(confirmButton()).toBeDisabled();
     await walletSettled();
   });
@@ -672,10 +921,10 @@ describe("the cart page", () => {
     };
     renderCart({ session: "web2", lines: [{ offer: outage, name: "Rainbow Hat" }, MIXED[1]!] });
     await screen.findByText("The Credits price is unavailable right now");
+    expect(drawn("The Credits price is unavailable right now")).toEqual(["warning", "alert"]);
     expect(screen.queryByText("Something changed since you added it")).toBeNull();
-    const blockers = within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((li) => li.textContent);
-    expect(blockers).toContain("The Credits price is unavailable right now. Try again in a moment.");
-    expect(blockers.join(" ")).not.toMatch(/Choose how to pay|Prices or availability changed|Accept the new prices/);
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleDescription("The Credits price is unavailable right now"));
+    expect(document.body).not.toHaveTextContent(/Choose how to pay|Prices or availability changed|Accept the new prices/);
     const mint = screen.getByRole("article", { name: "Rainbow Hat" });
     expect(within(mint).getAllByText(/The Credits price is unavailable right now/)).toHaveLength(1);
     expect(confirmButton()).toBeDisabled();
@@ -837,7 +1086,7 @@ describe("the cart page", () => {
       render(page);
       await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
       expect(demo.relay.posts).toHaveLength(0);
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(within(screen.getByTestId("cart-checkout")).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
       await act(() => new Promise((r) => setTimeout(r, 500)));
       expect(demo.relay.posts).toHaveLength(0);
@@ -876,12 +1125,13 @@ describe("the cart page", () => {
       expect(screen.queryByTestId("authorize-step-action")).toBeNull();
     });
 
-    it("leaves a cart with a line that needs a web3 wallet to the buyer's press", async () => {
+    it("buys nothing while an item on Ethereum is in the way", async () => {
       const { demo, page, readMana } = cartOf([HAT_LINE, ETHEREUM_LINE]);
       readMana();
       render(page);
-      await waitFor(() => expect(confirmButton()).toBeEnabled());
+      expect(await screen.findByRole("list", { name: "Why you can't confirm yet" })).toHaveTextContent("Some items can't be bought in the Shop. See the note on each item.");
       await act(() => new Promise((r) => setTimeout(r, 300)));
+      expect(confirmButton()).toBeDisabled();
       expect(demo.relay.posts).toHaveLength(0);
       expect(screen.queryByText("SUCCESS PAGE")).toBeNull();
     });
@@ -1316,7 +1566,7 @@ describe("the cart page", () => {
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
     expect(demo.cart.getSnapshot().lines[0]!.method).toBe("credits");
-    expect(await screen.findByTestId("cart-repriced")).toBeTruthy();
+    expect((await screen.findByTestId("cart-repriced")).closest("[data-tone]")).toHaveAttribute("data-tone", "warning");
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
     // The second press pays what is now on screen.
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
@@ -1358,18 +1608,61 @@ describe("the cart page", () => {
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
   });
 
+  it("can be paid in MANA again after its page was left on Authorize", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo, unmount } = renderCart({ session: "web3", lines: [BUNDLE_LINE] });
+    await clickWhenEnabled(confirmButton);
+    await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    unmount();
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    await clickWhenEnabled(confirmButton);
+    expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText(/Another tab is paying/)).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
   it("MANA the wallet holds but too little of: a disabled MANA button with its reason attached", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 1n));
     const disabled = await screen.findByTestId("pay-with-mana-disabled");
+    // The reason is with whatever else holds the purchase, and holds only that button: Credits can still pay, once their
+    // balance is read.
+    await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
     expect(disabled).toBeDisabled();
-    const note = screen.getByTestId("mana-shortfall-note");
-    expect(note.textContent).toBe("Not enough MANA");
-    expect(disabled.getAttribute("aria-describedby")).toBe(note.id);
+    expect(disabled).toHaveAccessibleDescription("Your MANA balance doesn't cover this cart.");
+    expect(drawn("Your MANA balance doesn't cover this cart.")).toEqual(["info", "status"]);
+    expect(screen.getByRole("list", { name: "Why you can't pay with MANA" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Why you can't confirm yet" })).toBeNull();
+  });
+
+  it("lists a short MANA balance with what else holds the purchase, as reasons it can't be confirmed", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE, { offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat", quantity: 3 }] }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 1n);
+      const read = d.services.fetchOffers!;
+      const few = d.cart.getSnapshot().lines[1]!.id;
+      d.services.fetchOffers = async (lines, signal) => Object.fromEntries(Object.entries(await read(lines, signal)).map(([id, o]) => [id, o && id === few ? { ...o, available: 2 } : o]));
+    });
+    const mana = "Your MANA balance doesn't cover this cart.";
+    const few = "Some items can't be bought as they are. See the note on each item.";
+    const reasons = await screen.findByRole("list", { name: "Why you can't confirm yet" });
+    await waitFor(() => expect(within(reasons).getAllByRole("listitem").map((r) => r.textContent)).toEqual([few, mana]));
+    expect(drawn(mana)).toEqual(["warning", "status"]);
+    expect(screen.queryByRole("list", { name: "Why you can't pay with MANA" })).toBeNull();
+    expect(screen.getByTestId("pay-with-credits")).toBeDisabled();
+    expect(screen.getByTestId("pay-with-mana-disabled")).toBeDisabled();
+  });
+
+  it("gives one reason when the MANA the wallet holds covers neither the cart nor its items paid in MANA", async () => {
+    renderCart({ session: "web2", lines: [HAT_LINE, BUNDLE_LINE] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n));
+    const reason = "Your MANA balance doesn't cover the items paid in MANA.";
+    await waitFor(() => expect(screen.getByTestId("pay-with-mana-disabled")).toHaveAccessibleDescription(reason));
+    expect(within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([reason]);
   });
 
   it("a balance that cannot be read says so and offers no credits fallback to guess with", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], handlers: { userCredits: () => ({ status: 500, body: { error: "down" } }) } });
-    expect(await screen.findByTestId("cart-balance-unknown")).toBeTruthy();
+    const reason = "Your Credits balance can't be loaded right now. Try again in a moment.";
+    await screen.findByText(reason);
+    expect(drawn(reason)).toEqual(["warning", "status"]);
     expect(screen.queryByTestId("pay-with-credits")).toBeNull();
     expect(screen.queryByTestId("pay-with-credits-topup")).toBeNull();
   });
@@ -1439,21 +1732,129 @@ describe("the cart page", () => {
   // EIP-712 data and holds no gas). A MANA-only line still asks for a web3 wallet whatever it holds.
   const HELD = (d: ReturnType<typeof createDemo>) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
   const METHOD_NOT_ALLOWED = "Some items can't be paid the way they're set. See the note on each item.";
+  const relayedTo = (d: ReturnType<typeof createDemo>) => d.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
   const signedOrSent = (d: ReturnType<typeof createDemo>) =>
     d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
 
-  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, the allowance asked first, never from the wallet", async () => {
-    const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, HELD);
+  const ORDER_LINE: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" };
+  it.each([
+    ["creator order", ORDER_LINE, BOOK.marketplace.contract],
+    ["store mint", HAT_LINE, BOOK.store.contract],
+  ])("web2 holding MANA: the MANA rail buys a Polygon %s through the relay, the allowance asked first, never from the wallet", async (_sale, line, seller) => {
+    const { demo } = renderCart({ session: "web2", lines: [line] }, HELD);
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
     // The in-app signer signs nothing unasked: the allowance waits on the Authorize step, as a wallet's does.
     const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
     expect(demo.relay.posts).toHaveLength(0);
     await act(async () => fireEvent.click(approve));
-    // The purchase completes: not the allowance alone, but the sale relayed to the Marketplace.
+    // The purchase completes: the allowance in full to the contract that sells it, then the sale relayed to that contract.
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
-    const targets = demo.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
-    expect(targets.at(-1)).toBe(BOOK.marketplace.contract.toLowerCase());
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), seller.toLowerCase()]);
+    expect(relayedApproval(demo.relay.posts[0])).toEqual({ owner: BOOK.buyer.toLowerCase(), spender: seller.toLowerCase(), amount: maxUint256 });
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
+  });
+
+  // Each way out of the page, at each wait that comes before the sale. The account's payment lock is held through all of them.
+  const WAYS_OUT: [string, (go: NavigateFunction) => void][] = [
+    ["Back", (go) => go(-1)],
+    ["another page of the site", (go) => go("/shop/credits")],
+  ];
+  const WAITS = ["while its allowance is read", "on Authorize", "while its approval confirms"] as const;
+  it.each(WAYS_OUT.flatMap(([way, leave]) => WAITS.map((wait) => [wait, way, leave] as const)))("web2: a purchase in MANA left %s, by %s, lets the next one start", async (wait, _way, leave) => {
+    let go!: NavigateFunction;
+    const Page = ({ children }: { children: ReactNode }) => {
+      go = useNavigate();
+      return children;
+    };
+    const demo = createDemo({ session: "web2", lines: [ORDER_LINE] });
+    HELD(demo);
+    let held = wait === "while its allowance is read";
+    let next: (() => void) | null = null;
+    const call = demo.chain.call.bind(demo.chain);
+    demo.chain.call = async (chainId, to, data, signal) => {
+      if (!held || !data.startsWith("0xdd62ed3e")) return call(chainId, to, data, signal);
+      if (wait === "while its allowance is read") throw new Error("the RPC is down");
+      return `0x${"0".repeat(64)}`;
+    };
+    const sleep = demo.services.wait!.sleep!;
+    demo.services.wait = { ...demo.services.wait, sleep: (ms) => (held ? new Promise<void>((resolve) => (next = resolve)) : sleep(ms)) };
+    render(
+      <DemoShell demo={demo} path="/shop" routes={{ "/shop/cart": <Page><CartPage /></Page>, "/shop/credits": <Page>CREDITS PAGE</Page>, "/shop/success": <p>SUCCESS PAGE</p> }}>
+        <Page>SHOP PAGE</Page>
+      </DemoShell>,
+    );
+    act(() => go("/shop/cart"));
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    if (wait === "while its allowance is read") await waitFor(() => expect(next).not.toBeNull());
+    else {
+      const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      if (wait === "while its approval confirms") {
+        held = true;
+        await act(async () => fireEvent.click(authorize));
+        await waitFor(() => expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]));
+      }
+    }
+    act(() => leave(go));
+    expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+    held = false;
+    if (wait === "while its allowance is read") await act(async () => next!());
+
+    act(() => go("/shop/cart"));
+    // What was left says so: an approval may have been given.
+    expect(await screen.findByTestId("cart-unfinished")).toHaveTextContent("The purchase was closed before it was sent, so nothing was bought.");
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    // An approval already given is on the chain by now, so nothing asks for it again.
+    if (wait !== "while its approval confirms") await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
+  });
+
+  it("web2: MANA whose allowance couldn't be read at first is asked for in the Authorize step, never without it", async () => {
+    const { demo } = renderCart({ session: "web2", lines: [ORDER_LINE] }, (d) => {
+      HELD(d);
+      const call = d.chain.call.bind(d.chain);
+      let down = true;
+      d.chain.call = async (chainId, to, data, signal) => {
+        if (down && data.startsWith("0xdd62ed3e")) {
+          down = false;
+          throw new Error("the RPC is down");
+        }
+        return call(chainId, to, data, signal);
+      };
+    });
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    expect(signedOrSent(demo)).toBe(0);
+    expect(demo.relay.posts).toHaveLength(0);
+    await act(async () => fireEvent.click(authorize));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
+  });
+
+  it.each(["web2", "web3"] as const)("%s: the Authorize step stays busy until the approval shows on the chain, and asks for one", async (session) => {
+    let next = () => {};
+    let behind = false;
+    const { demo } = renderCart({ session, lines: [ORDER_LINE] }, (d) => {
+      HELD(d);
+      const call = d.chain.call.bind(d.chain);
+      // A node behind the approval, once it was relayed.
+      d.chain.call = async (chainId, to, data, signal) => (data.startsWith("0xdd62ed3e") && behind ? `0x${"0".repeat(64)}` : call(chainId, to, data, signal));
+      const sleep = d.services.wait!.sleep!;
+      d.services.wait = { ...d.services.wait, sleep: (ms) => (behind ? new Promise<void>((resolve) => (next = resolve)) : sleep(ms)) };
+    });
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    behind = true;
+    await act(async () => fireEvent.click(authorize));
+    await waitFor(() => expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]));
+    await act(async () => next());
+    // Still there, and a second press asks for nothing more.
+    await act(async () => fireEvent.click(screen.getByTestId("authorize-step-action")));
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]);
+    behind = false;
+    await act(async () => next());
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
   });
 
   it("web2: a MANA group waits, with its reason, while the relay is off or the balance doesn't cover it or can't be read", async () => {
@@ -1705,6 +2106,8 @@ describe("the cart page", () => {
     render(<DemoShell demo={demo}><CartPage /></DemoShell>);
     const seven = demo.cart.getSnapshot().lines[0]!;
     act(() => demo.cart.setMethod(seven.id, "credits"));
+    // said before the press: the cart shows this item in Credits, and Resume pays its stored MANA
+    await waitFor(() => expect(within(screen.getByTestId("cart-unfinished")).getByText(/^Not paid yet/).textContent).toBe("Not paid yet: Hat 7 for 2.3 MANA on Polygon."));
     await clickWhenEnabled(() => screen.getByRole("button", { name: "Resume" }));
     // the confirmed MANA sale takes its line out of the cart, though the cart had it on Credits
     await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]), { timeout: 8000 });
@@ -1712,6 +2115,22 @@ describe("the cart page", () => {
     // and the receipt keeps where its MANA was paid
     await waitFor(() => expect(loadReceipt()?.items).toEqual([expect.objectContaining({ name: "Hat 7", method: "mana", manaNetwork: "polygon" })]));
   }, 20_000);
+
+  it.each([
+    [0, [], "Out of stock", "None of these items are available anymore. Remove them to keep shopping."],
+    [2, ["Only 2 left: lower the quantity to continue."], null, "Some items can't be bought as they are. See the note on each item."],
+  ])("a line of 3 with %i left says so once", async (available, warnings, instead, reason) => {
+    const demo = createDemo({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat", quantity: 3 }] });
+    const read = demo.services.fetchOffers!;
+    demo.services.fetchOffers = async (ls, signal) => Object.fromEntries(Object.entries(await read(ls, signal)).map(([id, o]) => [id, o && { ...o, available }]));
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    const line = await screen.findByRole("article", { name: "Rainbow Hat" });
+    await within(line).findByText(instead ?? warnings[0]!);
+    expect([...line.querySelectorAll("[data-tone]")].map((note) => note.textContent)).toEqual(warnings);
+    expect(within(line).queryAllByText(/left|stock|quantity/i)).toHaveLength(1);
+    expect(within(line).queryAllByRole("group", { name: "Quantity of Rainbow Hat" })).toHaveLength(instead ? 0 : 1);
+    expect(within(screen.getByRole("list", { name: "Why you can't confirm yet" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([reason]);
+  });
 
   it("web2: an unpriced resale line asks for a wallet only when it's a legacy order", () => {
     const resale = { ...createDemo({ session: "web2", lines: [{ offer: (s) => wearableResale(s), name: "Hat" }] }).cart.getSnapshot().lines[0]! };
@@ -1818,6 +2237,7 @@ describe("the cart page", () => {
       d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
     });
     await screen.findByText(/doesn't cover the items paid in MANA/);
+    expect(drawn(/doesn't cover the items paid in MANA/)).toEqual(["warning", "status"]);
     await waitFor(() => expect(confirmButton()).toBeEnabled());
   });
 
@@ -1882,12 +2302,11 @@ describe("the cart page", () => {
     };
     // MANA only, settling on Polygon: the in-app signer pays it through the relay, so no wallet is needed
     const bundle = await checkoutOf({ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" });
-    await waitFor(() => expect(bundle.result.current.walletNeededKeys).toEqual([]));
     await waitFor(() => expect(bundle.result.current.canConfirm).toBe(true));
     expect(bundle.demo.relay.posts).toHaveLength(0);
     expect(signedOrSent(bundle.demo)).toBe(0);
     const mint = await checkoutOf({ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" });
-    await waitFor(() => expect(mint.result.current.walletNeededKeys).toEqual([]));
+    await waitFor(() => expect(mint.result.current.canConfirm).toBe(true));
   });
 
   it("web2 with a saved MANA choice waits for its MANA read: the cart is checking, not refusing the line, then it pays", async () => {
@@ -1960,12 +2379,29 @@ describe("the cart page", () => {
     expect(screen.queryByTestId("pay-with-mana-disabled")).toBeNull();
   });
 
-  it("web2 with nothing to sign: the blocker asks to sign in again, never for a web3 wallet", async () => {
-    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], noSigner: true });
+  it("web2 with nothing to sign: the blocker asks to sign in again, with its button, never for a web3 wallet", async () => {
+    const onSignIn = vi.fn();
+    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], noSigner: true }, (d) => {
+      d.host.onSignIn = onSignIn;
+    });
     const blockers = await screen.findByRole("list", { name: "Why you can't confirm yet" });
     await waitFor(() => expect(blockers.textContent).toContain("Your sign-in can't confirm purchases right now. Sign in again to continue."));
     expect(blockers.textContent).not.toMatch(/wallet/i);
     expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(blockers.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    // It comes back to the cart as it is: no purchase starts by itself.
+    expect(onSignIn).toHaveBeenCalledWith();
+    expect(screen.getByRole("article", { name: "Rainbow Hat" })).toBeTruthy();
+  });
+
+  it.each([
+    ["a wallet to connect again", { session: "web3", noSigner: true }],
+    ["an email account that can sign", { session: "web2" }],
+  ] as const)("%s is offered no Sign in", async (_who, who) => {
+    renderCart({ session: who.session, noSigner: "noSigner" in who, lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+    await waitFor(() => ("noSigner" in who ? expect(screen.getByText("Connect your wallet again to sign the purchase.")).toBeTruthy() : expect(confirmButton()).toBeEnabled()));
+    expect(screen.queryByTestId("cart-sign-in-again")).toBeNull();
   });
 
   it("insufficient credits: upstream's checkout dialog with the shortfall, the cart's lines and the packs that close the gap", async () => {
@@ -1973,6 +2409,7 @@ describe("the cart page", () => {
     // As upstream: no inline shortfall; Checkout stays enabled and opens the dialog.
     await waitFor(() => expect(screen.getByTestId("pay-with-credits-topup")).toBeEnabled());
     expect(screen.queryByText(/57 Credits/)).toBeNull();
+    expect(screen.queryByText(/doesn't cover the Credits part/)).toBeNull();
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
     const dialog = await screen.findByRole("dialog", { name: "Buy Items" });
     expect(within(dialog).getByRole("heading", { name: "Buy Items" })).toBeTruthy();
@@ -2073,7 +2510,8 @@ describe("the cart page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByTestId("cart-checkout")).toBeNull());
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
-    expect(screen.getByText("A purchase from this cart didn't finish")).toBeTruthy();
+    expect(drawn("A purchase from this cart didn't finish")).toEqual(["error", "status"]);
+    expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("You cancelled the request in your wallet.");
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     await screen.findByText("SUCCESS PAGE");
@@ -2204,6 +2642,10 @@ describe("the cart page", () => {
     });
     expect(screen.getByText("A purchase from this cart is still being confirmed")).toBeTruthy();
     await act(() => watchGaveUp);
+    // There is nothing to do but wait: the notice doesn't warn, and links the transaction.
+    expect(drawn("A purchase from this cart is still being confirmed")).toEqual(["info", "status"]);
+    expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("Waiting for the network to confirm it. This can take a few minutes. View transaction");
+    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(hash));
     expect(demo.cart.getSnapshot().checkout!.groups[0]!.status).toBe("pending");
     expect(screen.queryByRole("button", { name: "Start over" }), "a broadcast group can never be discarded").toBeNull();
     demo.chain.receipts.set(hash, "success");
@@ -2457,6 +2899,7 @@ describe("the cart page", () => {
   it("resume runs no group at a price the buyer has not accepted", async () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], offers: "repriced", checkout: seeded("failed") });
     await screen.findByText("Something changed since you added it");
+    expect(drawn("Something changed since you added it")).toEqual(["warning", "status"]);
     expect(screen.getByTestId("resume-checkout")).toBeDisabled();
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
@@ -2470,6 +2913,8 @@ describe("the cart page", () => {
   it("resume is refused while the wallet is on another account than the signed session", async () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], walletAccount: BOOK.reseller, checkout: seeded("failed") });
     await screen.findByText("Your wallet switched accounts");
+    expect(drawn("Your wallet switched accounts")).toEqual(["warning", "alert"]);
+    expect(screen.getByText(/^You're signed in as/)).toHaveTextContent(`You're signed in as ${shortAddress(BOOK.buyer)}, but your wallet is on ${shortAddress(BOOK.reseller)}.`);
     expect(screen.getByTestId("resume-checkout")).toBeDisabled();
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
@@ -2492,19 +2937,55 @@ describe("the cart page", () => {
     expect(confirmButton()).toBeDisabled();
   });
 
-  it("an item minted on Ethereum is MANA only there, in its own group", async () => {
-    renderCart({ session: "web3", lines: [ETHEREUM_LINE] });
-    expect(screen.getByTestId("cart-line-payment")).toHaveTextContent("Paid in MANA on Ethereum. This item mints on Ethereum, where it is sold in MANA.");
-    expect(screen.getByTestId("cart-line-payment").querySelector("[data-network='ethereum']")).toBeTruthy();
-    expect(screen.getByTestId("total-mana-1").textContent).toMatch(/4,000\s*MANA/);
-    expect(screen.queryByTestId("total-credits")).toBeNull();
+  it.each<[string, DemoScenario["session"], boolean]>([
+    ["with a browser wallet", "web3", true],
+    ["with an email account", "web2", true],
+    ["with the Marketplace off", "web3", false],
+  ])("an item on Ethereum saved in the cart before is never priced there, %s: it says so, and is in the way until removed", async (_how, session, marketplace) => {
+    if (marketplace) onTestFinished(marketplaceOn());
+    const quoted: string[] = [];
+    renderCart({ session, lines: [HAT_LINE, ETHEREUM_LINE] }, (d) => {
+      const read = d.services.fetchOffers!;
+      d.services.fetchOffers = (lines, signal) => {
+        quoted.push(...lines.map((l) => l.display.name));
+        return read(lines, signal);
+      };
+    });
+    const item = screen.getByRole("article", { name: "First Edition Hat" });
+    expect(item).toHaveTextContent(NOT_SOLD);
+    expect(within(item).queryByRole("link", { name: "Go to its page" })).toBeNull();
+    expect(item).not.toHaveTextContent(/MANA|wallet|Checking/);
+    expect(await screen.findByRole("list", { name: "Why you can't confirm yet" })).toHaveTextContent("Some items can't be bought in the Shop. See the note on each item.");
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.click(within(item).getByRole("button", { name: /remove/i }));
+    await waitFor(() => expect(confirmButton()).toBeEnabled());
+    expect(quoted.length).toBeGreaterThan(0);
+    expect(quoted).not.toContain("First Edition Hat");
     await walletSettled();
   });
 
-  it("an item minted on Ethereum tells an email account that it takes a web3 wallet", async () => {
-    renderCart({ session: "web2", lines: [ETHEREUM_LINE] });
-    expect(await screen.findByTestId("cart-line-payment")).toHaveTextContent("Paying for it needs a web3 wallet.");
-    expect(screen.queryByRole("button", { name: "How to pay with MANA" })).toBeNull();
+  it.each<[DemoScenario["session"], boolean]>([
+    ["web2", false],
+    ["signedOut", true],
+  ])("a cart with nothing but such an item gives one reason not to check out (%s)", async (session, gone) => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session, lines: [ETHEREUM_LINE] });
+    const reasons = () => [screen.queryByText("Some items can't be bought in the Shop. See the note on each item."), screen.queryByText(/None of these items are available anymore/)].map((r) => !!r);
+    await waitFor(() => expect(reasons()).toEqual([!gone, gone]));
+    expect(screen.getByRole("article", { name: "First Edition Hat" })).toHaveTextContent(NOT_SOLD);
+    await walletSettled();
+  });
+
+  it.each<[DemoScenario["session"], string]>([
+    ["web2", "Your balance doesn't cover it."],
+    ["signedOut", "You need MANA on Polygon to pay for it."],
+  ])("a bundle says what a buyer without MANA lacks, never a web3 wallet (%s)", async (session, lack) => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session, lines: [BUNDLE_LINE] });
+    const note = await screen.findByTestId("cart-line-payment");
+    await waitFor(() => expect(note).toHaveTextContent(lack));
+    expect(note).toHaveAttribute("data-tone", "warning");
+    expect(document.body).not.toHaveTextContent(/web3 wallet/i);
     await walletSettled();
   });
 });
@@ -2515,6 +2996,7 @@ describe("an email account's cart, signed through its in-app wallet only against
   // or none, would sign nothing.
   const bind = (d: ReturnType<typeof createDemo>) => {
     const signBound = vi.fn(async () => `0x${"11".repeat(64)}1b`);
+    d.host.provider = () => d.wallet;
     registerBoundSigner(d.wallet, signBound);
     return signBound;
   };

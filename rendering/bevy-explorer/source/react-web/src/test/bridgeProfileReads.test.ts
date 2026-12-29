@@ -58,6 +58,18 @@ describe('bridge list identities', () => {
     // an address with no profile: its own text, and no colour
     expect(identity('0xccc')).toEqual({ name: '0xccc', picture: undefined, hasClaimedName: false })
   })
+
+  it('names everybody in a long list, no more than 200 to a call, though one of the calls fails', async () => {
+    api.getCompactProfiles.mockReset().mockImplementation(async (addresses) => {
+      if (addresses.includes('0x250')) throw new Error('refused')
+      return addresses.map((pointer) => ({ pointer, name: `name ${pointer}`, hasClaimedName: true, nameColor: null, thumbnailUrl: '' }))
+    })
+    const identity = await fetchIdentities(Array.from({ length: 450 }, (_, i) => `0x${i}`))
+    expect(api.getCompactProfiles.mock.calls.map(([addresses]) => addresses.length)).toEqual([200, 200, 50])
+    expect(identity('0x0').name).toBe('name 0x0')
+    expect(identity('0x250').name).toBe('0x250')
+    expect(identity('0x449').name).toBe('name 0x449')
+  })
 })
 
 describe('bridge profile reads', () => {

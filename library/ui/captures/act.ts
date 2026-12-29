@@ -230,6 +230,14 @@ async function released(session: Session, tapped: string): Promise<void> {
   }
 }
 
+/**
+ * Moves the mouse to the window's corner, off what the page draws. As it takes an image, the browser may look again for
+ * what is under the mouse with its place divided by the image's scale: left where it clicked, it can hover another thing.
+ */
+export async function parkMouse(session: Session): Promise<void> {
+  await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+}
+
 async function press(session: Session, point: Point, touch: boolean, tapped: string) {
   if (touch) {
     await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
@@ -257,14 +265,21 @@ const KEYS = {
 /**
  * Does `action` once, on `viewport` (its name, for a scope by viewport). The target is looked up again until `timeout`
  * ms pass, but the input is sent once: a purchase is never pressed twice. `touch` taps instead of clicking, as on a phone.
+ * `ready` runs once the target can take the input, just before it is sent.
  */
 export async function act(
   session: Session,
   action: CaptureAction,
-  { touch, timeout, viewport }: { touch: boolean; timeout: number; viewport: string }
+  {
+    touch,
+    timeout,
+    viewport,
+    ready = async () => {}
+  }: { touch: boolean; timeout: number; viewport: string; ready?: () => Promise<void> }
 ): Promise<void> {
   if ('press' in action) {
     const key = KEYS[action.press]
+    await ready()
     await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
     await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key, text: undefined })
     return
@@ -272,11 +287,13 @@ export async function act(
   if ('click' in action) {
     const { role, name, within } = action.click
     const { point } = await target(session, role, name, scopeOn(within, viewport), timeout)
+    await ready()
     await press(session, point, touch, describeTarget(role, name))
     return
   }
   const { role, name, within, text } = action.type
   const { point, objectId } = await target(session, role, name, scopeOn(within, viewport), timeout)
+  await ready()
   await press(session, point, touch, describeTarget(role, name))
   const { result } = (await session.send('Runtime.callFunctionOn', {
     objectId,

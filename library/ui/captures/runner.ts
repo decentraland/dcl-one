@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
-import { act, stillChecked, whenChecked } from './act'
+import { act, parkMouse, stillChecked, whenChecked } from './act'
 import { checkFlow, checkScopes, type CaptureFlowInfo, type CaptureStep } from './flow'
 import { holdNetwork, type Network } from './network'
 import { releaseHarness } from '../test/release-harness'
@@ -621,6 +621,22 @@ export async function capture(
           const found: string[] = []
           // What the step was doing, for a step that runs out of time.
           let doing = 'mounting the flow'
+          // What was there before the action: it then can't tell when the step is reached, and its image could be the last
+          // step's again. A handoff tells it on its own.
+          let early = ''
+          const before = async () => {
+            if (step.handoff) return
+            if (step.checked) {
+              const unchecked = await stillChecked(opened, step.checked, {
+                viewport: viewport.name
+              })
+              if (!unchecked) early = 'had its control checked before its action'
+              return
+            }
+            const text = await evaluate<string>(opened, REGION(step.within))
+            if (!missingTexts(text, step.shows).length)
+              early = 'showed its texts before its action: name one the action brings'
+          }
           try {
             await within(
               (async () => {
@@ -631,7 +647,8 @@ export async function capture(
                   await act(opened, step.act, {
                     touch,
                     timeout: SHOWS_TIMEOUT,
-                    viewport: viewport.name
+                    viewport: viewport.name,
+                    ready: before
                   })
                 doing = 'waiting for the handoff'
                 if (step.handoff) {
@@ -652,6 +669,7 @@ export async function capture(
                     viewport: viewport.name
                   })
                 doing = 'settling'
+                if (!touch) await parkMouse(opened)
                 await evaluate(opened, SETTLE)
               })(),
               VIEW_TIMEOUT,
@@ -677,6 +695,7 @@ export async function capture(
             found.push(`laid out ${page.width} px wide, not ${viewport.width}`)
           for (const text of missingTexts(page.text, step.shows))
             found.push(`does not show ${JSON.stringify(text)}`)
+          if (early) found.push(early)
           // Read again just before the frame: the settled page is the one captured.
           if (step.checked) {
             const control = step.checked
