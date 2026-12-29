@@ -127,6 +127,8 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
     const price = review?.price ?? pricePerRent(period);
     const days = review?.rent?.days ?? period.maxDays;
     const balanceWei = view.funds !== "checking" ? view.funds.mana.balance : null;
+    // The account pays the network fee in ETH from its own address: its ETH shows beside its MANA.
+    const ethWei = view.funds !== "checking" ? (view.funds.eth?.balance ?? null) : null;
     const details: ShopRentDetails = {
       period: `${days} ${days === 1 ? "day" : "days"} · until ${shortDateText((now ?? Date.now()) + days * DAY_MS)}`,
       total: manaText(price),
@@ -134,7 +136,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
       fee: review ? <RentFee fee={review.fee} usd={view.usd} /> : "Checking…",
     };
     const dialog = (step: ShopRentStep, notice?: ReactNode) => (
-      <ShopRentDialog item={shown} step={step} balance={balanceWei !== null ? <Mana wei={balanceWei} /> : undefined} notice={notice} onClose={close} />
+      <ShopRentDialog item={shown} step={step} balance={balanceWei !== null ? <Mana wei={balanceWei} /> : undefined} ethBalance={ethWei !== null ? formatEth(ethWei, "down") : undefined} notice={notice} onClose={close} />
     );
     if (view.send) {
       // Only what this dialog sent goes on in its steps; a send of before, and how a send ended, on the Ethereum screens.

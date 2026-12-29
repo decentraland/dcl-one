@@ -98,6 +98,8 @@ describe("an email account's rent on Ethereum", () => {
     const details = await screen.findByTestId("rent-details");
     expect(details).toHaveTextContent(`OperatorYou · ${shortAddress(TENANT)} Change`);
     expect(details).toHaveTextContent("Network feeAbout 0.001 ETH (up to 0.003)");
+    // It pays the fee in ETH from its own address: its ETH shows beside its MANA.
+    expect(screen.getByRole("dialog", { name: "Rent LAND" })).toHaveTextContent("MANA balance: 100 MANA on Ethereum · ETH balance: 1");
     // The balances cover it: no screen of their own.
     expect(screen.queryByRole("dialog", { name: "Rent on Ethereum" })).toBeNull();
     fireEvent.click(await enabledButton("Continue"));

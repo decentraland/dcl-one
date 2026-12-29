@@ -36,6 +36,17 @@ describe('when the rent dialog shows its periods', () => {
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
   })
 
+  it('should show the ETH balance beside the MANA balance, and either one alone', () => {
+    const { rerender } = render(<ShopRentDialog item={ITEM} step={periods()} balance="200" ethBalance="0.05" onClose={() => {}} />)
+    const title = () => screen.getByRole('dialog', { name: 'Rent LAND' })
+    expect(title()).toHaveTextContent('MANA balance: 200 · ETH balance: 0.05')
+    rerender(<ShopRentDialog item={ITEM} step={periods()} ethBalance="0.05" onClose={() => {}} />)
+    expect(title()).toHaveTextContent('ETH balance: 0.05')
+    expect(title()).not.toHaveTextContent('MANA balance')
+    rerender(<ShopRentDialog item={ITEM} step={periods()} balance="200" onClose={() => {}} />)
+    expect(title()).not.toHaveTextContent('ETH balance')
+  })
+
   it('should report the period picked, continue only once the page allows it, and close on Cancel', () => {
     const onClose = vi.fn()
     const step = periods()

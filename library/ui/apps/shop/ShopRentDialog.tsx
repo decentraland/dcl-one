@@ -132,6 +132,9 @@ export type ShopRentDialogProps = {
   step: ShopRentStep
   /** The amount after "MANA balance:" under the title; left out while it can't be told. */
   balance?: ReactNode
+  /** The amount after "ETH balance:", beside the MANA balance, for an account that pays the network fee itself; left out
+   * while it can't be told. */
+  ethBalance?: ReactNode
   /** Above the step's actions, such as why the rent was refused or what an email account needs to pay. */
   notice?: ReactNode
   onClose: () => void
@@ -224,7 +227,7 @@ function Busy({ text }: { text: string }) {
  * The rent dialog: the four steps under the stepper while the tenant rents, `rented` once it went through, `cant` when it
  * can't be rented.
  */
-export function ShopRentDialog({ item, step, balance, notice, onClose }: ShopRentDialogProps) {
+export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClose }: ShopRentDialogProps) {
   const formId = useId()
   const subject = item.kind === 'Estate' ? 'Estate' : 'LAND'
   if (step.kind === 'rented')
@@ -427,9 +430,19 @@ export function ShopRentDialog({ item, step, balance, notice, onClose }: ShopRen
       layout="titled"
       title={`Rent ${subject}`}
       subtitle={
-        balance != null ? (
+        balance != null || ethBalance != null ? (
           <>
-            MANA balance: <span className={styles.balance}>{balance}</span>
+            {balance != null ? (
+              <>
+                MANA balance: <span className={styles.balance}>{balance}</span>
+              </>
+            ) : null}
+            {balance != null && ethBalance != null ? ' · ' : null}
+            {ethBalance != null ? (
+              <>
+                ETH balance: <span className={styles.balance}>{ethBalance}</span>
+              </>
+            ) : null}
           </>
         ) : undefined
       }
