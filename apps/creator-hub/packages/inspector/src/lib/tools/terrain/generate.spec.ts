@@ -1,4 +1,4 @@
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
 import { TerrainField, LEGACY_CELL_SIZE } from './field';
@@ -20,6 +20,8 @@ import {
   waterBorder,
   waterMesh,
   waterOutline,
+  WATER_DEPTH_COLOURS,
+  coveredWater,
 } from './water';
 import type { WaterBody } from './codec';
 
@@ -463,15 +465,215 @@ describe('water', () => {
     for (const channel of scales) {
       expect(clip.samplers[channel.sampler].interpolation).toBe('STEP');
     }
-    // Every copy has an equal turn, and the turns fill the clip end to end.
-    const ends = clip.channels
+    const floats = (index: number) => {
+      const accessor = json.accessors[index];
+      const view = json.bufferViews[accessor.bufferView];
+      const size = { SCALAR: 1, VEC2: 2, VEC3: 3 }[accessor.type as 'SCALAR'];
+      const start = baked.bytes.byteOffset + 20 + dv.getUint32(12, true) + 8 + view.byteOffset;
+      return new Float32Array(baked.bytes.buffer.slice(start, start + accessor.count * size * 4));
+    };
+    const slides = clip.channels
       .filter((c: any) => c.target.path === 'translation')
-      .map((c: any) => json.accessors[clip.samplers[c.sampler].input].max[0]);
-    const slot = ends[0];
-    ends.forEach((end: number, k: number) => expect(end).toBeCloseTo(slot * (k + 1), 4));
-    // The ripples fade out at the shore, so no copy ends in a hard edge.
-    const ripple = json.meshes[ripples[0].mesh].primitives[0];
-    expect(ripple.attributes.COLOR_0).toBeDefined();
+      .map((c: any) => {
+        const { attributes } = json.meshes[json.nodes[c.target.node].mesh].primitives[0];
+        const sampler = clip.samplers[c.sampler];
+        const [positions, uvs] = [floats(attributes.POSITION), floats(attributes.TEXCOORD_0)];
+        // The repeats over one glTF metre, and the texture that starts at the scene's origin.
+        const scale = (uvs[2] - uvs[0]) / (positions[3] - positions[0]);
+        const [scaleX, scaleZ] = [scale, Math.abs(scale)];
+        const at = (x: number, z: number) => [
+          uvs[0] - (positions[0] + x) * scaleX,
+          uvs[1] - (positions[2] + z) * scaleZ,
+        ];
+        const [t, v] = [floats(sampler.input), floats(sampler.output)];
+        return {
+          layer: json.nodes[c.target.node].name.split('_')[1],
+          start: t[0],
+          end: t[1],
+          first: at(v[0], v[2]),
+          last: at(v[3], v[5]),
+        };
+      });
+    const layers = [...new Set(slides.map((s: any) => s.layer))];
+    expect(layers.length).toBeGreaterThan(1);
+    for (const layer of layers) {
+      const turns = slides.filter((s: any) => s.layer === layer);
+      expect(turns[0].start).toBe(0);
+      // The turns fill the clip end to end, and each starts on the texture the one before
+      // ended on, whole repeats aside; the last leads into the first.
+      turns.forEach((turn: any, k: number) => {
+        const next = turns[(k + 1) % turns.length];
+        if (k + 1 < turns.length) expect(next.start).toBeCloseTo(turn.end, 4);
+        for (const axis of [0, 1]) {
+          const jump = next.first[axis] - turn.last[axis];
+          expect(jump - Math.round(jump)).toBeCloseTo(0, 3);
+        }
+        expect(turn.last).not.toEqual(turn.first);
+      });
+    }
+    const clipEnd = Math.max(...clip.samplers.map((s: any) => json.accessors[s.input].max[0]));
+    expect(slides.at(-1).end).toBeCloseTo(clipEnd, 4);
+    const material = json.materials[json.meshes[slides.length].primitives[0].material];
+    expect(material.normalTexture).toBeDefined();
+    // Still waves under the moving ones would make the water look still.
+    const base = json.materials[json.meshes[json.nodes[0].mesh].primitives[0].material];
+    expect(base.normalTexture).toBeUndefined();
+    // The explorer draws the farthest node first, and a slide moves a ripple's node sideways:
+    // each surface's node sits well below the next one's, so the still water never covers the
+    // ripples. The meshes make up for it and all lie at the water's level.
+    const heightOf = (name: string) => json.nodes.find((n: any) => n.name === name).translation[1];
+    expect(heightOf('ripples_0_0') - heightOf('water')).toBeGreaterThan(5);
+    expect(heightOf('ripples_1_0') - heightOf('ripples_0_0')).toBeGreaterThan(5);
+    // The Unity client sorts by the middle of the mesh's bounds instead.
+    const middleOf = (name: string) => {
+      const node = json.nodes.find((n: any) => n.name === name);
+      const { min, max } = json.accessors[json.meshes[node.mesh].primitives[0].attributes.POSITION];
+      return (min[1] + max[1]) / 2 + node.translation[1];
+    };
+    expect(middleOf('ripples_0_0') - middleOf('water')).toBeGreaterThan(5);
+    expect(middleOf('ripples_1_0') - middleOf('ripples_0_0')).toBeGreaterThan(5);
+    for (const node of json.nodes) {
+      const { POSITION } = json.meshes[node.mesh].primitives[0].attributes;
+      expect(floats(POSITION)[1] + node.translation[1]).toBeCloseTo(0, 1);
+    }
+    // With the animation stopped, as in the editor, one copy of each layer shows.
+    const atRest = ripples.filter((n: any) => n.scale[0] === 1).map((n: any) => n.name);
+    expect(atRest).toEqual(['ripples_0_0', 'ripples_1_0']);
+  });
+
+  it('keeps the edge of the sliding ripples out of the water, so they jump back unseen', () => {
+    const f = bowl();
+    const body: WaterBody = { id: 'pond', x: 8, z: 8, level: 1.5, style: 'lake' };
+    const { origin, rippleRects } = waterMesh(f, body)!;
+    const region = floodRegion(f, body);
+    const dv = new DataView(bakeWater(f, body)!.bytes.buffer);
+    const jsonLength = dv.getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(dv.buffer, 20, jsonLength)));
+    const { channels, samplers } = json.animations[0];
+    const slides = channels
+      .filter((c: any) => c.target.path === 'translation')
+      .flatMap((c: any) => {
+        const { bufferView } = json.accessors[samplers[c.sampler].output];
+        const at = 28 + jsonLength + json.bufferViews[bufferView].byteOffset;
+        const v = [0, 1, 2, 3, 4, 5].map(i => dv.getFloat32(at + i * 4, true));
+        return [
+          [-v[0], v[2]],
+          [-v[3], v[5]],
+        ];
+      });
+    expect(origin.x).toBeCloseTo(8);
+    for (let i = 0; i < region.length; i++) {
+      if (!region[i]) continue;
+      const x = f.xOf(i % f.columns);
+      const z = f.zOf(Math.floor(i / f.columns));
+      for (const [dx, dz] of slides) {
+        const covered = rippleRects.some(
+          r => x - dx >= r.x0 && x - dx <= r.x1 && z - dz >= r.z0 && z - dz <= r.z1,
+        );
+        expect(covered).toBe(true);
+      }
+    }
+  });
+
+  it('keeps the ripples in the scene all through their slide, and hides their edge there', () => {
+    const f = field();
+    f.heights.fill(0);
+    const body: WaterBody = { id: 'sea', x: 8, z: 8, level: 0.5, style: 'lake' };
+    const { rippleRects, borderRects } = waterMesh(f, body)!;
+    const inside = (rects: typeof rippleRects, x: number, z: number) =>
+      rects.some(r => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
+    const slides = [
+      [8.5 / 18, 0],
+      [-8.5 / 18, 0],
+      [0, 6 / 18],
+      [0, -6 / 18],
+    ];
+    const [far, end] = [f.xOf(f.columns - 1), f.zOf(f.rows - 1)];
+    for (const { x0, z0, x1, z1 } of rippleRects) {
+      for (const [dx, dz] of slides) {
+        expect(Math.min(x0 + dx - f.xOf(0), z0 + dz - f.zOf(0))).toBeGreaterThanOrEqual(0);
+        expect(Math.max(x1 + dx - far, z1 + dz - end)).toBeLessThanOrEqual(0);
+      }
+    }
+    for (let x = 0.1; x < 16; x += 0.3) {
+      for (let z = 0.1; z < 16; z += 0.3) {
+        const always = slides.every(([dx, dz]) => inside(rippleRects, x - dx, z - dz));
+        expect(always || inside(borderRects, x, z)).toBe(true);
+      }
+    }
+    // A pond away from the border needs none of that.
+    expect(waterMesh(bowl(), { ...body, level: 1.5 })!.borderRects).toEqual([]);
+  });
+
+  it('finds the water that lies under other water', () => {
+    const f = bowl();
+    const at = (id: string, x: number, level: number): WaterBody => ({
+      id,
+      x,
+      z: 8,
+      level,
+      style: 'lake',
+    });
+    const covered = (...bodies: WaterBody[]) => [...coveredWater(f, bodies)];
+    expect(covered(at('low', 8, 0.5), at('high', 9, 1.5))).toEqual(['low']);
+    expect(covered(at('first', 8, 1.5), at('again', 9, 1.5))).toEqual(['again']);
+    // The ground past the rim is another hollow: water there covers nothing in the bowl.
+    expect(covered(at('low', 8, 0.5), at('outside', 1, 1.5))).toEqual([]);
+  });
+
+  it('slides no ripples over a dry hollow away from the water', () => {
+    const f = bowl();
+    // Everything past the rim is lower than the water, and dry.
+    const body: WaterBody = { id: 'pond', x: 8, z: 8, level: 1.5, style: 'lake' };
+    const { rippleRects } = waterMesh(f, body)!;
+    const slide = 0.5;
+    for (const { x0, z0, x1, z1 } of rippleRects) {
+      for (const x of [x0 - slide, x1 + slide]) {
+        for (const z of [z0, z1]) expect(Math.hypot(x - 8, z - 8)).toBeLessThan(6);
+      }
+    }
+  });
+
+  it('colours the water by depth from an image in the model, not from its vertices', () => {
+    // The Unity client ignores vertex colours: there, a white material would stay white.
+    const { shallow, deep } = WATER_DEPTH_COLOURS.tropical;
+    const body: WaterBody = {
+      id: 'pond',
+      x: 8,
+      z: 8,
+      level: 1.5,
+      style: 'tropical',
+      shallow,
+      deep,
+      depthRange: 1,
+    };
+    const { bytes } = bakeWater(bowl(), body)!;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset);
+    const jsonLength = dv.getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+    const viewOf = (index: number) => {
+      const { byteOffset, byteLength } = json.bufferViews[index];
+      return bytes.slice(28 + jsonLength + byteOffset, 28 + jsonLength + byteOffset + byteLength);
+    };
+    const { attributes, material } = json.meshes[json.nodes[0].mesh].primitives[0];
+    expect(attributes.COLOR_0).toBeUndefined();
+    const { index } = json.materials[material].pbrMetallicRoughness.baseColorTexture;
+    const png = viewOf(json.images[json.textures[index].source].bufferView);
+    const width = new DataView(png.buffer).getUint32(16);
+    // The header's chunk ends at 33; the pixels' chunk follows, its data after 8 bytes.
+    const data = png.subarray(41, 41 + new DataView(png.buffer).getUint32(33));
+    const row = new Uint8Array(inflateSync(data)).subarray(1, 1 + width * 4);
+    const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const pixel = (x: number) =>
+      [...row.subarray(x * 4, x * 4 + 4)].map((c, i) => (i === 3 ? c / 255 : linear(c / 255)));
+    shallow.forEach((c, i) => expect(pixel(0)[i]).toBeCloseTo(c, 1));
+    deep.forEach((c, i) => expect(pixel(width - 1)[i]).toBeCloseTo(c, 1));
+    // The deepest water reads the image's last pixel, and the shore stays near its first.
+    const u = [...new Float32Array(viewOf(json.accessors[attributes.TEXCOORD_0].bufferView).buffer)]
+      .filter((_, i) => i % 2 === 0)
+      .map(value => value * width);
+    expect(Math.max(...u)).toBeCloseTo(width - 0.5, 3);
+    expect(Math.min(...u)).toBeCloseTo(0.5, 3);
   });
 });
 

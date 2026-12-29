@@ -737,6 +737,59 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  it('should draw only the highest of the water stacked in one hollow', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    const [{ level }] = session.getState().water;
+    await session.perform({ type: 'setWater', id: 'pond', level: level - 0.5 });
+    const drawn = () =>
+      srcsMatching(/water-/).map(src => /water-(.*)\./.exec(src)![1].split('.')[0]);
+    expect(drawn()).toEqual(['pond']);
+    // The hollow filled higher than the water in it.
+    await placeWater(session, 8, 8);
+    expect(drawn()).toEqual(['pond-2']);
+    expect(session.getState().water).toMatchObject([
+      { id: 'pond', empty: true, covered: true },
+      { id: 'pond-2', empty: false, covered: false },
+    ]);
+    // Lowered under the first, it goes and the first is back.
+    await session.perform({ type: 'setWater', id: 'pond-2', level: level - 0.7 });
+    expect(drawn()).toEqual(['pond']);
+    await session.perform({ type: 'setWater', id: 'pond-2', level });
+    expect(drawn()).toEqual(['pond-2']);
+    await session.perform({ type: 'removeWater', id: 'pond-2' });
+    expect(drawn()).toEqual(['pond']);
+    expect(session.getState().water).toMatchObject([{ id: 'pond', empty: false, covered: false }]);
+    session.dispose();
+  });
+
+  it("should count each drawn body's depth image in the texture total", async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await placeWater(session, 8, 8);
+    let plain = 0;
+    await until(() => {
+      const before = plain;
+      plain = session.getState().textures;
+      return plain > 0 && plain === before;
+    });
+    await session.perform({
+      type: 'setWater',
+      id: 'pond',
+      depth: { shallow: [0.4, 0.9, 0.8, 0.1], deep: [0, 0.3, 0.5, 0.7], range: 2 },
+    });
+    // The totals follow a change to the ground.
+    await session.perform({ type: 'setMode', mode: 'sculpt' });
+    await stroke(session, 3, 3, 100);
+    await until(() => session.getState().textures === plain + 1);
+    session.dispose();
+  });
+
   it('should cover open ground with water up to the scene edge', async () => {
     const session = await start();
     await session.perform({ type: 'setMode', mode: 'water' });

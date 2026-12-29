@@ -7,26 +7,44 @@ import { contentHash, writeGlb } from './glb';
 import type { ChunkMesh } from './mesh';
 import { VISIBLE_LIFT } from './mesh';
 import { fetchBytes } from './fetch-bytes';
-import waterNormal from './textures/water-normal.png';
+import { encodeSmallPngRgba } from './png-write';
+import waterNormal from './textures/water-waves.png';
 
 /** The water's normal map in the scene, and the editor's copy of it. */
-export const WATER_NORMAL_PATH = `${TEXTURE_DIR}/water-normal.png`;
+export const WATER_NORMAL_PATH = `${TEXTURE_DIR}/water-waves.png`;
 export const WATER_NORMAL_URL: string = waterNormal;
 
-/** Metres one repeat of the water's ripples covers. */
-const RIPPLE_TILE_METRES = 6;
-/** Copies of the ripple layer the model takes turns showing; each adds its blocks' triangles. */
-const RIPPLE_COPIES = 6;
-/** Metres a second the ripples drift along each axis. */
-const RIPPLE_SPEED = 0.12;
+/**
+ * The ripple layers, which slide across each other so the surface never looks like one sheet
+ * moving: metres one repeat covers, and the repeats each drifts along x and z in a cycle.
+ */
+const RIPPLE_LAYERS = [
+  { tile: 8.5, drift: [1, 0] },
+  { tile: 6, drift: [0, -1] },
+] as const;
+/**
+ * Copies of each layer the model takes turns showing; each adds its blocks' triangles. With
+ * nine, no slide goes further than half a metre from the middle.
+ */
+const RIPPLE_COPIES = 9;
+/** Seconds the ripples take to be back where they started. */
+const RIPPLE_CYCLE = 18;
 /** Metres a side of a ripple block. */
 const RIPPLE_BLOCK_METRES = 2;
-/** Water this deep or more shows the ripples fully; they fade out towards the shore. */
-const RIPPLE_FADE_METRES = 0.3;
-/** How much of what is under it the ripple layer hides. */
-const RIPPLE_ALPHA = 0.35;
-/** Above the water, so the two surfaces don't fight. */
+/** How much of what is under it a ripple layer hides. */
+const RIPPLE_ALPHA = 0.6;
+/** Between the water and each layer over it, so the surfaces don't fight. */
 const RIPPLE_LIFT = 0.01;
+/** How far over the water the still surface along the scene's border lies, over every layer. */
+const BORDER_LIFT = 0.05;
+/**
+ * How much lower each surface sorts than the next one over it, metres. Clients draw see-through
+ * meshes farthest first, and a slide moves the ripples: sorted at the same height, the still
+ * water would often draw over them. The Bevy client measures to the node, so the node sits this
+ * much lower and its mesh is raised to match; the Unity client measures to the middle of the
+ * mesh's bounds, so {@link lowerBounds} pulls that down as far.
+ */
+const DRAW_ORDER_DROP = 20;
 /** A hidden copy's scale: zero would leave no inverse for its normals. */
 const RIPPLE_HIDDEN = 0.0001;
 /** How far under the rim the water settles by default, metres. */
@@ -382,8 +400,10 @@ export type WaterMesh = ChunkMesh & {
   /** Scene position of the mesh's origin: the middle of the water at its level. */
   origin: { x: number; y: number; z: number };
   triangles: number;
-  /** Where the moving ripples lie, and how opaque at each corner. */
+  /** Where the moving ripples lie. */
   rippleRects: RippleRect[];
+  /** Water along the scene's border that the ripples' moving edge can uncover. */
+  borderRects: RippleRect[];
 };
 
 /** Default depth colours of each style, shallow then deep (linear RGBA). */
@@ -411,7 +431,8 @@ export function depthColours(body: WaterBody) {
  * aside), merged into as few rectangles as rows of equal runs allow. With depth colours,
  * the ground under it is read in blocks of about a metre: blocks at least `depthRange`
  * deep merge as before in the deep colour, and the rest are drawn block by block, each
- * corner coloured by the depth under it. Null when the body holds no water.
+ * corner's texture coordinate picking the colour of the depth under it from
+ * {@link depthGradient}. Null when the body holds no water.
  */
 export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | null {
   const region = floodRegion(field, body);
@@ -515,7 +536,6 @@ export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | nul
   const normals = new Float32Array(count * 3);
   const tangents = new Float32Array(count * 4);
   const uvs = new Float32Array(count * 2);
-  const colors = depth ? new Float32Array(count * 4) : undefined;
   const indices = new Uint32Array(all.length * 6);
   all.forEach((r, k) => {
     const corners = [
@@ -531,91 +551,197 @@ export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | nul
       positions.set([x - origin.x, 0, z - origin.z], v * 3);
       normals.set([0, 1, 0], v * 3);
       tangents.set([1, 0, 0, 1], v * 4);
-      uvs.set([x / RIPPLE_TILE_METRES, z / RIPPLE_TILE_METRES], v * 2);
-      if (colors && depth) {
+      uvs.set([x, z], v * 2);
+      if (depth) {
         const t = k < rects.length ? 1 : Math.min(1, Math.max(0, depthAt(col, row) / depth.range));
         // Ease in, so the shallow colour holds only right at the shore.
         const e = Math.sqrt(t);
-        for (let i = 0; i < 4; i++)
-          colors[v * 4 + i] = depth.shallow[i] + (depth.deep[i] - depth.shallow[i]) * e;
+        uvs.set([(0.5 + e * (GRADIENT_WIDTH - 1)) / GRADIENT_WIDTH, 0.5], v * 2);
       }
     });
     indices.set([k * 4, k * 4 + 2, k * 4 + 1, k * 4, k * 4 + 3, k * 4 + 2], k * 6);
   });
+  const { sliding, border } = rippleRects(field, body, wet);
   return {
     positions,
     normals,
     tangents,
     uvs,
-    colors,
     indices,
     origin,
     triangles: all.length * 2,
-    rippleRects: rippleRects(field, body, wet),
+    rippleRects: sliding,
+    borderRects: border,
   };
 }
 
 /**
- * The ripple layer: blocks of RIPPLE_BLOCK_METRES holding water, each corner as opaque as the
- * water there is deep up to RIPPLE_FADE_METRES, so the layer fades out at the shore and its
- * slide doesn't show a hard edge. Fully opaque blocks merge into row runs. Blocks with a hole
- * are left out, so no film shows over one.
+ * Where the ripple layers lie: the blocks of RIPPLE_BLOCK_METRES holding water and the ones
+ * around them, merged into row runs. A layer slides and then jumps back, so its edge must stay
+ * out of sight. Past the shore the ground hides it, and no film may slide over a lower dry
+ * hollow: a block near one is cut to the cells that stay clear of it and those the water needs,
+ * which come first where the two are a slide apart. A block with a hole is left out.
+ *
+ * The layers also never slide out of the scene, where the Bevy client draws a red warning. Their
+ * edge then moves over open water along the border, so `border` has the water it can uncover,
+ * for a still surface that hides it.
  */
 function rippleRects(
   field: TerrainField,
   body: WaterBody,
   wet: (col: number, row: number) => boolean,
-): RippleRect[] {
-  const step = Math.max(1, Math.round(RIPPLE_BLOCK_METRES / field.cellSize));
-  const columns = Math.ceil(field.cellColumns / step);
-  const rows = Math.ceil(field.cellRows / step);
-  const blocks = new Uint8Array(columns * rows);
-  for (let row = 0; row < field.cellRows; row++) {
-    for (let col = 0; col < field.cellColumns; col++) {
-      const block = Math.floor(row / step) * columns + Math.floor(col / step);
-      if (field.flags[field.cellIndex(col, row)] & CELL_HOLE) blocks[block] = 2;
-      else if (wet(col, row) && blocks[block] === 0) blocks[block] = 1;
+): { sliding: RippleRect[]; border: RippleRect[] } {
+  const { cellColumns, cellRows } = field;
+  const inScene = (col: number, row: number) =>
+    row >= 0 && col >= 0 && row < cellRows && col < cellColumns && field.ownsCell(col, row);
+  const isWet = (col: number, row: number) => inScene(col, row) && wet(col, row);
+  const showsFilm = (col: number, row: number) =>
+    inScene(col, row) &&
+    !wet(col, row) &&
+    [
+      field.index(col, row),
+      field.index(col + 1, row),
+      field.index(col, row + 1),
+      field.index(col + 1, row + 1),
+    ].some(v => field.heights[v] < body.level);
+
+  // Cells the layers slide over from the middle, along x and along z.
+  const slides = RIPPLE_LAYERS.map((_, layer) => slideStart(layer));
+  const cellsAcross = (metres: number[]) =>
+    Math.ceil(Math.max(...metres.map(Math.abs)) / field.cellSize - 1e-6);
+  const reachX = cellsAcross(slides.map(({ x }) => x));
+  const reachZ = cellsAcross(slides.map(({ z }) => z));
+  const slidesOver = (
+    col: number,
+    row: number,
+    test: (col: number, row: number) => boolean,
+  ): boolean => {
+    for (let c = col - reachX; c <= col + reachX; c++) if (test(c, row)) return true;
+    for (let r = row - reachZ; r <= row + reachZ; r++) if (test(col, r)) return true;
+    return false;
+  };
+  const leavesScene = new Uint8Array(cellColumns * cellRows);
+  for (let row = 0; row < cellRows; row++) {
+    for (let col = 0; col < cellColumns; col++) {
+      if (slidesOver(col, row, (c, r) => !inScene(c, r))) leavesScene[row * cellColumns + col] = 1;
     }
   }
-  const col = (bc: number) => Math.min(field.cellColumns, bc * step);
-  const row = (br: number) => Math.min(field.cellRows, br * step);
-  const alpha = (c: number, r: number) =>
-    Math.min(1, Math.max(0, (body.level - field.heightAt(c, r)) / RIPPLE_FADE_METRES));
-  const out: RippleRect[] = [];
+  const leaveOut = (col: number, row: number) =>
+    leavesScene[row * cellColumns + col] === 1 ||
+    (slidesOver(col, row, showsFilm) && !slidesOver(col, row, isWet));
+
+  const step = Math.max(1, Math.round(RIPPLE_BLOCK_METRES / field.cellSize));
+  const columns = Math.ceil(cellColumns / step);
+  const rows = Math.ceil(cellRows / step);
+  const NONE = 0;
+  const WATER = 1;
+  const CLOSED = 2;
+  const blocks = new Uint8Array(columns * rows);
+  for (let row = 0; row < cellRows; row++) {
+    for (let col = 0; col < cellColumns; col++) {
+      const block = Math.floor(row / step) * columns + Math.floor(col / step);
+      if (blocks[block] === CLOSED) continue;
+      if (field.flags[field.cellIndex(col, row)] & CELL_HOLE) blocks[block] = CLOSED;
+      else if (wet(col, row)) blocks[block] = WATER;
+    }
+  }
+  const besideWater = (bc: number, br: number) => {
+    for (let r = Math.max(0, br - 1); r <= Math.min(rows - 1, br + 1); r++) {
+      for (let c = Math.max(0, bc - 1); c <= Math.min(columns - 1, bc + 1); c++) {
+        if (blocks[r * columns + c] === WATER) return true;
+      }
+    }
+    return false;
+  };
+  const cells = (col0: number, row0: number, col1: number, row1: number): RippleRect => ({
+    x0: field.xOf(col0),
+    z0: field.zOf(row0),
+    x1: field.xOf(col1),
+    z1: field.zOf(row1),
+  });
+  const sliding: RippleRect[] = [];
   for (let br = 0; br < rows; br++) {
+    const row0 = br * step;
+    const row1 = Math.min(cellRows, row0 + step);
     let open: RippleRect | null = null;
     for (let bc = 0; bc < columns; bc++) {
-      if (blocks[br * columns + bc] !== 1) {
+      const kind = blocks[br * columns + bc];
+      if (kind === CLOSED || (kind === NONE && !besideWater(bc, br))) {
         open = null;
         continue;
       }
-      const c0 = col(bc);
-      const c1 = col(bc + 1);
-      const r0 = row(br);
-      const r1 = row(br + 1);
-      const corners: RippleRect['alpha'] = [
-        alpha(c0, r0),
-        alpha(c1, r0),
-        alpha(c1, r1),
-        alpha(c0, r1),
-      ];
-      const full = corners.every(a => a === 1);
-      if (full && open) {
-        open.x1 = field.xOf(c1);
-        continue;
+      const col0 = bc * step;
+      const col1 = Math.min(cellColumns, col0 + step);
+      const cut: RippleRect[] = [];
+      let whole = true;
+      for (let row = row0; row < row1; row++) {
+        let start = col0;
+        for (let col = col0; col <= col1; col++) {
+          const gap = col < col1 && leaveOut(col, row);
+          if (gap) whole = false;
+          if (!gap && col < col1) continue;
+          if (col > start) cut.push(cells(start, row, col, row + 1));
+          start = col + 1;
+        }
       }
-      const rect: RippleRect = {
-        x0: field.xOf(c0),
-        z0: field.zOf(r0),
-        x1: field.xOf(c1),
-        z1: field.zOf(r1),
-        alpha: corners,
-      };
-      out.push(rect);
-      open = full ? rect : null;
+      if (!whole) {
+        sliding.push(...cut);
+        open = null;
+      } else if (open) open.x1 = field.xOf(col1);
+      else {
+        open = cells(col0, row0, col1, row1);
+        sliding.push(open);
+      }
     }
   }
-  return out;
+
+  const uncovered = (col: number, row: number) =>
+    wet(col, row) &&
+    slidesOver(col, row, (c, r) => !inScene(c, r) || leavesScene[r * cellColumns + c] === 1);
+  const border: RippleRect[] = [];
+  // Runs of the row before, by where they start, so equal ones join into one.
+  let above = new Map<number, RippleRect>();
+  for (let row = 0; row < cellRows; row++) {
+    const here = new Map<number, RippleRect>();
+    for (let col = 0; col < cellColumns; col++) {
+      if (!uncovered(col, row)) continue;
+      const start = col;
+      while (col < cellColumns && uncovered(col, row)) col++;
+      const run = cells(start, row, col, row + 1);
+      const over = above.get(start);
+      if (over && over.x1 === run.x1) {
+        over.z1 = run.z1;
+        here.set(start, over);
+      } else {
+        border.push(run);
+        here.set(start, run);
+      }
+    }
+    above = here;
+  }
+  return { sliding, border };
+}
+
+/** How far under its surface a ripple layer's node sits; the top layer's is on it. */
+const rippleDrop = (layer: number) => (RIPPLE_LAYERS.length - 1 - layer) * DRAW_ORDER_DROP;
+
+/**
+ * The mesh with the middle of its bounds `drop` metres lower, by a triangle with no area under
+ * it that draws nothing.
+ */
+function lowerBounds<M extends ChunkMesh & { tangents: Float32Array }>(mesh: M, drop: number): M {
+  if (drop === 0) return mesh;
+  const { positions, normals, tangents, uvs, indices } = mesh;
+  const vertex = positions.length / 3;
+  const add = (values: Float32Array, extra: number[]) => Float32Array.from([...values, ...extra]);
+  return {
+    ...mesh,
+    positions: add(positions, [positions[0], positions[1] - 2 * drop, positions[2]]),
+    normals: add(normals, [0, 1, 0]),
+    tangents: add(tangents, [1, 0, 0, 1]),
+    ...(uvs ? { uvs: add(uvs, [uvs[0], uvs[1]]) } : {}),
+    indices: Uint32Array.from([...indices, vertex, vertex, vertex]),
+  };
 }
 
 type RippleRect = {
@@ -623,23 +749,33 @@ type RippleRect = {
   z0: number;
   x1: number;
   z1: number;
-  /** Corners' opacity: (x0, z0), (x1, z0), (x1, z1), (x0, z1). */
-  alpha: [number, number, number, number];
 };
 
 /**
- * One copy of the ripple layer, its texture shifted `shift` repeats along both axes: the
- * model shows one copy at a time and slides it, so the ripples drift (see `rippleAnimation`).
+ * One copy of a ripple layer, its texture shifted `shift` of the layer's drift: the model
+ * shows one copy at a time and slides it, so the ripples drift (see `rippleAnimation`).
  */
-function rippleCopy(mesh: WaterMesh, shift: number) {
-  const count = mesh.rippleRects.length * 4;
+function rippleCopy(mesh: WaterMesh, layer: number, shift: number) {
+  const drop = rippleDrop(layer);
+  return lowerBounds(ripplePlane(mesh.rippleRects, mesh.origin, layer, drop, shift), drop);
+}
+
+/** The rects as one flat mesh `y` over `origin`, with a layer's waves `shift` cycles on. */
+function ripplePlane(
+  rects: readonly RippleRect[],
+  origin: WaterMesh['origin'],
+  layer: number,
+  y: number,
+  shift = 0,
+) {
+  const { tile, drift } = RIPPLE_LAYERS[layer];
+  const count = rects.length * 4;
   const positions = new Float32Array(count * 3);
   const normals = new Float32Array(count * 3);
   const tangents = new Float32Array(count * 4);
   const uvs = new Float32Array(count * 2);
-  const colors = new Float32Array(count * 4);
-  const indices = new Uint32Array(mesh.rippleRects.length * 6);
-  mesh.rippleRects.forEach((r, k) => {
+  const indices = new Uint32Array(rects.length * 6);
+  rects.forEach((r, k) => {
     [
       [r.x0, r.z0],
       [r.x1, r.z0],
@@ -647,15 +783,24 @@ function rippleCopy(mesh: WaterMesh, shift: number) {
       [r.x0, r.z1],
     ].forEach(([x, z], c) => {
       const v = k * 4 + c;
-      positions.set([x - mesh.origin.x, 0, z - mesh.origin.z], v * 3);
+      positions.set([x - origin.x, y, z - origin.z], v * 3);
       normals.set([0, 1, 0], v * 3);
       tangents.set([1, 0, 0, 1], v * 4);
-      uvs.set([x / RIPPLE_TILE_METRES - shift, z / RIPPLE_TILE_METRES - shift], v * 2);
-      colors.set([1, 1, 1, r.alpha[c]], v * 4);
+      uvs.set([x / tile - shift * drift[0], z / tile - shift * drift[1]], v * 2);
     });
     indices.set([k * 4, k * 4 + 2, k * 4 + 1, k * 4, k * 4 + 3, k * 4 + 2], k * 6);
   });
-  return { positions, normals, tangents, uvs, colors, indices };
+  return { positions, normals, tangents, uvs, indices };
+}
+
+/**
+ * Where a ripple layer's slide starts; it ends at the opposite point. Centred on the water, so
+ * the layer strays from it as little as it can.
+ */
+function slideStart(layer: number): { x: number; y: number; z: number } {
+  const { tile, drift } = RIPPLE_LAYERS[layer];
+  const [x, z] = drift.map(repeats => -(repeats * tile) / RIPPLE_COPIES / 2);
+  return { x, y: RIPPLE_LIFT * (layer + 1) - rippleDrop(layer), z };
 }
 
 /**
@@ -666,52 +811,77 @@ function rippleCopy(mesh: WaterMesh, shift: number) {
  * don't take, so this is the way that reaches every client.
  */
 function rippleAnimation(first: number): GlbAnimation {
-  const slot = RIPPLE_TILE_METRES / RIPPLE_SPEED / RIPPLE_COPIES;
-  const share = RIPPLE_TILE_METRES / RIPPLE_COPIES;
+  const slot = RIPPLE_CYCLE / RIPPLE_COPIES;
   const hidden = [RIPPLE_HIDDEN, RIPPLE_HIDDEN, RIPPLE_HIDDEN];
   const shown = [1, 1, 1];
   const channels: GlbAnimation['channels'] = [];
-  for (let k = 0; k < RIPPLE_COPIES; k++) {
-    const start = k * slot;
-    const end = start + slot;
-    channels.push({
-      node: first + k,
-      path: 'scale',
-      interpolation: 'STEP',
-      times: k === 0 ? [0, end, RIPPLE_COPIES * slot] : [0, start, end],
-      values: k === 0 ? [...shown, ...hidden, ...hidden] : [...hidden, ...shown, ...hidden],
-    });
-    channels.push({
-      node: first + k,
-      path: 'translation',
-      interpolation: 'LINEAR',
-      times: [start, end],
-      values: [0, RIPPLE_LIFT, 0, share, RIPPLE_LIFT, share],
-    });
-  }
+  RIPPLE_LAYERS.forEach((_, layer) => {
+    const { x, y, z } = slideStart(layer);
+    for (let k = 0; k < RIPPLE_COPIES; k++) {
+      const node = first + layer * RIPPLE_COPIES + k;
+      const start = k * slot;
+      const end = start + slot;
+      channels.push({
+        node,
+        path: 'scale',
+        interpolation: 'STEP',
+        times: k === 0 ? [0, end, RIPPLE_CYCLE] : [0, start, end],
+        values: k === 0 ? [...shown, ...hidden, ...hidden] : [...hidden, ...shown, ...hidden],
+      });
+      channels.push({
+        node,
+        path: 'translation',
+        interpolation: 'LINEAR',
+        times: [start, end],
+        values: [x, y, z, -x, y, -z],
+      });
+    }
+  });
   return { name: 'ripples', channels };
 }
 
+/** A mirror tinted with the water's colour: what moves is the sky it reflects. */
 const rippleMaterial = (body: WaterBody): GlbMaterial => {
-  const [r, g, b] = depthColours(body)?.shallow ?? WATER_COLOURS[body.style];
+  const [r, g, b] = depthColours(body)?.deep ?? WATER_COLOURS[body.style];
   return {
     name: `ripples_${body.style}`,
     baseColor: [r, g, b, RIPPLE_ALPHA],
-    roughness: 0.05,
-    metallic: 0,
+    roughness: body.style === 'swamp' ? 0.12 : 0,
+    metallic: 0.8,
     normalTexture: { uri: textureUri(WATER_NORMAL_PATH), mimeType: 'image/png' },
     alphaMode: 'BLEND',
   };
 };
 
-const waterMaterial = (body: WaterBody): GlbMaterial => ({
+const GRADIENT_WIDTH = 64;
+const GRADIENT_HEIGHT = 4;
+
+/**
+ * The depth colours as an image, shallow on its left to deep on its right. The Unity client
+ * ignores a model's vertex colours, so the colour has to come from a texture.
+ */
+function depthGradient(depth: NonNullable<ReturnType<typeof depthColours>>): Uint8Array {
+  const toSrgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+  const pixels = new Uint8Array(GRADIENT_WIDTH * GRADIENT_HEIGHT * 4);
+  for (let i = 0; i < pixels.length; i++) {
+    const channel = i % 4;
+    const t = (Math.floor(i / 4) % GRADIENT_WIDTH) / (GRADIENT_WIDTH - 1);
+    const value = depth.shallow[channel] + (depth.deep[channel] - depth.shallow[channel]) * t;
+    pixels[i] = Math.round(Math.min(1, channel === 3 ? value : toSrgb(value)) * 255);
+  }
+  return encodeSmallPngRgba(GRADIENT_WIDTH, GRADIENT_HEIGHT, pixels);
+}
+
+const waterMaterial = (body: WaterBody, depth = depthColours(body)): GlbMaterial => ({
   name: `water_${body.style}`,
-  // With depth colours, the vertices carry the colour and how see-through it is.
-  baseColor: depthColours(body) ? [1, 1, 1, 1] : WATER_COLOURS[body.style],
-  // A swamp's surface is dull; clear water shines.
-  roughness: body.style === 'swamp' ? 0.4 : 0.08,
+  baseColor: depth ? [1, 1, 1, 1] : WATER_COLOURS[body.style],
+  ...(depth && {
+    texture: { uri: 'water-depth.png', mimeType: 'image/png', bytes: depthGradient(depth) },
+  }),
+  // Dull: a still reflection here would hide the moving ones in the ripples over it.
+  roughness: 1,
   metallic: 0,
-  normalTexture: { uri: textureUri(WATER_NORMAL_PATH), mimeType: 'image/png' },
+  // No waves of its own: still ones would hide that the ripples over it move.
   alphaMode: 'BLEND',
 });
 
@@ -723,16 +893,68 @@ export type BakedWater = {
   triangles: number;
 };
 
+/**
+ * The bodies that lie under another one, by id. Water fills all the ground it reaches, so where
+ * two bodies meet, the lower one is wholly inside the higher one. Drawing both shows a second
+ * sheet through the first, and clients swap which one they draw on top as the ripples slide.
+ * Of bodies at one level, the first stays.
+ */
+export function coveredWater(field: TerrainField, bodies: readonly WaterBody[]): Set<string> {
+  const covered = new Set<string>();
+  if (bodies.length < 2) return covered;
+  const spots = bodies.map(body => vertexAt(field, body.x, body.z));
+  bodies.forEach((over, i) => {
+    const region = floodRegion(field, over);
+    bodies.forEach((under, k) => {
+      if (k === i || spots[k] < 0 || !region[spots[k]]) return;
+      if (over.level > under.level || (over.level === under.level && i < k)) covered.add(under.id);
+    });
+  });
+  return covered;
+}
+
 /** A body's model: see-through water with ripples, no collider. Null when it holds none. */
 export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | null {
   const mesh = waterMesh(field, body);
   if (!mesh) return null;
-  const ripples = Array.from({ length: RIPPLE_COPIES }, (_, k) => ({
-    name: `ripples_${k}`,
-    mesh: rippleCopy(mesh, k / RIPPLE_COPIES),
-    material: rippleMaterial(body),
-  }));
-  const nodes = [{ name: 'water', mesh, material: waterMaterial(body) }];
+  const material = rippleMaterial(body);
+  const ripples = RIPPLE_LAYERS.flatMap((_, layer) =>
+    Array.from({ length: RIPPLE_COPIES }, (_copy, k) => ({
+      name: `ripples_${layer}_${k}`,
+      mesh: rippleCopy(mesh, layer, k / RIPPLE_COPIES),
+      material,
+      // At rest, as in the editor's stopped scene, only the first copy shows.
+      translation: slideStart(layer),
+      scale: k === 0 ? 1 : RIPPLE_HIDDEN,
+    })),
+  );
+  const drop = RIPPLE_LAYERS.length * DRAW_ORDER_DROP;
+  const nodes = [
+    {
+      name: 'water',
+      mesh: lowerBounds(
+        { ...mesh, positions: mesh.positions.map((p, i) => (i % 3 === 1 ? p + drop : p)) },
+        drop,
+      ),
+      material: waterMaterial(body),
+      translation: { x: 0, y: -drop, z: 0 },
+    },
+    ...(mesh.borderRects.length > 0
+      ? [
+          {
+            name: 'border',
+            mesh: ripplePlane(mesh.borderRects, mesh.origin, 0, BORDER_LIFT),
+            // Solid, so it hides the ripples' edge under it whatever is drawn first.
+            material: {
+              ...material,
+              name: `${material.name}_border`,
+              baseColor: [...material.baseColor.slice(0, 3), 1] as GlbMaterial['baseColor'],
+              alphaMode: 'OPAQUE' as const,
+            },
+          },
+        ]
+      : []),
+  ];
   const bytes =
     mesh.rippleRects.length > 0
       ? writeGlb([...nodes, ...ripples], undefined, rippleAnimation(nodes.length))
@@ -742,7 +964,8 @@ export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | nu
     path: waterPath(body.id, contentHash(bytes)),
     bytes,
     origin: mesh.origin,
-    triangles: mesh.triangles + RIPPLE_COPIES * mesh.rippleRects.length * 2,
+    triangles:
+      mesh.triangles + (ripples.length * mesh.rippleRects.length + mesh.borderRects.length) * 2,
   };
 }
 

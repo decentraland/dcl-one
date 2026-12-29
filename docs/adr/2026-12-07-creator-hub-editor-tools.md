@@ -279,7 +279,10 @@ The tools' pictures (presets, textures) are files beside the bundle
   scene's edge or onto an unowned parcel. Where no hollow holds water, the click puts open water
   0.5 m over the ground there: it covers all the connected lower ground and stops flat at the
   scene's border, as the Island preset's sea does. It is refused where water already covers the
-  point, since a second sheet would lie over or under the first. A body fills from one saved
+  point, since a second sheet would lie over or under the first. A hollow can still be filled
+  higher than the water in it. Where bodies overlap, only the highest gets a model: the lower ones
+  stay in the settings, the panel says that other water covers them, and they show again when the
+  water over them is lowered or removed. A body fills from one saved
   point; when an edit raises the ground over that point (a layer's cover included), or the scene
   loses its parcel, the point moves to ground the body still covers, so an island doesn't remove
   the sea around it. The session keeps these moves and applies them again at every save, since
@@ -295,7 +298,7 @@ The tools' pictures (presets, textures) are files beside the bundle
   sky that the water materials reflect to a quarter, because its sky is far brighter than
   Explorer's and would wash the water out to white. The three styles differ in colour, depth colours,
   see-through amount and roughness: Lake is deep blue, Tropical clear turquoise and Swamp
-  murky olive. The same model carries the moving ripple layer and its loop (see Consequences).
+  murky olive. The same model carries the moving ripple layers and their loop (see Consequences).
 - **Scatter:** one model per parcel and scattered model,
   `assets/terrain/chunks/scatter/<x>_<y>-<model>.<hash>.glb`, repeating the source model's node
   tree once per copy while storing its meshes, materials and images once, so each copy costs only
@@ -529,14 +532,28 @@ and mirrored copies add blocks along a line or beside one that is there.
   only on the entity that carries the `Material`, and a `Material` never reaches a
   `GltfContainer`'s meshes; a `MeshRenderer` of the water model would, but the scene host the
   Bevy editor runs on (the published inspector bundled in `@dcl/sdk-commands`) keeps an older
-  `MeshRenderer` without the glTF mesh option and saves it empty, which every client draws as a
-  box. So each water model carries a ripple layer in a few copies, each with its texture a
-  step further on, and a looping animation that shows one copy at a time and slides it one
-  step: each hand-over matches, and the last meets the first. Clients play a model's first
-  clip without an `Animator`, so no component and no SDK version is needed. The layer is
-  built from 2 m blocks that fade out where the water is shallow, so its slide leaves no hard
-  edge at the shore; each copy adds its blocks' triangles. The editor's frozen scene shows it
-  still. A load removes the ripple entities an earlier build put under water bodies.
+  `MeshRenderer` without the glTF mesh option and saves it empty, which every client draws as
+  a box. So each water model carries two ripple layers that drift across each other, each in a
+  few copies with their texture a step further on, and a looping animation that shows one copy
+  of each at a time and slides it one step: each hand-over matches, and the last meets the
+  first. The layers are tinted mirrors with a soft normal map, as in Decentraland's Fishing
+  Islands scene: what moves is the sky they reflect. The surface under them is matte, since a
+  still reflection hides the motion. Clients draw see-through meshes farthest first, and a
+  slide moves the ripples, so each surface sorts 20 m below the next one: its node sits that
+  much lower with its mesh raised to match (the Bevy client sorts by node), and an empty
+  triangle lowers the middle of its bounds (the Unity client sorts by bounds). Another
+  see-through surface centred on the same spot can still draw over the ripples. Depth colours
+  are a small gradient image inside the model, since the Unity client ignores vertex colours.
+  Clients play a model's first clip without an `Animator`, so no component and no SDK version
+  is needed. A copy jumps back when its turn ends, so the layers' edge stays out of sight: they
+  are built from 2 m blocks that reach past the shore, where the ground hides them, and are cut
+  to keep clear of dry ground lower than the water. They also never slide past the scene's
+  border, where the Bevy client draws a red warning; a still, solid strip of the same material
+  covers the water their edge uncovers there. Nine copies keep each slide under half a
+  metre from the middle, and each copy adds its blocks' triangles. The ripples move in the
+  editor too: its frozen scene stops scene code, not a model's own clip. Water baked before a
+  change to the ripples keeps its look until it is baked again. A load removes the ripple
+  entities an earlier build put under water bodies.
 - A texture already copied into a scene stays as it was when a starter texture changes; the
   creator picks the new file for the layer to use it.
 - In the Bevy editor, the engine's landscape ground draws red around and under the scene. The

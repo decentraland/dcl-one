@@ -15,7 +15,7 @@ import { STAMP_PRESETS } from '../stamps';
 import { GRASS_CARD_PATH } from '../grass';
 import { readHeightmap } from '../heightmap';
 import type { ScatterCopies } from '../scatter';
-import { WATER_NORMAL_PATH } from '../water';
+import { WATER_NORMAL_PATH, coveredWater, depthColours } from '../water';
 import { BUILTIN_TEXTURES, starterTextureBytes } from '../layers';
 import { fitTexture, readImageInfo, textureProblem } from '../image';
 import { clampPaint, layerTexturePath } from '../layer-edits';
@@ -132,8 +132,19 @@ export function installLoad(shared: Shared): void {
       return { ...model, copies, problem: shared.scatterProblems.get(model.src) ?? null };
     });
 
-  const waterViews = (): TerrainWaterView[] =>
-    shared.settings.water.map(body => ({ ...body, empty: !shared.waterEntities.has(body.id) }));
+  const waterViews = (): TerrainWaterView[] => {
+    const { water } = shared.settings;
+    const drawn = (body: { id: string }) => shared.waterEntities.has(body.id);
+    const covered =
+      shared.field && !water.every(drawn)
+        ? coveredWater(shared.bakedNow(), water)
+        : new Set<string>();
+    return water.map(body => ({
+      ...body,
+      empty: !drawn(body),
+      covered: !drawn(body) && covered.has(body.id),
+    }));
+  };
 
   /**
    * The state the panel lists from the settings: scatter models, water and the totals. The
@@ -177,6 +188,10 @@ export function installLoad(shared: Shared): void {
     const layers = usage.layers.map(i => shared.settings.layers[i]).filter(Boolean);
     const textures = new Set(layers.map(l => l.texture));
     if (shared.waterEntities.size > 0) textures.add(WATER_NORMAL_PATH);
+    // Each drawn body with depth colours holds its own gradient image.
+    for (const body of shared.settings.water) {
+      if (shared.waterEntities.has(body.id) && depthColours(body)) textures.add(`depth:${body.id}`);
+    }
     const grass = totalGrassTriangles() > 0;
     if (grass) textures.add(GRASS_CARD_PATH);
     const n = shared.chunks.size || 1;

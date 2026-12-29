@@ -8,7 +8,14 @@ import type { ScatterCopy, WaterBody } from '../codec';
 import { encodeScatter, scatterPath } from '../codec';
 import type { BakedGrass } from '../grass';
 import { GRASS_CARD_PATH, bakeGrass, grassCardBytes } from '../grass';
-import { WATER_NORMAL_PATH, bakeWater, waterNormalBytes, waterProbe, wetParcels } from '../water';
+import {
+  WATER_NORMAL_PATH,
+  bakeWater,
+  coveredWater,
+  waterNormalBytes,
+  waterProbe,
+  wetParcels,
+} from '../water';
 import type { WaterProbe } from '../water';
 import { bakeScatter } from '../scatter';
 import { followWater, moveDryPoints } from './water-points';
@@ -136,10 +143,20 @@ export function installSave(shared: Shared): void {
     ecs: EcsEdit[],
     baked?: TerrainField,
   ) => {
-    if (!shared.field || bodies.length === 0) return;
+    if (!shared.field) return;
     const ground = baked ?? shared.bakedNow();
+    const { water } = shared.settings;
+    const covered = coveredWater(ground, water);
+    // A change to one body may cover others, or uncover some that were not drawn.
+    const others = water.filter(
+      ({ id }) =>
+        !bodies.some(body => body.id === id) && covered.has(id) === shared.waterEntities.has(id),
+    );
     await putWater(
-      bodies.map(body => ({ body, baked: bakeWater(ground, body) })),
+      [...bodies, ...others].map(body => ({
+        body,
+        baked: covered.has(body.id) ? null : bakeWater(ground, body),
+      })),
       parent,
       files,
       ecs,
