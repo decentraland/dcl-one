@@ -100,7 +100,7 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
     !action || (fundsReady && !review) ? null : fundsReady && review ? (
       <FeeRow label="Network fee" value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId={feeTestId} />
     ) : (
-      <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
+      <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} ethUsd={view.usd.eth} />
     );
   return { action, view, done, under, close, screen, buying: funding.dialog !== null, fee, ready: !!review && fundsReady && !view.busy };
 }

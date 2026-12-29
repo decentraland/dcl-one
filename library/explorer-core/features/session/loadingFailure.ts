@@ -7,8 +7,9 @@ export const LOADING_TIMEOUT_MS = 120_000
 
 export type LoadingFailure = 'sessionEnded' | 'connectionError'
 
-/** Whether the player sees the loading screen: the entering phase, unless the scene editor or
- *  Create covers it. Its 2-minute limit counts while it shows, on every host. */
+/** The player sees loading during entry unless the scene editor or Create covers it.
+ *  A World password prompt or a platform ban blocking first entry stops the timer.
+ *  Every host starts a fresh two-minute timeout when the prompt closes or the ban lifts. */
 export function loadingScreenShown(input: { phase: string; editorMode: string; createOpen: boolean }): boolean {
   return input.phase === 'entering' && input.editorMode === 'off' && !input.createOpen
 }

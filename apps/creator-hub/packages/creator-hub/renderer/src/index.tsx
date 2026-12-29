@@ -41,7 +41,7 @@ import { Snackbar } from '/@/components/Snackbar';
 import { ScrollToTop } from '/@/components/ScrollToTop';
 import { AppErrorBoundary, RouteErrorBoundary } from '/@/components/ErrorBoundary';
 
-import { store } from '#store';
+import { startApp, store } from '#store';
 
 import '/@/themes';
 
@@ -113,6 +113,7 @@ if (isAiChatWindow || isConsoleWindow) {
     </React.StrictMode>,
   );
 } else {
+  void startApp();
   root.render(
     <React.StrictMode>
       <AppErrorBoundary name="app">

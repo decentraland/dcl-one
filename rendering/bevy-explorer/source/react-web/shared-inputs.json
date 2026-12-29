@@ -14859,7 +14859,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "1aace27bfa7ddd320f380008dddb13ff1132f3663c637b125f050c81ab0f82a9"
+      "sha256": "a4219a0c4ea6fe235184f970228c779a05a1d4595466ca925c47a13fdf0a6135"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
@@ -15473,7 +15473,7 @@
     },
     {
       "path": "library/explorer-core/features/session/loadingFailure.ts",
-      "sha256": "9d1184454ea374940e20c777d9b56964dd9dfb8df0fdfe193e5b2d1bba8ca878"
+      "sha256": "c18e5a6e4dcb3183d7c080ecb2b7cba2c03d35e24aa4550756f5f9051d13463b"
     },
     {
       "path": "library/explorer-core/features/session/loadingProgress.ts",
@@ -16013,7 +16013,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "fa6b50b50bf625e6674bd7c355d8918f1b7c8e5318b0d6568ef60dc1108a4923"
+      "sha256": "de0e39cd98288499f63d68bf209e9f451bac33fa52c01d8f9f05ab0f59bc660a"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18165,7 +18165,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/LoadingFailure.tsx",
-      "sha256": "6505af5ad5d0cdb10cc6890aca6dcc4867365fb5c1410d9ef477d88681388fb2"
+      "sha256": "1f6860e182a0695505c71266422e60c3dd07ae4205c0a622765cdc347ef862c0"
     },
     {
       "path": "library/ui/apps/hud/features/error/RealmErrorModal.tsx",
@@ -18757,7 +18757,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
-      "sha256": "232de4ea44eeb6a0754282a4dd1a5682f98f23030e3ed584c5485e893f9431f9"
+      "sha256": "56b825a171f9dff8fa0390d74505d224000c4f69b89ffd20eeb8031022ac1cb8"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/summary.ts",
@@ -18985,7 +18985,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "4cdd1ed726941684491e691b125ed035755d82521a112e23e562726bb3e37573"
+      "sha256": "42c1f5fb6ca5c511f68c1a238a04758f11179f78b583e0f8d1a9a17db9863fa7"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19849,7 +19849,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
-      "sha256": "ebe3ba3b794af1727306c658af5e450b6f93f5b23a1dade5af78cd0cb9ed900f"
+      "sha256": "d4da37145d5c3c3855f9bdf858b6590ba01b225f933c7212a87240aafb9c0520"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
@@ -19953,7 +19953,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
-      "sha256": "36faca9b697518a2b01168bf95f1a8e19a2142208b56e44cb47ac0600ad5a0e4"
+      "sha256": "539a4e8a91845c33eb0716d66d1313fd546a8f104bbb9fd6e58dbdb24fc5acc8"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
@@ -20125,7 +20125,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "d626359cbbefee5f7a9f99d1494f69da90373fa2df22e1fd203c7813d46888c4"
+      "sha256": "59e473cb6394b080749751c66b39adadee2c8e5ebeb0e35a67f56df9a695e876"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -20493,7 +20493,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumChecks.tsx",
-      "sha256": "16247dc023836418e94efe0477bbc17b1e27afd0e6c4873bacbe01544b1b5a19"
+      "sha256": "d0a65ca2d141d5c17fa02293cec1dc922039b42a9da915b40d4c6e2d568282f0"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumExplorer.tsx",
@@ -20501,7 +20501,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumFundsCheck.tsx",
-      "sha256": "c95eb49d3511ead92749a3e2b1ba4c1de4c9191394c760d6329b89b6361f3c7b"
+      "sha256": "34f993708b06691aec7128400a25c357569f9b52066042cf0ecaa44500fe4168"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumNotice.tsx",
@@ -20513,11 +20513,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "af8e69ab7412f2396bc0f563b2d8b786efc8f1026c13bbf94dbefe1e7b8e1459"
+      "sha256": "9ad912152e1f1915c7667d299c622bf1ea3c00dfc612789b22c24c2598ec79ca"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "996c1166bf6443d86d1faf36c2fec4c26aa29ae8b46546afed0aaf994d944d0b"
+      "sha256": "4e2265358ea17a440449fac08c426514e17b493b3a2404be0242b61b9442ff83"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -21061,7 +21061,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "34bb285be4a973d03e00a0c0a00e7bc68d764c4fe5cbc83bd0468b8d7dc3207e"
+      "sha256": "970a8ec75e59b48cece9d593dc02d72b3f62f62a9fefc2eea0625a2e4fd963a0"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",
@@ -63992,6 +63992,36 @@
       "kind": "test:dynamic"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/capturedSession.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingFailure.test.tsx",
+      "to": "library/ui/apps/hud/test/hudApp.tsx",
+      "kind": "test:dynamic"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
       "to": "library/explorer-core/features/session/loadingProgress.ts",
       "kind": "native:runtime"
@@ -68849,6 +68879,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {

@@ -79,8 +79,12 @@ export const useDispatch: () => AppDispatch = formerUseDispuseDispatch;
 export const useSelector: TypedUseSelectorHook<AppState> = formerUseSelector;
 export const createSelector = createDraftSafeSelector.withTypes<AppState>();
 
-// dispatch start up actions
-async function start() {
+/**
+ * Dispatches the start up actions. Only the main window calls it: they start the app's one inspector
+ * server, install the editor dependencies and check for updates, and starting the inspector again
+ * stops the server the main window loads its editor from.
+ */
+export async function startApp() {
   try {
     // fetch app version and user id
     await Promise.all([
@@ -118,8 +122,5 @@ async function start() {
     });
   }
 }
-
-// kick it off
-void start();
 
 export { store };
