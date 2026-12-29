@@ -232,7 +232,14 @@ class EngineCacheTests(unittest.TestCase):
             self.write(path, 'irrelevant')
         self.write(workspace, manifest + 'unrelated = "2"\n[patch.crates-io]\nother = {path = "elsewhere"}\n')
         self.assertEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
-        self.assertEqual(artifact.restore_preview(cache, self.root), info)
+        # A fresh runner has only the restored cache. Reuse both modules without Cargo.
+        for directory in artifact.PREVIEW_PARTS.values():
+            shutil.rmtree(self.root / directory)
+        with patch.object(build, 'ROOT', self.root), patch.object(build, 'compile_preview') as compile_preview:
+            self.assertEqual(build.prepare_preview(False, cache, True, {}), info)
+            compile_preview.assert_not_called()
+        for name in artifact.PREVIEW_REQUIRED:
+            self.assertEqual((self.root / artifact.PREVIEW / 'web' / name).read_bytes(), (cache / name).read_bytes())
         self.write(workspace, manifest.replace('crates/avatar', 'crates/another'))
         self.assertNotEqual(artifact.preview_lookup(self.root, hint), info['inputs'])
         self.write(workspace, manifest)

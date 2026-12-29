@@ -29,9 +29,12 @@ every other client file with `max-age=0`, so each visit revalidates those.
   in the target directory are covered by their generators and inputs.
 - The preview has its own Cargo lockfile and patches. Its key keeps those, the locked local
   packages' manifests, inherited workspace settings for locked packages, build scripts,
-  protocol, toolchain and the content cache script copied into both modules. An unknown
-  local package or a locked local crate absent from either backend keeps the full
-  fingerprint. The engine and assembled artifact retain independent integrity checks.
+  protocol and toolchain. The key also retains the engine fingerprint's inputs under
+  `library/vendor/basisu/` and `rendering/bevy-explorer/source/deploy/web/`, including
+  `engine/content_cache.js` copied into both modules. Edits to unused files in these
+  groups can invalidate the preview. An unknown local package or a locked local crate
+  absent from either backend keeps the full fingerprint. The engine and assembled
+  artifact retain independent integrity checks.
 - CI looks up previous file lists separately for the branch and main. Missing or stale lists can
   cause a cache miss. Builds without lists use the full fingerprint. A hit must pass
   verification against the cached modules' own lists, current inputs, optimization mode
