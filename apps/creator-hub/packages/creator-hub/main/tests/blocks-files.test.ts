@@ -143,7 +143,8 @@ describe('when a deploy collects the files of a scene', () => {
   it('should collect again with nothing left out when an edit saved then brings one back', async () => {
     const collect = vi.fn(async () => {
       const without = ignored();
-      if (without) write('assets/scene/main.composite', `{"src":"${block(4)}"}`);
+      // Another length: both writes can fall within one tick of the file's clock.
+      if (without) write('assets/scene/main.composite', `{ "src": "${block(4)}" }`);
       return without ? 'first' : 'second';
     });
     await expect(withoutUnusedBlocksFiles(dir, collect, discard)).resolves.toBe('second');

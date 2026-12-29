@@ -226,6 +226,17 @@ describe('the Blocks session', () => {
     expect(session.getState().selected).toMatchObject({ faces: 6, edges: 12 });
   });
 
+  it('should go on from a save that worked after one that failed', async () => {
+    await drawBox();
+    await session.perform({ type: 'mode', mode: 'push' });
+    importAsset.mockRejectedValueOnce(new Error('disk full'));
+    const first = drag([5, 2, 4.5], [5, 3, 4.5]);
+    await Promise.all([first, drag([5, 3, 4.5], [5, 4, 4.5])]);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(8);
+    await drag([5, 4, 4.5], [5, 4.5, 4.5]);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(9);
+  });
+
   it('should pull from the restored shape after an undo', async () => {
     await drawBox();
     const [{ entity, src }] = models();

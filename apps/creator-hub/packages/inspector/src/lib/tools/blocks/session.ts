@@ -591,6 +591,8 @@ export async function startBlocksSession(
   /** One save at a time, each from the block as it was when the edit ended. */
   let queue: Promise<void> = Promise.resolve();
   let saving = 0;
+  /** The newest shape each block was given, saved or still to be. */
+  const newest = new Map<string, Block>();
   const enqueue = (work: () => Promise<void>) => {
     saving++;
     queue = queue
@@ -651,7 +653,10 @@ export async function startBlocksSession(
     painting = painting && renumbered(painting);
     if (resting) resting.target = renumbered(resting.target);
     b.block = block;
+    newest.set(b.key, block);
     return enqueue(async () => {
+      // An earlier save that failed brought back the shape before both.
+      if (newest.get(b.key) === block && drag?.key !== b.key) b.block = block;
       const bytes = bakeBlock(block);
       // A file that can't be read back would leave a block nobody can edit.
       if (!readBlock(bytes)) throw new Error('That can’t be saved, so it was undone.');
