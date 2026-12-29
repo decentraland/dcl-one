@@ -283,6 +283,13 @@ impl ChainComponent {
         let hex_price = self.rpc.call_hex("eth_gasPrice", json!([])).await?;
         Ok(parse_quantity_u128(&hex_price)?)
     }
+
+    /// What `address` holds to pay gas with, in wei.
+    pub async fn native_balance(&self, address: Address) -> Result<u128, ChainError> {
+        let params = json!([format!("{address:#x}"), "latest"]);
+        let balance = self.rpc.call_hex("eth_getBalance", params).await?;
+        Ok(parse_quantity_u128(&balance)?)
+    }
 }
 
 #[cfg(test)]
