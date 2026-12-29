@@ -34,7 +34,7 @@ import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, TokenListedError, type AcceptStep } from "../purchase/bids";
+import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, offerPayment, OfferUnsupportedError, readBidderShort, TokenListedError, type AcceptStep, type BidderShort } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { EmailPermissionNote } from "./EmailPermissionNote";
@@ -67,6 +67,13 @@ type Phase =
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
 
+/** Why the buyer can't pay the offer now, as its owner reads it. */
+const BUYER_SHORT: Record<BidderShort, string> = {
+  balance: "The buyer doesn't have enough MANA for this offer right now.",
+  permission: "The buyer hasn't allowed the Marketplace to use enough MANA for this offer.",
+  both: "The buyer doesn't have enough MANA for this offer and hasn't allowed the Marketplace to use enough of it.",
+};
+
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {
   if (error instanceof OfferClosedError) return "This offer expired or was withdrawn.";
@@ -94,7 +101,7 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
   const unsent = permissionGiven ? "You still have your item." : "Nothing was sent.";
   const gone = (title: string, message: string): Phase => ({ kind: "gone", title, message });
   if (error instanceof OfferClosedError) return gone("Offer no longer available", permissionGiven ? "The offer ended before it could be accepted." : "It expired or was withdrawn before you confirmed. Nothing was sent.");
-  if (error instanceof BidderShortError) return gone("Offer can't be accepted", `The buyer can't pay this offer right now${permissionGiven ? ", so it wasn't accepted." : ". Nothing was sent."}`);
+  if (error instanceof BidderShortError) return gone("Offer can't be accepted", `${BUYER_SHORT[error.short]} ${permissionGiven ? "It wasn't accepted." : "Nothing was sent."}`);
   if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", `It has conditions the Shop can't meet. ${unsent}`);
   if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
   if (error instanceof OfferUnsupportedError) return gone("Offer can't be accepted", error.message);
@@ -134,6 +141,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
     if (permissionGiven) return gone("Offer no longer available", "The offer ended before it could be accepted.");
     return gone("Offer no longer available", error.permissionAnswered ? "The offer expired before it could be accepted." : "It expired or was withdrawn before you confirmed. No wallet request was sent.");
   }
+  if (error instanceof BidderShortError) return gone("Offer can't be accepted", `${BUYER_SHORT[error.short]}${permissionGiven ? " It wasn't accepted." : ""}`, " No wallet request was sent.");
   if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", "It has conditions the Shop can't meet.", " No wallet request was sent.");
   if (error instanceof OfferMismatchError) return gone("This offer changed", error.message);
   if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
@@ -240,10 +248,23 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   const { prepared, again } = usePreparedOffer(managed && !moved, bid, openedAs);
   const preparing = managed && (prepared.kind === "off" || prepared.kind === "reading");
   const signerBlock = useAcceptBlock(token, bid, moved, managed, emailTradingStopped(relaysOnly, trading, token));
+  // Read as the dialog opens, so that an offer its buyer can't pay asks for nothing. Unread, or not yet read, the review stays:
+  // it is read again before anything is asked of the wallet.
+  const payment = offerPayment(bid);
+  const short = useQuery({
+    queryKey: ["offer-buyer-short", payment?.chainId, payment?.spender.toLowerCase(), payment?.bidder.toLowerCase(), payment?.priceWei.toString()],
+    queryFn: () => readBidderShort(payment!, wait),
+    enabled: payment !== null && signerBlock === null && !reported,
+    retry: false,
+    // What another opening of the dialog read may not be so any more: it is neither kept nor shown while it is read again.
+    staleTime: 0,
+    gcTime: 0,
+  });
   const block: Block | null =
     signerBlock ??
     (reported ? { text: REPORTED_LINE } : null) ??
     (managed && prepared.kind === "refused" ? { text: refusedText(prepared.error) } : null) ??
+    (short.data ? { text: `${BUYER_SHORT[short.data]} You can accept it later if they fix it before the offer ends.` } : null) ??
     listed ??
     (managed && prepared.kind === "unread"
       ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
