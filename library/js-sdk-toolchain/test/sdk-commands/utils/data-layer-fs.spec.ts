@@ -3,6 +3,7 @@ import os from 'os'
 import path from 'path'
 import {
   createFileSystemInterfaceFromFsComponent,
+  isSame,
   pathToPosix,
   resolveInProject,
   writeFileAtomically
@@ -260,6 +261,20 @@ describe('writeFileAtomically', () => {
       expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('Could not remove the temporary file'))
       expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('locked'))
     })
+  })
+})
+
+describe('isSame', () => {
+  it('should match a path with itself and with another way to write it', () => {
+    expect(isSame(path.resolve('project'), path.resolve('project'))).toBe(true)
+    expect(isSame(path.resolve('project'), path.resolve('project', 'assets', '..'))).toBe(true)
+    expect(isSame(path.resolve('project'), path.resolve('project', 'assets'))).toBe(false)
+  })
+
+  it('should match a Windows path whatever its letter case, and a POSIX path only by its own', () => {
+    expect(isSame('C:\\work\\Proj', 'C:\\work\\PROJ', path.win32.relative)).toBe(true)
+    expect(isSame('C:\\work\\Proj', 'C:\\work\\Other', path.win32.relative)).toBe(false)
+    expect(isSame('/work/Proj', '/work/PROJ', path.posix.relative)).toBe(false)
   })
 })
 

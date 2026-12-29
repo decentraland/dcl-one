@@ -69,6 +69,48 @@ describe('utils/get-free-port', () => {
     }
   })
 
+  describe('when a port is taken only on 127.0.0.1', () => {
+    let probed: string[]
+
+    // what macOS answers: 0.0.0.0 is free while another program holds 127.0.0.1:8000
+    beforeEach(() => {
+      probed = []
+      jest.spyOn(net, 'createServer').mockImplementation(() => {
+        let fail: (error: Error) => void = () => undefined
+        let bound = 0
+        const server: any = {
+          unref: () => server,
+          once: (_event: string, listener: (error: Error) => void) => (fail = listener),
+          listen: (port: number, host: string, done: () => void) => {
+            probed.push(`${host}:${port}`)
+            bound = port
+            const taken = host === '127.0.0.1' && port === 8000
+            process.nextTick(() => (taken ? fail(Object.assign(new Error('in use'), { code: 'EADDRINUSE' })) : done()))
+          },
+          address: () => ({ port: bound }),
+          close: (done: () => void) => done()
+        }
+        return server
+      })
+    })
+
+    it('should not return it to a server that binds 127.0.0.1', async () => {
+      const result = await getPort(NaN, 123, '127.0.0.1')
+      expect(probed.slice(0, 2)).toEqual(['0.0.0.0:8000', '127.0.0.1:8000'])
+      expect(result).toBe(8001)
+    })
+
+    it('should not return it to a server that binds 0.0.0.0', async () => {
+      expect(await getPort(NaN, 123)).toBe(8001)
+      expect(probed.slice(0, 3)).toEqual(['0.0.0.0:8000', '127.0.0.1:8000', '0.0.0.0:8001'])
+    })
+
+    it('should probe another address the server binds as well', async () => {
+      expect(await getPort(NaN, 123, '127.0.0.2')).toBe(8001)
+      expect(probed.slice(2)).toEqual(['0.0.0.0:8001', '127.0.0.1:8001', '127.0.0.2:8001'])
+    })
+  })
+
   it('should leave an address this machine does not have for the server to report', async () => {
     // 192.0.2.1 is reserved for documentation: no interface has it
     const result = await getPort(NaN, 123, '192.0.2.1')

@@ -62,6 +62,14 @@ function isInside(root: string, target: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
+/**
+ * Tells if two absolute paths name the same place, as `isInside` compares them: on Windows
+ * whatever the letter case.
+ */
+export function isSame(one: string, other: string, relative = path.relative): boolean {
+  return relative(one, other) === ''
+}
+
 /** The real path of `target`, with the links of the part of it that exists resolved. */
 async function realpathOfExisting(target: string): Promise<string> {
   const missing: string[] = []
@@ -95,7 +103,7 @@ export async function resolveInProject(
   const resolved = path.resolve(root, filePath)
   const outside = () => new Error(`The path ${filePath} is outside the project folder`)
   if (!isInside(root, resolved)) throw outside()
-  if (options.keepLast && resolved === root) throw outside()
+  if (options.keepLast && isSame(root, resolved)) throw outside()
 
   const realRoot = await realpathOfExisting(root)
   const real = options.keepLast
@@ -103,7 +111,7 @@ export async function resolveInProject(
     : await realpathOfExisting(resolved)
   if (!isInside(realRoot, real)) throw outside()
   // the project folder reached by another name, such as a link inside it that points up
-  if (options.keepLast && real === realRoot) throw outside()
+  if (options.keepLast && isSame(realRoot, real)) throw outside()
   return resolved
 }
 
