@@ -37,13 +37,16 @@ export function PriceTag({
           )}
         </span>
       )
-    case 'mana':
+    case 'mana': {
+      // The exact amount, grouped, as the web Shop's card shows it: a cut figure would show 0.001 MANA as 0.
+      const exact = formatMana(price.mana, { group: true })
       return (
-        <span title={`${formatMana(price.mana, { group: true })} MANA`}>
+        <span title={`${exact} MANA`}>
           {manaMark}
-          {formatMana(price.mana, { group: true, decimals: 2 })}
+          {exact}
         </span>
       )
+    }
     case 'manaAtCheckout':
       return (
         <span>
