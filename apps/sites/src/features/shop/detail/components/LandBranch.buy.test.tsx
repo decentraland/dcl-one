@@ -452,10 +452,10 @@ describe("an email account on a LAND for sale", () => {
     capability.on = sends;
     const { nft } = parcel(BOUGHT);
     page({ nft: { ...nft, activeOrderId: null }, order: null, rental: rentalOf(BOUGHT) });
-    expect(await screen.findByText("/day")).toBeInTheDocument();
+    expect(await screen.findByTestId("land-rent-price")).toBeInTheDocument();
     await act(async () => {});
-    // Its period is chosen first, as for a web3 account (LandBranch.view.test.tsx).
-    if (sends) expect(screen.getByTestId("land-rent")).toHaveAttribute("aria-disabled", "true");
+    // Its period is chosen on the rent page, as for a web3 account (LandBranch.view.test.tsx).
+    if (sends) expect(screen.getByTestId("land-rent")).toHaveAttribute("href", expect.stringMatching(/\/rent$/));
     else expect(screen.queryByTestId("land-rent")).toBeNull();
   });
 
