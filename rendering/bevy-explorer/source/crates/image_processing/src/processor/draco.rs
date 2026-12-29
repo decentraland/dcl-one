@@ -86,10 +86,8 @@ pub fn decompress(root: &mut gltf_json::Root, bin: &mut Vec<u8>) -> Result<Vec<u
             .buffer_views
             .get(prim.view)
             .ok_or(DracoError::Malformed("bufferView out of range"))?;
-        let start = view.byte_offset.unwrap_or_default().0 as usize;
-        let len = view.byte_length.0 as usize;
-        let compressed = bin
-            .get(start..start + len)
+        let compressed = super::view_range(view)
+            .and_then(|range| bin.get(range))
             .ok_or(DracoError::Malformed("bufferView out of binary range"))?
             .to_vec();
 
@@ -216,7 +214,10 @@ fn write_attribute(
             let mut data = Vec::with_capacity(map.len() * element_size);
             for value_idx in map {
                 let offset = usize::from(*value_idx) * element_size;
-                data.extend_from_slice(&values[offset..offset + element_size]);
+                let value = values
+                    .get(offset..offset + element_size)
+                    .ok_or(DracoError::Malformed("point value out of range"))?;
+                data.extend_from_slice(value);
             }
             data
         }
@@ -253,4 +254,107 @@ fn push_view(
         extras: Default::default(),
     });
     index
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::{process_gltf, GltfProcessError};
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use draco_oxide_core::{
+        attribute::{AttributeDomain, AttributeId, AttributeType},
+        types::{AttributeValueIdx, NdVector, VecPointIdx},
+    };
+    use serde_json::json;
+
+    /// A cube, from the decoder's own test data.
+    const CUBE: &[u8] = include_bytes!("../../testdata/draco_cube.drc");
+
+    /// A .gltf of the cube, whose compressed data is at `offset` of its buffer.
+    fn cube_at(offset: u64) -> Vec<u8> {
+        json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": [DRACO_EXTENSION],
+            "extensionsRequired": [DRACO_EXTENSION],
+            "buffers": [{
+                "byteLength": CUBE.len(),
+                "uri": format!("data:application/octet-stream;base64,{}", STANDARD.encode(CUBE)),
+            }],
+            "bufferViews": [{"buffer": 0, "byteOffset": offset, "byteLength": CUBE.len()}],
+            "accessors": [
+                {"componentType": 5123, "type": "SCALAR", "count": 36},
+                {
+                    "componentType": 5126, "type": "VEC3", "count": 24,
+                    "min": [0, 0, 0], "max": [1, 1, 1],
+                },
+            ],
+            "meshes": [{"primitives": [{
+                "indices": 0,
+                "attributes": {"POSITION": 1},
+                "extensions": {(DRACO_EXTENSION): {
+                    "bufferView": 0,
+                    // the cube's attribute 0 is its normals
+                    "attributes": {"POSITION": 1},
+                }},
+            }]}],
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    pub fn draco_cube() -> Vec<u8> {
+        cube_at(0)
+    }
+
+    #[test]
+    fn a_compressed_cube_is_repaired_to_plain_geometry() {
+        let output = process_gltf(&draco_cube(), true).unwrap();
+        let gltf = gltf::Gltf::from_slice(&output).unwrap();
+        assert!(gltf.extensions_used().next().is_none());
+        assert!(gltf.extensions_required().next().is_none());
+
+        let primitive = gltf.meshes().next().unwrap().primitives().next().unwrap();
+        let reader = primitive.reader(|_| gltf.blob.as_deref());
+        let positions: Vec<[f32; 3]> = reader.read_positions().unwrap().collect();
+        assert_eq!(positions.len(), 24);
+        // each of the 8 corners belongs to 3 faces, which have their own normals
+        for corner in 0..8 {
+            let corner = [0, 1, 2].map(|axis| ((corner >> axis) & 1) as f32);
+            assert_eq!(positions.iter().filter(|p| **p == corner).count(), 3);
+        }
+        let indices: Vec<u32> = reader.read_indices().unwrap().into_u32().collect();
+        assert_eq!(indices.len(), 36);
+        assert!(indices.iter().all(|index| *index < 24));
+    }
+
+    #[test]
+    fn a_compressed_view_whose_end_overflows_is_refused() {
+        assert!(matches!(
+            process_gltf(&cube_at(u64::MAX), true),
+            Err(GltfProcessError::Draco(DracoError::Malformed(_)))
+        ));
+    }
+
+    #[test]
+    fn a_point_that_names_a_missing_value_is_refused() {
+        let mut attribute = Attribute::from_without_removing_duplicates::<NdVector<3, f32>, 3>(
+            AttributeId::new(0),
+            vec![NdVector::from([0.0; 3]); 2],
+            AttributeType::Position,
+            AttributeDomain::Position,
+            Vec::new(),
+        );
+        attribute.set_point_to_att_val_map(Some(VecPointIdx::from(vec![
+            AttributeValueIdx::from(0),
+            AttributeValueIdx::from(2),
+        ])));
+        let mut root: gltf_json::Root = serde_json::from_value(json!({
+            "asset": {"version": "2.0"},
+            "accessors": [{"componentType": 5126, "type": "VEC3", "count": 2}],
+        }))
+        .unwrap();
+
+        let result = write_attribute(&mut root, &mut Vec::new(), &attribute, 0);
+        assert!(matches!(result, Err(DracoError::Malformed(_))));
+    }
 }

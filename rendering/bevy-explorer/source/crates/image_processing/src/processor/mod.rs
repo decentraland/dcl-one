@@ -81,7 +81,9 @@ pub(crate) async fn process_events(
             },
             ProcessingAssetType::Gltf | ProcessingAssetType::UnloadableGltf => {
                 let expect_repair = matches!(req.ty, ProcessingAssetType::UnloadableGltf);
-                match process_gltf(&raw_bytes, expect_repair) {
+                match contain_panic(|| {
+                    process_gltf(&raw_bytes, expect_repair).map_err(|e| e.to_string())
+                }) {
                     Ok(gltf) => gltf,
                     Err(e) => {
                         error!("failed to process gltf {:?}: {e}", req.base_path);
@@ -90,14 +92,16 @@ pub(crate) async fn process_events(
                     }
                 }
             }
-            ProcessingAssetType::Image => match process_image(&raw_bytes) {
-                Ok(dds) => dds,
-                Err(e) => {
-                    error!("failed to process image {:?}: {:?}", req.base_path, e);
-                    let _ = resp_sx.send(Err(req));
-                    continue;
+            ProcessingAssetType::Image => {
+                match contain_panic(|| process_image(&raw_bytes).map_err(|e| format!("{e:?}"))) {
+                    Ok(dds) => dds,
+                    Err(e) => {
+                        error!("failed to process image {:?}: {e}", req.base_path);
+                        let _ = resp_sx.send(Err(req));
+                        continue;
+                    }
                 }
-            },
+            }
         };
 
         let Ok(()) = write_file(&key, &data).await else {
@@ -108,6 +112,19 @@ pub(crate) async fn process_events(
 
         let _ = resp_sx.send(Ok(req));
     }
+}
+
+/// Runs one conversion, turning a panic into its error so that the loop goes on to the next
+/// request. Wasm can't unwind: there a panic still ends the processor.
+fn contain_panic(convert: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert)).unwrap_or_else(|panic| {
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        Err(format!("panicked: {message}"))
+    })
 }
 
 /// Queues an asset request. A satellite tile is converted on the spot: it is a few tens of
@@ -323,6 +340,17 @@ impl From<ImageProcessError> for GltfProcessError {
     }
 }
 
+/// The longest binary chunk `process_gltf` rebuilds from a model's buffer views, whose lengths
+/// are only what the file claims. It is the memory `KTX2_MAX_SIZE` allows one image.
+const MAX_REBUILT_BIN: usize = 256 * 1024 * 1024;
+
+/// The bytes of the binary chunk `view` names, or `None` if their end is past any address.
+fn view_range(view: &gltf_json::buffer::View) -> Option<std::ops::Range<usize>> {
+    let start = usize::try_from(view.byte_offset.unwrap_or_default().0).ok()?;
+    let len = usize::try_from(view.byte_length.0).ok()?;
+    Some(start..start.checked_add(len)?)
+}
+
 fn process_gltf(raw_bytes: &[u8], expect_repair: bool) -> Result<Vec<u8>, GltfProcessError> {
     // failed-load requests can hand us arbitrary bytes, so parse fallibly
     let (mut root, mut old_bin): (gltf_json::Root, Vec<u8>) = if raw_bytes.starts_with(b"glTF") {
@@ -349,9 +377,9 @@ fn process_gltf(raw_bytes: &[u8], expect_repair: bool) -> Result<Vec<u8>, GltfPr
             if uri.starts_with("data:") {
                 // This is a .gltf with embedded binary.
                 // We should decode it and make it the "real" binary chunk.
-                let parts: Vec<&str> = uri.split(',').collect();
+                let data = uri.split(',').nth(1).ok_or(GltfProcessError::ParseFailed)?;
                 let decoded = general_purpose::STANDARD
-                    .decode(parts[1])
+                    .decode(data)
                     .map_err(|_| GltfProcessError::ParseFailed)?;
 
                 // If we already had a binary chunk (from a GLB), append this.
@@ -427,7 +455,9 @@ fn process_gltf(raw_bytes: &[u8], expect_repair: bool) -> Result<Vec<u8>, GltfPr
 
         // mark associated view as zombie
         if let Some(idx) = image.buffer_view {
-            zombie_views[idx.value()] = true;
+            *zombie_views
+                .get_mut(idx.value())
+                .ok_or(GltfProcessError::ParseFailed)? = true;
         }
     }
 
@@ -441,19 +471,22 @@ fn process_gltf(raw_bytes: &[u8], expect_repair: bool) -> Result<Vec<u8>, GltfPr
             view.byte_offset = Some(0u64.into());
         } else {
             // Copy geometry data
-            let start = view.byte_offset.unwrap_or_default().0 as usize;
-            let len = view.byte_length.0 as usize;
             // Pad
             while !new_bin.len().is_multiple_of(4) {
                 new_bin.push(0);
             }
             let new_offset = new_bin.len() as u64;
+            let new_end = usize::try_from(view.byte_length.0)
+                .ok()
+                .and_then(|len| new_bin.len().checked_add(len))
+                .filter(|end| *end <= MAX_REBUILT_BIN)
+                .ok_or(GltfProcessError::ParseFailed)?;
 
-            if old_bin.len() >= start + len {
-                new_bin.extend_from_slice(&old_bin[start..start + len]);
+            if let Some(data) = view_range(view).and_then(|range| old_bin.get(range)) {
+                new_bin.extend_from_slice(data);
             } else {
                 warn!("invalid gltf binary, replacing with zeros");
-                new_bin.extend(std::iter::repeat_n(0, len));
+                new_bin.resize(new_end, 0);
             }
             view.byte_offset = Some(new_offset.into());
         }
@@ -543,7 +576,7 @@ fn process_gltf(raw_bytes: &[u8], expect_repair: bool) -> Result<Vec<u8>, GltfPr
 
     // Serialize
     let mut output = Vec::new();
-    write_glb(&mut output, &root, &new_bin).unwrap();
+    write_glb(&mut output, &root, &new_bin).map_err(|_| GltfProcessError::ParseFailed)?;
     Ok(output)
 }
 
@@ -579,17 +612,13 @@ fn extract_pixels_safe(
 ) -> Option<Vec<u8>> {
     if let Some(uri) = &img.uri {
         if uri.starts_with("data:") {
-            let parts: Vec<&str> = uri.split(',').collect();
-            return general_purpose::STANDARD.decode(parts[1]).ok();
+            let data = uri.split(',').nth(1)?;
+            return general_purpose::STANDARD.decode(data).ok();
         }
     }
     if let Some(idx) = img.buffer_view {
-        let view = &views[idx.value()];
-        let start = view.byte_offset.unwrap_or_default().0 as usize;
-        let end = start + view.byte_length.0 as usize;
-        if end <= bin.len() {
-            return Some(bin[start..end].to_vec());
-        }
+        let range = view_range(views.get(idx.value())?)?;
+        return Some(bin.get(range)?.to_vec());
     }
     None
 }
@@ -600,8 +629,8 @@ pub fn write_glb<W: Write>(
     binary_payload: &[u8],
 ) -> std::io::Result<()> {
     // ai below
-    // 1. Serialize JSON
-    let json_string = gltf_json::serialize::to_string(root).expect("Serialization failed");
+    // 1. Serialize JSON. Fails on a value the parser kept as invalid
+    let json_string = gltf_json::serialize::to_string(root).map_err(std::io::Error::other)?;
     let mut json_bytes = json_string.as_bytes().to_vec();
 
     // 2. Pad JSON (Must be multiple of 4, padded with spaces 0x20)
@@ -645,6 +674,8 @@ pub fn write_glb<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use tokio::sync::mpsc::unbounded_channel;
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
         let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
@@ -861,5 +892,127 @@ mod tests {
             process_gltf(json.as_bytes(), true),
             Err(GltfProcessError::NothingToRepair)
         ));
+    }
+
+    /// `process_gltf` on a .gltf of `fields`, for the checks that need no compressed data.
+    fn process_fields(mut fields: serde_json::Value) -> Result<Vec<u8>, GltfProcessError> {
+        fields["asset"] = json!({"version": "2.0"});
+        process_gltf(fields.to_string().as_bytes(), false)
+    }
+
+    #[test]
+    fn a_data_uri_buffer_without_a_comma_is_refused() {
+        let result = process_fields(json!({
+            "buffers": [{"byteLength": 4, "uri": "data:application/octet-stream"}],
+        }));
+        assert!(matches!(result, Err(GltfProcessError::ParseFailed)));
+    }
+
+    #[test]
+    fn a_data_uri_image_without_a_comma_is_left_as_it_was() {
+        let output = process_fields(json!({
+            "images": [{"mimeType": "image/png", "uri": "data:image/png"}],
+        }));
+        let (root, _) = parse_glb(&output.unwrap());
+        assert_eq!(root.images[0].uri.as_deref(), Some("data:image/png"));
+    }
+
+    #[test]
+    fn an_image_that_names_a_missing_buffer_view_is_refused() {
+        let result = process_fields(json!({
+            "images": [{"mimeType": "image/png", "bufferView": 7}],
+        }));
+        assert!(matches!(result, Err(GltfProcessError::ParseFailed)));
+    }
+
+    /// Reads like any other view past the end of the binary: an image is dropped, geometry zeroed.
+    #[test]
+    fn a_buffer_view_whose_end_overflows_is_past_the_end() {
+        let output = process_fields(json!({
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": u64::MAX, "byteLength": 8},
+                {"buffer": 0, "byteOffset": u64::MAX, "byteLength": 8},
+            ],
+            "images": [{"mimeType": "image/png", "bufferView": 1}],
+        }));
+        let (root, bin) = parse_glb(&output.unwrap());
+        assert_eq!(bin, [0; 8]);
+        assert!(view_bytes(&root, &bin, 0).is_empty());
+    }
+
+    #[test]
+    fn a_buffer_view_longer_than_any_model_is_refused() {
+        for length in [u64::MAX, 1 << 40] {
+            let result = process_fields(json!({
+                "bufferViews": [{"buffer": 0, "byteLength": length}],
+            }));
+            assert!(matches!(result, Err(GltfProcessError::ParseFailed)));
+        }
+    }
+
+    /// The parser keeps an unknown enum value as invalid, which can't be written back.
+    #[test]
+    fn a_value_the_format_does_not_define_is_refused() {
+        let result = process_fields(json!({
+            "accessors": [{"componentType": 1, "type": "SCALAR", "count": 1}],
+        }));
+        assert!(matches!(result, Err(GltfProcessError::ParseFailed)));
+    }
+
+    /// Queues files of these bytes as glTFs that failed to load, in order, and returns what the
+    /// processor left in each it answered with success.
+    fn repair_files(name: &str, files: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (req_sx, req_rx) = unbounded_channel();
+        let (resp_sx, mut resp_rx) = unbounded_channel();
+        for (i, bytes) in files.iter().enumerate() {
+            let path = dir.join(i.to_string());
+            std::fs::write(&path, bytes).unwrap();
+            let _ = req_sx.send(ProcessorRequest::Asset(AssetForProcessing {
+                cache_path: path.to_string_lossy().into_owned(),
+                base_path: format!("{i}.gltf").into(),
+                ty: ProcessingAssetType::UnloadableGltf,
+            }));
+        }
+        // the processor returns once it has answered every request
+        drop(req_sx);
+        bevy::tasks::block_on(process_events(req_rx, resp_sx));
+
+        let mut answers = Vec::new();
+        while let Ok(answer) = resp_rx.try_recv() {
+            answers.push(
+                answer
+                    .ok()
+                    .map(|req| std::fs::read(req.cache_path).unwrap()),
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        answers
+    }
+
+    #[test]
+    fn a_panic_fails_only_its_conversion() {
+        let result = contain_panic(|| panic!("index {} out of range", 7));
+        assert_eq!(result, Err("panicked: index 7 out of range".to_owned()));
+        assert_eq!(contain_panic(|| Ok(vec![1])), Ok(vec![1]));
+    }
+
+    #[test]
+    fn a_model_is_repaired_after_a_malformed_one() {
+        let malformed = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 4, "uri": "data:application/octet-stream"}],
+        });
+        let answers = repair_files(
+            "a-model-is-repaired-after-a-malformed-one",
+            &[
+                malformed.to_string().as_bytes(),
+                &draco::tests::draco_cube(),
+            ],
+        );
+        assert_eq!(answers.len(), 2);
+        assert!(answers[0].is_none());
+        assert!(gltf::Gltf::from_slice(answers[1].as_ref().unwrap()).is_ok());
     }
 }
