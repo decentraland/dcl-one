@@ -719,11 +719,12 @@ export function useCombinedBuy({
           dispatched = true;
         },
         // And the identity of the exact bytes it leaves as, recorded before they leave: only a revert of those is this sale's.
-        onEnvelope: (dispatchedAs: `0x${string}`) => {
+        onEnvelope: (dispatchedAs: `0x${string}`, by: "relay" | "wallet") => {
           // Its terms come first (`onDispatch`); bytes with none recorded before them are not sent.
           if (!kept.sale) throw new SplitNotRecorded(NOT_RECORDED);
           recordSale({ ...kept.sale, envelope: splitEnvelope(dispatchedAs) });
-          setPhase({ kind: "working", sent: true });
+          // The relay has the buyer's signature. The wallet is only now asked to send it: that is sent once it has a hash.
+          setPhase({ kind: "working", sent: by === "relay" });
         },
       };
       const hash =

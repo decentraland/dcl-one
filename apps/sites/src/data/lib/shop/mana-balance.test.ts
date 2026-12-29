@@ -62,10 +62,13 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  // Nothing on screen: nobody is left listening.
-  expect([...listening.online, ...listening.offline]).toEqual([]);
+  const left = [...listening.online, ...listening.offline];
+  listening.online.clear();
+  listening.offline.clear();
   vi.restoreAllMocks();
   onlineManager.setOnline(true);
+  // Nothing on screen: nobody is left listening.
+  expect(left).toEqual([]);
 });
 
 it("reads the balance of an account, and nothing without one", async () => {
@@ -282,6 +285,44 @@ describe("once this page saw a transaction mined", () => {
     show();
     await pass(0);
     expect(callAt).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads the balance again when it was mined while the first read was going", async () => {
+    // On a chain with nothing mined yet, so the first read is a plain one.
+    const chainId = 80_002;
+    let answer!: (wei: Hex) => void;
+    call.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const { show, invalidate } = page(chainId);
+    const balance = show();
+    await pass(0);
+    expect(call).toHaveBeenCalledOnce();
+    noteMined(chainId, MINED);
+    await invalidate();
+    answer(mana(5n));
+    await pass(0);
+    expect(balance.current).toMatchObject({ status: "success", fetchStatus: "idle", data: 7n });
+    expect(blocks()).toEqual([MINED]);
+    // As new as any other: the next place that shows it reads nothing.
+    show();
+    await pass(0);
+    expect(callAt).toHaveBeenCalledOnce();
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it("reads at the next one's block when it was mined while that read was going", async () => {
+    let answer!: (wei: Hex) => void;
+    callAt.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const { show, invalidate } = page();
+    const balance = show();
+    await pass(0);
+    const next = blocks()[0]! + 1n;
+    noteMined(137, next);
+    await invalidate();
+    answer(mana(5n));
+    await pass(0);
+    expect(balance.current).toMatchObject({ status: "success", fetchStatus: "idle", data: 7n });
+    expect(blocks()).toEqual([next - 1n, next]);
+    expect(call).not.toHaveBeenCalled();
   });
 
   it("reads at the newest block when the chain has moved on", async () => {

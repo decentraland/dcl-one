@@ -291,6 +291,11 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         _ => (name.to_string(), description),
     };
     let mut metadata = json!({"eventId":intent.event_id,"title":title,"description":description,"name":name,"image":catalyst_explore::node_assets::notice_image_url(text(&intent.event,"image"),links.public_base.as_deref(),&links.asset_base),"link":link,"occurredAt":intent.occurred_at.and_utc().to_rfc3339()});
+    // Whether the event is in a World, which the link's `realm` cannot say;
+    // left out for a snapshot queued before it kept the flag.
+    if let Some(world) = intent.event.get("world").and_then(Value::as_bool) {
+        metadata["world"] = json!(world);
+    }
     if matches!(
         intent.kind.as_str(),
         "events_starts_soon" | "events_started" | "event_created"
@@ -2678,6 +2683,35 @@ mod tests {
         );
         assert_eq!(community["communityName"], "Builders");
         assert_eq!(community["attendee"], member.address);
+    }
+
+    #[test]
+    fn notices_say_whether_the_event_is_in_a_world_when_the_snapshot_does() {
+        let links = test_links("https://example.org");
+        let notice = |event: Value| {
+            metadata(
+                &intent("events_started", event),
+                &recipient(false, false),
+                &links,
+            )
+        };
+        let parcel_link = "https://decentraland.org/jump/events?id=legacy-event&position=0%2C0";
+        let world_link = format!("{parcel_link}&realm=party.dcl.eth");
+        let world = notice(json!({"server":"party.dcl.eth","world":true}));
+        assert_eq!(world["world"], true);
+        assert_eq!(world["link"], world_link);
+        let parcel = notice(json!({"server":"party.dcl.eth","world":false}));
+        assert_eq!(parcel["world"], false);
+        assert_eq!(parcel["link"], parcel_link);
+        // Queued before the snapshot kept the flag: not known, so not said.
+        for event in [
+            json!({"server":"party.dcl.eth"}),
+            json!({"server":"party.dcl.eth","world":null}),
+        ] {
+            let queued = notice(event);
+            assert!(queued.get("world").is_none());
+            assert_eq!(queued["link"], world_link);
+        }
     }
 
     /// `Event/cron.ts:51-83`: an occurrence starting within the next hour is

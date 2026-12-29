@@ -4,7 +4,7 @@ import { CASES } from "./cases.mts";
 import { SEPOLIA_LAND } from "./contracts.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
+import { eachOf, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -28,7 +28,7 @@ describe("the use cases in a run that sends", () => {
   });
   it("start, whatever they wait for in one that doesn't", () => {
     const waiting = sending.filter((s) => startsBlocked(s));
-    assert.deepEqual(waiting.map((s) => s.id), ["UC-01b", "UC-11e", "UC-12f", "UC-18b", "UC-19c", "UC-21c"]);
+    assert.deepEqual(waiting.map((s) => s.id), ["UC-01b", "UC-02d", "UC-11e", "UC-12f", "UC-18b", "UC-19c", "UC-21c"]);
     assert.ok(waiting.every((s) => !startsBlocked(s, true)));
   });
   it("stage no listing and no offer", () => {
@@ -89,11 +89,19 @@ describe("the use cases in a run that sends", () => {
     t.mock.method(globalThis, "fetch", async () => Response.json({ data: { results: [{ tokenId: "1", startedAt: Date.now() - 2 * 86_400_000, rentedDays: 1 }] } }));
     for (const id of ["UC-30a", "UC-30b"]) assert.equal(await waits(id), null);
   });
-  it("are all the ones with something to send, except an offer on someone else's item, and an account by email, which has no funds", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-43a", "UC-44a"]);
+  it("are all the ones with something to send, except Credits with MANA, which only runs without gas, an offer on someone else's item, and an account by email, which has no funds", () => {
+    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-03a", "UC-16c", "UC-43a", "UC-44a"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);
+  });
+});
+
+describe("the use cases about a wallet that can't sign", () => {
+  const cases = CASES.filter((s) => s.id.startsWith("UC-45"));
+  it("send nothing, wait for nothing, and expect the wallet to be asked for nothing", () => {
+    assert.equal(cases.length, 11);
+    for (const s of cases) assert.deepEqual([s.sends, s.blocked, onPaper(s).filter((x) => x.stops || x.asks).map((x) => x.name)], [undefined, undefined, []], s.id);
   });
 });
 
@@ -103,6 +111,20 @@ describe("the use cases that wait for something", () => {
   });
   it("have a window for each person who acts before the block", () => {
     for (const s of CASES.filter((c) => !startsBlocked(c))) assert.ok(s.roles.a ?? s.roles.b, s.id);
+  });
+});
+
+describe("what a purchase of several items minted", () => {
+  const [first, second] = ["1", "2"].map((itemId) => ({ contract: "0xAA", itemId }));
+  const minted = (...items: { contract: string; itemId: string }[]) => items.map((i) => ({ ...i, contract: i.contract.toLowerCase() }));
+  it("is each of them, in any order, as many times as it is there", () => {
+    eachOf(minted(second!, first!), [first!, second!]);
+    eachOf(minted(first!, first!), [first!, first!]);
+  });
+  it("is not two copies of one in place of the other, nor another collection's", () => {
+    assert.throws(() => eachOf(minted(first!, first!), [first!, second!]), /minted items 1, 1, and it was of 1, 2/);
+    assert.throws(() => eachOf(minted(first!), [first!, second!]), /minted items 1,/);
+    assert.throws(() => eachOf(minted(first!, { ...second!, contract: "0xbb" }), [first!, second!]), /minted items/);
   });
 });
 

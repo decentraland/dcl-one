@@ -889,6 +889,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
               setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, review: ctx.review })
             )
           }
+          await request.inEffect?.()
         } catch (e) {
           if (answered) return
           state = 'failed'

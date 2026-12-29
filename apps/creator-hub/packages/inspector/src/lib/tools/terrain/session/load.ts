@@ -28,6 +28,8 @@ import {
   parcelOfChunkPath,
   sourcePath,
 } from '../codec';
+import { bakeField } from '../bake';
+import { moveDryPoints } from './water-points';
 import type { GltfValue, TerrainScatterView, TerrainWaterView, LayerImage } from './state';
 import {
   GLTF,
@@ -351,6 +353,7 @@ export function installLoad(shared: Shared): void {
     const settingsBytes = await ctx.files.read(SETTINGS_PATH);
     shared.settingsText = textOf(settingsBytes);
     shared.settings = decodeSettings(settingsBytes);
+    shared.waterMoves = new Map();
     await loadLayers();
     const baked = await readBaked();
     shared.chunks = baked.ground;
@@ -394,6 +397,15 @@ export function installLoad(shared: Shared): void {
     shared.field = loaded.field;
     shared.chunkTriangles.clear();
     clampPaint(shared.field, shared.settings.layers.length);
+    const lost = [...shared.chunks.values()].map(c => c.parcel);
+    if (shared.settings.water.length > 0 && lost.some(p => !shared.field!.isOwned(p))) {
+      // Water may fill from a parcel the scene lost: find what it covered with that one there.
+      const parcels = [...layout.parcels, ...lost.filter(p => !shared.field!.isOwned(p))];
+      const whole = (await loadField({ base: layout.base, parcels })).field;
+      clampPaint(whole, shared.settings.layers.length);
+      moveDryPoints(shared, shared.bakedNow(), bakeField(whole, shared.settings));
+    }
+    shared.settled = shared.bakedNow().clone();
     shared.scatterCopies = new Map();
     shared.scatterDirty.clear();
     await Promise.all(

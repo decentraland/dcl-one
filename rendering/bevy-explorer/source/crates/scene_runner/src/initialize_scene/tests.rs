@@ -4,6 +4,53 @@ use comms::SetCurrentScene;
 
 use super::*;
 
+#[test]
+fn listed_scenes_stop_at_the_last_needed_pointer() {
+    let placed = |hash: &str| PointerResult::Exists {
+        hash: hash.to_owned(),
+        urn: None,
+    };
+    let pointers = [
+        PointerResult::Nothing,
+        placed("b"),
+        placed("a"),
+        placed("c"),
+    ];
+    let mut remaining = pointers.iter();
+    let urns = ["a", "b", "a"].map(|id| format!("urn:decentraland:entity:{id}"));
+    let (paths, lookup) = missing_scene_urns(&urns, &mut remaining);
+    assert!(paths.is_empty());
+    assert!(lookup.is_empty());
+    assert_eq!(remaining.as_slice(), &pointers[3..]);
+}
+
+#[test]
+fn a_missing_scene_leaves_later_matches_and_request_order_intact() {
+    let urns = [
+        "bad",
+        "urn:decentraland:entity:a",
+        "urn:decentraland:entity:b",
+        "urn:decentraland:entity:c",
+        "urn:decentraland:entity:a?=&baseUrl=https://example.org/",
+    ]
+    .map(str::to_owned);
+    let placed = PointerResult::Exists {
+        hash: "b".to_owned(),
+        urn: None,
+    };
+    let (paths, lookup) = missing_scene_urns(&urns, std::iter::once(&placed));
+    assert_eq!(
+        paths
+            .iter()
+            .map(|path| path.context_free_hash().unwrap().unwrap())
+            .collect::<Vec<_>>(),
+        ["a", "c", "a"]
+    );
+    assert_eq!(lookup.len(), 2);
+    assert_eq!(lookup["a"], urns[4]);
+    assert_eq!(lookup["c"], urns[3]);
+}
+
 /// The load distances of an app without stand-ins, with the ring radius the app's own wiring
 /// gives them (`SceneLoadDistance::set_ring`): the live keep ring, or none for a negative load.
 fn load_distance(load: f32, unload: f32) -> SceneLoadDistance {
@@ -1428,7 +1475,7 @@ fn change_realm_to(app: &mut App, realm: CurrentRealm) {
 }
 
 /// Runs the app until `done`, for work that ends on another thread.
-fn run_until(app: &mut App, done: impl Fn(&App) -> bool) {
+fn run_until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     for _ in 0..5000 {
         if done(app) {
             return;
@@ -1680,12 +1727,13 @@ fn teleport_to_realm(
     app: &mut App,
     realm: String,
 ) -> common::rpc::RpcResultReceiver<Result<(), String>> {
-    *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
+    let target = RealmInitialLocation::Parcel {
         parcel: IVec2::new(3, 4),
         spawn_point: door(),
     };
     let (response, answer) = common::rpc::RpcResultSender::channel();
-    app.world_mut().send_event(ipfs::ChangeRealmEvent {
+    app.world_mut().send_event(ipfs::ChangeRealmEvent::Request {
+        target,
         new_realm: realm,
         content_server_override: None,
         response,
@@ -1706,11 +1754,8 @@ fn a_realm_change_that_fails_leaves_no_landing_for_the_next_one() {
         .local_addr()
         .unwrap();
     let mut answer = teleport_to_realm(&mut app, format!("http://{closed}"));
-    run_until(&mut app, |app| {
-        *landing_target(app) == RealmInitialLocation::None
-    });
-
-    assert!(matches!(answer.try_recv(), Ok(Err(_))));
+    run_until(&mut app, |_| matches!(answer.try_recv(), Ok(Err(_))));
+    assert_eq!(*landing_target(&app), RealmInitialLocation::None);
     assert_eq!(landing_spawn_point(&app, player), None);
     assert_eq!(landing_position(&app, player), None);
 

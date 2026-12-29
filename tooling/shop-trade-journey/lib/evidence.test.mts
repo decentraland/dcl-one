@@ -137,6 +137,12 @@ describe("Evidence", () => {
     });
     assert.deepEqual(told(), ["A: the form", "A: the end", "B: the end"]);
   });
+  it("leaves a credit that the site gave before out of the step", async () => {
+    const { evidence, actors } = await filmed("credits", {});
+    actors[0]!.wallet.credits = [Promise.resolve(null)];
+    await evidence.step("one", "A", async () => assert.deepEqual(actors[0]!.wallet.credits, []));
+    assert.equal(evidence.run.steps[0]!.ok, true);
+  });
   it("pictures the window whose wallet is asked before it answers, during the step alone", async () => {
     const { evidence, actors, told } = await filmed("asked", {});
     await evidence.step("one", "A", async () => void (await actors[0]!.wallet.onAsked!("to sign a Trade")));

@@ -79,7 +79,7 @@
     padding: 10px var(--dcl-space-16);
     border: 0;
     box-shadow: none;
-    font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter Variable', 'Inter', 'HUD Country Flags', system-ui, -apple-system, sans-serif;
     font-size: var(--dcl-font-size-body-sm);
     line-height: 18px;
     pointer-events: none;

@@ -17,6 +17,7 @@ import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 import FittingRoom from "../detail/components/FittingRoom";
 import { clearTopUpHandoffs } from "../credits/returns";
 import { saveReceipt, type SuccessNavState } from "../history/receipt";
+import { shortAddress } from "@shop/model/address";
 import { creditsCeil, creditsFloor, ZERO_CENTS, type ManaWei } from "@shop/model/money";
 import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
@@ -276,7 +277,9 @@ function CartScreen() {
     ...(co.wallet.accountMismatch ? { accountMismatch: titleIds.account } : {}),
     ...(reviewing ? { priceChanged: titleIds.review, itemsChanged: titleIds.review } : {}),
     // What an earlier read found stays until the next one answers, and the outage holds it all.
-    ...(co.review.kind === "outage" ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices } : {}),
+    ...(co.review.kind === "outage"
+      ? { outage: titleIds.prices, quoteOutage: titleIds.prices, priceChanged: titleIds.prices, itemsChanged: titleIds.prices, refused: titleIds.prices, methodNotAllowed: titleIds.prices }
+      : {}),
     ...(quotesOut ? { quoteOutage: titleIds.prices } : {}),
     ...(inFlight && !co.running ? { inFlight: titleIds.unfinished } : {}),
   };
@@ -294,6 +297,8 @@ function CartScreen() {
   const manaShortfall = signedOut ? null : summaryRails.manaShortfall;
   const manaReason = manaShortfall ? (held.find((b) => b.kind === "manaHeld")?.text ?? "Your MANA balance doesn't cover this cart.") : null;
   if (manaReason && !reasons.includes(manaReason)) reasons.push(manaReason);
+  // An email account whose sign-in can't sign has one way on. A wallet's own menu connects it again.
+  const signInAgain = co.session.kind === "web2" && held.some((b) => b.kind === "reconnect") ? co.wallet.host?.onSignIn : undefined;
   // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
   // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
   const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
@@ -346,7 +351,7 @@ function CartScreen() {
                 title={<span id={titleIds.account}>Your wallet switched accounts</span>}
                 actions={host?.onSwitchAccount ? <Button size="sm" variant="secondary" onClick={host.onSwitchAccount}>Sign in with this wallet</Button> : undefined}
               >
-                You're signed in as {co.account}, but your wallet is on {co.wallet.walletAccount}. Items go to the signed-in account, so sign in again with the wallet's account or switch the wallet back.
+                You're signed in as {shortAddress(co.account ?? "")}, but your wallet is on {shortAddress(co.wallet.walletAccount ?? "")}. Items go to the signed-in account, so sign in again with the wallet's account or switch the wallet back.
               </Alert>
             ) : null}
             {reviewing ? (
@@ -452,7 +457,16 @@ function CartScreen() {
                   onPay={rails.pay}
                 />
                 {rails.notice || reasons.length > 0 ? (
-                  <Alert tone={manaAlone ? "info" : "warning"}>
+                  <Alert
+                    tone={manaAlone ? "info" : "warning"}
+                    actions={
+                      signInAgain ? (
+                        <Button size="sm" variant="secondary" onClick={() => signInAgain()} data-testid="cart-sign-in-again">
+                          Sign in
+                        </Button>
+                      ) : undefined
+                    }
+                  >
                     {rails.notice ? <span className="shop-cart__repriced" data-testid="cart-repriced">{rails.notice}</span> : null}
                     {reasons.length > 0 ? (
                       // The Alert's message is a paragraph, which takes no list element.
