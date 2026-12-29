@@ -2841,6 +2841,7 @@ dependencies = [
  "half",
  "hex",
  "image",
+ "kira",
  "pin-project",
  "platform",
  "reqwest",
