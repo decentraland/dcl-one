@@ -1,12 +1,12 @@
 //! Public Drive video for Cast viewers. The browser supplies an ID and an
 //! optional single byte range. Google receives neither viewer credentials
 //! nor a caller-controlled host. Check and pin every redirect separately.
-use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Weak};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::shared::client_ip::{client_ip, source_key};
+use crate::shared::limits::ClientSlots;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -35,7 +35,7 @@ struct Access {
     presenter: PresenterState,
     allowed: HashSet<String>,
     streams: Arc<Semaphore>,
-    clients: Mutex<HashMap<String, Weak<Semaphore>>>,
+    clients: ClientSlots,
 }
 
 impl Access {
@@ -43,15 +43,7 @@ impl Access {
         let global = self.streams.clone().try_acquire_owned().ok()?;
         // The HTTP ingress pins forwarding headers to the peer unless it
         // trusts the backend proxy. Group IPv6 by /64 as for downloads.
-        let key = source_key(&client_ip(headers));
-        let mut clients = self.clients.lock();
-        clients.retain(|_, slots| slots.strong_count() != 0);
-        let slots = clients.entry(key).or_default();
-        let client = slots.upgrade().unwrap_or_else(|| {
-            let client = Arc::new(Semaphore::new(PER_SOURCE));
-            *slots = Arc::downgrade(&client);
-            client
-        });
+        let client = self.clients.of(source_key(&client_ip(headers)));
         Some((global, client.try_acquire_owned().ok()?))
     }
 }
@@ -91,7 +83,7 @@ pub(super) fn router(presenter: PresenterState, ids: &str, origin: Option<&str>)
             presenter,
             allowed,
             streams: Arc::new(Semaphore::new(MAX_STREAMS)),
-            clients: Mutex::default(),
+            clients: ClientSlots::new(PER_SOURCE),
         }))
 }
 

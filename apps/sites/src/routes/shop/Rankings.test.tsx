@@ -84,7 +84,7 @@ describe("Rankings (upstream marketplace home RankingsTable)", () => {
     let down = true;
     const flaky: FakeRoute = { ...catalog, reply: (req) => (down ? { status: 500, body: { error: "Internal Server Error" } } : catalog.reply(req)) };
     const { shop } = mountShop({ path: "/shop/rankings#rankings-wearables-month-most_sales", who: "signedOut", routes: [{ method: "GET", path: /^\/v1\/rankings\//, reply: () => ({ body: { data: ITEM_RANKS } }) }, flaky] });
-    expect(await screen.findByTestId("shop-error")).toHaveTextContent("We could not load rankings.");
+    expect(await screen.findByTestId("shop-error")).toHaveTextContent("We couldn't load rankings.");
     expect(screen.queryByText("No results found for these filters")).toBeNull();
     down = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));

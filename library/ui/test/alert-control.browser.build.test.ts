@@ -55,6 +55,37 @@ afterEach(async () => {
   await b.session.send('Emulation.clearDeviceMetricsOverride')
 })
 
+describe('when colours are forced', () => {
+  it("should draw every tone's icon in the system's text colour", async () => {
+    await at(1440)
+    await b.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }]
+    })
+    try {
+      const { system, icons } = await b.evaluate<{ system: string; icons: string[] }>(`(()=>{
+        const probe = document.createElement('span')
+        probe.style.forcedColorAdjust = 'none'
+        probe.style.color = 'CanvasText'
+        document.body.append(probe)
+        const system = getComputedStyle(probe).color
+        probe.remove()
+        // A drawn icon takes its text colour; the warning's is a mask over its background.
+        const icons = ['warning', 'error', 'info', 'success'].map((tone) => {
+          const icon = document.querySelector('[data-case="' + tone + '"] [data-tone]').firstElementChild
+          const style = getComputedStyle(icon)
+          return tone + ' ' + (icon.tagName === 'svg' ? style.color : style.backgroundColor)
+        })
+        return { system, icons }
+      })()`)
+      expect(icons).toEqual(
+        ['warning', 'error', 'info', 'success'].map((tone) => `${tone} ${system}`)
+      )
+    } finally {
+      await b.session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
+})
+
 describe('when an Alert has a button at its end', () => {
   it.each([1440, 390])(
     'should keep the button at its end and centre the icon and the message against it at %ipx',

@@ -19,6 +19,20 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
   return !!a && !!b && a.toLowerCase() === b.toLowerCase();
 }
 
+/**
+ * Where a token is lost though nothing refuses it: the zero address, the precompiles and the other low addresses (`0x…01`,
+ * `0x…dEaD`), and `0xdead…0000`. Nobody holds a key for them.
+ */
+export function isBurnAddress(address: string): boolean {
+  return ADDRESS.test(address) && (BigInt(address) < 65_536n || address.toLowerCase() === "0xdead000000000000000000000000000000000000");
+}
+
+/** Whether `code`, as `eth_getCode` answers it, makes the address a contract: an account that only borrows code (EIP-7702) still has its own key. */
+export function isContractCode(code: string): boolean {
+  const lower = code.toLowerCase();
+  return lower !== "0x" && !lower.startsWith("0xef0100");
+}
+
 export function shortAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
 }

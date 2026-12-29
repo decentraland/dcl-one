@@ -87,6 +87,14 @@ pub fn standalone(state: State) -> Router {
         .fallback(crate::shared::routing::erase(dispatch))
         .with_state(state)
 }
+
+/// Only the activity route, with the same method, CORS and population handling as Stats.
+pub fn hot_scenes_router(state: State) -> Router {
+    Router::new()
+        .route("/hot-scenes", crate::shared::routing::any(dispatch))
+        .with_state(state)
+}
+
 /// Ordinary requests to the socket alias retain the standalone host's fallback.
 pub fn socket_alias(router: Router, state: State) -> Router {
     router.layer(middleware::from_fn(move |request: Request, next: Next| {

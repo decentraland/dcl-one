@@ -104,6 +104,26 @@ fn failed_current_scene_does_not_defer_other_scenes() {
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
 }
 
+// A landing in the scene waits on this (`handle_out_of_world`, restricted_actions).
+#[test]
+fn a_listed_scene_without_state_is_spawned_again() {
+    for entity_gone in [false, true] {
+        let mut world = lifecycle_world();
+        let stale = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
+        world.entity_mut(stale).remove::<SceneLoading>();
+        if entity_gone {
+            world.despawn(stale);
+        }
+
+        world.run_system_once(process_scene_lifecycle).unwrap();
+
+        let current = world.resource::<LiveScenes>().scenes["current"];
+        assert_ne!(current, stale, "entity gone: {entity_gone}");
+        assert!(world.entity(current).contains::<SceneLoading>());
+        assert_eq!(spawned_hashes(&world), vec!["current".to_owned()]);
+    }
+}
+
 fn spawn_live_neighbour(world: &mut World) -> Entity {
     // the neighbour (parcel 1,0: x from 16 to 32) is live
     let neighbour = world

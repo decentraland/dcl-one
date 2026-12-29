@@ -51,6 +51,7 @@ export const ENDPOINTS = {
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
   topOwners: mk("GET", "/v1/owners/top"),
+  reportedToken: e("GET", "/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}", null),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
   salesRoyalties: mk("GET", "/v1/sales/royalties"),
@@ -90,18 +91,8 @@ export const ENDPOINTS = {
   wertSign: mk("POST", "/v1/wert/sign", "optional"),
 
   userCredits: e("GET", "/v1/users/{address}/credits", "/credits/users/{address}/credits", "signed"),
-  userCreditsStream: e("GET", "/v1/users/{address}/credits/stream", "/credits/users/{address}/credits/stream", "signed"),
   userCreditOrders: e("GET", "/v1/users/{address}/credit-orders", "/credits/users/{address}/credit-orders", "signed"),
   userPurchases: e("GET", "/v1/users/{address}/purchases", "/credits/users/{address}/purchases", "signed"),
-  userProgress: e("GET", "/v1/users/{address}/progress", "/credits/users/{address}/progress", "signed"),
-  userStatus: e("GET", "/v1/users/{address}/status", "/credits/users/{address}/status", "signed"),
-  registerUser: e("POST", "/v1/users", "/credits/users", "signed"),
-  unregisterUser: e("DELETE", "/v1/users/{address}", "/credits/users/{address}", "signed"),
-  captcha: e("GET", "/v1/captcha", "/credits/captcha", "signed"),
-  verifyCaptcha: e("POST", "/v1/captcha", "/credits/captcha", "signed"),
-  creditSeason: e("GET", "/v1/credit-program/season", "/credits/season"),
-  creditSeasons: e("GET", "/v1/credit-program/seasons", "/credits/seasons"),
-  creditSeasonsV2: e("GET", "/v2/credit-program/seasons", "/credits/v2/seasons"),
   nameCreditRoute: e("GET", "/v1/names/credit-route", "/credits/credits-name-route", "signed"),
 
   packs: e("GET", "/v1/packs", "/credits/credits/packs"),
@@ -120,11 +111,6 @@ export const ENDPOINTS = {
   creditAuthorizationCharge: e("GET", "/v1/credit-authorizations/{salt}", "/credits/credits/authorize/{salt}", "signed"),
   authorizePublication: e("POST", "/v1/credit-authorizations/publication", "/credits/credits/authorize-publication", "signed"),
 
-  manaTopup: e("POST", "/v1/credit-topups/mana", "/credits/topup/mana", "signed"),
-  manaTopupQuote: e("GET", "/v1/credit-topups/mana/quote", "/credits/topup/mana/quote"),
-  manaTopupConfig: e("GET", "/v1/credit-topups/mana/config", "/transactions-api/v1/payments/config"),
-  manaTopupNonce: e("GET", "/v1/credit-topups/mana/nonce/{address}", "/transactions-api/v1/payments/nonce/{address}"),
-  manaTopupBalance: e("GET", "/v1/credit-topups/mana/balance/{address}", "/transactions-api/v1/payments/balance/{address}"),
 
   iapQuote: e("POST", "/v1/iap/quote", "/credits/credits/iap/quote", "signed"),
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),
@@ -148,6 +134,7 @@ export const ENDPOINTS = {
   deleteNotifyRequest: e("DELETE", "/v1/notify-requests", null, "signed"),
 
   rentalListings: e("GET", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings"),
+  walletRentals: e("GET", "/v1/rentals/{address}", "/signatures-api/v1/rentals/{address}"),
   createRentalListing: e("POST", "/v1/rentals-listings", "/signatures-api/v1/rentals-listings", "signed"),
   updateRentalListing: e("PATCH", "/v1/rentals-listings/{id}", "/signatures-api/v1/rentals-listings/{id}", "signed"),
   rentalListingPrices: e("GET", "/v1/rental-listings/prices", "/signatures-api/v1/rental-listings/prices"),

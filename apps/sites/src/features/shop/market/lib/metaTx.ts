@@ -16,7 +16,7 @@ import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefu
 import { pageOverride } from "@web-core/shop-chain-env";
 import type { ContractData } from "@shop/market/lib/contracts";
 import { rpc } from "./rpc";
-import { bounded, chainSalt, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
+import { bounded, chainSalt, isTxReverted, signTypedData, walletAccount, WalletAccountChangedError } from "./tx";
 
 const NONCE_ABI = parseAbi(["function getNonce(address user) view returns (uint256 nonce)"]);
 const EXECUTE_ABI = parseAbi([
@@ -50,6 +50,11 @@ export class MetaTransactionError extends Error {
  */
 export function relayRejectsCall(error: MetaTransactionError): boolean {
   return error.code === "invalid_transaction" && error.reason !== "stale_meta_transaction_nonce";
+}
+
+/** The chain rejected the call, or the relay says it would: for a cancellation, most often of a listing already sold or removed. */
+export function callRejected(error: unknown): boolean {
+  return isTxReverted(error) || (error instanceof MetaTransactionError && relayRejectsCall(error));
 }
 
 /**
@@ -145,6 +150,8 @@ export async function sendMetaTransaction(opts: {
   const expected = opts.account?.toLowerCase();
   if (expected && from !== expected) throw new WalletAccountChangedError();
   const nonce = opts.nonce ?? (await read(readNonce(opts.contract, from)));
+  // The nonce's wait: the wallet may have moved while it was read.
+  if (expected && (await read(walletAccount(opts.provider))) !== expected) throw new WalletAccountChangedError();
   const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
   checkCooldown();
   const signature = await signTypedData(opts.provider, from, typed, opts.review);

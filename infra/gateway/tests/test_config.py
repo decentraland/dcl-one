@@ -14,6 +14,47 @@ SPEC.loader.exec_module(gateway)
 
 
 class ConfigurationTest(unittest.TestCase):
+    def test_referrer_policy_preserves_stricter_upstream_policies(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        maps = nginx_map.parse(text)
+        default = "strict-origin-when-cross-origin"
+        for policy, expected in (("", default), ("no-referrer", "no-referrer"), ("same-origin", "same-origin"),
+                                 ("strict-origin", "strict-origin"), ("unsafe-url", default), ("unknown", default)):
+            with self.subTest(policy=policy):
+                request = nginx_map.Request(maps, uri="/blog", upstream_http_referrer_policy=policy)
+                self.assertEqual(request["gateway_referrer_policy"], expected)
+
+    def test_every_level_that_hides_a_header_also_hides_the_upstream_referrer_policy(self):
+        # nginx inherits proxy_hide_header only where a level declares none of its own.
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_CONTENT_DIR": "/content",
+               "GATEWAY_APIS_UPSTREAMS": "a:1", "GATEWAY_PRIMARY_UPSTREAMS": "a:1"}
+        for active in ("false", "true"):
+            with self.subTest(active=active):
+                text = gateway.render(table, gateway.settings({**env, "GATEWAY_ACTIVE_READINESS": active}), "/mime.types")
+                # Each location's own directives, up to its closing brace.
+                locations = [body.split("\n}")[0] for body in re.sub(r"(?m)^\s+\}$", "}", text).split("location ")[1:]]
+                hiding = [body for body in locations if re.search(r"proxy_hide_header (?!Referrer-Policy)", body)]
+                self.assertEqual(bool(hiding), active == "true")
+                self.assertEqual(text.count("    proxy_hide_header Referrer-Policy;\n    # A gateway error"), 1)
+                for body in hiding:
+                    self.assertIn("proxy_hide_header Referrer-Policy;", body)
+
+    def test_preview_protects_the_token_when_the_upstream_cannot_supply_headers(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        table = {"sites": ["/blog"], "internal": [], "node": [], "aliases": [], "deploy": []}
+        maps = nginx_map.parse(gateway.render(table, cfg, "/mime.types"))
+        for uri in ("/blog/preview", "/blog/preview/", "/Blog/Preview", "/BLOG/PREVIEW/"):
+            with self.subTest(uri=uri):
+                request = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(request["gateway_referrer_policy"], "no-referrer")
+        for uri in ("/blog/preview-guide", "/blog/preview/guide", "/x/blog/preview"):
+            with self.subTest(uri=uri):
+                ordinary = nginx_map.Request(maps, uri=uri, upstream_http_referrer_policy="")
+                self.assertEqual(ordinary["gateway_referrer_policy"], "strict-origin-when-cross-origin")
+
     def test_explicit_content_mount_preserves_legacy_default_and_redirect_gate(self):
         table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
         for values, expected in (({}, ""),
@@ -27,10 +68,12 @@ class ConfigurationTest(unittest.TestCase):
                 text = gateway.render(table, cfg, "/mime.types")
                 body = text.split("location ^~ /__protected_storage/ {\n", 1)[1].split("\n}", 1)[0]
                 if expected:
-                    self.assertIn(f"internal; alias {expected}/;", body)
-                    self.assertIn('if ($upstream_http_x_accel_redirect = "") { return 404; }', body)
+                    self.assertTrue(body.startswith(
+                        'internal;\nif ($upstream_http_x_accel_redirect = "") { return 404; }\n'), body)
+                    self.assertIn(f"\nalias {expected}/;", body)
                     self.assertIn("max_ranges 0;", body)
-                    self.assertIn("add_header ETag $upstream_http_etag always;", body)
+                    self.assertIn("set $storage_etag $upstream_http_etag;", body)
+                    self.assertIn("add_header ETag $storage_etag always;", body)
                 else:
                     self.assertEqual(body, "return 404;")
 
@@ -221,7 +264,7 @@ class ConfigurationTest(unittest.TestCase):
                 # The app's deploy answers are axum Json: application/json, no charset.
                 self.assertIn("default_type application/json;", body)
                 for header in ["X-Content-Type-Options nosniff",
-                               "Referrer-Policy strict-origin-when-cross-origin",
+                               "Referrer-Policy $gateway_referrer_policy",
                                "Cross-Origin-Opener-Policy $coop_fallback",
                                "Access-Control-Allow-Origin $cors_fallback"]:
                     self.assertIn(f"add_header {header} always;", body)
@@ -375,16 +418,28 @@ class ConfigurationTest(unittest.TestCase):
         text = gateway.render(table, cfg, "/mime.types")
         body = re.search(r"location \^~ /__protected_storage/ \{\n(.*?)\n\}", text, re.S)[1]
         self.assertIn("proxy_set_header X-Storage-Cache-Handoff 1;", text)
-        self.assertIn("add_header Cache-Control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("set $storage_cache_control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("add_header Cache-Control $storage_cache_control;", body)
         self.assertIn("error_page 403 404 500 = @storage_unavailable;", body)
         self.assertIn("add_header Cache-Control no-store always;", text.split("location @storage_unavailable")[1])
-        self.assertIn("add_header Access-Control-Expose-Headers "
-                      "$upstream_http_access_control_expose_headers always;", body)
+        self.assertIn("set $storage_exposed $upstream_http_access_control_expose_headers;", body)
+        self.assertIn("add_header Access-Control-Expose-Headers $storage_exposed always;", body)
         # A blob opened as a page runs sandboxed behind the redirect too.
-        self.assertIn("add_header Content-Security-Policy "
-                      "$upstream_http_content_security_policy always;", body)
+        self.assertIn("set $storage_policy $upstream_http_content_security_policy;", body)
+        self.assertIn("add_header Content-Security-Policy $storage_policy always;", body)
         # Ranges the app does not answer itself get the whole file, as upstream.
         self.assertIn("max_ranges 0;", body)
+
+    def test_active_mode_reads_files_only_in_the_file_server(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_CONTENT_DIR": "/content",
+                                "GATEWAY_ACTIVE_READINESS": "true", "GATEWAY_APIS_UPSTREAMS": "api:5210"})
+        table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+        text = gateway.render(table, cfg, "/mime.types")
+        self.assertNotIn("alias /content/", text)
+        self.assertIn("server unix:/tmp/gateway/files.sock max_conns=", text)
+        files = gateway.render_files(cfg)
+        self.assertEqual(re.findall(r"\blisten [^;]+", files), ["listen unix:/tmp/gateway/files.sock"])
+        self.assertIn("alias /content/; sendfile on; etag off; max_ranges 0;", files)
 
     def test_report_evidence_cap_matches_the_route_limit(self):
         root = Path(__file__).parents[3] / "services/catalyst"

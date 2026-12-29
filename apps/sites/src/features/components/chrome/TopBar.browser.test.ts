@@ -164,3 +164,22 @@ it.each([
     })()`)).toEqual([padding, padding]);
   },
 );
+
+it.each(["Sites", "Shop"])("makes Learn medium on hover without moving the French menu buttons in %s", async (host) => {
+  await at(1920);
+  await page.press(await page.center("#auth"));
+  await page.press(await page.center("#translate"));
+  // ShopChrome renders the same top bar outside SitesLayout.
+  if (host === "Shop") await page.evaluate('document.querySelector("[data-site-layout]").className = "ui2"');
+  const learn = 'header nav a[href="/blog"]';
+  await page.until(`document.querySelector('${learn}')?.textContent === "Apprendre"`);
+  const menus = "header nav button[aria-expanded]:not([aria-haspopup=dialog])";
+  const before = (await boxes(menus)).filter(Boolean);
+  expect(before).toHaveLength(3);
+  const weight = () => page.evaluate(`getComputedStyle(document.querySelector('${learn}')).fontWeight`);
+  expect(await weight()).toBe("400");
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await page.center(learn)) });
+  await page.until(`document.querySelector('${learn}').matches(':hover')`);
+  expect(await weight()).toBe("500");
+  expect((await boxes(menus)).filter(Boolean)).toEqual(before);
+});

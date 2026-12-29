@@ -87,29 +87,57 @@ export function literalForType(type: string, raw?: string): string {
   return JSON.stringify(raw);
 }
 
+function stateDeclaratorOf(program: AstNode): AstNode | undefined {
+  let found: AstNode | undefined;
+  for (const stmt of (program.body ?? []) as AstNode[]) {
+    const decl = declOf(stmt);
+    if (decl?.type !== 'VariableDeclaration') continue;
+    for (const d of (decl.declarations ?? []) as AstNode[]) {
+      if (d.id?.type === 'Identifier' && d.id.name === 'state') found = d;
+    }
+  }
+  return found;
+}
+
+const annotationOf = (declarator: AstNode | undefined): AstNode | undefined =>
+  declarator?.id?.typeAnnotation?.typeAnnotation;
+
+/** The type of the module's `state`: its `State` where it is declared with that name, else whatever its value or annotation makes it. */
+export function stateTypeText(program: AstNode): string {
+  const declarator = stateDeclaratorOf(program);
+  return declarator && annotationOf(declarator)?.typeName?.name !== 'State'
+    ? 'typeof state'
+    : 'State';
+}
+
+/** Whether a variable can be added to or taken from `state` with its type following: it has no annotation, or an interface of this file. */
+export function canEditStateType(program: AstNode): boolean {
+  const annotation = annotationOf(stateDeclaratorOf(program));
+  if (!annotation) return true;
+  const name = annotation.typeName?.name as string | undefined;
+  return ((program.body ?? []) as AstNode[]).some(stmt => {
+    const decl = declOf(stmt);
+    return !!name && decl?.type === 'TSInterfaceDeclaration' && decl.id?.name === name;
+  });
+}
+
 /** Locate the `state` const's object initializer and the interface body that types it. */
 export function findStateNodes(program: AstNode): StateNodes {
   const interfaceByName = new Map<string, AstNode>();
-  let stateDeclarator: AstNode | undefined;
 
   for (const stmt of (program.body ?? []) as AstNode[]) {
     const decl = declOf(stmt);
     if (!decl) continue;
     if (decl.type === 'TSInterfaceDeclaration' && decl.id?.name) {
       interfaceByName.set(decl.id.name as string, decl.body as AstNode);
-    } else if (decl.type === 'VariableDeclaration') {
-      for (const d of (decl.declarations ?? []) as AstNode[]) {
-        if (d.id?.type === 'Identifier' && d.id.name === 'state') stateDeclarator = d;
-      }
     }
   }
 
+  const stateDeclarator = stateDeclaratorOf(program);
   if (!stateDeclarator) return {};
   const init = stateDeclarator.init as AstNode | undefined;
   const object = init && init.type === 'ObjectExpression' ? init : undefined;
-  const typeName = stateDeclarator.id?.typeAnnotation?.typeAnnotation?.typeName?.name as
-    | string
-    | undefined;
+  const typeName = annotationOf(stateDeclarator)?.typeName?.name as string | undefined;
   const interfaceBody =
     (typeName && interfaceByName.get(typeName)) || interfaceByName.get('State') || undefined;
   return { object, interfaceBody };

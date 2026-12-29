@@ -2125,8 +2125,8 @@ fn the_decision_is_pinned_to_its_version() {
     assert_eq!(
         (item_offer::VERSION, item_offer::decision_sha256().as_ref()),
         (
-            2,
-            "5bcc45f290cdf7fb9004739342c62c4b0b6c913139706b0b1779bbc8b7362876"
+            3,
+            "98c2d8b9fe850c2323fe15e9174eecf5285bb13bea84c306c6200939dd4bde3f"
         )
     );
 }

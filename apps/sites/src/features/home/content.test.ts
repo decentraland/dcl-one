@@ -60,7 +60,7 @@ describe("homeAgentContent", () => {
         "[Takeover Tuesdays](/events?id=efc2bf0f-bf0d-447a-82a2-fe7a5650ca19)",
       );
       expect(markdown).toContain(
-        "[Watch Party Wednesdays](/events?id=e22333e4-4277-4b59-b99b-ba3174e1dd29)",
+        "[Watch Party Wednesdays](/events?id=790c339c-29fa-4664-b677-94d28bd4b6e8)",
       );
     });
   });

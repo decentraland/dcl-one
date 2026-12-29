@@ -9,6 +9,7 @@ import { partitionCart, type CartGroup } from "@shop/cart/partition";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { type CartStorage, type CartStore } from "@shop/cart/store";
 import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer } from "@shop/model/purchase";
+import { ERROR_COPY, wrongNetworkText } from "@shop/checkout/lib/errors";
 import { CHAIN } from "@shop/model/chain";
 import type { ManaWei } from "@shop/model/money";
 import type { Session } from "@shop/model/settlement";
@@ -33,6 +34,7 @@ import {
 import {
   batchAuthorization,
   createFakeChain,
+  createFakeEvidence,
   createFakeLocks,
   createFakeRelay,
   createFakeShop,
@@ -43,7 +45,7 @@ import {
   type FakeHandlers,
 } from "../fakes";
 import { getCouponManagerForTrade } from "../lib/marketplace";
-import { ASSET_TYPE, type ListingCoupon } from "./encoding";
+import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./encoding";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { reviewCart, resolveLine, liveResolvers, partitionReservations, couponForTrade, classifyTrade, classifyStoreMint, isLineBuyable, tradeManaPrice, type ResolvedLine, type SettlementResolvers } from "./cart";
 import { createShopClient } from "@shop/api/shop";
@@ -52,6 +54,7 @@ import { computePaymentOptions, distributeCreditsAcrossUnits, findOption, hasPay
 import type { RailContext } from "./rail";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { RefusedBeforeWallet } from "../chain/wallet";
+import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { ChainReader } from "../chain/rpc";
 import { requireContracts } from "../chain/contracts";
 import { AuthorizationKind, type ShopAuthorization } from "../lib/authorizations";
@@ -327,6 +330,33 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     expect((await resolveLine(mint, storeMint(session), session, BOOK.buyer, repriced)).status).toBe("stale");
   });
 
+  it("a trade settles only for one price in its network's MANA: another token, or a second leg, has no price here", async () => {
+    const OTHER_TOKEN = `0x${"5e".repeat(20)}`;
+    const wei = 23n * 10n ** 17n;
+    const leg = (contractAddress: string, assetType: number = ASSET_TYPE.ERC20) => ({ assetType, contractAddress, amount: wei.toString(), extra: "0x", beneficiary: BOOK.creator });
+    const quoted = creatorOrder(session);
+    const offer: PurchaseOffer = { ...quoted, quotes: quoted.quotes.map((q) => (q.method === "mana" ? { method: "mana" as const, amount: wei as ManaWei } : q)) };
+    const line = { ...cartWith([{ offer: quoted, tradeId: "trade-creator-1", name: "Order" }]).lines[0]!, method: "mana" as const };
+    const settles = (received: SignedTrade["received"]) => resolveLine(line, offer, session, BOOK.buyer, resolvers({ trade: async () => creatorTrade({ received }) }));
+    const stale = { status: "stale", lineId: line.id, detail: "price moved" };
+
+    // The listing as it is signed: one MANA leg at the quoted price.
+    expect(await settles([leg(BOOK.mana)])).toMatchObject({ status: "buyable" });
+    expect(tradeManaPrice(creatorTrade({ received: [leg(BOOK.mana.toUpperCase().replace("0X", "0x"))] }), undefined)).toBe(wei);
+    // The same amount of another ERC-20, or of USD named on another token.
+    expect(await settles([leg(OTHER_TOKEN)])).toEqual(stale);
+    expect(await settles([leg(OTHER_TOKEN, ASSET_TYPE.USD_PEGGED_MANA)])).toEqual(stale);
+    expect(tradeManaPrice(creatorTrade({ received: [leg(OTHER_TOKEN)] }), undefined)).toBeNull();
+    expect(classifyTrade(line, creatorTrade({ received: [leg(OTHER_TOKEN)] }))).toBe("unavailable");
+    // The quoted MANA leg with one more behind it.
+    expect(await settles([leg(BOOK.mana), leg(BOOK.mana)])).toEqual(stale);
+    expect(await settles([leg(BOOK.mana), leg(OTHER_TOKEN)])).toEqual(stale);
+    expect(tradeManaPrice(creatorTrade({ received: [leg(BOOK.mana), leg(BOOK.mana)] }), undefined)).toBeNull();
+    expect(classifyTrade(line, creatorTrade({ received: [leg(BOOK.mana), leg(BOOK.mana)] }))).toBe("unavailable");
+    // A leg that is no price at all.
+    expect(await settles([{ assetType: ASSET_TYPE.ERC721, contractAddress: BOOK.mana, tokenId: "1", extra: "0x" }])).toEqual(stale);
+  });
+
   it("a line paid with Credits alone is held to its offer's MANA quote for a MANA price, whichever wallet signs it", async () => {
     for (const who of [web3(), web2()]) {
       // A mint: the store asks the price its offer quoted in MANA, or it moved since the review.
@@ -537,6 +567,64 @@ describe("running a credits group through the state machine", () => {
     }
   });
 
+  describe("with its cart open in another tab", () => {
+    /** The harness's cart in another tab, and what the wallet's next signature lets that tab do first. */
+    async function twoTabs(meanwhile: (other: CartStore, h: Harness) => void) {
+      const h = await harness();
+      const deps: CheckoutDeps = { ...h.deps, manaEvidence: createFakeEvidence(h.chain) };
+      const other = openTab(h.storage);
+      const asked = h.wallet.request.bind(h.wallet);
+      h.wallet.request = async (args) => {
+        if (args.method === "eth_signTypedData_v4") meanwhile(other, h);
+        return asked(args);
+      };
+      return { h, deps, other };
+    }
+    /** What a tab opened now finds. */
+    const openTab = (storage: CartStorage) => {
+      const store = createCartStore({ storage: () => storage });
+      store.scopeTo(BOOK.buyer);
+      return store;
+    };
+    const pay = (other: CartStore, h: Harness) => {
+      other.dispatch(h.group.keyId, { type: "authorize" });
+      other.dispatch(h.group.keyId, { type: "submit" });
+    };
+
+    it.each<[string, (other: CartStore, h: Harness) => void]>([
+      ["pays for it", pay],
+      ["takes the item out", (other, h) => other.remove(h.line.id)],
+    ])("sends nothing and gives the credit back when that tab %s while this one signs", async (_what, meanwhile) => {
+      const { h, deps } = await twoTabs(meanwhile);
+      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("Another tab changed this cart") }, released: [`0x${"a1".repeat(32)}`] });
+      expect(h.relay.posts).toEqual([]);
+      expect(h.wallet.sent).toEqual([]);
+    });
+
+    it("doesn't go from the wallet once the relay refused it either, and can be started again", async () => {
+      const h = await harness({ relay: "refuse" });
+      const other = openTab(h.storage);
+      const relayed = h.relay.fetchImpl;
+      const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+        other.remove(h.line.id);
+        return relayed(...args);
+      }) as typeof fetch;
+      const deps: CheckoutDeps = { ...h.deps, ctx: { ...h.deps.ctx, fetchImpl }, manaEvidence: createFakeEvidence(h.chain) };
+      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("Another tab changed this cart") }, released: [`0x${"a1".repeat(32)}`] });
+      expect(h.relay.posts).toHaveLength(1);
+      expect(h.wallet.sent).toEqual([]);
+      expect(openTab(h.storage).getSnapshot().checkout!.groups).toMatchObject([{ status: "failed", failure: { kind: "refused" } }]);
+    });
+
+    it("asks for no credit once that tab has paid, and shows its purchase", async () => {
+      const { h, deps, other } = await twoTabs(() => {});
+      pay(other, h);
+      expect(await runGroup(deps, h.group, h.resolved)).toEqual({ status: "skipped", reason: AFTER_PENDING });
+      expect(statusOf(h)).toEqual(other.getSnapshot().checkout!.groups[0]);
+      expect(h.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+    });
+  });
+
   it("sends nothing and gives the credit back when the caller couldn't keep the group's call", async () => {
     for (const gasless of [true, false]) {
       const h = await harness();
@@ -642,14 +730,24 @@ describe("running a credits group through the state machine", () => {
     const h = await harness({
       relay: "down",
       handlers: {
-        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}:0`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
       },
     });
     const result = await runGroup(h.deps, h.group, h.resolved);
     expect(result).toMatchObject({ status: "pending", txHash: null });
     expect(statusOf(h).status).toBe("submitted");
     expect(h.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
-    expect(await watchGroup(h.deps, statusOf(h))).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+    const sent = statusOf(h);
+    expect(await watchGroup(h.deps, sent)).toMatchObject({ status: "confirmed", txHash: `0x${"b".repeat(64)}` });
+
+    // A check of it that ends late says nothing of the same item's next purchase.
+    h.store.replaceCheckout(null);
+    h.store.startCheckout([h.group]);
+    await runGroup(h.deps, h.group, h.resolved);
+    const next = statusOf(h);
+    expect(await watchGroup(h.deps, sent)).toMatchObject({ status: "skipped" });
+    expect(statusOf(h)).toEqual(next);
+    expect(next.status).toBe("submitted");
   });
 
   it.each([
@@ -662,7 +760,7 @@ describe("running a credits group through the state machine", () => {
     const h = await harness({
       relay: "down",
       handlers: {
-        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+        userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}:0`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
       },
     });
     expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "pending", txHash: null });
@@ -688,7 +786,7 @@ describe("running a credits group through the state machine", () => {
     { failStatus: 504, failBody: { ok: false, error: "unknown", message: "transaction may have been broadcast" } },
   ])("a relay $failStatus after it broadcast keeps the credit until the server reconciles it, and signs nothing again", async ({ failStatus, failBody }) => {
     const settled = {
-      userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
+      userPurchases: () => ({ purchases: [{ id: `0x${"a1".repeat(32)}:0`, status: "SETTLED", usdCents: 100, createdAt: 1, txHash: `0x${"b".repeat(64)}` }] }),
     };
     const authorizations = (h: Harness) => h.shop.log.filter((r) => r.name === "authorizeCreditBatch").length;
     // An in-app wallet: a released credit would let TRY AGAIN sign a second one while the first lands.
@@ -709,6 +807,59 @@ describe("running a credits group through the state machine", () => {
     expect(web3Wallet.relay.posts).toHaveLength(1);
     expect(web3Wallet.wallet.sent).toHaveLength(0);
     expect(web3Wallet.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
+  });
+});
+
+describe("a Credits payment whose answer was lost, checked in the buyer's purchases", () => {
+  const CREDIT = `0x${"a1".repeat(32)}`;
+  const HASH = `0x${"b".repeat(64)}`;
+  const line = (status: string, more: Record<string, unknown> = {}) => ({ id: `${CREDIT}:0`, status, usdCents: 100, createdAt: 1, ...more });
+  /** `count` lines of other purchases, none of them this one's. */
+  const others = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `0x${(n + 1).toString(16).padStart(64, "0")}:0`, status: "SETTLED", usdCents: 10, createdAt: 2, txHash: null }));
+  /** The node's history route over `lines`: its pages by offset and limit, and the total. */
+  const history = (lines: unknown[]) => ({ query }: { query: URLSearchParams }) => {
+    const from = Number(query.get("offset") ?? 0);
+    return { purchases: lines.slice(from, from + Number(query.get("limit"))), total: lines.length };
+  };
+
+  /** The group paid with its answer lost, then checked once against what the node lists by then. */
+  async function check(userPurchases: NonNullable<FakeHandlers["userPurchases"]>) {
+    const h = await harness({ relay: "down", handlers: { userPurchases } });
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "pending", txHash: null });
+    const result = await watchGroup(h.deps, statusOf(h));
+    const asked = (name: string) => h.shop.log.filter((r) => r.name === name).length;
+    // Whatever the check finds, it asks for no other credit, sends nothing and gives nothing back.
+    expect({ credits: asked("authorizeCreditBatch"), relayed: h.relay.posts.length, sent: h.wallet.sent.length, released: asked("cancelCreditAuthorizations") }).toEqual({ credits: 1, relayed: 1, sent: 0, released: 0 });
+    return { h, result };
+  }
+
+  it("is bought once its credit was spent, however many purchases are listed before it", async () => {
+    const { h, result } = await check(history([...others(450), line("SETTLED", { txHash: HASH })]));
+    expect(result).toEqual({ status: "confirmed", txHash: HASH });
+    expect(statusOf(h)).toMatchObject({ status: "confirmed", txHash: HASH });
+  });
+
+  it("ends as not bought once its credit expired unspent, and the buyer can pay again with another", async () => {
+    const { h, result } = await check(history([line("EXPIRED")]));
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "rejected", message: expect.stringContaining("Nothing was bought") } });
+    expect(statusOf(h).status).toBe("failed");
+    h.relay.state.mode = "ok";
+    expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+    expect(h.shop.log.filter((r) => r.name === "authorizeCreditBatch")).toHaveLength(2);
+  });
+
+  it.each<[string, NonNullable<FakeHandlers["userPurchases"]>]>([
+    ["its credit is still reserved", history([line("PENDING")])],
+    ["only one of its lines reads as expired", history([line("EXPIRED"), { ...line("PENDING"), id: `${CREDIT}:1` }])],
+    ["its credit isn't listed", history(others(3))],
+    ["the history doesn't reach its end", () => ({ purchases: others(200), total: 900 })],
+    ["the history can't be read", () => ({ status: 503, body: { error: "try again" } })],
+  ])("stays pending, and can't be paid again, while %s", async (_case, purchases) => {
+    const { h, result } = await check(purchases);
+    expect(result).toEqual({ status: "pending", txHash: null });
+    expect(statusOf(h).status).toBe("submitted");
+    expect(await runGroup(h.deps, h.group, h.resolved)).toEqual({ status: "skipped", reason: "submitted" });
+    expect(h.relay.posts).toHaveLength(1);
   });
 });
 
@@ -805,10 +956,10 @@ describe("a credits group whose authorization names its purchase (operationId)",
   });
 
   it("keeps the in-world origin on the recorded request and both authorization attempts", async () => {
-    const { h, deps, dispatched, posts } = await named([lost, ok], { creditSurface: "in_world" });
+    const { h, deps, dispatched, posts } = await named([lost, ok], { creditSurface: "in_world", shopCheckout: "cart" });
     expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
     expect(posts()).toHaveLength(2);
-    expect(posts()[0]!.body).toMatchObject({ source: "client", shopSurface: "in_world", operationId: OP });
+    expect(posts()[0]!.body).toMatchObject({ source: "client", shopSurface: "in_world", shopCheckout: "cart", operationId: OP });
     expect(posts().map((r) => r.body)).toEqual(dispatched.map((d) => d.body));
     expect(posts()[1]!.body).toEqual(posts()[0]!.body);
   });
@@ -1037,6 +1188,68 @@ describe("a credits group whose authorization names its purchase (operationId)",
     expect(result).toMatchObject({ status: "failed" });
     expect(h.shop.log.filter((r) => r.name === "authorizeCreditBatch")).toHaveLength(1);
     expect(h.shop.log.find((r) => r.name === "authorizeCreditBatch")!.body).not.toHaveProperty("operationId");
+  });
+});
+
+describe("a credits group whose request is kept until its credit comes back (keepCreditRequests)", () => {
+  const ok = ({ body }: { body: unknown }) => batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+  const lost = () => {
+    throw new Error("the connection dropped");
+  };
+  /** A harness whose batch route answers each post in turn, and the ids it was asked under. */
+  async function kept(answers: ((r: { body: unknown }) => unknown)[]) {
+    let n = 0;
+    const h = await harness({ handlers: { authorizeCreditBatch: (r) => answers[Math.min(n++, answers.length - 1)]!(r) } });
+    const run = () => runGroup({ ...h.deps, keepCreditRequests: true }, h.group, h.resolved);
+    const asked = () => h.shop.log.filter((r) => r.name === "authorizeCreditBatch").map((r) => (r.body as { operationId?: string }).operationId);
+    return { h, run, asked };
+  }
+
+  it("fails when no answer is read, and asks under the same id on the next try", async () => {
+    const { h, run, asked } = await kept([lost, lost, ok]);
+    expect(await run()).toMatchObject({ status: "failed", released: [], failure: { kind: "error", message: expect.stringMatching(/didn't get an answer about your Credits/) } });
+    expect(statusOf(h)).toMatchObject({ status: "failed", creditIds: [] });
+    expect(h.relay.posts).toHaveLength(0);
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(asked()).toHaveLength(3);
+    expect(new Set(asked()).size).toBe(1);
+    expect(asked()[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(h.relay.posts).toHaveLength(1);
+  });
+
+  it("keeps the id when the node refuses the next try: the first request may still hold a credit", async () => {
+    const busy = () => ({ status: 429, body: { ok: false, error: "Too many requests" } });
+    const { run, asked } = await kept([lost, lost, busy, ok]);
+    await run();
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "refused" } });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(1);
+  });
+
+  it("asks under another id after too few Credits: the node holds none under the first", async () => {
+    const short = () => ({ status: 402, body: { ok: false, error: "Insufficient credits", balanceCents: 0, requiredCents: 100 } });
+    const { h, run, asked } = await kept([short, ok]);
+    expect(await run()).toMatchObject({ status: "failed", topUp: { requiredCents: 100, balanceCents: 0 } });
+    expect(h.store.creditsAsked([h.group])).toBe(0);
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(2);
+  });
+
+  it("says what the node said when it can't serve it now, and keeps the id", async () => {
+    const off = () => ({ status: 503, body: { ok: false, error: "The index is not ready" } });
+    const { run, asked } = await kept([off, off, ok]);
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.not.stringMatching(/didn't get an answer/) } });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(asked()).toHaveLength(3);
+    expect(new Set(asked()).size).toBe(1);
+  });
+
+  it("asks under another id once a credit came back, whatever became of it", async () => {
+    const { h, run, asked } = await kept([ok]);
+    h.wallet.next = "reject";
+    expect(await run()).toMatchObject({ status: "failed", failure: { kind: "rejected" }, released: [`0x${"a1".repeat(32)}`] });
+    expect(await run()).toMatchObject({ status: "confirmed" });
+    expect(new Set(asked()).size).toBe(2);
   });
 });
 
@@ -1331,15 +1544,33 @@ describe("a kept credits group the wallet was handed", () => {
     }
   });
 
-  it("the page's guard refusing before the wallet still fails it and gives its credit back", async () => {
+  it.each<[string, () => Error, object]>([
+    ["with its own refusal", () => Object.assign(new RefusedBeforeWallet("Your sign-in changed meanwhile."), { code: 4100 }), {}],
+    ["on another network", () => refusedBeforeWallet(new WrongNetworkError(1, 137)), { switchTo: 137 }],
+    ["once the purchase ended", () => refusedBeforeWallet(new ReviewEndedError()), { kind: "refused", message: new ReviewEndedError().message }],
+  ])("the page's guard refusing before the wallet still fails it and gives its credit back: %s", async (_what, error, failure) => {
     const h = await harness();
     const original = h.wallet.request.bind(h.wallet);
     h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
-      if (args.method === "eth_sendTransaction") throw Object.assign(new RefusedBeforeWallet("Your sign-in changed meanwhile."), { code: 4100 });
+      if (args.method === "eth_sendTransaction") throw error();
       return original(args as never);
     }) as typeof h.wallet.request;
-    expect(await runGroup(kept(h, { gasless: false }), h.group, h.resolved)).toMatchObject({ status: "failed" });
+    expect(await runGroup(kept(h, { gasless: false }), h.group, h.resolved)).toMatchObject({ status: "failed", failure });
+    expect(statusOf(h)).toMatchObject({ status: "failed", txHash: null });
     expect(h.wallet.sent).toHaveLength(0);
+    expect(cancels(h)).toBe(1);
+  });
+
+  it("the page's guard refusing the relayed signature gives its credit back too, and never sends it from the wallet", async () => {
+    const h = await harness();
+    const original = h.wallet.request.bind(h.wallet);
+    h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+      if (args.method === "eth_signTypedData_v4") throw Object.assign(new RefusedBeforeWallet("On another account."), { name: "WalletAccountChangedError" });
+      return original(args as never);
+    }) as typeof h.wallet.request;
+    expect(await runGroup(kept(h), h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.otherAccount } });
+    expect(h.wallet.sent).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
     expect(cancels(h)).toBe(1);
   });
 
@@ -1599,6 +1830,107 @@ describe("running a MANA group", () => {
     const sold = await harness({ method: "mana", confirm: "reverted" });
     sold.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
     expect(await runGroup(sold.deps, sold.group, sold.resolved)).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+  });
+});
+
+describe("when the relay's minimum is above a MANA line's price", () => {
+  const SENT = `0x${"1".padStart(64, "0")}`;
+  /** The offer as the server prices it below the relay's minimum: the buyer's own wallet pays the network fee. */
+  const tooLow = (session: Session): PurchaseOffer => ({ ...wearableResale(session), mana: { nativeGasRequired: true } });
+  const signatures = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
+  let h: Harness;
+  let requestApproval: ReturnType<typeof vi.fn<(request: ApprovalRequest) => Promise<boolean>>>;
+
+  beforeEach(() => {
+    requestApproval = vi.fn(async () => true);
+  });
+
+  describe("and a web3 wallet pays", () => {
+    beforeEach(async () => {
+      h = await harness({ method: "mana", offer: tooLow(web3()) });
+      h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+      h.chain.receipts.set(SENT, "success");
+    });
+
+    it("should send the sale from the wallet, with nothing signed for the relay", async () => {
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(h.wallet.sent).toHaveLength(1);
+      expect(signatures(h)).toEqual([]);
+      expect(h.relay.posts).toEqual([]);
+    });
+
+    it("should ask for no approval while the wallet is on another network", async () => {
+      h.chain.allowances.clear();
+      const original = h.wallet.request.bind(h.wallet);
+      h.wallet.request = (async (args: { method: string; params?: unknown[] }) => (args.method === "eth_chainId" ? "0x1" : original(args as never))) as typeof h.wallet.request;
+      const result = await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { message: wrongNetworkText(1, 137) } });
+      expect(statusOf(h).status).toBe("failed");
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.sent).toEqual([]);
+      expect(signatures(h)).toEqual([]);
+    });
+
+    it("should say that the wallet can't pay the network fee, and nothing of Credits", async () => {
+      const original = h.wallet.request.bind(h.wallet);
+      h.wallet.request = (async (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_sendTransaction") throw new Error("insufficient funds for gas * price + value: have 0 want 1");
+        return original(args as never);
+      }) as typeof h.wallet.request;
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.noFundsForFee } });
+      expect(h.wallet.sent).toEqual([]);
+    });
+
+    it("should not wait on the chain's checkpoint, which only a relayed payment needs", async () => {
+      const manaEvidence = createFakeEvidence(h.chain);
+      const finalized = vi.spyOn(manaEvidence, "finalized");
+      expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, locks: createFakeLocks() }, manaEvidence }, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(finalized).not.toHaveBeenCalled();
+      expect(h.wallet.sent).toHaveLength(1);
+    });
+
+    it("should refuse it where only the relay may send, before any approval", async () => {
+      h.chain.allowances.clear();
+      const result = await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, relayOnly: true }, requestApproval }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: ERROR_COPY.tooLowToRelay } });
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.requests).toEqual([]);
+      expect(h.relay.posts).toEqual([]);
+    });
+  });
+
+  describe("and an email account pays", () => {
+    beforeEach(async () => {
+      h = await harness({ method: "mana", session: web2(), offer: tooLow(web2()) });
+    });
+
+    it("should refuse it with the reason, before any approval or signature", async () => {
+      const result = await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: ERROR_COPY.tooLowToRelay } });
+      expect(statusOf(h).status).toBe("failed");
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(h.wallet.requests).toEqual([]);
+      expect(h.relay.posts).toEqual([]);
+    });
+  });
+
+  describe("and only the relay knows it, the price having moved since the quote", () => {
+    const refusal = { method: "mana" as const, relay: "refuse" as const, refuseBody: { code: "sale_price_too_low" } };
+
+    it("should tell an email account why", async () => {
+      h = await harness({ ...refusal, session: web2() });
+      h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { message: ERROR_COPY.tooLowToRelay } });
+      expect(h.relay.posts).toHaveLength(1);
+    });
+
+    it("should let a web3 wallet send it", async () => {
+      h = await harness(refusal);
+      h.chain.allowances.set(`137:${BOOK.buyer}:${BOOK.marketplace.contract}`, 10n ** 20n);
+      h.chain.receipts.set(SENT, "success");
+      expect(await runGroup(h.deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(h.wallet.sent).toHaveLength(1);
+    });
   });
 });
 

@@ -10,6 +10,7 @@ import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits,
 import { encodeExecuteMetaTransaction, GaslessUnavailableError, SignatureDeclinedError } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
 import { TxPendingError } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { authorizeFailure } from '../shell/shop/manaFlow'
+import { WalletRefusal } from '../shell/shop/walletGuard'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
@@ -18,7 +19,7 @@ import type { UsdCents } from '@shop/model/money'
 import type { UsdBalance } from '@shop/credits/credits'
 import type { PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
-import { BOOK, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
+import { BOOK, cheapMint, cheapResale, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
 import { itemAsset } from '@shop/model/asset'
 import { exactGrantLock, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
@@ -26,7 +27,7 @@ import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
-import type { ManaEvidence, ManaExecution } from '../shell/shop/manaEvidence'
+import type { ManaEvidence, ManaExecution } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -568,6 +569,40 @@ describe('the in-world purchase with MANA', () => {
       // The Credits path runs as before (it asks the Shop for a credit), and nothing reaches MANA's rails.
       await vi.waitFor(() => expect(w.shop.log.some((q) => q.name === 'authorizeCreditBatch')).toBe(true))
       expect(relayedTo(w)).not.toContain(MANA)
+    })
+  })
+
+  describe('when its price is below the relay’s minimum', () => {
+    const CHEAP = '600000000000000000'
+    const TOO_LOW = 'This item is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.'
+    const cheap = { offer: cheapMint, priceWei: () => CHEAP }
+
+    it('should leave the Credits alone on offer, for either wallet', async () => {
+      for (const kind of ['web3', 'managed'] as const) {
+        const p = page(world(), { ...cheap, kind })
+        await p.open()
+        await p.until('confirm')
+      }
+    })
+
+    it('should ask for Credits when they are short, naming no MANA that would be refused', async () => {
+      const p = page(world(), { ...cheap, creditsCents: 0 })
+      await p.open()
+      expect((await p.until('insufficient')).view).not.toHaveProperty('mana')
+    })
+
+    it('should still offer Credits and MANA together, which the relay takes at any price, and not MANA alone', async () => {
+      const p = page(world(), { ...cheap, split: true, creditsCents: 10 })
+      await p.open()
+      expect((await p.until('method')).view).toMatchObject({ credits: { pays: false }, mana: { price: BigInt(CHEAP), pays: false }, split: { credits: 1, mana: 4n * 10n ** 17n } })
+    })
+
+    it('should say why an item only MANA pays can’t be bought here, for either wallet', async () => {
+      for (const kind of ['web3', 'managed'] as const) {
+        const p = page(world(), { kind, offer: cheapResale })
+        await p.open()
+        expect((await p.until('failed')).view).toMatchObject({ message: TOO_LOW })
+      }
     })
   })
 
@@ -2649,6 +2684,8 @@ describe('the in-world purchase with MANA', () => {
       expect(authorizeFailure(new GaslessUnavailableError('Rejected by relay', 'relayer-rejected'))).toBe("The authorization didn't go through. Try again.")
       expect(authorizeFailure(new GaslessUnavailableError('Rejected by relay', 'relayer-rejected', { error: 'quota_reached', quota: 30 }))).toMatch(/^You've used all 30 fee-free transactions/)
       expect(authorizeFailure(new SignatureDeclinedError('Signature declined'))).toBe('You declined the authorization in your wallet.')
+      // The guard's own refusal says why, and isn't taken for the wallet's.
+      expect(authorizeFailure(new WalletRefusal('Your sign-in changed meanwhile. Open the item again to buy it.', 4100))).toBe('Your sign-in changed meanwhile. Open the item again to buy it.')
     })
 
     it('says a declined approval, and AUTHORIZE tries again', async () => {

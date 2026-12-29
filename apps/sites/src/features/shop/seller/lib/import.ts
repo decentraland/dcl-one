@@ -6,8 +6,10 @@
 // USD-pegged resale order keeps settling in MANA at a current quote. The refusal comes BEFORE the old
 // listing is cancelled, so a refused import never leaves an item unlisted.
 
+import { wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
-import { isShopApiError } from "@shop/api/client";
+import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
 import type { ImportableListing } from "@catalyst-api/market/ImportableListing";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -24,12 +26,14 @@ import {
   hasApproval,
   isMarketplaceMinter,
   postTrade,
+  signedBySigner,
   TRADE_ASSET,
   TradeNotFoundError,
   type Trade,
   type TradeCreation,
 } from "../../market/lib/trades";
 import { declined, TxRevertedError, type WaitOptions } from "../../market/lib/tx";
+import { relayRefused } from "../../market/purchase/outcome";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 /** How long an imported listing stays up: six months from the seller's confirmation. */
@@ -88,6 +92,15 @@ const CLEAR_RETRY_DELAYS_MS = [3000, 3000, 4000, 5000, 6000, 8000, 8000];
 
 export function legacyConflict(error: unknown): boolean {
   return isShopApiError(error) && error.status === 409 && error.code === "legacy_order_open";
+}
+
+/**
+ * The Shop's own word that it took no listing: it read the signed one and refused it. Not a 409, which it also answers for a
+ * signature it already holds, nor what a gateway answers for it.
+ */
+export function listingRefused(error: unknown): boolean {
+  if (raisedBeforeTransport(error)) return true;
+  return isShopApiError(error) && [400, 401, 403].includes(error.status) && (error.body as { ok?: unknown } | null)?.ok === false;
 }
 
 export type CancelledOrder = { id: string; marketplaceAddress: string };
@@ -158,9 +171,10 @@ export async function postListingWithRetry(
 export type CancellationStep = "may-be-sent" | "not-sent" | "confirmed";
 
 /** `provider`, unchanged in what it is asked and answers, telling what that says of a cancellation sent through it. */
-function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; ended(e: unknown): void } {
+function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; onPosted(): void; ended(e: unknown): void } {
   let signatures = 0;
   let sends = 0;
+  let posted = false;
   const request: Eip1193Provider["request"] = async (args) => {
     if (args.method === "eth_sendTransaction") {
       // The wallet sends this one itself, so it counts from the moment it is asked.
@@ -169,8 +183,9 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
       try {
         return await provider.request(args);
       } catch (e) {
-        // The wallet's own answer to this very request, with no signature out: nothing was sent.
-        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        // The wallet's own answer to this very request, or this page's before the wallet got it, with no signature out:
+        // nothing was sent.
+        if (signatures === 0 && sends === 1 && (declined(e) || wasRefusedBeforeWallet(e))) on("not-sent");
         throw e;
       }
     }
@@ -182,6 +197,7 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
     return answer;
   };
   return {
+    onPosted: () => void (posted = true),
     provider: new Proxy(provider, {
       get(target, key, receiver) {
         if (key === "request") return request;
@@ -189,9 +205,11 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
         return typeof value === "function" ? (value.bind(target) as unknown) : value;
       },
     }),
-    // A receipt that says it reverted, of the only one there was. Any other error says nothing of what went out.
+    // Of the only one there was: a receipt that says it reverted, a signature the relay was never handed, or the relay's word
+    // that it sent nothing. Any other error says nothing of what went out.
     ended(e) {
-      if (signatures + sends === 1 && e instanceof TxRevertedError) on("not-sent");
+      if (signatures + sends !== 1) return;
+      if (e instanceof TxRevertedError || (signatures === 1 && (!posted || relayRefused(e)))) on("not-sent");
     },
   };
 }
@@ -221,6 +239,26 @@ function isTheRow(old: Trade, item: ImportItem): boolean {
   if (sent.assetType !== TRADE_ASSET.COLLECTION_ITEM || !sameAddress(sent.contractAddress, item.contractAddress)) return false;
   if (item.itemId === null || BigInt(sent.itemId) !== BigInt(item.itemId)) return false;
   return received.assetType === TRADE_ASSET.ERC20 && sameAddress(received.contractAddress, manaToken(old.chainId).address) && BigInt(received.amount) === BigInt(item.manaWei);
+}
+
+/**
+ * An email account's import row, prepared as the dialog opens, before anything is confirmed: the old listing read by the
+ * row's id (never another in its place), matched to exactly the row (`isTheRow`), on Polygon, signed by `account` for the
+ * marketplace it names (its signature recovered under that deployment), frozen. Its in-app signer then cancels only that
+ * order. Throws `OldListingChangedError` when it isn't the row, and when it is gone: a missing listing is never taken as
+ * down. Any other failure is the read's own, to read again.
+ */
+export async function prepareImportRow(item: ImportItem, account: string): Promise<Trade> {
+  if (item.listingType !== "primary" || !item.itemId) throw new ImportRestrictedError();
+  let old: Trade;
+  try {
+    old = await fetchTrade(item.oldTradeId);
+  } catch (e) {
+    if (e instanceof TradeNotFoundError) throw new OldListingChangedError();
+    throw e;
+  }
+  if (!isPolygon(old.chainId) || !isTheRow(old, item) || !sameAddress(old.signer, account) || !(await signedBySigner(old))) throw new OldListingChangedError();
+  return frozenCopy(old);
 }
 
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
@@ -276,6 +314,8 @@ export async function importListing(
     provider: Eip1193Provider;
     /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
+    /** The account that confirmed it: a wallet on another one allows nothing and signs no listing. */
+    account?: string;
     cancelOld?: boolean;
     /** The old listing comes down through the relay only, never from the wallet: an email account's in-app signer pays no fee. */
     relayOnly?: boolean;
@@ -284,6 +324,16 @@ export async function importListing(
     onPhase?: (phase: ImportPhase) => void;
     /** What is known of the old listing's cancellation, as it happens. */
     onCancellation?: (step: CancellationStep) => void;
+    /**
+     * An email account's old listing as prepared (`prepareImportRow`): cancelled as it is, never read again, through
+     * `provider`, bound to that one cancellation. `opts.provider` is bound to the new listing alone.
+     */
+    prepared?: { trade: Trade; provider: Eip1193Provider };
+    /**
+     * What a browser wallet's cancellation is asked through: the wallet itself, since `provider` is bound to the new listing
+     * alone and would report the cancellation as a mismatch. `provider` when not given.
+     */
+    wallet?: Eip1193Provider;
     now?: () => number;
     wait?: WaitOptions;
     sleep?: (ms: number) => Promise<void>;
@@ -296,20 +346,23 @@ export async function importListing(
   if (opts.relayOnly && !isPolygon(chainId)) throw new Error("Moving a listing in with no fee works only on Polygon.");
   let removedOld = false;
   if (opts.cancelOld !== false) {
-    const old = await fetchTrade(item.oldTradeId).catch((e: unknown) => {
-      if (e instanceof TradeNotFoundError) return null;
-      throw e;
-    });
+    const old = opts.prepared
+      ? opts.prepared.trade
+      : await fetchTrade(item.oldTradeId).catch((e: unknown) => {
+          if (e instanceof TradeNotFoundError) return null;
+          throw e;
+        });
     if (old && !isTheRow(old, item)) throw new OldListingChangedError();
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
-      const watch = watched(opts.provider, (step) => opts.onCancellation?.(step));
-      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait });
+      // Watched outside the cancellation's own binding: what it tells is what the bound signer did.
+      const watch = watched(opts.prepared?.provider ?? opts.wallet ?? opts.provider, (step) => opts.onCancellation?.(step));
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait, onPosted: watch.onPosted });
       opts.onPhase?.({ step: "confirming-cancel" });
       try {
         await cancelled;
       } catch (e) {
-        // A relay-only cancellation wraps what happened to it: a revert there still says nothing went out.
+        // A relay-only cancellation wraps what happened to it, which may still say that nothing went out.
         watch.ended(e instanceof GaslessCancelFailedError ? e.original : e);
         throw e;
       }
@@ -319,13 +372,14 @@ export async function importListing(
   }
   try {
     opts.onPhase?.({ step: "authorising" });
-    await ensureMinter({ provider: opts.provider, review: opts.review, contractAddress: item.contractAddress, chainId, wait: opts.wait });
+    await ensureMinter({ provider: opts.provider, review: opts.review, account: opts.account, contractAddress: item.contractAddress, chainId, wait: opts.wait });
     opts.onPhase?.({ step: "signing" });
     const now = (opts.now ?? Date.now)();
     const trade = await createPrimaryUsdPeggedListing(
       {
         provider: opts.provider,
         review: opts.review,
+        account: opts.account,
         item: { contractAddress: item.contractAddress, itemId: item.itemId, chainId },
         usdCents: priceCredits * CENTS_PER_CREDIT,
         uses: item.available,

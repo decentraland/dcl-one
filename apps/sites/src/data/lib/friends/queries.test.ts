@@ -16,7 +16,7 @@ describe("friends keys", () => {
       friendsKeys.friendship(ME, OTHER),
       friendsKeys.count(ME),
       friendsKeys.list(ME),
-      friendsKeys.mutualCount(ME, OTHER),
+      friendsKeys.mutualPreview(ME, OTHER),
       friendsKeys.mutualList(ME, OTHER),
       friendsKeys.blocking(ME),
       friendsKeys.profiles(ME),
@@ -39,7 +39,7 @@ describe("friends keys", () => {
 
   it("name the other member, so two profiles never share an entry", () => {
     expect(friendsKeys.friendship(ME, OTHER)).not.toEqual(friendsKeys.friendship(ME, THIRD));
-    expect(friendsKeys.mutualCount(ME, OTHER)).not.toEqual(friendsKeys.mutualCount(ME, THIRD));
+    expect(friendsKeys.mutualPreview(ME, OTHER)).not.toEqual(friendsKeys.mutualPreview(ME, THIRD));
     expect(friendsKeys.friendship(ME, OTHER)).not.toEqual(friendsKeys.friendship(THIRD, OTHER));
   });
 });
@@ -51,9 +51,9 @@ describe("invalidateFriendship", () => {
       friendsKeys.friendship(ME, OTHER),
       friendsKeys.count(ME),
       friendsKeys.list(ME),
-      friendsKeys.mutualCount(ME, OTHER),
+      friendsKeys.mutualPreview(ME, OTHER),
       friendsKeys.mutualList(ME, OTHER),
-      friendsKeys.mutualCount(ME, THIRD),
+      friendsKeys.mutualPreview(ME, THIRD),
       friendsKeys.blocking(ME),
       friendProfilesQuery({ signer: ME } as AuthIdentity, [OTHER, THIRD]).queryKey,
     ];

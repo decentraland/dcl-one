@@ -71,6 +71,7 @@ async function twFetch(path: string, opts: FetchOpts): Promise<unknown> {
   try {
     res = await fetch(`${THIRDWEB_API_BASE}${path}`, {
       method: opts.method,
+      redirect: opts.secretKey ? "error" : "follow",
       headers,
       signal: opts.signal,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -185,17 +186,23 @@ function walletOf(raw: unknown): string | null {
 export async function getWalletForToken(
   token: string,
   signal?: AbortSignal,
+  secretKey?: string,
 ): Promise<string | null> {
   let raw: unknown;
   try {
-    raw = await twFetch("/v1/wallets/me", { method: "GET", token, signal });
+    raw = await lookupWallet(token, signal, secretKey);
   } catch {
     return null;
   }
   return walletOf(raw);
 }
 
+function lookupWallet(token: string, signal?: AbortSignal, secretKey?: string) {
+  if (!token.trim()) throw new ThirdwebError("invalid session", 401);
+  return twFetch("/v1/wallets/me", { method: "GET", token, signal, secretKey });
+}
+
 /** The token's wallet, or the vendor's error: unlike getWalletForToken, an outage is not a rejected token. */
-export async function requireWalletForToken(token: string, signal?: AbortSignal): Promise<string | null> {
-  return walletOf(await twFetch("/v1/wallets/me", { method: "GET", token, signal }));
+export async function requireWalletForToken(token: string, signal: AbortSignal, secretKey: string): Promise<string | null> {
+  return walletOf(await lookupWallet(token, signal, secretKey));
 }
