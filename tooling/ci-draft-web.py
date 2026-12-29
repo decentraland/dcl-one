@@ -1,4 +1,4 @@
-"""Find completed Web coverage for the exact merge just marked ready for review."""
+"""Find completed Web and backend coverage for the exact merge just marked ready for review."""
 from collections import Counter
 import json
 import os
@@ -35,6 +35,27 @@ def covered(jobs, units):
     return all(actual[name] == count for name, count in Counter(required).items())
 
 
+def rust_covered(jobs):
+    """Accept the three Linux shards only, including both provisioned checks."""
+    shards = sorted((job for job in jobs if job['name'].startswith('Rust tests')),
+                    key=lambda job: job['name'])
+    if len(shards) != 3:
+        return False
+    for i, job in enumerate(shards, 1):
+        if job['name'] != f'Rust tests (ubuntu-26.04, {i})' or job['conclusion'] != 'success':
+            return False
+        required = {
+            'Verify the exact public ENet source pin': 'success',
+            'Render the pull request base for rolling schema tests': 'success',
+            'Run backend tests with PostgreSQL and isolated NATS': 'success',
+            'Run provisioned auth stress': 'success' if i == 2 else 'skipped',
+        }
+        for name, result in required.items():
+            if [s['conclusion'] for s in job['steps'] if s['name'] == name] != [result]:
+                return False
+    return True
+
+
 def draft_run():
     env = os.environ
     head = env['PR_HEAD_SHA']
@@ -66,17 +87,21 @@ def draft_run():
         return
     if (any(j['name'] == 'CI gate' and j['conclusion'] == 'success' for j in jobs)
             and covered(jobs, env['WEB_UNITS'])):
-        return prior
+        return prior, env.get('RUST_PLAN') == 'true' and rust_covered(jobs)
 
 
 if __name__ == '__main__':
     try:
-        prior = draft_run()
+        proof = draft_run()
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-        prior = None
-    if prior:
+        proof = None
+    if proof:
+        prior, rust = proof
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             print(f'run={prior}', file=output)
-        print(f'Web coverage verified in draft run {prior}.')
+            if rust:
+                print(f'rust={prior}', file=output)
+        suites = 'Web and backend' if rust else 'Web'
+        print(f'{suites} coverage verified in draft run {prior}.')
     else:
         print('No matching draft coverage verified. Running Web.')

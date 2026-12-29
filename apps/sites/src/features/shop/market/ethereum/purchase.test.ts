@@ -1527,6 +1527,9 @@ describe("an email account's Ethereum purchase", () => {
       scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
       await s.refresh();
       expect(s.snapshot().send).toMatchObject({ kind: "complete", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "confirmed", fee: 3n }] });
+      // Read again, it is still through: the registration that landed stays why the NAME isn't available.
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
     });
 
     it("should show the purchase through when the lost registration lands between the new review and its confirmation", async () => {
@@ -1553,6 +1556,35 @@ describe("an email account's Ethereum purchase", () => {
       };
       await s.confirm();
       expect(s.snapshot().send).toMatchObject({ kind: "complete", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "confirmed", fee: 3n }] });
+      expect(chain.sent).toHaveLength(0);
+    });
+
+    it("should say once that the lost registration reverted when a new one is refused, and then why it was", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      // Mined once the new review was made, and reverted; someone else registered the NAME, so the new one is refused.
+      chain.receipts.set(lost, { status: 0, gasUsed: 3n, price: 1n, block: chain.block });
+      chain.minedNonce = 6n;
+      chain.pendingNonce = 6;
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "name-taken" });
       expect(chain.sent).toHaveLength(0);
     });
 
@@ -1639,6 +1671,28 @@ describe("an email account's Ethereum purchase", () => {
         refuse();
         await s.refresh();
         expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+      });
+
+      it("should say once that the lost purchase reverted, and then why it is refused", async () => {
+        listed();
+        const buy = `0x${"01".repeat(32)}` as const;
+        records.write(signer.address, [{ purchase: purchaseKey(purchase(), TEST_CHAIN), maxFee: "1", attempt: "a1", step: "buy", hash: buy, nonce: 4, sentAt: clock - LOST_AFTER_MS }]);
+        chain.pendingNonce = 4;
+        chain.minedNonce = 4n;
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        // The lost purchase is mined after all and reverts, and the purchase is refused for a reason of its own: the
+        // revert is said once, and the next read says that reason.
+        chain.receipts.set(buy, { status: 0, gasUsed: 7n, price: 1n, block: chain.block });
+        chain.minedNonce = 5n;
+        chain.pendingNonce = 5;
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
         await s.refresh();
         expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
       });

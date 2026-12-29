@@ -1365,7 +1365,7 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     // The wallet is asked for each of the two on its own press.
     expect(dialog).toHaveAccessibleName("Complete your offer");
-    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
+    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. No MANA is charged now.");
     expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
     const upTo = within(dialog).getByText(/^Up to/);
     expect(upTo).toHaveTextContent(/Up to 2\.5 MANA\. You can change it anytime/);

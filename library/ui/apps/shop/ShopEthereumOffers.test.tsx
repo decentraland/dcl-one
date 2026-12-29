@@ -783,4 +783,19 @@ describe('ShopEthereumSend for a rent', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Someone else rented it first. Nothing more was sent.')
     expect(screen.getByRole('status')).not.toHaveTextContent(/wasn't sent|authorization stays/)
   })
+
+  it('should still say the MANA authorization stays when the rental itself was turned down after it went through', () => {
+    render(
+      <ShopEthereumSend
+        purpose="rent"
+        state={{ kind: 'failed', reason: 'rejected', cause: 'sold', steps: [{ step: 'approve', state: 'confirmed', fee: 10n ** 14n }, { step: 'rent', state: 'failed', fee: 10n ** 14n }] }}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Someone else rented it first. Nothing more was sent.')
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent(
+      "On Ethereum the fee is paid even when a step fails. The MANA stays authorized: another rental at the same price or less won't ask for it again."
+    )
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/approval stays|new try skips/)
+  })
 })

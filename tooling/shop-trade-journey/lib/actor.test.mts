@@ -16,7 +16,8 @@ async function opened(holds: boolean) {
   type Source = { frame: { url: () => string }; page: { mainFrame: () => unknown } };
   let toWallet!: (source: Source, req: { method: string }) => Promise<unknown>;
   const heard = new Map<string, (x: unknown) => void>();
-  const page = { on: (event: string, hears: (x: unknown) => void) => void heard.set(event, hears), evaluate: async () => {} };
+  const main = {};
+  const page = { on: (event: string, hears: (x: unknown) => void) => void heard.set(event, hears), evaluate: async () => {}, mainFrame: () => main };
   const context = {
     setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
     route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
@@ -33,8 +34,8 @@ async function opened(holds: boolean) {
     return toWallet({ frame, page: { mainFrame: () => (main ? frame : {}) } }, { method: "eth_chainId" });
   };
   /** A call that the page gives the relay, which then answers, or fails on its way, or neither. */
-  const relays = (path = "/transactions", method = "POST") => {
-    const request = { method: () => method, url: () => `${SITE}${path}` };
+  const relays = (path = "/transactions", method = "POST", body?: object, { site = SITE, frame = main }: { site?: string; frame?: object } = {}) => {
+    const request = { method: () => method, url: () => `${site}${path}`, postDataJSON: () => body, frame: () => frame };
     heard.get("request")!(request);
     return {
       answers: (status: number, body?: object) => heard.get("response")!({ request: () => request, status: () => status, json: async () => body ?? JSON.parse("<html>") }),
@@ -208,6 +209,64 @@ describe("the account a wallet is switched to", () => {
     assert.equal(actor.wallet.signsIn, true);
     await switchAccount(actor);
     assert.deepEqual([actor.wallet.signsIn, actor.wallet.switchedTo], [undefined, undefined]);
+  });
+  it("may ask for nothing where no sign-in is expected, not even as it hears of the change", async () => {
+    const { actor } = await opened(false);
+    let answered: Promise<unknown> | undefined;
+    actor.page = { evaluate: async () => void (answered = actor.wallet.request({ method: "eth_requestAccounts" }).catch(() => "refused")) } as never;
+    const heard = async (o?: { signsIn: boolean }) => {
+      actor.wallet.wanted.length = 0;
+      await switchAccount(actor, `0x${"bb".repeat(20)}`, o);
+      return [await answered === "refused", actor.wallet.wanted.map((w) => w.asked.what)];
+    };
+    assert.deepEqual(await heard({ signsIn: false }), [true, ["to connect its other account"]]);
+    assert.deepEqual(await heard(), [false, []]);
+  });
+});
+
+describe("the credits that the site gives a page", () => {
+  const answer = { credit: { id: `0x${"AB".repeat(32)}`, amount: "5", expiresAt: 9, signature: "0xCD" }, maxCreditedValue: "7", usdCents: 60 };
+  const body = { items: [{ usdPriceCents: 60, contractAddress: "0xAA", itemId: "1" }] };
+  it("are told to a wallet that sends, whole, and one that can't be read as such", async () => {
+    const { actor, relays } = await opened(false);
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(200, answer);
+    relays("/shop-api/v1/credit-authorizations", "POST", body.items[0]).answers(200, { ok: true });
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(409, { message: "Price changed" });
+    relays("/shop-api/v1/credit-authorizations/cancel", "POST", { salts: [] }).answers(200, { released: 1 });
+    assert.deepEqual(await Promise.all(actor.wallet.credits), [{ salt: `0x${"ab".repeat(32)}`, value: 5n, expires: 9n, signature: "0xcd", most: 7n, cents: 60, items: ["0xaa:1"] }, null]);
+  });
+  it("are of the step that asked for them, whenever the answer comes", async () => {
+    const { actor, relays } = await opened(false);
+    const [before, late] = [actor.wallet.credits, relays("/shop-api/v1/credit-authorizations/batch", "POST", body)];
+    // As the next step begins.
+    actor.wallet.credits = [];
+    const now = relays("/shop-api/v1/credit-authorizations/batch", "POST", body);
+    late.answers(200, answer);
+    assert.deepEqual([before.length, actor.wallet.credits.length], [1, 0]);
+    now.answers(200, { ...answer, usdCents: 70 });
+    assert.deepEqual([before.length, (await Promise.all(actor.wallet.credits)).map((g) => g!.cents)], [1, [70]]);
+  });
+  it("are told while the relay is a stand-in too", async () => {
+    const { actor, relays } = await opened(false);
+    actor.wallet.standIn = { signed: [], got: [] };
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(200, answer);
+    assert.equal(actor.wallet.credits.length, 1);
+  });
+  it("come only from the site itself, to its own page, on the paths that give them", async () => {
+    const { actor, relays } = await opened(false);
+    const path = "/shop-api/v1/credit-authorizations";
+    relays(path, "POST", body, { site: "https://other.example.com" }).answers(200, answer);
+    relays(path, "POST", body, { frame: {} }).answers(200, answer);
+    for (const near of [`/other${path}`, `${path}/publication`, `${path}/`]) relays(near, "POST", body).answers(200, answer);
+    relays(path, "GET").answers(200, answer);
+    assert.deepEqual(actor.wallet.credits, []);
+    relays(path, "POST", body).answers(200, answer);
+    assert.equal(actor.wallet.credits.length, 1);
+  });
+  it("are left to the stand-in where nothing is sent", async () => {
+    const { actor, relays } = await opened(true);
+    relays("/shop-api/v1/credit-authorizations/batch", "POST", body).answers(200, answer);
+    assert.deepEqual(actor.wallet.credits, []);
   });
 });
 

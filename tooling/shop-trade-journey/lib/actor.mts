@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Page, Request as PageRequest } from "play
 import type { Hex } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { guarded } from "./browser.mts";
+import { issued } from "./credits.mts";
 import { givesCode, signsByEmail, type EmailAccount, type Mail } from "./email.mts";
 import { untraced, type StepTools } from "./evidence.mts";
 import { maskAddresses } from "./report.mts";
@@ -58,6 +59,8 @@ export function leaked(actors: Pick<Actor, "name" | "wallet" | "cut">[]): string
 /** Where a signed call goes to the relay, what a wallet signs goes to the Shop, a purchase or a publication takes its Credits,
  * and a pack of them is ordered. */
 const SENDS = /\/(transactions|trades|rentals-listings|coupons|pack-orders|credit-authorizations(\/(batch|publication))?|credits\/(authorize(\/batch)?|authorize-publication))$/;
+/** Where a page asks the site for the credit of a purchase. */
+const GIVES_CREDIT = /^\/(shop-api\/v1\/credit-authorizations|credits\/credits\/authorize)(\/batch)?$/;
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
@@ -103,7 +106,14 @@ export async function openActor(
   const relay: RelayAnswer[] = [];
   const relayed: Promise<Relayed>[] = [];
   const answers = new Map<PageRequest, (r: Relayed) => void>();
+  // Each with the credits of the step that it was asked in: its answer can come once another one has begun.
+  const credits = new Map<PageRequest, TestnetWallet["credits"]>();
   page.on("request", (request) => {
+    // A stand-in for the site tells the wallet itself of the ones that it makes up.
+    if (!wallet.holds && request.method() === "POST") {
+      const { origin, pathname } = new URL(request.url());
+      if (origin === new URL(sites).origin && GIVES_CREDIT.test(pathname) && request.frame() === page.mainFrame()) credits.set(request, wallet.credits);
+    }
     // What a stand-in gets reaches no relay.
     if (wallet.standIn || request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/transactions")) return;
     relayed.push(new Promise((resolve) => answers.set(request, resolve)));
@@ -111,7 +121,9 @@ export async function openActor(
   // The relay may have got one that failed on its way back.
   page.on("requestfailed", (request) => answers.get(request)?.(null));
   page.on("response", (response) => {
-    const tell = answers.get(response.request());
+    const request = response.request();
+    if (response.status() < 300) credits.get(request)?.push(response.json().then((body) => issued(request.postDataJSON(), body)).catch(() => null));
+    const tell = answers.get(request);
     if (!tell) return;
     const add = (body: unknown) => {
       const { txHash: hash, message, code, not_sent } = (body ?? {}) as { txHash?: unknown; message?: unknown; code?: unknown; not_sent?: unknown };
@@ -128,12 +140,13 @@ export async function openActor(
 
 /** The person moves their wallet to another network, and the wallet tells the page. */
 export const switchNetwork = (a: Actor, chainId: number): Promise<unknown> => a.wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${chainId.toString(16)}` }] });
-/** The person switches their wallet to another account, or back, and the wallet tells the page. */
-export async function switchAccount(a: Actor, to?: Hex): Promise<void> {
+/** The person switches their wallet to another account, or back, and the wallet tells the page. `signsIn`: the site may ask
+ * the other account to sign in by itself, once. */
+export async function switchAccount(a: Actor, to?: Hex, { signsIn = true } = {}): Promise<void> {
   if (to) a.wallet.switchedTo = to;
   else delete a.wallet.switchedTo;
-  // The site may ask the other account to sign in by itself, once.
-  if (to) a.wallet.signsIn = true;
+  // Before the page is told, which may ask right then.
+  if (to && signsIn) a.wallet.signsIn = true;
   else delete a.wallet.signsIn;
   await namesNow(a, [to ?? a.wallet.address]);
 }

@@ -2,7 +2,7 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
-import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { ERROR_COPY, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -433,8 +433,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     setError(null);
     setStage("preparing");
     try {
+      if (signsInAgain) throw new NoSignerError("signIn", "Sign in again to continue.");
       if (rail === "mana") {
-        if (!wallet.provider || !wallet.signer) throw noSigner("Connect your wallet to register with MANA.");
+        if (!wallet.provider) throw noSigner("Connect your wallet to register with MANA.");
+        // It is here, on another account: moving it back is what it takes, and then another try.
+        if (!wallet.signer) throw new Error(ERROR_COPY.otherAccount);
         const out = await registerNameWithEthereumMana({
           name,
           review,
@@ -448,7 +451,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : out.status);
       } else {
-        if (signsInAgain) throw new NoSignerError("signIn", "Sign in again to continue.");
         const managed = wallet.session.kind !== "web3";
         const creditsChain = creditsChainFor(landChainId());
         const manager = chainContracts(creditsChain)?.creditsManager?.address ?? null;

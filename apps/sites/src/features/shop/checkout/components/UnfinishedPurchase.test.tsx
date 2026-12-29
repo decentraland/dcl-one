@@ -4,8 +4,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 
-import type { CartGroup } from "@shop/cart/partition";
 import type { CartLine, GroupProgress } from "@shop/model/purchase";
+import type { UnpaidGroup } from "../useCheckout";
+import accessibility from "../../ShopAccessibility.module.css";
 import UnfinishedPurchase from "./UnfinishedPurchase";
 
 type Props = ComponentProps<typeof UnfinishedPurchase>;
@@ -30,11 +31,11 @@ const payment = (status: GroupProgress["status"], over: Partial<GroupProgress> =
 
 const MANA = 10n ** 18n;
 /** What Resume charges for `of`: 12 Credits, or 2.5 MANA. */
-const priced = (of: GroupProgress, total: object = of.key.method === "credits" ? { method: "credits", quoted: 120, charged: 120 } : { method: "mana", amount: (5n * MANA) / 2n }) => ({ keyId: of.keyId, total }) as CartGroup;
+const priced = (of: GroupProgress, total: object = of.key.method === "credits" ? { method: "credits", quoted: 120, charged: 120 } : { method: "mana", amount: (5n * MANA) / 2n }) => ({ keyId: of.keyId, total, held: false }) as UnpaidGroup;
 
 function show(payments: GroupProgress[], over: Partial<Props> = {}) {
-  const spies = { onCheckAgain: vi.fn(), onResume: vi.fn(), onStartOver: vi.fn() };
-  const drawn = (of: GroupProgress[]) => <UnfinishedPurchase titleId="t" payments={of} unpaid={of.map((p) => priced(p))} results={{}} lines={lines} canSendAgain managed={false} canResume signedIn {...spies} {...over} />;
+  const spies = { onCheckAgain: vi.fn(), onResume: vi.fn(), onDismiss: vi.fn() };
+  const drawn = (of: GroupProgress[]) => <UnfinishedPurchase titleId="t" payments={of} unpaid={of.map((p) => priced(p))} notTaken={{}} results={{}} lines={lines} canSendAgain managed={false} canResume signedIn {...spies} {...over} />;
   const view = render(drawn(payments));
   const notice = screen.getByTestId("cart-unfinished");
   const [title, message] = [...notice.querySelectorAll("p")].map((p) => p.textContent);
@@ -63,7 +64,7 @@ describe("the notice of a purchase with one payment", () => {
     expect(shown.notice).toHaveAttribute("role", "status");
     expect(within(shown.notice).queryByRole("list")).toBeNull();
     expect(screen.getByText(title)).toHaveAttribute("id", "t");
-    if (only.txHash) expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(HASH));
+    if (only.txHash) expect(screen.getByRole("link", { name: "View transaction (opens in a new tab)" })).toHaveAttribute("href", expect.stringContaining(HASH));
   });
 
   it.each<[string, "credits" | "mana", number, string]>([
@@ -72,7 +73,11 @@ describe("the notice of a purchase with one payment", () => {
     ["MANA on Ethereum", "mana", 1, "Not paid yet: Black Sun Glasses, to be paid in MANA on Ethereum."],
   ])("still says it is paid in %s when its price can't be told", (_, method, chainId, message) => {
     const only = payment("idle", {}, method);
-    expect(show([{ ...only, key: { ...only.key, chainId: chainId as 1 } }], { unpaid: [] }).message).toBe(message);
+    expect(show([{ ...only, key: { ...only.key, chainId: chainId as 1 } }], { unpaid: [], canResume: false }).message).toBe(message);
+    // The network is said only to a screen reader: on screen, MANA's mark has it.
+    const network = screen.queryByText(/^on (Polygon|Ethereum)$/);
+    if (method === "mana") expect(network).toHaveClass(accessibility.visuallyHidden!);
+    else expect(network).toBeNull();
   });
 
   it.each([
@@ -82,6 +87,44 @@ describe("the notice of a purchase with one payment", () => {
     const only = payment("idle");
     const several = lines.map((l) => ({ ...l, quantity }));
     expect(show([only], { lines: several, unpaid: [priced(only, total)] }).message).toBe(message);
+  });
+
+  it.each<[string, "credits" | "mana", boolean, string]>([
+    ["Credits", "credits", false, "Not paid yet: Black Sun Glasses for 12 Credits. You need more Credits to pay for it."],
+    ["MANA", "mana", false, "Not paid yet: Black Sun Glasses for 2.5 MANA on Polygon. It can't be paid in MANA right now."],
+    ["MANA, while Resume pays the others", "mana", true, "Not paid yet: Black Sun Glasses for 2.5 MANA on Polygon. Resume leaves it out: it can't be paid in MANA right now."],
+  ])("says why Resume can't take a payment in %s", (_, method, canResume, message) => {
+    const only = payment("idle", {}, method);
+    expect(show([only], { unpaid: [{ ...priced(only), held: true }], canResume }).message).toBe(message);
+  });
+
+  it.each([
+    ["Credits", "credits", "Not paid yet: Black Sun Glasses, to be paid in Credits. Resume leaves it out: it can't be paid in Credits right now."],
+    ["MANA", "mana", "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. Resume leaves it out: it can't be paid in MANA right now."],
+  ] as const)("says that Resume leaves out a payment in %s that has no price now", (_, method, message) => {
+    expect(show([payment("idle", {}, method)], { unpaid: [] }).message).toBe(message);
+  });
+
+  it.each([
+    ["Credits", "credits", true, "Not paid yet: Black Sun Glasses, to be paid in Credits. Resume leaves it out: the way it's sold has changed."],
+    ["MANA", "mana", true, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. Resume leaves it out: the way it's sold has changed."],
+    ["Credits, with nothing else to resume", "credits", false, "Not paid yet: Black Sun Glasses, to be paid in Credits. Resume can't pay for it: the way it's sold has changed."],
+    ["MANA, with nothing else to resume", "mana", false, "Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. Resume can't pay for it: the way it's sold has changed."],
+  ] as const)("says that Resume doesn't take a payment in %s whose item is sold another way now", (_, method, canResume, message) => {
+    const only = payment("idle", {}, method);
+    expect(show([only], { unpaid: [], notTaken: { [only.keyId]: "resold" }, canResume }).message).toBe(message);
+  });
+
+  it("says why Resume is off when its MANA is all gone", () => {
+    const only = payment("idle", {}, "mana");
+    expect(show([only], { unpaid: [], notTaken: { [only.keyId]: "method" }, canResume: false }).message).toBe("Not paid yet: Black Sun Glasses, to be paid in MANA on Polygon. It can't be paid in MANA right now.");
+  });
+
+  it.each([
+    ["the item", ["removed"], "The item you removed won't be charged."],
+    ["the items", ["removed", "removed-too"], "The items you removed won't be charged."],
+  ])("says that %s removed since won't be charged", (_, lineIds, message) => {
+    expect(show([payment("idle", { lineIds })], { unpaid: [] }).message).toBe(message);
   });
 
   it.each<[string, Partial<GroupProgress>, string]>([
@@ -106,7 +149,7 @@ describe("the notice of a purchase with one payment", () => {
     const sent = payment("submitted");
     expect(show([sent], { managed: true }).message).toBe("Sent. Waiting for an answer…");
     const results: Props["results"] = { [sent.keyId]: { status: "pending", txHash: null, wait: "Try again in 5 minutes." } };
-    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onStartOver={() => {}} />);
+    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} notTaken={{}} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onDismiss={() => {}} />);
     expect(screen.getByText("Payment unconfirmed. Check My Items before retrying. Try again in 5 minutes.")).toBeVisible();
   });
 });
@@ -124,7 +167,7 @@ describe("the notice of a purchase with several payments", () => {
       "Another payment went through and won't be charged again. View transaction",
     ]);
     expect(notice.dataset.tone).toBe("error");
-    expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", expect.stringContaining(HASH));
+    expect(screen.getByRole("link", { name: "View transaction (opens in a new tab)" })).toHaveAttribute("href", expect.stringContaining(HASH));
   });
 
   it("says an expired reservation charged nothing while another payment is being confirmed", () => {
@@ -157,7 +200,7 @@ describe("the notice of a purchase with several payments", () => {
   it("numbers a payment's own link beside those of the ones that went through", () => {
     const { says } = show([payment("confirmed", { txHash: HASH, lineIds: ["a"] }), payment("failed", { ...cancelled, txHash: `0x${"2".repeat(64)}`, lineIds: ["removed"] })]);
     expect(says()).toEqual([
-      "The request was cancelled. Not paid yet: an item you removed for 12 Credits. View transaction 1",
+      "The request was cancelled. The item you removed won't be charged. View transaction 1",
       "Another payment went through and won't be charged again. View transaction 2",
     ]);
   });
@@ -169,14 +212,14 @@ describe("the way on from a purchase that isn't over", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(onCheckAgain).toHaveBeenCalledTimes(1);
     expect(onResume).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /Resume|Start over/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Resume|Dismiss/ })).toBeNull();
   });
 
   it("resumes or drops one that wasn't", () => {
-    const { onCheckAgain, onResume, onStartOver } = show([payment("failed", cancelled)]);
+    const { onCheckAgain, onResume, onDismiss } = show([payment("failed", cancelled)]);
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
-    expect([onResume, onStartOver, onCheckAgain].map((f) => f.mock.calls.length)).toEqual([1, 1, 0]);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect([onResume, onDismiss, onCheckAgain].map((f) => f.mock.calls.length)).toEqual([1, 1, 0]);
   });
 
   it.each([

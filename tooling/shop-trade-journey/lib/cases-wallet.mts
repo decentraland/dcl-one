@@ -24,12 +24,12 @@ type Action = {
   page(c: Context, token: Token): string;
   button(page: Page): Locator;
   on: string;
-  /** Its dialog, once A can go on in it. */
-  form(page: Page): Locator;
   /** Its page is only for who is signed in: the Shop's first page opens in its place for anyone else. */
   signedInOnly?: true;
 };
-const SELLS: Action = {
+/** `form`: what its dialog shows once A can go on in it. */
+type Opens = Action & { form(page: Page): Locator };
+const SELLS: Opens = {
   what: "Sell", on: "shop-sell",
   starts: (c) => [sellPermission(c, c.a, true)],
   page: (c, token) => tokenUrl(c.sites, token),
@@ -41,16 +41,14 @@ const EDITS: Action = {
   starts: (c, token) => onSale(c, c.a, token, c.price),
   page: SELLS.page,
   button: (page) => page.getByTestId("owner-edit-price"),
-  form: SELLS.form,
 };
 const REMOVES: Action = {
   what: "Remove listing", on: "shop-remove", staged: STAGED_LISTING,
   starts: EDITS.starts,
   page: SELLS.page,
   button: (page) => page.getByTestId("owner-remove"),
-  form: (page) => page.getByTestId("shop-remove"),
 };
-const ACCEPTS: Action = {
+const ACCEPTS: Opens = {
   what: "Accept", on: "shop-accept", staged: STAGED_OFFER,
   starts: (c, token) => offered(c, c.b, c.a, token, c.price),
   page: (c, token) => `${tokenUrl(c.sites, token)}/bids`,
@@ -94,7 +92,7 @@ async function signedOut(c: Context, action: Action, token: Token): Promise<stri
   const [at, stays] = [page.url(), action.page(c, token)].map((url) => new URL(url).pathname);
   if (at !== (action.signedInOnly ? "/shop/overview" : stays)) throw new Error(`the page goes to ${at}`);
   if (await action.button(page).isVisible()) throw new Error(`the page still offers “${action.what}”`);
-  return "The wallet was asked for nothing";
+  return "The wallet was asked to sign or send nothing";
 }
 const outAt = (c: Context, action: Action, token: () => Token): Step => ({
   name: action.signedInOnly ? "A is signed out, and the Shop's first page opens" : `A is signed out there, and the page no longer offers “${action.what}”`, part: "then",
@@ -136,7 +134,7 @@ const elsewhere = (v: string, title: string, action: Action): Variant => ({
       await c.a.page.getByTestId("login-page").waitFor({ timeout: PAGE_MS });
       await s.shot("the sign-in page");
       await c.a.page.waitForTimeout(LEAVES_MS);
-      return "The wallet was asked for nothing, or only to sign in";
+      return "The wallet was asked to sign or send nothing, other than to sign in";
     };
     return [
       holds(c, c.a, (t) => (token = t)),
@@ -147,9 +145,8 @@ const elsewhere = (v: string, title: string, action: Action): Variant => ({
         async run(s) {
           await finds(c, action, token);
           await s.shot("the page, before switching the account");
-          await switchAccount(c.a, c.b.address);
           // Nothing asks to sign in with it there, so a request to would be one too many.
-          if (action.signedInOnly) delete c.a.wallet.signsIn;
+          await switchAccount(c.a, c.b.address, { signsIn: !action.signedInOnly });
         },
       },
       ...(action.signedInOnly ? [outAt(c, action, () => token)] : [
@@ -215,7 +212,7 @@ const gone = (v: string, title: string, role: string, action: Action, what: stri
 });
 
 /** The site keeps the account's session, and its browser loses what signs for it. */
-const noSigner = (v: string, title: string, role: string, action: Action): Variant => ({
+const noSigner = (v: string, title: string, role: string, action: Opens): Variant => ({
   v, title: `an email account whose signer isn't in this browser ${title}`, roles: { a: `${role} with an email account` }, email: true, staged: [STAGED_OWNER, action.staged].filter(Boolean).join(" "),
   steps(c) {
     let token!: Token;
@@ -246,15 +243,16 @@ const noSigner = (v: string, title: string, role: string, action: Action): Varia
           const { page } = c.a;
           await page.getByTestId(`${action.on}-blocked`).getByRole("button", { name: /^Sign in$/ }).click();
           await passLogin(c.a, s);
-          await appears(page, s, action.button(page).or(action.form(page)).first());
+          const [dialog, blocked] = [page.getByTestId(action.on), page.getByTestId(`${action.on}-blocked`)];
+          await appears(page, s, action.button(page).or(dialog).or(blocked).first());
           // One that went on by itself would ask for a signature, which this step doesn't expect.
           await page.waitForTimeout(LEAVES_MS);
-          if (await action.form(page).isVisible()) return "It is open again, as it starts";
-          await action.button(page).click();
-          const blocked = page.getByTestId(`${action.on}-blocked`);
+          // The sign-in may come back to the dialog, which covers the button.
+          const opened = await dialog.or(blocked).first().isVisible();
+          if (!opened) await action.button(page).click();
           await appears(page, s, action.form(page).or(blocked).first());
           if (await blocked.isVisible()) throw new Error(`the Shop still says “${(await blocked.innerText()).replace(/\s+/g, " ").trim()}”`);
-          return `The page offers “${action.what}” again, and it opens`;
+          return opened ? "It is open again, as it starts" : `The page offers “${action.what}” again, and it opens`;
         },
       },
     ];
