@@ -1544,7 +1544,8 @@ describe("the cart page", () => {
     await act(async () => fireEvent.click(authorize));
     await waitFor(() => expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]));
     await act(async () => next());
-    expect(screen.getByTestId("authorize-step-action")).toBeDisabled();
+    // Still there, and a second press asks for nothing more.
+    await act(async () => fireEvent.click(screen.getByTestId("authorize-step-action")));
     expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase()]);
     behind = false;
     await act(async () => next());
