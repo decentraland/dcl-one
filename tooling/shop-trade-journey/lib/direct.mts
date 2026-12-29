@@ -24,11 +24,12 @@ type Sender = Pick<Person, "name" | "address" | "wallet">;
 class Unsettled extends Error {}
 const NOTHING_ELSE = "nobody knows what became of something that was sent, so nothing else is sent";
 /** Sends one call from `x`'s own wallet, which pays for it, and waits until it is mined. */
-async function call(c: Chain, x: Sender, to: string, data: Hex): Promise<{ blockNumber: bigint }> {
+async function call(c: Chain, x: Sender, to: string, data: Hex, onSent?: (hash: Hex) => void): Promise<{ blockNumber: bigint }> {
   const { lost } = x.wallet;
   const hash = await x.wallet.sendOwn({ to, data }, c.chain.chain.id).catch((e: unknown) => {
     throw x.wallet.lost > lost ? new Unsettled(plainError(e)) : e;
   });
+  onSent?.(hash);
   const { status, blockNumber } = await c.chain.waitForTransactionReceipt({ hash, timeout: MINED_MS }).catch((e: unknown) => {
     throw new Unsettled(plainError(e));
   });
@@ -137,6 +138,11 @@ async function came(chain: Pick<Chain["chain"], "waitForTransactionReceipt">, se
   const receipts = mined.filter((r) => r !== null);
   return { last: receipts.reduce((last, { blockNumber = 0n }) => (blockNumber > last ? blockNumber : last), 0n), late: mined.length - receipts.length, receipts };
 }
+/** Why a batch sends nothing else on a testnet, or null once all of what it `sent` there is known. */
+export async function stuckAt(chain: Pick<Chain["chain"], "waitForTransactionReceipt">, sent: (Hex | null)[]): Promise<string | null> {
+  const { late } = await came(chain, sent);
+  return late ? `nobody knows what became of ${late === 1 ? "a transaction" : `${late} transactions`} of an earlier one, so this batch sends nothing else there` : null;
+}
 /** What came of all that these windows sent, their pages and the harness alike. */
 export const settled = async (c: Context, who: Person[]): Promise<Settled> => came(c.chain, (await Promise.all(who.filter((x) => x?.wallet).map((x) => allSent(x, LATE_MS)))).flat());
 /** The same for A and B, before something else is sent: it fails while nobody knows what became of some of it. */
@@ -190,16 +196,20 @@ export async function hasLeft(c: Context, x: Person, token: Token, earlier: read
   const receipts = await Promise.all(sent.map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
   return receipts.some((r) => !r || parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: r.logs }).some((l) => l.address.toLowerCase() === token.contract.toLowerCase() && l.args.tokenId === BigInt(token.tokenId)));
 }
-export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<unknown> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
-
-/** `other` gives `x` the MANA that it lacks to have `had` again. */
-export async function manaBack(c: Context, x: Person, other: Person, had: bigint): Promise<string> {
-  const { last } = await allKnown(c);
-  const head = await headFrom(c, last);
-  if (head === null) throw new Error(`the node didn't get to block ${last}, so nobody knows how much ${x.name} has`);
-  const mana = await c.chain.readContract({ address: manaAt(c), abi: erc20Abi, functionName: "balanceOf", args: [x.address], ...(head ? { blockNumber: head } : {}) });
-  if (mana >= had) return `${x.name} has it`;
-  await sendMana(c, other, had - mana, x.address);
+/** MANA that one of them sent the other only for a use case. `hash`: once it went out. */
+export type Lent = { wei: bigint; hash?: Hex };
+/** `x` sends it, and `lent` keeps which transaction it was, mined or not. */
+export const lendMana = (c: Context, x: Person, lent: Lent, to: Hex): Promise<unknown> =>
+  call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, lent.wei] }), (hash) => (lent.hash = hash));
+/** `other` gives `x` back what it got from it, as the receipt of that very transaction says. What `x` holds says nothing of it: other
+ * things move its MANA, and a node can be behind. */
+export async function manaBack(c: Context, x: Person, other: Person, lent: Lent): Promise<string> {
+  const { receipts } = await allKnown(c);
+  const its = receipts.find((r) => r.transactionHash === lent.hash && r.status === "success");
+  const same = (one: string, two: string) => one.toLowerCase() === two.toLowerCase();
+  const got = its && parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: its.logs }).some((l) => same(l.address, manaAt(c)) && same(l.args.from, x.address) && same(l.args.to, other.address) && l.args.value === lent.wei);
+  if (!got) return `${x.name} sent nothing, so ${other.name} owes nothing`;
+  await call(c, other, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [x.address, lent.wei] }));
   return `${other.name} gave it back`;
 }
 

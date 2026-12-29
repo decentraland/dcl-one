@@ -6,7 +6,7 @@ import type { Asked } from "./asked.mts";
 import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
 import { AMOY_OLD_BIDS } from "./contracts.mts";
-import { manaBack, moveToken, permitOnly, sendMana } from "./direct.mts";
+import { lendMana, manaBack, moveToken, permitOnly, type Lent } from "./direct.mts";
 import { Held, Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, otherThan, sale, sellPermission } from "./given.mts";
@@ -1141,7 +1141,7 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
     v: "b", title: "B no longer has the MANA", roles: { a: "tries to accept it" }, staged: STAGED_OFFER, sends: "both",
     steps(c) {
       let token!: Token;
-      let had = 0n;
+      const lent: Lent = { wei: 0n };
       const amount = c.gas ? c.price : "50";
       return [
         holds(c, c.a, (t) => (token = t)),
@@ -1153,10 +1153,9 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
             name: "B spends its MANA", part: "given",
             actor: "Chain",
             async run() {
-              had = (await fundsOf(c.chain, c.b.address)).mana;
-              const spent = had - parseEther(amount) / 2n;
-              await sendMana(c, c.b, spent, c.a.address);
-              return `B sends A ${formatEther(spent)} MANA, and keeps half of what it offered`;
+              lent.wei = (await fundsOf(c.chain, c.b.address)).mana - parseEther(amount) / 2n;
+              await lendMana(c, c.b, lent, c.a.address);
+              return `B sends A ${formatEther(lent.wei)} MANA, and keeps half of what it offered`;
             },
           } satisfies Step,
         ] : [
@@ -1185,7 +1184,7 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
           name: "A gives B its MANA back", part: "after", always: true,
           actor: "Chain",
           onFailure: "goes on",
-          run: () => manaBack(c, c.b, c.a, had),
+          run: () => manaBack(c, c.b, c.a, lent),
         } satisfies Step] : []),
       ];
     },

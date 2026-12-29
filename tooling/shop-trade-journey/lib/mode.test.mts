@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { capAmoy, MAX_GWEI } from "./fees.mts";
+import type { Hex } from "viem";
+import { stuckAt } from "./direct.mts";
 import { dearNow, lines, modeOf, tooDear, turns, whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
@@ -79,7 +81,7 @@ describe("turns, in a run that sends", () => {
     const next = (answers: (string | null)[], seen: { times: number }) => async () => answers[Math.min(seen.times++, answers.length - 1)]!;
     return async ({ on = "Sepolia", waits = [null], stops = [null], mayBeFreed = true, sends = 0 }: { on?: "Amoy" | "Sepolia"; waits?: (string | null)[]; stops?: (string | null)[]; mayBeFreed?: boolean; sends?: number }) => {
       const asked = { times: 0 };
-      const said = await at(on, { waits: next(waits, asked), stops: next(stops, { times: 0 }), mayBeFreed, sent: () => sent, run: async () => ((sent += sends), "ran") });
+      const said = await at(on, { waits: next(waits, asked), stops: next(stops, { times: 0 }), mayBeFreed, stuck: async () => null, ended: (why) => why, sent: () => sent, run: async () => ((sent += sends), "ran") });
       return [said, asked.times] as const;
     };
   };
@@ -103,6 +105,26 @@ describe("turns, in a run that sends", () => {
     assert.deepEqual(await turn({ waits: ["a day has to pass", null], mayBeFreed: false }), ["a day has to pass", 1]);
     assert.deepEqual(await turn({ waits: [LAND, null], on: "Amoy" }), [LAND, 1]);
     assert.deepEqual(await turn({ waits: [LAND, null], stops: ["over its limit"] }), [LAND, 1]);
+  });
+  it("sends nothing else on a testnet for the rest of the batch once something sent there isn't known, and goes on on the other one", async () => {
+    // Two use cases with windows of their own: all that is left of the first one is what it sent.
+    const hash = `0x${"1".repeat(64)}` as Hex;
+    const batchAfter = async (first: Hex | null, status: string | null) => {
+      const chain = { waitForTransactionReceipt: async () => (status ? { status, transactionHash: hash, blockNumber: 9n } : Promise.reject(new Error("Timed out"))) } as never;
+      const sent: Record<"Amoy" | "Sepolia", (Hex | null)[]> = { Amoy: [], Sepolia: [] };
+      const at = turns<string>(30_000);
+      const goes = (on: "Amoy" | "Sepolia", sends: (Hex | null)[]) =>
+        at(on, { waits: async () => null, stops: async () => null, stuck: () => stuckAt(chain, sent[on]), ended: (why) => why, sent: () => sent[on].length, run: async () => (sent[on].push(...sends), "ran") });
+      const said = [await goes("Amoy", [first]), await goes("Amoy", [hash]), await goes("Sepolia", [])];
+      // It is mined at last: what this batch goes by was read before.
+      status = "success";
+      return [...said, await goes("Amoy", [hash]), sent.Amoy.length];
+    };
+    const over = "nobody knows what became of a transaction of an earlier one, so this batch sends nothing else there";
+    assert.deepEqual(await batchAfter(hash, null), ["ran", over, "ran", over, 1]);
+    assert.deepEqual(await batchAfter(null, "success"), ["ran", over, "ran", over, 1]);
+    // One that failed for sure is known.
+    assert.deepEqual(await batchAfter(hash, "reverted"), ["ran", "ran", "ran", "ran", 3]);
   });
   it("reads the limits of the batch last, after the wait", async () => {
     const turn = batch();

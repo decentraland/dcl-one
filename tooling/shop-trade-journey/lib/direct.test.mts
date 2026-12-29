@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
 import { AMOY_MANA, AMOY_OLD_BIDS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, givenBack, isSet, manaBack, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { cancelCall, cancelLeftOpen, givenBack, isSet, lendMana, manaBack, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack, type Lent } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -473,17 +473,49 @@ describe("givenBack", () => {
 });
 
 describe("manaBack", () => {
-  it("gives what is missing, once, and nothing while something may still be mined", async () => {
-    const { c, x, calls, late, wallet } = chain();
-    const other = { ...x, name: "B" } as Person;
-    let has = 2n;
-    Object.assign(c.chain, { readContract: async () => has });
-    assert.deepEqual([await manaBack(c, x, other, 2n), calls.length], ["A has it", 0]);
-    has = 1n;
-    assert.deepEqual([await manaBack(c, x, other, 5n), calls.length], ["B gave it back", 1]);
-    assert.equal(decodeFunctionData({ abi: erc20Abi, data: calls[0]!.data }).args![1], 4n);
-    wallet.sent.push(late as Hex);
-    await assert.rejects(manaBack(c, x, other, 5n), /nothing else is sent/);
-    assert.equal(calls.length, 1);
+  const OTHER = `0x${"c3".repeat(20)}` as Hex;
+  /** A sends B 9 wei of its MANA. `ends`: how that one ends. */
+  const lends = async (ends: "mined" | "late" | "reverted" | "refused" | "never" | "no hash" | "another") => {
+    const { c, x, calls, wallet } = chain();
+    const other = { ...x, name: "B", address: OTHER } as Person;
+    const lent: Lent = { wei: 9n };
+    const send = wallet.sendOwn;
+    let known = ends !== "late" && ends !== "never";
+    const logs = (wei: bigint) => [{ address: AMOY_MANA, topics: encodeEventTopics({ abi: erc20Abi, eventName: "Transfer", args: { from: SIGNER, to: OTHER } }), data: encodeAbiParameters([{ type: "uint256" }], [wei]) }];
+    wallet.sendOwn = async (tx) => {
+      if (ends === "refused") throw new Error("the gas can't be told: it would revert");
+      const hash = await send(tx);
+      wallet.sent.push(hash);
+      return hash;
+    };
+    Object.assign(c.chain, {
+      waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
+        if (!known) throw new Error("Timed out");
+        return { status: ends === "reverted" ? "reverted" : "success", transactionHash: hash, blockNumber: 5n, logs: ends === "reverted" ? [] : logs(ends === "another" ? 1n : 9n) };
+      },
+      // Whatever it holds now, another debit or a node that is behind: it is no reason to pay.
+      readContract: async () => 0n,
+    });
+    await lendMana(c, x, lent, OTHER).catch(() => {});
+    if (ends === "late") known = true;
+    if (ends === "no hash") Object.assign(wallet, { lost: 1 });
+    const before = calls.length;
+    const said = await manaBack(c, x, other, lent).catch((e: Error) => `fails: ${e.message}`);
+    return [said, calls.slice(before).map((r) => [r.to, decodeFunctionData({ abi: erc20Abi, data: r.data }).args])];
+  };
+  const back = ["B gave it back", [[AMOY_MANA, [SIGNER, 9n]]]];
+  it("gives back what was sent, and no more, whatever else moved its MANA", async () => {
+    assert.deepEqual(await lends("mined"), back);
+    assert.deepEqual(await lends("late"), back);
+  });
+  it("gives nothing for one that never went out, that failed, or that moved something else", async () => {
+    for (const ends of ["refused", "reverted", "another"] as const) assert.deepEqual(await lends(ends), ["A sent nothing, so B owes nothing", []], ends);
+  });
+  it("sends nothing while nobody knows what became of it", async () => {
+    for (const ends of ["never", "no hash"] as const) {
+      const [said, sent] = await lends(ends);
+      assert.match(String(said), /^fails: .*nothing else is sent$/);
+      assert.deepEqual(sent, [], ends);
+    }
   });
 });

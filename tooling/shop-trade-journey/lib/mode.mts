@@ -59,6 +59,8 @@ type Turn<T> = {
   /** What it waits for, and why the batch starts nothing else. */
   waits: () => Promise<T | null>; stops: () => Promise<T | null>;
   mayBeFreed?: boolean;
+  /** After one that sent: why nothing else may be sent there. From then on `ended` tells it for each of the rest. */
+  stuck: () => Promise<string | null>; ended: (why: string) => T;
   run: () => Promise<T>;
   /** How many transactions the batch has sent on its testnet. */
   sent: () => number;
@@ -78,7 +80,9 @@ export function lines(): <T>(line: string | undefined, run: () => Promise<T>) =>
  * for, and the Shop takes up to `lag` to see that: until then it is asked again. */
 export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }): (on: Place["name"], turn: Turn<T>) => Promise<T> {
   const unseen: Partial<Record<Place["name"], number>> = {};
-  return async (on, { waits, stops, mayBeFreed, run, sent }) => {
+  const over: Partial<Record<Place["name"], string | null>> = {};
+  return async (on, { waits, stops, mayBeFreed, stuck, ended, run, sent }) => {
+    if (over[on]) return ended(over[on]);
     // A batch that starts nothing else has nothing to wait for.
     const until = mayBeFreed && !(await stops()) ? (unseen[on] ?? 0) : 0;
     let why = await waits();
@@ -93,7 +97,10 @@ export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: numbe
     try {
       return await run();
     } finally {
-      if (sent() > before) unseen[on] = clock.now() + lag;
+      if (sent() > before) {
+        over[on] = await stuck();
+        unseen[on] = clock.now() + lag;
+      }
     }
   };
 }

@@ -71,8 +71,10 @@ describe("what the Shop says of a token's listing and offers", () => {
     assert.equal(await sale(), "5");
     says(t, { data: [{ nft, order: null }] });
     assert.equal(await sale(), null);
-    says(t, { data: { results: [{ ...open, bidder: B }, { ...open, bidder: ITEMS }] } });
+    says(t, { data: { results: [{ ...nft, ...open, bidder: B }, { ...nft, ...open, bidder: ITEMS }] } });
     assert.deepEqual(await bids(), ["5"]);
+    says(t, { data: { results: [{ ...nft, ...open, bidder: ITEMS }] } });
+    assert.deepEqual(await bids(), []);
     says(t, { data: { results: [] } });
     assert.deepEqual(await bids(), []);
   });
@@ -83,11 +85,11 @@ describe("what the Shop says of a token's listing and offers", () => {
     assert.equal(await sale(), undefined);
   });
   it("is never that there is none at an answer that doesn't say it", async (t) => {
-    for (const bad of [{}, { data: null }, { data: [{}] }, { data: [{ nft }] }, { data: [{ nft, order: {} }] }, { data: [{ nft, order: { price: "5" } }] }, { data: [{ nft, order: { ...open, status: "sold" } }] }, { data: [{ nft, order: { ...open, price: 5 } }] }, { data: [{ nft: { ...nft, tokenId: "8" }, order: null }] }]) {
+    for (const bad of [{}, { data: null }, { data: [{}] }, { data: [{ nft }] }, { data: [{ nft, order: {} }] }, { data: [{ nft, order: { price: "5" } }] }, { data: [{ nft, order: { ...open, status: "sold" } }] }, { data: [{ nft, order: { ...open, price: 5 } }] }, { data: [{ nft: { ...nft, tokenId: "8" }, order: null }] }, { data: [{ nft: { ...nft, contractAddress: [ITEMS] }, order: null }] }]) {
       says(t, bad);
       await assert.rejects(sale(), /the site/, JSON.stringify(bad));
     }
-    for (const bad of [{}, { data: {} }, { data: { results: {} } }, { data: { results: [{}] } }, { data: { results: [{ bidder: B, price: "5" }] } }]) {
+    for (const bad of [{}, { data: {} }, { data: { results: {} } }, { data: { results: [{}] } }, ...[{ price: "5", status: undefined }, { bidder: null }, { bidder: [B] }, { bidder: "nobody" }, { tokenId: "8" }, { contractAddress: B }, { contractAddress: [ITEMS] }, { bidder: ITEMS, status: "sold" }].map((other) => ({ data: { results: [{ ...nft, ...open, bidder: B, ...other }] } }))]) {
       says(t, bad);
       await assert.rejects(bids(), /the site/, JSON.stringify(bad));
     }

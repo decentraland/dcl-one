@@ -21,7 +21,7 @@ import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced } from "./lib
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
 import { inboxFrom } from "./lib/inbox.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
+import { cancelLeftOpen, LATE_MS, permissionsNow, putBack, stuckAt } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
@@ -330,6 +330,7 @@ async function main(): Promise<boolean> {
     return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
+  let unsettled = false;
   const atItsTurn = turns<BatchRow>(INDEXED_MS);
   const inLine = lines();
   let full: string | null = null;
@@ -346,8 +347,13 @@ async function main(): Promise<boolean> {
     };
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
     const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
+    const sentThere = () => [...sent[on.name].values()].flat();
+    const ended = (pending: string): BatchRow => {
+      unsettled = true;
+      return { of: useCaseOf(scenario, gas), pending };
+    };
     // One that sends may have used up what the next one waits for, or freed it.
-    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, stuck: () => stuckAt(chain, sentThere()), ended, run, sent: () => sentThere().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
@@ -366,7 +372,7 @@ async function main(): Promise<boolean> {
   }));
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.
-  return !permissionsLeft && rows.some((r) => r && !("pending" in r)) && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
+  return !permissionsLeft && !unsettled && rows.some((r) => r && !("pending" in r)) && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
 }
 
 // One run must not end the others, nor leave what it signed open: what nobody waited for is said, and fails the batch.

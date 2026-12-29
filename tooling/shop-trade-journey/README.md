@@ -416,7 +416,8 @@ what it was asked. The time spent on pictures doesn't count in the step's.
 
 Never run two that send at once with the same wallets. A cancellation on the older contracts names a token and no
 listing, so another run's could be cancelled. While nobody knows what became of something that was sent, no cleaning sends
-anything else: it fails, and says what may be left.
+anything else: it fails, and says what may be left. The batch then sends nothing else on that testnet, and
+fails; the other testnet goes on.
 
 The first sign-in of a wallet offers to create a profile. The run skips it, since that asks to accept terms.
 
