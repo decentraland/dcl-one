@@ -190,7 +190,7 @@ export type CheckoutView = {
   canResume: boolean;
   /** The interrupted checkout's payments not sent yet, on their stored method and priced now, with what holds each one. */
   unpaid: UnpaidGroup[];
-  /** A confirmation is checking the last prices: `checkout` is still the one before it. */
+  /** A confirmation or a resume is checking the last prices: `checkout` is still as it was before it. */
   settling: boolean;
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
   setMethod(lineId: string, method: PaymentMethod | null): void;
@@ -950,6 +950,7 @@ export function useCheckout(
     const d = deps(attempts.begin(), intentOf(resumableGroups));
     if (!state || !d) return;
     setRunning(true);
+    setSettling(true);
     try {
       if (!canResume || elsewhere) {
         await watchInFlight(state);
@@ -968,6 +969,7 @@ export function useCheckout(
         if (latest) await watchInFlight(latest);
         return;
       }
+      setSettling(false);
       const out = await resumeCheckout(d, latest, groups, resolved);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
@@ -975,6 +977,7 @@ export function useCheckout(
     } finally {
       reviewedCart.current = null;
       setRunning(false);
+      setSettling(false);
     }
   }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf, intentOf]);
 

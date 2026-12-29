@@ -266,6 +266,33 @@ describe("what holds the payment, under its buttons", () => {
     expect(demo.cart.getSnapshot().checkout?.id).not.toBe("interrupted");
   });
 
+  it("counts no payment of a resumed purchase while it checks its prices, then the one that failed", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    let checked = () => {};
+    renderCart(
+      {
+        session: "web3",
+        lines: MIXED,
+        resolvers: { trade: () => new Promise((resolve) => (checked = () => resolve(whole))) },
+        checkout: (_lines, cart) => {
+          const [hat, bundle] = cart.getSnapshot().lines as [CartLine, CartLine];
+          const part = partitionCart([{ line: hat, offer: storeMint(web3()) }, { line: bundle, offer: bundleOrder(web3()) }], web3(), { manaBalance: 10n ** 21n as never });
+          const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+          return { ...state, groups: state.groups.map((g, i) => (i === 0 ? { ...g, status: "failed" as const } : g)) };
+        },
+      },
+      (d) => {
+        d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 50n * 10n ** 18n);
+        d.wallet.next = "hold";
+      },
+    );
+    await clickWhenEnabled(() => screen.getByRole("button", { name: "Resume" }));
+    expect(await screen.findByRole("progressbar")).not.toHaveTextContent("2/2");
+    await act(async () => checked());
+    await waitFor(() => expect(screen.getByRole("progressbar")).toHaveTextContent("1/2"));
+  });
+
   it("says prices are being checked as plain text: it is progress, not a reason", async () => {
     renderCart({ session: "web3", lines: [HAT_LINE] }, (d) => {
       d.services.fetchOffers = () => new Promise(() => {});
