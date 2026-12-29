@@ -141,6 +141,12 @@ describe('ShopStoreSettingsForm', () => {
     expect(props.onSave).not.toHaveBeenCalled()
   })
 
+  it('says what a save came to over its button', () => {
+    renderForm({ status: <p>It was not saved.</p> })
+    const said = screen.getByText('It was not saved.')
+    expect(said.compareDocumentPosition(screen.getByTestId('store-settings-save'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+
   it('saves on submit', async () => {
     const props = renderForm()
 

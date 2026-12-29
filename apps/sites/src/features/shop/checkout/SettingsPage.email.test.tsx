@@ -3,7 +3,7 @@
 // in-app signers: the thirdweb session's proxy and Magic's client. Only the chain, the relay, the proxy, Magic's frame and
 // the collection factories are stand-ins.
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -126,6 +126,7 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
   });
   const methods: string[] = [];
   const signer = { gone: false };
+  const signInAgain = vi.fn();
   const asked = { request: (r: Parameters<typeof provider.request>[0]) => (methods.push(r.method), provider.request(r)) };
   const relay = demo.services.fetchImpl!;
   // The relay's transaction takes effect: the permission is off once it is mined.
@@ -135,12 +136,12 @@ function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: 
     return res;
   }) as typeof fetch;
   const page = (
-    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => (signer.gone ? null : asked) } }} path="/shop/settings">
+    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => (signer.gone ? null : asked), onSwitchAccount: signInAgain } }} path="/shop/settings">
       <SettingsPage />
     </DemoShell>
   );
   const view = render(page);
-  return { ...demo, methods, signer, view };
+  return { ...demo, methods, signer, signInAgain, view };
 }
 
 /** The permission each relayed call sets. */
@@ -213,6 +214,17 @@ describe("the settings page of an email account", () => {
     expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
   });
 
+  it("offers to sign in beside the reason, and turns nothing off by itself", async () => {
+    const demo = settings();
+    demo.signer.gone = true;
+    await press();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Sign in" }));
+    expect(demo.signInAgain).toHaveBeenCalledTimes(1);
+    expect([signed, demo.relay.posts.length]).toEqual([0, 0]);
+  });
+
   it("doesn't blame the sign-in when the in-app wallet refuses the collection", async () => {
     const demo = settings({
       duringCheck: () => {
@@ -238,7 +250,7 @@ describe("the settings page of an email account", () => {
         market.sales = reads.watch(market.sales.bind(market)) as typeof market.sales;
       },
     });
-    expect(await sellingButton(SOLD)).toBeEnabled();
+    expect(await sellingButton(SOLD)).not.toHaveAttribute("aria-disabled");
     expect([reads.count, reads.most]).toEqual([14, 1]);
   });
 
@@ -253,7 +265,7 @@ describe("the settings page of an email account", () => {
         reader.call = calls.watch(reader.call.bind(reader));
       },
     });
-    expect(await sellingButton(SOLD)).toBeEnabled();
+    expect(await sellingButton(SOLD)).not.toHaveAttribute("aria-disabled");
     expect(calls.count).toBeGreaterThan(60);
     // The page's own few permissions are asked beside them.
     expect(calls.most).toBeLessThan(30);
@@ -324,7 +336,7 @@ describe("the settings page of an email account", () => {
     ["it sold more than the page reads", { sales: () => ({ data: [sale(SOLD, "order")], total: 5000 }) }, /more items or sales than this page checks/],
   ] as [string, DemoScenario["handlers"], RegExp][])("says that a permission may be missing when %s, and still lists the rest", async (_case, handlers, text) => {
     settings({ handlers });
-    expect(await sellingButton()).toBeEnabled();
+    expect(await sellingButton()).not.toHaveAttribute("aria-disabled");
     expect(await screen.findByText(text)).toBeInTheDocument();
   });
 
@@ -370,13 +382,13 @@ describe("the settings page of an email account", () => {
     await press();
     await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
     // The wait for its receipt runs out.
-    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 3_600_000);
+    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 600_000);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.");
     expect(alert).not.toHaveTextContent("still on");
     expect(demo.methods).not.toContain("eth_sendTransaction");
     // One whose hash is known is looked for again before another is sent.
-    expect(await sellingButton()).toHaveProperty("disabled", how === "unconfirmed");
+    expect((await sellingButton()).getAttribute("aria-disabled")).toBe(how === "unconfirmed" ? "true" : null);
     expect(screen.queryAllByRole("link", { name: /^View transaction/ })).toHaveLength(how === "unconfirmed" ? 1 : 0);
   });
 
@@ -418,10 +430,20 @@ describe("the settings page of an email account", () => {
     expect(screen.queryByText(/still on/)).toBeNull();
   });
 
-  it.each([
-    ["is still being read", () => new Promise<never>(() => {})],
-    ["can't be read", () => Promise.reject(new Error("down"))],
-  ])("drops the row of a permission the chain said is off, and says nothing, while its next status %s", async (_case, next) => {
+  it("asks the chain after the relay didn't take what was signed, and drops the row of one that is off by then", async () => {
+    const demo = settings({
+      relay: "down",
+      before: ({ chain }) => {
+        duringSignature = () => void chain.approvals.set(approvalKey(HELD), false);
+      },
+    });
+    await press();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
+  });
+
+  it("drops the row of a permission the chain said is off, says nothing, and doesn't ask a second time", async () => {
     const IS_APPROVED_FOR_ALL = "0xe985e9c5";
     let reads = 0;
     const demo = settings({
@@ -430,13 +452,18 @@ describe("the settings page of an email account", () => {
         duringSignature = () => void chain.approvals.set(approvalKey(HELD), false);
         const reader = services.reader!;
         const call = reader.call.bind(reader);
-        // The first one after the relay is the revocation's own.
-        reader.call = async (...args) => (relay.posts.length && JSON.stringify(args).includes(IS_APPROVED_FOR_ALL) && ++reads > 1 ? next() : call(...args));
+        reader.call = async (...args) => {
+          if (relay.posts.length && JSON.stringify(args).includes(IS_APPROVED_FOR_ALL)) reads++;
+          return call(...args);
+        };
       },
     });
     await press();
-    await waitFor(() => expect(reads).toBeGreaterThan(1));
-    expect(screen.queryByRole("heading", { name: "Your items" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull());
+    await act(async () => new Promise((done) => setTimeout(done, 100)));
+    // A node behind the first answer would say it is on again.
+    expect(reads).toBe(1);
+    expect(screen.queryByRole("button", { name: /^Turn off/ })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(demo.relay.posts).toHaveLength(1);
   });
@@ -452,8 +479,9 @@ describe("the settings page of an email account", () => {
     // The next press stops before anything is signed.
     end(demo);
     await press();
-    await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^Turn off All your items in ${HELD.slice(0, 6)}`, "i") })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^Turn off All your items in ${HELD.slice(0, 6)}`, "i") })).not.toHaveAttribute("aria-disabled"));
     expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
     expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
   });
 
@@ -484,7 +512,7 @@ describe("the settings page of an email account", () => {
       });
       expect(screen.getByText(LOOKING)).toHaveAttribute("role", "status");
       expect(screen.queryByText(NOTHING)).toBeNull();
-      expect(await sellingButton(SOLD)).toBeEnabled();
+      expect(await sellingButton(SOLD)).not.toHaveAttribute("aria-disabled");
       expect(screen.getByText(LOOKING)).toBeInTheDocument();
       await act(async () => end());
       await waitFor(() => expect(screen.queryByText(LOOKING)).toBeNull());

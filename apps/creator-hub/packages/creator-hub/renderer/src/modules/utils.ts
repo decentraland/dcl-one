@@ -39,23 +39,29 @@ export const isValidContact = ({ method, value }: FeedbackContact) =>
 /** Where every "Create Event" entry points: What's On's new-hangout page. */
 export const CREATE_EVENT_URL = config.get('CREATE_EVENT_URL');
 
+/** Whether the app runs against a single gateway, which the desktop client doesn't know by `dclenv`. */
+const isOneGateway = () => env.getEnv() === Env.DCL_ONE || env.getEnv() === Env.DCL2;
+
+/** The desktop client's environment: `zone` for the testnet ones. */
+const getDclEnv = () => (env.getEnv() === Env.DEV || env.getEnv() === Env.DCL2 ? 'zone' : 'org');
+
 /**
  * Deeplink that hands a published world to the installed desktop client,
  * instead of opening the web page for it. Same scheme the publish flow uses;
  * `env.getEnv()` honours an `--env` override, which `getJumpInUrl` does not.
  */
 export const getJumpInDeeplink = (world: string) => {
-  const dclEnv = env.getEnv() === 'dev' ? 'zone' : 'org';
+  const dclEnv = getDclEnv();
   return `decentraland://?realm=${deeplinkRealm(world)}&dclenv=${dclEnv}`;
 };
 
 /**
  * The deeplink realm of a World. The desktop client resolves a bare World name against the
- * production Worlds server, so under dcl-one, whose Worlds live on its own server, it gets that
- * World's full realm URL instead.
+ * production Worlds server, so under dcl-one and dcl2, whose Worlds live on their own server, it gets
+ * that World's full realm URL instead.
  */
 const deeplinkRealm = (world: string) =>
-  env.getEnv() === Env.DCL_ONE
+  isOneGateway()
     ? encodeURIComponent(`${config.get('WORLDS_CONTENT_SERVER_URL')}/world/${world}`)
     : world;
 
@@ -63,10 +69,11 @@ const deeplinkRealm = (world: string) =>
  * Shareable web link for a published world. Opens in the browser, so it works
  * for people without the desktop client installed. `/jump` is the canonical
  * path: the older `/play/world/<name>` form only 301-redirects to it. The dev
- * config jumps to the World on the dev Worlds content server.
+ * config jumps to the World on the dev Worlds content server; a gateway's own
+ * page finds its Worlds by name.
  */
 export const getJumpInUrl = (world: string) => {
-  return config.get('ENVIRONMENT') === 'development'
+  return config.get('ENVIRONMENT') === 'development' && !isOneGateway()
     ? `${config.get('JUMP_URL')}?realm=${config.get('WORLDS_CONTENT_SERVER_URL')}/world/${world}&NETWORK=sepolia`
     : `${config.get('JUMP_URL')}?realm=${world}`;
 };
@@ -86,11 +93,10 @@ export const getSceneJumpInDeeplink = (
   location: { world?: string; x: number; y: number },
   { position = false }: { position?: boolean } = {},
 ) => {
-  const dclEnv = env.getEnv() === 'dev' ? 'zone' : 'org';
+  const dclEnv = getDclEnv();
   if (!location.world) {
-    // A bare position lands in production Genesis City; under dcl-one, the scene is on its catalyst.
-    const realm =
-      env.getEnv() === Env.DCL_ONE ? `realm=${encodeURIComponent(config.get('PEER_URL'))}&` : '';
+    // A bare position lands in production Genesis City; under dcl-one and dcl2, the scene is on their catalyst.
+    const realm = isOneGateway() ? `realm=${encodeURIComponent(config.get('PEER_URL'))}&` : '';
     return `decentraland://?${realm}position=${location.x},${location.y}&dclenv=${dclEnv}`;
   }
   return position

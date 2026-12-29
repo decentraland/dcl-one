@@ -18,6 +18,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { LineChange } from "@shop/cart/revalidate";
 import type { LineRefusal } from "@shop/cart/partition";
 import { lineUnits } from "@shop/cart/partition";
+import { isEthereumItemLine } from "@shop/market/access-rule";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsCeil, creditsFloor, formatMana, mulCents, mulMana } from "@shop/model/money";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
@@ -63,8 +64,12 @@ function refusalText(refusal: LineRefusal): string {
   }
 }
 
-/** A resale saved in the cart before: it is bought on its own page, where the line leads. Without the Marketplace, nowhere. */
-function OffMarketNote({ href, rollout }: { href?: string; rollout: boolean }) {
+/**
+ * A line the cart doesn't sell, saved before. A resale is bought on its own page, where the line leads; without the
+ * Marketplace, nowhere. An item on Ethereum (`unsold`) isn't sold at all.
+ */
+function OffMarketNote({ href, rollout, unsold }: { href?: string; rollout: boolean; unsold: boolean }) {
+  if (unsold) return <>This item can&apos;t be bought in the Shop. Remove it to continue.</>;
   if (!rollout) return <>Resales can&apos;t be bought in the Shop right now. Remove it to continue.</>;
   return (
     <>
@@ -74,8 +79,8 @@ function OffMarketNote({ href, rollout }: { href?: string; rollout: boolean }) {
 }
 
 /**
- * What a line has to say about how it is paid: a line sold in MANA only (an item minted on Ethereum, a bundle) says so
- * and why, then what the buyer lacks for it; a method whose price is out says that, with the check again.
+ * What a line has to say about how it is paid: a line sold in MANA only (a bundle) says so and why, then what the buyer
+ * lacks for it; a method whose price is out says that, with the check again.
  */
 function PaymentNote({ view, option, chainId, disabled, onRetry }: { view: PaymentPresentation; option: PaymentOptionView | null; chainId: number; disabled: boolean; onRetry(): void }) {
   const state = option?.state.kind;
@@ -83,13 +88,13 @@ function PaymentNote({ view, option, chainId, disabled, onRetry }: { view: Payme
     option && option.state.kind === "unavailable"
       ? outageText(option.method, option.state.missing, option.state.withheld)
       : view.manaOnly && state === "walletRequired"
-        ? "Paying for it needs a web3 wallet."
+        ? `You need MANA on ${chainLabel(chainId)} to pay for it.`
         : view.manaOnly && state === "insufficientMana"
           ? "Your balance doesn't cover it."
           : null;
   if (!view.manaOnly && !lacks) return null;
   return (
-    <p className="shop-cartline__change" data-kind="payment" data-testid="cart-line-payment" role="status">
+    <Alert tone={lacks ? "warning" : "info"} className="shop-cartline__note" data-testid="cart-line-payment">
       {view.manaOnly ? (
         <>
           Paid in <ShopManaText network={isPolygon(chainId) ? "polygon" : "ethereum"} /> on {chainLabel(chainId)}. {view.reasons.map(reasonText).join(" ")}{" "}
@@ -101,7 +106,7 @@ function PaymentNote({ view, option, chainId, disabled, onRetry }: { view: Payme
           Check the price again
         </Button>
       ) : null}
-    </p>
+    </Alert>
   );
 }
 
@@ -179,11 +184,15 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
   const unavailable = changes.some((c) => c.kind === "unavailable");
   const soldOut = changes.some((c) => c.kind === "insufficientStock" && c.available === 0);
   const namedOutage = (method: PaymentMethod | null) => !!view?.options.some((o) => o.method === (method ?? "credits") && o.state.kind === "unavailable");
-  const shownChanges = changes.filter((c) => c.kind !== "unavailable" && (c.kind !== "quoteUnavailable" || !namedOutage(c.method)));
+  // A line that can't be bought at all says only that.
+  const over = unavailable || soldOut;
+  const shownChanges = over ? [] : changes.filter((c) => c.kind !== "quoteUnavailable" || !namedOutage(c.method));
   const gone = changes.find((c) => c.kind === "unavailable");
   const quoteChangeShown = shownChanges.some((c) => c.kind === "quoteUnavailable");
-  const shownRefusal =
-    refusal && refusal.code !== "offerUnavailable" && !(refusal.code === "quoteUnavailable" && (namedOutage(refusal.method) || quoteChangeShown)) ? refusal : null;
+  const stockChangeShown = shownChanges.some((c) => c.kind === "insufficientStock");
+  const alreadySaid =
+    (refusal?.code === "quoteUnavailable" && (namedOutage(refusal.method) || quoteChangeShown)) || (refusal?.code === "insufficientStock" && stockChangeShown);
+  const shownRefusal = refusal && !over && refusal.code !== "offerUnavailable" && !alreadySaid ? refusal : null;
 
   const current = view ? (line.method ?? view.primary) : null;
   const option = view?.options.find((o) => o.method === current) ?? null;
@@ -247,9 +256,9 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
         <div className="shop-cartline__foot">
           {offMarket ? (
             <Alert tone="info" className="shop-cartline__off-market">
-              <OffMarketNote href={href} rollout={rollout} />
+              <OffMarketNote href={href} rollout={rollout} unsold={isEthereumItemLine(line)} />
             </Alert>
-          ) : unavailable || soldOut ? (
+          ) : over ? (
             <span className="shop-cartline__unavailable">
               <Icon name="warning-fill" size={24} className="shop-cartline__warn" />
               {gone ? changeText(gone) : "Out of stock"}
@@ -281,24 +290,24 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             </>
           )}
         </div>
-        {view && !unavailable && !offMarket ? <PaymentNote view={view} option={option} chainId={manaChain} disabled={disabled} onRetry={onRetry} /> : null}
-        {max !== null && isMint && !unavailable && max > 0 && max <= 10 ? <span className="shop-cartline__stock">{max} left</span> : null}
+        {view && !over && !offMarket ? <PaymentNote view={view} option={option} chainId={manaChain} disabled={disabled} onRetry={onRetry} /> : null}
+        {max !== null && isMint && !over && !stockChangeShown && max > 0 && max <= 10 ? <span className="shop-cartline__stock">{max} left</span> : null}
         {shownChanges.map((c, i) => (
-          <p key={`${c.kind}-${i}`} className="shop-cartline__change" data-kind={c.kind} role="status">
+          <Alert key={`${c.kind}-${i}`} tone="warning" className="shop-cartline__note">
             {changeText(c)}
-          </p>
+          </Alert>
         ))}
         {favorite.failure ? (
-          <p className="shop-cartline__change" data-kind="favorite" role="alert">
+          <Alert tone="error" className="shop-cartline__note">
             {favorite.failure}
-          </p>
+          </Alert>
         ) : null}
         {shownRefusal ? (
-          <p className="shop-cartline__change" data-kind="refused" role="status">
+          <Alert tone="warning" className="shop-cartline__note">
             {refusalText(shownRefusal)}
-          </p>
+          </Alert>
         ) : null}
-        {fallback && !unavailable ? (
+        {fallback && !over ? (
           <Button variant="text" size="sm" className="shop-cartline__toggle" onClick={() => onMethod(fallback)} disabled={disabled}>
             {fallback === "credits" ? "Pay with Credits" : "Pay with MANA"}
           </Button>

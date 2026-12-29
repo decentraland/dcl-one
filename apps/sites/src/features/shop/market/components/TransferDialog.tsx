@@ -37,6 +37,7 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useEthereumByEmail } from "../ethereum/capability";
+import { useEthereumAfterSignIn } from "../signerAway";
 import { keptTransfer } from "../ethereum/persisted";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
 import { MetaTransactionError } from "../lib/metaTx";
@@ -117,15 +118,16 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
 }
 
 /**
- * Why this account can't send the token now; null when it can. `sendsItself`: its wallet sends it, so it needs the network.
+ * Why this account can't send the token now; null when it can. `managed`: an email account's signer signs it, once it signs in
+ * again if it is gone. `sendsItself`: its wallet sends it, so it needs the network.
  * `byEmail`: an email account sends it from its own address, with no wallet to ask for.
  */
-function useTransferBlock(token: TokenRecord, relayed: boolean, sendsItself: boolean, byEmail: boolean): Block | null {
+function useTransferBlock(token: TokenRecord, managed: boolean, sendsItself: boolean, byEmail: boolean): Block | null {
   const navigate = useNavigate();
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const name = <TokenNameText token={token} />;
-  const signer = useSignerBlock({ what: <>Transferring {name}</>, managed: relayed, sendsOn: sendsItself ? token.chainId : null });
+  const signer = useSignerBlock({ what: <>Transferring {name}</>, managed, sendsOn: sendsItself ? token.chainId : null });
   if (!account) return signer;
   if (!owner) return { text: <>You don&apos;t own {name}, so you can&apos;t transfer it.</> };
   if (token.isOnSale)
@@ -152,7 +154,10 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   const [to, setTo] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "address" });
   // Only what the signing guard sends from an email account (`isSendable`): anything else keeps the wallet's way.
-  const byEmail = useEthereumByEmail() && !relayed && token.chainId === landChainId() && isSendable(token.contractAddress, token.chainId);
+  const sendable = !relayed && token.chainId === landChainId() && isSendable(token.contractAddress, token.chainId);
+  const byEmail = useEthereumByEmail() && sendable;
+  // With its signer gone, it signs in again first.
+  const afterSignIn = useEthereumAfterSignIn() && sendable;
   // A transfer this browser sent and hasn't seen end, or a NAME's left halfway: the dialog opens on it, once.
   const resumed = useRef(false);
   useEffect(() => {
@@ -167,7 +172,7 @@ function Transfer({ token, keep, onClose, wait, env }: { token: TokenRecord; kee
   // one sent stays in its records, to come back to it.
   const moved = useKeptScreen(keep, phase.kind !== "address" && phase.kind !== "review" && phase.kind !== "ethereum" && !pays);
   const attempts = useReviewAttempts(moved);
-  const block = useTransferBlock(token, relayed, !relayed || pays, byEmail);
+  const block = useTransferBlock(token, relayed || afterSignIn, (!relayed && !afterSignIn) || pays, byEmail);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);

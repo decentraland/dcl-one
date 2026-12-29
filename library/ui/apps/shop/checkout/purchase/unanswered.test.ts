@@ -28,11 +28,14 @@ const hashOf = (n: number) => `0x${"f".repeat(56)}${n.toString(16).padStart(8, "
 
 const MINUTE = 60_000;
 
+const MAY_STILL_RUN = expect.stringContaining("may also have gone out in another transaction");
+
 /**
  * The relay as the node runs it: the first post of some bytes is sent, and the same bytes answer that transaction for 15
- * minutes. Past those, while their nonce is unused, they are sent again in another one; a day later it has forgotten them.
+ * minutes. Past those, while their nonce is unused, they are sent again in another one, or answered as before when they
+ * can't be; a day later it has forgotten them.
  * `fate` decides the next posts: `lostRequest` never reaches it, `lostAnswer` reaches it and is sent unanswered,
- * `refuse` is refused with nothing sent, `throttle` only says to wait.
+ * `refuse` can't be sent, `throttle` only says to wait.
  */
 function nodeRelay(chain: FakeChain, evidence: FakeEvidence) {
   const known = new Map<string, { hash: Hex; at: number }>();
@@ -61,6 +64,7 @@ function nodeRelay(chain: FakeChain, evidence: FakeEvidence) {
       const seen = known.get(data);
       const age = seen ? Date.now() - seen.at : Infinity;
       if (seen && (age < 15 * MINUTE || (age < 24 * HOUR && nonces() > 0n))) return Response.json({ ok: true, txHash: seen.hash, deduplicated: true });
+      if (seen && age < 24 * HOUR && relay.fate === "refuse") return Response.json({ ok: true, txHash: seen.hash, deduplicated: true });
       if (relay.fate === "refuse") return Response.json({ ok: false, not_sent: true, message: "execution reverted" }, { status: 400 });
       const hash = hashOf(posts.length);
       known.set(data, { hash, at: Date.now() });
@@ -255,7 +259,7 @@ describe("a MANA payment whose answer was lost", () => {
     it("stays pending when the second reverted with the nonce unused: the first may still run", async () => {
       const b = await inTwoTransactions();
       b.chain.receipts.set(hashOf(2), "reverted");
-      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2), wait: MAY_STILL_RUN });
       expect(await b.pay()).toMatchObject({ status: "skipped" });
       b.relay.mine(1);
       expect(await b.tab().checkAgain()).toMatchObject({ status: "confirmed", txHash: hashOf(1) });
@@ -269,7 +273,7 @@ describe("a MANA payment whose answer was lost", () => {
       b.evidence.finalized = async () => {
         throw new Error("RPC down");
       };
-      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2), wait: MAY_STILL_RUN });
       b.evidence.finalized = finalized;
       expect(await b.checkAgain()).toMatchObject({ status: "confirmed" });
     });
@@ -824,6 +828,314 @@ describe("a MANA payment whose answer was lost", () => {
       release();
       expect(b.relay.posts).toHaveLength(1);
     });
+  });
+
+  describe("whose transaction has no receipt", () => {
+    /** The payment went out in the relay's first transaction, which isn't mined. */
+    async function unconfirmed(opts: Parameters<typeof browser>[0] = {}) {
+      const b = await browser(opts);
+      b.relay.mines = false;
+      expect(await b.pay()).toEqual({ status: "pending", txHash: hashOf(1) });
+      return b;
+    }
+
+    it("goes out again as the same bytes when the buyer checks again, and ends bought: one payment, one signature", async () => {
+      const b = await unconfirmed();
+      later(16 * MINUTE);
+      b.relay.mines = true;
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(2) });
+      expect(b.group()).toMatchObject({ status: "confirmed", txHash: hashOf(2) });
+      expect(sentOnePayment(b)).toBe(true);
+      expect(b.nonce()).toBe(1n);
+      expect(b.signatures()).toBe(1);
+    });
+
+    it("goes out once for each check, and not at all from a page only following it", async () => {
+      const b = await unconfirmed();
+      later(16 * MINUTE);
+      expect(await b.tab({ review: NO_REVIEW }).checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      expect(b.relay.posts).toHaveLength(1);
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(b.relay.posts).toHaveLength(2);
+      expect(await b.pay()).toMatchObject({ status: "skipped" });
+    });
+
+    it("isn't sent again where the browser can't prove no other tab is paying", async () => {
+      const b = await unconfirmed();
+      later(16 * MINUTE);
+      expect(await b.tab({ locks: null }).checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      expect(b.relay.posts).toHaveLength(1);
+    });
+
+    it("answered with the same transaction, is still in one: its revert ends it", async () => {
+      const b = await unconfirmed({ mint: true });
+      later(10 * MINUTE);
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      expect(b.group()).toMatchObject({ status: "pending", payment: { firstSentAt: START, unansweredAt: START } });
+      b.chain.receipts.set(hashOf(1), "reverted");
+      expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      expect(b.relay.posts).toHaveLength(2);
+    });
+
+    it("confirms by a late receipt, and sends nothing", async () => {
+      const b = await unconfirmed();
+      later(16 * MINUTE);
+      b.relay.mine(1);
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+      expect(b.relay.posts).toHaveLength(1);
+    });
+
+    it.each(["reverted", "never shows"])("ends bought when the first transaction ran after it was sent again, and the second %s", async (second) => {
+      const b = await unconfirmed({ mint: true });
+      later(16 * MINUTE);
+      await b.checkAgain();
+      b.relay.mine(1);
+      if (second === "reverted") b.chain.receipts.set(hashOf(2), "reverted");
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+      expect(b.nonce()).toBe(1n);
+    });
+
+    it("in a second transaction that reverted with the nonce unused, stays pending, even when this clock was set back: the first may still run", async () => {
+      const b = await unconfirmed({ mint: true });
+      later(12 * MINUTE);
+      b.deps.ctx.fetchImpl = (async (url: string, init?: RequestInit) => {
+        later(4 * MINUTE);
+        const answer = await b.relay.fetchImpl(url, init);
+        later(-4 * MINUTE);
+        return answer;
+      }) as typeof fetch;
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      b.chain.receipts.set(hashOf(2), "reverted");
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2), wait: MAY_STILL_RUN });
+      expect(b.group().status).toBe("pending");
+      b.relay.mine(1);
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    describe("reverted in its second transaction, with the nonce unused", () => {
+      async function revertedTwice() {
+        const b = await unconfirmed({ mint: true });
+        later(16 * MINUTE);
+        expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+        b.chain.receipts.set(hashOf(2), "reverted");
+        later(16 * MINUTE);
+        return b;
+      }
+
+      it("goes out once more when the buyer checks again, and ends bought: one payment, one signature", async () => {
+        const b = await revertedTwice();
+        b.relay.mines = true;
+        expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(3) });
+        expect(b.relay.posts).toHaveLength(3);
+        expect(new Set(b.relay.posts.map((p) => p.data)).size).toBe(1);
+        expect(b.nonce()).toBe(1n);
+        expect(b.signatures()).toBe(1);
+      });
+
+      it("isn't sent by a page only following it, which says that it may still go through", async () => {
+        const b = await revertedTwice();
+        expect(await b.tab({ review: NO_REVIEW }).checkAgain()).toEqual({ status: "pending", txHash: hashOf(2), wait: MAY_STILL_RUN });
+        expect(b.relay.posts).toHaveLength(2);
+      });
+
+      it("ends not bought once the relay refuses it over a day after it was sent, and the buyer can pay again", async () => {
+        const b = await revertedTwice();
+        b.relay.fate = "refuse";
+        expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2), wait: MAY_STILL_RUN });
+        later(25 * HOUR);
+        expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("Nothing was bought") } });
+        expect(b.group()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+        Object.assign(b.relay, { fate: "answer", mines: true });
+        expect(await b.pay()).toMatchObject({ status: "confirmed" });
+        expect(b.nonce()).toBe(1n);
+      });
+
+      it.each<[string, (b: Awaited<ReturnType<typeof revertedTwice>>) => void]>([
+        ["the nonce can't be read", (b) => void (b.chain.call = async () => Promise.reject(new Error("RPC down")))],
+        ["the relay only says to wait", (b) => void (b.relay.fate = "throttle")],
+        ["the relay doesn't answer", (b) => void (b.relay.fate = "lostRequest")],
+      ])("stays pending a day later while %s", async (_case, change) => {
+        const b = await revertedTwice();
+        b.relay.fate = "refuse";
+        later(25 * HOUR);
+        change(b);
+        const tab = b.tab({ relayerUrl: `https://reverted-${b.relay.fate}.test/transactions-api/v1` });
+        expect(await tab.checkAgain()).toMatchObject({ status: "pending", txHash: hashOf(2) });
+        expect(tab.group().status).toBe("pending");
+      });
+    });
+
+    it.each([NO_REVIEW, undefined])("ends not bought when another call spent its nonce, sends nothing, and the buyer can pay again", async (review) => {
+      const b = await unconfirmed({ mint: true });
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      expect(await b.tab(review && { review }).checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("took its place") } });
+      expect(b.relay.posts).toHaveLength(1);
+      const next = b.tab();
+      expect(next.group()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      later(25 * HOUR);
+      b.relay.mines = true;
+      expect(await b.pay(next)).toMatchObject({ status: "confirmed" });
+      expect(b.signatures()).toBe(2);
+    });
+
+    it("ends not bought once its listing is over with the nonce unused, and sends nothing", async () => {
+      const b = await unconfirmed({ endsAt: START + HOUR });
+      later(HOUR + 30 * MINUTE);
+      expect(await b.tab({ review: NO_REVIEW }).checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      later(HOUR);
+      expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("listing ended") } });
+      expect(b.group().status).toBe("failed");
+      expect(b.relay.posts).toHaveLength(1);
+    });
+
+    it.each([16 * MINUTE, 25 * HOUR])("stays pending when the relay refuses it %i ms later: it was sent before", async (wait) => {
+      const b = await unconfirmed({ mint: true });
+      later(wait);
+      b.relay.fate = "refuse";
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      expect(b.relay.posts).toHaveLength(2);
+      expect(b.group()).toMatchObject({ status: "pending", txHash: hashOf(1), payment: { firstSentAt: START, unansweredAt: START } });
+      expect(await b.pay()).toMatchObject({ status: "skipped" });
+      b.relay.mine(1);
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    it("stays pending when the relay only says to wait, and tells the buyer", async () => {
+      const b = await unconfirmed({ mint: true });
+      b.relay.fate = "throttle";
+      const tab = b.tab({ relayerUrl: "https://throttled-hash.test/transactions-api/v1" });
+      expect(await tab.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1), wait: expect.stringContaining("Too many fee-free requests") });
+      expect(tab.group()).toMatchObject({ status: "pending", payment: { unansweredAt: START } });
+    });
+
+    it("sent again with that answer lost, isn't ended by the first one's revert", async () => {
+      const b = await unconfirmed({ mint: true });
+      later(16 * MINUTE);
+      b.relay.fate = "lostAnswer";
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      b.chain.receipts.set(hashOf(1), "reverted");
+      expect(await b.tab({ review: NO_REVIEW }).checkAgain()).toEqual({ status: "pending", txHash: hashOf(1), wait: MAY_STILL_RUN });
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      b.relay.mine(2);
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(2) });
+      expect(b.nonce()).toBe(1n);
+    });
+
+    it("stays pending while the chain can't be read and the relay doesn't answer", async () => {
+      const b = await unconfirmed();
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      b.evidence.finalized = async () => {
+        throw new Error("RPC down");
+      };
+      b.relay.fate = "lostRequest";
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      expect(b.group().status).toBe("pending");
+    });
+
+    it("sent by the buyer's own wallet, stays pending and sends nothing, whatever spent the nonce", async () => {
+      const b = await browser({ session: web3() });
+      b.relay.fate = "refuse";
+      const paid = await b.pay();
+      expect(b.wallet.sent).toHaveLength(1);
+      expect(paid).toEqual({ status: "pending", txHash: expect.stringMatching(/^0x/) });
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      expect(await b.checkAgain()).toEqual(paid);
+      expect(b.relay.posts).toHaveLength(1);
+    });
+
+    describe("with the cart open in two tabs", () => {
+      it("isn't ended by the first one's revert in a tab that didn't see it sent again", async () => {
+        const b = await unconfirmed({ mint: true });
+        const other = b.tab();
+        later(16 * MINUTE);
+        expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+        b.chain.receipts.set(hashOf(1), "reverted");
+        expect(await other.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+        expect(other.group()).toEqual(b.group());
+        b.relay.mine(2);
+        expect(await other.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(2) });
+      });
+
+      it("isn't ended by a revert while another tab may be sending it again", async () => {
+        const b = await unconfirmed({ mint: true });
+        b.chain.receipts.set(hashOf(1), "reverted");
+        let release = () => {};
+        void b.locks.request(manaPaymentLock(BOOK.buyer), () => new Promise<void>((r) => (release = r)));
+        expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+        expect(b.group().status).toBe("pending");
+        release();
+        expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      });
+
+      it("is followed, not sent again, in the transaction the other tab just sent it in", async () => {
+        const b = await unconfirmed();
+        const other = b.tab();
+        later(16 * MINUTE);
+        await b.checkAgain();
+        expect(await other.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+        expect(b.relay.posts).toHaveLength(2);
+      });
+
+      it("ended and paid for again by the other tab, isn't paid for from this one's copy", async () => {
+        const b = await unconfirmed({ mint: true });
+        const stale = b.tab();
+        b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+        expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+        later(25 * HOUR);
+        b.relay.mines = true;
+        expect(await b.pay()).toMatchObject({ status: "confirmed" });
+        b.store.removeLines(b.group().lineIds);
+        b.store.replaceCheckout(null);
+        await stale.checkAgain();
+        expect(await b.pay(stale)).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.relay.posts).toHaveLength(2);
+        expect(b.signatures()).toBe(2);
+      });
+
+      it.each<["answer" | "refuse", number]>([["answer", 16 * MINUTE], ["refuse", 25 * HOUR]])("finished by the other tab while it is sent again, isn't written back (%s)", async (fate, wait) => {
+        const b = await unconfirmed({ mint: true });
+        const other = b.tab();
+        later(wait);
+        b.relay.fate = fate;
+        b.deps.ctx.fetchImpl = (async (url: string, init?: RequestInit) => {
+          const answer = await b.relay.fetchImpl(url, init);
+          b.relay.mine(1);
+          expect(await other.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+          other.store.removeLines(other.group().lineIds);
+          other.store.replaceCheckout(null);
+          return answer;
+        }) as typeof fetch;
+        expect(await b.checkAgain()).toMatchObject({ status: "pending", txHash: hashOf(1) });
+        expect(b.relay.posts).toHaveLength(2);
+        expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+      });
+
+      it("ended by the other tab, isn't sent again from this one's copy", async () => {
+        const b = await unconfirmed({ mint: true });
+        const other = b.tab();
+        b.chain.receipts.set(hashOf(1), "reverted");
+        expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+        b.store.replaceCheckout(null);
+        b.chain.receipts.delete(hashOf(1));
+        later(16 * MINUTE);
+        expect(await other.checkAgain()).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.relay.posts).toHaveLength(1);
+        expect(other.store.getSnapshot().checkout).toBeNull();
+      });
+    });
+  });
+
+  it("a web3 wallet isn't asked to send its own transaction for a payment that ended while the relay refused it", async () => {
+    const b = await browser({ session: web3() });
+    b.relay.fate = "refuse";
+    b.deps.ctx.fetchImpl = (async (url: string, init?: RequestInit) => {
+      const answer = await b.relay.fetchImpl(url, init);
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+      return answer;
+    }) as typeof fetch;
+    expect(await b.pay()).toMatchObject({ status: "failed" });
+    expect(b.wallet.sent).toHaveLength(0);
   });
 
   it("a web3 wallet that sends its own transaction instead lets the relayed payment go first, so it can't be sent again", async () => {

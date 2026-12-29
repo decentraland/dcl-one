@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
-import { Alert, Button, cardRarity, ShopEthereumSend, ShopManaAmount, ShopManaText, ShopSendOffer, type ShopSendOfferItem, type ShopSendOfferStep } from "@dcl/one-ui";
+import { Alert, Button, cardRarity, ShopEthereumSend, ShopManaAmount, ShopSendOffer, shopEthereumWaits, type ShopSendOfferItem, type ShopSendOfferStep } from "@dcl/one-ui";
 import { useProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -31,16 +31,15 @@ import type { EthereumPurchase } from "../ethereum/venue";
 import { refuseReported } from "../lib/reported";
 import { createBidTrade, fetchTrade, postTrade, type TradeCreation } from "../lib/trades";
 import { dateInputMs, dateInputValue, dateProblem, dateRefused, lastDateInput } from "../pages/tokenActionUi";
-import { bidPrice, bidUsd, DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
+import { DEFAULT_ETHEREUM_BID_DAYS } from "../purchase/bids";
 import { OfferRefusedError, OfferStoppedError, sendAgain, sendEthereumOffer, type EthereumOfferEnd } from "../purchase/ethereumOffer";
 import { readOpenOffers } from "../purchase/offerAllowance";
-import { useCancelledOffers } from "../store/cancelledOffers";
-import { usdPrice } from "./AssetTile";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { useFeeUpdated } from "./feeUpdated";
 import { EstateCheckError, useOfferedEstate } from "./useOfferedEstate";
-import { formatDate, LoadFailure, shortAddr, useShopProvider } from "./kit";
+import { LoadFailure, shortAddr, useShopProvider } from "./kit";
 import { manaInUsd, roughly, tomorrow, WALLETS_HREF, type BidSubject } from "./OfferDialog";
+import { OpenOffer } from "./OpenOffer";
 
 const DAY = 86_400_000;
 /** How long the typing has to rest before the fee is worked out for what was typed. */
@@ -78,7 +77,6 @@ function failureText(error: unknown): string {
 export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, restMs = TYPING_REST_MS }: { subject: TokenSubject; isOwner: boolean; onClose(): void; now?: () => number; env?: EthereumPurchaseEnv; restMs?: number }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
-  const cancelled = useCancelledOffers();
   const { target } = subject;
   const chainId = target.chainId;
   const spender = latestOffChainMarketplace(chainId).address;
@@ -111,9 +109,6 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = dateProblem(expiresAt, now());
   const existing = mine.data?.results[0] ?? null;
-  const existingUsd = existing && bidUsd(existing);
-  // Cancelled on the chain, while the node still lists it: it takes no other offer on this until it knows.
-  const gone = !!existing?.tradeId && cancelled.has(existing.tradeId);
 
   const openWei = open.isSuccess ? open.data : null;
   const kind = landCategoryOf(target.contractAddress)?.category === "estate" ? "Estate" : landCategoryOf(target.contractAddress) ? "LAND" : "Token";
@@ -252,20 +247,23 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
 
   if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} env={env} />;
   if (funding.dialog) return funding.dialog;
+  // A failure or a new fee that a new read finds behind another send: the screen says so, links that send and reads again.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   // The approval's own states: on its way, a fee that rose, turned down, not confirmed.
   if (view.send && (stage.kind === "busy" || (stage.kind === "form" && !stage.error)))
     return (
       <ShopEthereumSend
         purpose="offer"
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => send((wallet) => latest.current.confirmFeeWith(wallet))}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        onCheckAgain={view.send.kind === "unconfirmed" && !view.tryAgain ? () => void view.refresh() : undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );
@@ -300,24 +298,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
           }
         : isOwner
           ? { kind: "message", message: <p role="alert">You own {subject.name}, so you can&apos;t make an offer on it.</p> }
-          : existing && gone
-            ? {
-                kind: "message",
-                message: (
-                  <Alert tone="info" title="Your offer was cancelled" control={again(() => void mine.refetch(), "Check again")}>
-                    The Shop can take a few minutes to see it. After that you can make another one.
-                  </Alert>
-                ),
-              }
-            : existing
-            ? {
-                kind: "message",
-                message: (
-                  <Alert tone="info" title="You already have an offer on this" control={again(() => setCancelling(existing), "Cancel it")}>
-                    {existingUsd !== null ? usdPrice(existingUsd) : <ShopManaText network="ethereum" amount={formatMana(bidPrice(existing) ?? (0n as ManaWei), { group: true })} />}, until {formatDate(existing.expiresAt)}. To make another one, cancel it first or let it expire.
-                  </Alert>
-                ),
-              }
+          : existing
+            ? { kind: "message", message: <OpenOffer offer={existing} onCancel={() => setCancelling(existing)} onCheck={() => void mine.refetch()} /> }
             : estate.empty
             ? { kind: "message", message: <p role="alert">{estate.empty}</p> }
             : {
@@ -333,7 +315,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 onExpiresAt: setExpiresAt,
                 expiresAtError: invalidDate,
                 expiryNote: EXPIRY_NOTE,
-                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
+                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh(), ethUsd: view.usd.eth },
                 status: (
                   <>
                     {stage.kind === "form" && stage.error ? <Alert tone="error">{stage.error}</Alert> : null}

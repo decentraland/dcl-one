@@ -268,6 +268,25 @@ where
     handler(State(st.clone()), ConnectInfo(peer), HeaderMap::new(), body).await
 }
 
+/// [`post`] from a page that carries the run's token.
+async fn post_with_token<B, F, Fut>(
+    st: &Arc<AppState>,
+    peer: SocketAddr,
+    body: B,
+    handler: F,
+) -> Response
+where
+    F: FnOnce(State<Arc<AppState>>, ConnectInfo<SocketAddr>, HeaderMap, B) -> Fut,
+    Fut: std::future::Future<Output = Response>,
+{
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", st.token).parse().unwrap(),
+    );
+    handler(State(st.clone()), ConnectInfo(peer), headers, body).await
+}
+
 async fn fetch(st: &Arc<AppState>, peer: SocketAddr) -> Response {
     route(State(st.clone()), ConnectInfo(peer), HeaderMap::new()).await
 }
@@ -397,6 +416,85 @@ async fn a_peer_off_this_machine_cannot_publish() {
     assert!(
         body.contains("Publishing runs on the machine"),
         "{body:.400}"
+    );
+}
+
+/// Reading `/deploy` starts the review run only for a page that carries this
+/// run's token; any other GET draws the page and leaves the run slot empty.
+#[tokio::test]
+async fn reading_the_page_without_the_token_starts_no_run() {
+    let _guard = crate::deploy::ENV_LOCK.lock().await;
+    let (_tree, project) = gather("read-only-get");
+    let mut st = crate::start::testkit::state(vec![project]);
+    st.deploy_dry_run = false;
+    let st = Arc::new(st);
+    let with = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
+        for (name, value) in pairs {
+            headers.insert(*name, value.parse().unwrap());
+        }
+        headers
+    };
+    let key = format!("{}={}", st.page_key_cookie(), st.page_key);
+    let bearer = format!("Bearer {}", st.token);
+    let navigation = with(&[
+        ("cookie", &key),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-site", "none"),
+    ]);
+    assert!(starts_review(&st, &navigation), "the edit link's browser");
+    assert!(
+        starts_review(&st, &with(&[("authorization", &bearer)])),
+        "the page's own poll"
+    );
+
+    let readers = [
+        ("a browser that did not open the edit link", with(&[])),
+        (
+            "an image of another site",
+            with(&[
+                ("cookie", &key),
+                ("sec-fetch-mode", "no-cors"),
+                ("sec-fetch-dest", "image"),
+                ("sec-fetch-site", "cross-site"),
+            ]),
+        ),
+        (
+            "a tunnel replay",
+            with(&[
+                ("cookie", &key),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+                (crate::tunnel::FORWARDED_HEADER, "1"),
+            ]),
+        ),
+    ];
+    for (who, headers) in readers {
+        assert!(!starts_review(&st, &headers), "{who}");
+        forget(&st);
+        let resp = route(State(st.clone()), ConnectInfo(LOCAL), headers).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{who} still reads the page");
+        assert!(runs(&st).is_none(), "{who} must not start a run");
+    }
+
+    let relayed = with(&[(crate::tunnel::FORWARDED_HEADER, "1")]);
+    let body = body_of(route(State(st.clone()), ConnectInfo(LOCAL), relayed).await).await;
+    assert!(
+        body.contains("Publishing runs on the machine") && !body.contains(r#"id="publish""#),
+        "a relayed reader is told where publishing runs: {body:.400}"
+    );
+
+    let mut open = crate::start::testkit::state(vec![]);
+    open.allow_remote_deploy = true;
+    assert!(
+        starts_review(&open, &with(&[])),
+        "with --allow-remote-deploy the other device's own navigation starts it"
+    );
+    assert!(
+        !starts_review(&open, &with(&[("sec-fetch-site", "cross-site")])),
+        "and a request of another site still does not"
     );
 }
 
@@ -1106,7 +1204,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         ))
     };
 
-    let blocked = post(&st, LAN, sig_req(), sign_submit).await;
+    let blocked = post_with_token(&st, LAN, sig_req(), sign_submit).await;
     assert_eq!(
         blocked.status(),
         StatusCode::FORBIDDEN,
@@ -1118,7 +1216,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         pending_sign_panel(&st, "").is_none(),
         "no signer, no panel to draw"
     );
-    let idle = post(&st, LOCAL, sig_req(), sign_submit).await;
+    let idle = post_with_token(&st, LOCAL, sig_req(), sign_submit).await;
     assert_eq!(
         idle.status(),
         StatusCode::NOT_FOUND,
@@ -2213,7 +2311,7 @@ async fn the_preflight_answers_before_the_wallet_signs() {
     let (_dir, project) = gather("preflight");
     let st = state(project);
     let ask = |peer: SocketAddr, addr: &str| {
-        post(
+        post_with_token(
             &st,
             peer,
             Ok(axum::Json(
@@ -3115,6 +3213,106 @@ async fn scene_removal_is_gated_and_bound_to_the_selected_world() {
             .status(),
         StatusCode::CONFLICT
     );
+}
+
+/// The panel's two POSTs answer a page that was handed a token of the run:
+/// the bearer of the edit link's page, or the deploy token of the signing
+/// link. A local request with neither is refused before the signer is asked.
+#[tokio::test]
+async fn the_panel_routes_need_a_token_of_the_run() {
+    let (_dir, project) = gather("sign-token");
+    let st = state(project);
+    adopt_cli_signing(&st, parked_signer());
+    let with = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, value.parse().unwrap());
+        }
+        headers
+    };
+    let sign = |headers: HeaderMap| {
+        sign_submit(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            headers,
+            Ok(axum::Json(
+                serde_json::from_value(json!({
+                    "address": "0x0", "signature": "0x0", "entityId": "bogus"
+                }))
+                .unwrap(),
+            )),
+        )
+    };
+    let check = |headers: HeaderMap| {
+        preflight(
+            State(st.clone()),
+            ConnectInfo(LOCAL),
+            headers,
+            Ok(axum::Json(
+                serde_json::from_value(json!({ "address": ADDR })).unwrap(),
+            )),
+        )
+    };
+    let bearer = format!("Bearer {}", st.token);
+
+    for (who, headers) in [
+        ("no token", with(&[])),
+        (
+            "another token",
+            with(&[("x-deploy-token", "fedcba9876543210")]),
+        ),
+        ("an empty token", with(&[("x-deploy-token", "")])),
+        ("another bearer", with(&[("authorization", "Bearer nope")])),
+    ] {
+        let refused = sign(headers.clone()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "sign with {who}");
+        assert!(
+            body_of(refused).await.contains("edit link"),
+            "the refusal says how to get a page that signs"
+        );
+        assert_eq!(
+            check(headers).await.status(),
+            StatusCode::FORBIDDEN,
+            "preflight with {who}"
+        );
+    }
+    let signer = signer_slot(&st).clone().expect("still pending");
+    assert!(
+        signer.signer_address().is_none() && signer.progress().phase == "idle",
+        "a refused request never reaches the signer"
+    );
+
+    for (who, headers) in [
+        ("the bearer", with(&[("authorization", &bearer)])),
+        (
+            "the deploy token",
+            with(&[("x-deploy-token", "0123456789abcdef")]),
+        ),
+    ] {
+        let passed = check(headers.clone()).await;
+        assert_eq!(passed.status(), StatusCode::OK, "preflight with {who}");
+        let answered = sign(headers).await;
+        assert_eq!(answered.status(), StatusCode::OK, "sign with {who}");
+        assert_eq!(
+            json_of(answered).await["stale"],
+            true,
+            "the signer itself answered {who}: the id is not the pending one"
+        );
+    }
+
+    let mut open = crate::start::testkit::state(vec![]);
+    open.allow_remote_deploy = true;
+    assert!(
+        signing_token_refusal(&open, &with(&[])).is_none(),
+        "--allow-remote-deploy signs from a device that is handed no token"
+    );
+    assert!(
+        SCRIPT.contains("headers: signHeaders()")
+            && SCRIPT.contains("'x-deploy-token': deployToken"),
+        "the panel sends what its page was handed"
+    );
+    *signer_slot(&st) = None;
+    *runs(&st) = None;
 }
 
 /// After a DNS rebind `Origin` and `Host` agree on the attacker's domain and

@@ -1,12 +1,20 @@
-import { engine, Transform, MeshRenderer, Material, PointerLock } from '@dcl/sdk/ecs';
+import {
+  engine,
+  Transform,
+  MeshRenderer,
+  Material,
+  PointerLock,
+  VisibilityComponent,
+} from '@dcl/sdk/ecs';
 import type { Entity } from '@dcl/sdk/ecs';
 import { Color3, Color4, Vector3 } from '@dcl/sdk/math';
 import type { ToolOverlayLine } from '@dcl/inspector-bevy-protocol';
 
 import { bus } from './bus';
 import { getSceneOffset, pointerRay } from './gizmo';
+import { createOverlayBoxes } from './overlay-boxes';
 import { setToolCapturingPointer } from './tool-capture';
-import { rayKey, segmentBoxes } from './tool-plan';
+import { rayKey, segmentBoxes, type SegmentBox } from './tool-plan';
 
 /**
  * The editor tool surface (terrain): streams the pointer ray to the host and draws the
@@ -23,8 +31,41 @@ let lastRay: string | null = null;
 /** Whether the engine may lock the mouse to turn the camera; the host decides. */
 let cameraLockAllowed = true;
 
-type Drawn = { entity: Entity; color: string };
-const overlays = new Map<string, Drawn[]>();
+type Drawn = { entity: Entity; color: string; at: string };
+type ColoredBox = SegmentBox & { color: ToolOverlayLine['color'] };
+
+const overlays = createOverlayBoxes<Drawn, ColoredBox>({
+  create: () => {
+    const entity = engine.addEntity();
+    MeshRenderer.setBox(entity);
+    return { entity, color: '', at: '' };
+  },
+  place: (part, box) => {
+    const { position: p, rotation: r } = box;
+    const at = [p.x, p.y, p.z, r.x, r.y, r.z, r.w, box.length].join(',');
+    if (part.at !== at) {
+      part.at = at;
+      Transform.createOrReplace(part.entity, {
+        position: p,
+        rotation: r,
+        scale: Vector3.create(LINE_WIDTH, LINE_WIDTH, box.length),
+      });
+    }
+    const color = box.color.join(',');
+    if (part.color !== color) {
+      part.color = color;
+      const c = Color3.create(...box.color);
+      Material.setPbrMaterial(part.entity, {
+        albedoColor: Color4.create(c.r, c.g, c.b, 1),
+        emissiveColor: c,
+        emissiveIntensity: 1,
+      });
+    }
+  },
+  setShown: (part, visible) => {
+    VisibilityComponent.createOrReplace(part.entity, { visible });
+  },
+});
 
 export function setToolPointer(capture: boolean, nextStream: boolean): void {
   setToolCapturingPointer(capture);
@@ -37,40 +78,16 @@ export function setCameraLockAllowed(allowed: boolean): void {
 }
 
 export function setToolOverlay(id: string, lines: ToolOverlayLine[]): void {
-  const offset = getSceneOffset();
-  const boxes = lines.flatMap(line =>
-    segmentBoxes(line.points, offset).map(box => ({ ...box, color: line.color })),
-  );
-  const drawn = overlays.get(id) ?? [];
-  while (drawn.length > boxes.length) engine.removeEntity(drawn.pop()!.entity);
-  boxes.forEach((box, i) => {
-    let part = drawn[i];
-    if (!part) {
-      part = { entity: engine.addEntity(), color: '' };
-      MeshRenderer.setBox(part.entity);
-      drawn.push(part);
-    }
-    Transform.createOrReplace(part.entity, {
-      position: box.position,
-      rotation: box.rotation,
-      scale: Vector3.create(LINE_WIDTH, LINE_WIDTH, box.length),
-    });
-    const color = box.color.join(',');
-    if (part.color !== color) {
-      part.color = color;
-      const c = Color3.create(...box.color);
-      Material.setPbrMaterial(part.entity, {
-        albedoColor: Color4.create(c.r, c.g, c.b, 1),
-        emissiveColor: c,
-        emissiveIntensity: 1,
-      });
-    }
+  overlays.set(id, () => {
+    const offset = getSceneOffset();
+    return lines.flatMap(line =>
+      segmentBoxes(line.points, offset).map(box => ({ ...box, color: line.color })),
+    );
   });
-  if (drawn.length === 0) overlays.delete(id);
-  else overlays.set(id, drawn);
 }
 
 export function setupToolSurface(): void {
+  engine.addSystem(() => overlays.flush());
   // While the user edits, the camera turns only while the right button is held. The engine
   // also turns it after a quick right click (a click toggles mouse-look on, with the cursor
   // hidden, until the next one), so that lock is turned off. A scene write overrides the
