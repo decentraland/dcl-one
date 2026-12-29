@@ -2929,20 +2929,53 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
-    // The wire counts joined grants even though each distinct pick appears once.
+    // The total is the picks a viewer can page through, whatever the grants.
     grant(&pool, &shared, "view", &wallet_a).await;
     grant(&pool, &shared, "view", "*").await;
-    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+    for viewer in [Some(wallet_b.as_str()), None] {
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
             .await
             .unwrap();
-        assert_eq!((picks.len(), total), (2, expected));
+        assert_eq!((picks.len(), total), (2, 2));
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
             .await
             .unwrap();
         assert!(picks.is_empty());
         assert_eq!(total, 0);
     }
+
+    // A list counts and previews each item once: whatever its grants, and picked by its owner and the caller.
+    grant(&pool, &shared, "edit", &format!("0x{:e>40}", &t[..20])).await;
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        std::slice::from_ref(&shared),
+        &[],
+    )
+    .await
+    .unwrap();
+    for viewer in [Some(wallet_a.as_str()), Some(wallet_b.as_str()), None] {
+        let list = lists::get_list(&pool, &shared, viewer, Some(lists::Permission::View), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(list.items_count, Some(2), "{viewer:?}");
+        let mut preview = list.preview_of_item_ids.unwrap();
+        preview.sort();
+        let mut both = vec![item_x.clone(), item_y.clone()];
+        both.sort();
+        assert_eq!(preview, both, "{viewer:?}");
+    }
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        &[],
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap();
 
     // The routes: signed picks and lists.
     let signer = sf::address();
