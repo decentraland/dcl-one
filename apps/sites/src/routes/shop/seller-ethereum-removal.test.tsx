@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
@@ -462,6 +463,27 @@ describe("when an email account takes its listing on Ethereum down from its own 
       fireEvent.click(dialog.getAllByRole("radio")[0]!);
       await waitFor(() => expect(handed()?.action).toMatchObject({ name: "unlist" }));
     });
+  });
+
+  it.each([
+    ["it signed", false],
+    ["of an older kind", true],
+  ])("should take down a NAME's listing too, one %s", async (_, isOlder) => {
+    const wallet = account();
+    const contract = landNetwork(CHAIN.ETHEREUM).nameRegistrar;
+    const row = nftRow({ tokenId: ID, name: "pepin", category: "ens", contract, owner: wallet.address, onSale: { price: MANA(5), tradeId: "old-1" } });
+    row.order!.expiresAt = LISTED_UNTIL;
+    if (isOlder) Object.assign(row.order!, { id: ORDER, tradeId: null, marketplaceAddress: OLDER });
+    kept = [ORDER.toLowerCase(), wallet.address, contract, 5n * 10n ** 18n, BigInt(LISTED_UNTIL / 1000)];
+    const signed = await createManaListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: contract, tokenId: ID, chainId: CHAIN.ETHEREUM }, priceWei: 5n * 10n ** 18n, expiresAtMs: LISTED_UNTIL });
+    wallet.signed.length = 0;
+    mount(wallet, [nfts(row), book({ ...row.order!, ...(isOlder ? {} : { marketplaceAddress: MARKET }) }), reads({ ...signed, id: "old-1", contract: MARKET } as Trade)], `/shop/token/${contract}/${ID}/cancel`);
+    const dialog = await confirm();
+    expect(dialog.getByText("5")).toBeInTheDocument();
+    expect(handed()).toMatchObject({ kind: "action", chainId: 1, action: { name: isOlder ? "removeOrder" : "unlist", args: { token: { contract: contract.toLowerCase(), tokenId: BigInt(ID) } } } });
+    fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
+    expect(did.confirm).toHaveBeenCalledOnce();
+    expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
   });
 
   it("should say it isn't available once the switch goes off, in the dialog it had open", async () => {
