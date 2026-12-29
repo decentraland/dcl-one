@@ -190,6 +190,8 @@ export type CheckoutView = {
   canResume: boolean;
   /** The interrupted checkout's payments not sent yet, on their stored method and priced now, with what holds each one. */
   unpaid: UnpaidGroup[];
+  /** Those whose items can be paid on their stored method, but are sold another way since (`keyId`): a resume doesn't take them. */
+  resold: string[];
   /** A confirmation or a resume is checking the last prices: `checkout` is still as it was before it. */
   settling: boolean;
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
@@ -496,25 +498,29 @@ export function useCheckout(
   // method and taken only while it prices to the same settlement key; a line added since stays out of it.
   const storedGroups = useCallback(
     (taken: (status: GroupProgress["status"]) => boolean) => {
-      const out: CartGroup[] = [];
+      const same: CartGroup[] = [];
+      const resold: string[] = [];
       for (const stored of checkout?.groups ?? []) {
         if (!taken(stored.status)) continue;
         const own = lines.filter((l) => stored.lineIds.includes(l.id));
         if (own.length === 0) continue;
         const priced = priceCart(own.map((line) => ({ ...line, method: stored.key.method })));
+        if (priced.refused.length > 0) continue;
         const group = priced.groups.find((g) => g.keyId === stored.keyId);
-        if (group && priced.refused.length === 0 && priced.groups.length === 1) out.push(group);
+        if (group && priced.groups.length === 1) same.push(group);
+        // Its creator moved it from the collection's store to a listing, say: the same item, bought through another contract.
+        else resold.push(stored.keyId);
       }
-      return out;
+      return { same, resold };
     },
     [checkout, lines, priceCart],
   );
-  const resumeGroups = useMemo(
+  const { same: resumeGroups, resold } = useMemo(
     () => storedGroups((status) => status !== "confirmed" && status !== "submitted" && status !== "pending"),
     [storedGroups],
   );
   // The groups in flight, as their stored lines on their stored method: what a check follows, and what it receipts.
-  const inFlightGroups = useMemo(() => storedGroups((status) => status === "submitted" || status === "pending"), [storedGroups]);
+  const inFlightGroups = useMemo(() => storedGroups((status) => status === "submitted" || status === "pending").same, [storedGroups]);
   // MANA a sale in flight is about to spend, which the balance read may not show yet. A sale mined but not yet marked
   // confirmed may already show in the read and be counted twice: that holds a resume a moment longer, never pays one the
   // balance can't cover, and clears once the watch marks it confirmed.
@@ -1132,6 +1138,7 @@ export function useCheckout(
     canConfirm,
     canResume,
     unpaid,
+    resold,
     settling,
     setMethod: (lineId, method) => services.cart.setMethod(lineId, method),
     setQuantity: (lineId, quantity) => {

@@ -54,14 +54,14 @@ function itemsOf(payment: GroupProgress, names: Map<string, string>): string | n
  * What is left to pay: the payment as the checkout keeps it, whatever way to pay its items have in the cart now, and why
  * Resume can't take it when it can't. Without `priced`, its price can't be told. Without `items`, nothing is left to pay.
  */
-function NotPaidYet({ payment, items, priced, canResume }: { payment: GroupProgress; items: string | null; priced: UnpaidGroup | undefined; canResume: boolean }) {
+function NotPaidYet({ payment, items, priced, resold, canResume }: { payment: GroupProgress; items: string | null; priced: UnpaidGroup | undefined; resold: boolean; canResume: boolean }) {
   const { method, chainId } = payment.key;
   const total = priced?.total;
   if (items === null) return <>The {payment.lineIds.length > 1 ? "items" : "item"} you removed won't be charged.</>;
   // Resume takes the ones priced here that nothing holds.
   const why =
     canResume && (!priced || priced.held)
-      ? ` Resume leaves it out: it can't be paid in ${method === "credits" ? "Credits" : "MANA"} right now.`
+      ? ` Resume leaves it out: ${resold ? "the way it's sold has changed" : `it can't be paid in ${method === "credits" ? "Credits" : "MANA"} right now`}.`
       : !priced?.held
         ? null
         : method === "credits"
@@ -89,13 +89,15 @@ function NotPaidYet({ payment, items, priced, canResume }: { payment: GroupProgr
   );
 }
 
-export default function UnfinishedPurchase({ titleId, payments, unpaid, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onStartOver }: {
+export default function UnfinishedPurchase({ titleId, payments, unpaid, resold, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onStartOver }: {
   /** On the title, which is also why the cart can't be paid meanwhile. */
   titleId: string;
   /** Every payment of the checkout, done or not. */
   payments: GroupProgress[];
   /** The ones not sent yet, priced now, with whether something holds each one. One whose price can't be told isn't here. */
   unpaid: UnpaidGroup[];
+  /** The ones whose items are sold another way since (`keyId`): the cart buys them as they are sold now, and Resume doesn't. */
+  resold: string[];
   results: Record<string, GroupResult>;
   lines: CartLine[];
   /** Whether this browser may send an unanswered payment again (it has Web Locks). */
@@ -139,7 +141,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, results,
         {inFlight ? null : (
           <>
             {state.text === null ? null : " "}
-            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} canResume={canResume} />
+            <NotPaidYet payment={payment} items={items} priced={unpaid.find((g) => g.keyId === payment.keyId)} resold={resold.includes(payment.keyId)} canResume={canResume} />
           </>
         )}
         {transaction(payment)}

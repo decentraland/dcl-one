@@ -2274,6 +2274,30 @@ describe("the cart page", () => {
     expect(says.filter((text) => /^Not paid yet: Hat 8 for \d+ Credits\.$/.test(text!))).toHaveLength(1);
   });
 
+  it("web2: a resume leaves out an item its creator sells another way now, which the cart can still buy", async () => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    // Two payments in Credits: one through the collection's store, one through the creator's listing in the Marketplace.
+    const listed = (s: Parameters<typeof creatorOrder>[0]) => ({ ...creatorOrder(s), asset: storeMint(s, "wearable", 8n).asset });
+    const demo = createDemo({
+      session: "web2",
+      lines: [
+        { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Moved Hat" },
+        { offer: listed, listing: { tradeId: "trade-creator-2" }, name: "Listed Hat" },
+      ],
+      checkout: (_lines, cart) => {
+        const [moved, still] = cart.getSnapshot().lines as [CartLine, CartLine];
+        const part = partitionCart([{ line: moved, offer: storeMint(session) }, { line: still, offer: listed(session) }], session);
+        expect(part.groups).toHaveLength(2);
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    await waitFor(() => expect(screen.getByTestId("resume-checkout")).toBeEnabled());
+    const says = within(screen.getByTestId("cart-unfinished")).getAllByRole("listitem").map((li) => li.textContent);
+    expect(says).toEqual(["Not paid yet: Moved Hat, to be paid in Credits. Resume leaves it out: the way it's sold has changed.", "Not paid yet: Listed Hat for 10 Credits."]);
+    expect(await screen.findByTestId("pay-with-credits")).toBeEnabled();
+  });
+
   it("web2: a resume that sends no MANA isn't held by the relay or the MANA balance", async () => {
     const session = { kind: "web2", account: BOOK.buyer } as const;
     const own = creatorTrade().sent[0]!;
