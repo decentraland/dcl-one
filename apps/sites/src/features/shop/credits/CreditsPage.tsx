@@ -3,7 +3,7 @@
 //       v2 ui3/src/marketplace/pages/MkCreditsHub.tsx, sites marketplace.credits.tsx and marketplace.packs.tsx
 //       (supersedes both)
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
@@ -17,16 +17,13 @@ import {
   cancelCreditOrder,
   cardPurchasesOf,
   cardRefusal,
-  creditOrderPill,
-  fetchUserCreditOrders,
-  resumeCreditOrder,
-  type CreditOrder,
 } from "@shop/credits/credits";
 import { useBalance, useCreditPacks } from "./hooks";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
+import { ReviewEndedError } from "@shop/model/review";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
-import { clearTopUpHandoffs, keepHandoffsOf, takeTopUpReturn } from "./returns";
+import { clearTopUpHandoffs, takeTopUpReturn } from "./returns";
 import { bundledArtFor, grantedPackArt } from "./packArt";
 import loaderLogo from "./assets/loader-logo.svg?url";
 import accessibility from "../ShopAccessibility.module.css";
@@ -153,67 +150,6 @@ function Faq({ entries }: { entries: { q: string; a: string }[] }) {
   );
 }
 
-function RecentOrders({ address }: { address: string }) {
-  const { client, openExternal } = useShopServices();
-  const qc = useQueryClient();
-  const [notice, setNotice] = useState<string | null>(null);
-  const [resuming, setResuming] = useState<string | null>(null);
-  const { data } = useQuery({
-    queryKey: [SHOP_QUERY_KEYS.creditOrders, address, "recent"],
-    queryFn: () => fetchUserCreditOrders(address, { first: 5 }, client),
-    staleTime: 30_000,
-  });
-  const orders = (data?.items ?? []).filter((o) => o.status !== "abandoned");
-  if (orders.length === 0) return null;
-
-  async function resume(order: CreditOrder) {
-    setResuming(order.id);
-    setNotice(null);
-    // An older order finishes nothing a later purchase left behind, only what its own top-up left: Buy now's at the price
-    // the buyer confirmed, the cart's waiting for a press.
-    keepHandoffsOf(order.id);
-    const result = await resumeCreditOrder(order.id, client);
-    setResuming(null);
-    if (result.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(result.url)) {
-      openExternal(result.url);
-      return;
-    }
-    if (result.kind === "paid") setNotice("That order is already paid: its Credits are on the way.");
-    else if (result.kind === "expired") setNotice("That checkout has expired. Choose a pack to start a new one.");
-    else setNotice("We couldn't reopen that checkout right now. It may still be payable; try again in a moment.");
-    void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
-  }
-
-  return (
-    <section className="shop-credits__orders" aria-labelledby="shop-credits-orders">
-      <h2 id="shop-credits-orders">Recent Credit purchases</h2>
-      {notice ? <p role="status">{notice}</p> : null}
-      <ul>
-        {orders.map((o) => {
-          const pill = creditOrderPill(o.status);
-          return (
-            <li key={o.id} data-testid="credit-order">
-              <span>{new Date(o.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</span>
-              <span>{formatAmount(o.credits)}</span>
-              <span className="shop-credits__pill" data-status={pill}>
-                {pill === "SETTLED" ? "Completed" : pill === "FAILED" ? "Failed" : pill === "UNFINISHED" ? "Not paid yet" : "Processing"}
-              </span>
-              {o.status === "initiated" ? (
-                <Button size="sm" variant="secondary" onClick={() => void resume(o)} disabled={resuming === o.id} data-testid="resume-order">
-                  {resuming === o.id ? "Opening…" : "Continue"}
-                </Button>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
-      <Link to="/shop/activity" className="shop-credits__link">
-        All activity
-      </Link>
-    </section>
-  );
-}
-
 function CreditsScreen() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -237,6 +173,16 @@ function CreditsScreen() {
   const faqRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+  // Back from Stripe through the browser's page cache, the page comes back as it was left: on its way to the checkout.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      packCheckouts.end();
+      setPhase((p) => (p === "redirecting" ? "select" : p));
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [packCheckouts]);
 
   const clearReturnParams = useCallback(() => {
     setParams(
@@ -328,17 +274,20 @@ function CreditsScreen() {
     }
     setError(null);
     setCanceledNote(false);
-    // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's.
-    clearTopUpHandoffs();
     setPhase("redirecting");
     try {
       const session = await createPackCheckout(pack.id, packCheckouts.begin(), services.client);
+      // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's. Dropped
+      // only once there is a checkout to open: a start that fails takes nobody's way back.
+      clearTopUpHandoffs();
       if (session.url) {
         services.openExternal(session.url);
         return;
       }
       void pollForGrant(session.orderId);
     } catch (e) {
+      // The buyer left, or came back to the packs, while the order was created: no checkout opens, and none failed.
+      if (e instanceof ReviewEndedError) return;
       setError(friendly(e));
       setPhase("error");
     }
@@ -420,8 +369,6 @@ function CreditsScreen() {
             </div>
           </section>
 
-          {account ? <RecentOrders address={account} /> : null}
-
           <div className="shop-credits__faq" ref={faqRef} tabIndex={-1} data-testid="credits-faq">
             <Faq entries={FAQ} />
           </div>
@@ -480,9 +427,17 @@ function CreditsScreen() {
             icon={phase === "pending" ? <img src={shopCheckCircleUrl} alt="" width={64} height={64} /> : undefined}
             title={phase === "pending" ? `Your ${CURRENCY.name} are on the way!` : "Payment confirmation unavailable"}
             subtitle={
-              phase === "pending"
-                ? "Your payment went through. Your balance will update automatically once the Credits are added."
-                : "We couldn’t confirm your payment yet. Check your recent purchases before trying again."
+              phase === "pending" ? (
+                "Your payment went through. Your balance will update automatically once the Credits are added."
+              ) : (
+                <>
+                  We couldn’t confirm your payment yet. Check your{" "}
+                  <Link to="/shop/activity" className="shop-credits__link">
+                    Activity
+                  </Link>{" "}
+                  before trying again.
+                </>
+              )
             }
           />
           <div className="shop-credits__outcome-actions">

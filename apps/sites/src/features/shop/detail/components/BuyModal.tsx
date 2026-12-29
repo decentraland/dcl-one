@@ -52,7 +52,7 @@ import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { creditsCeil, creditsFloor, manaWei, ZERO_CENTS, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
-import { manaChainOf } from "@shop/payment/rule";
+import { belowRelayMinimum, manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { purchaseStopped } from "../reportedToken";
 import { backpackDeepLink, jumpUrl } from "../lib/jump";
@@ -604,7 +604,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
             ) : manaOnly ? (
               <Alert tone="info">
-                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.{co.session.kind === "web2" ? " There's no network fee." : ""}
+                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.
+                {co.session.kind === "web2" ? " There's no network fee." : pricedOffer && belowRelayMinimum(pricedOffer) ? " Your wallet also pays the network fee." : ""}
               </Alert>
             ) : null}
             {held ? (

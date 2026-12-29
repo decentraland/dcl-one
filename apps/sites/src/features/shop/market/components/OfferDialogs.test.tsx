@@ -978,7 +978,8 @@ describe("AcceptOfferDialog", () => {
       expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
       listings = () => [];
-      fireEvent.focus(window);
+      const looking = setInterval(() => fireEvent.focus(window), 20);
+      await screen.findByTestId("shop-accept-confirm").finally(() => clearInterval(looking));
       await accept();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect([posts, wallet.sent.length]).toEqual([1, 1]);
@@ -1068,6 +1069,9 @@ describe("AcceptOfferDialog", () => {
         listings = () => (reads++, [signed(opened.wallet.address)]);
         await accept();
         expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+        // It starts to look for the listing a moment after it says so.
+        await settle();
+        expect(reads).toBe(1);
         reads = 0;
         return opened;
       };

@@ -1029,7 +1029,8 @@ Expectations:
   first over 300 photos. The zip goes through the same download path as one photo, so on native the CEF
   handler saves it to `Downloads` and the toast names the folder; `download_photo` is sent once
   for each photo in a saved zip. Download and Delete wait while a batch runs. A photo already
-  deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
+  deleted on another device counts as deleted, and the meter then shows the storage read from the service
+  (when that read fails, the delete does). `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused), `mockphotos=<n>` (the reel's
   size, up to 1000; 500 fills the Gallery and the camera) and, with `previousLogin=1`, `mocknoname=1`
   (the signed-in player holds no NAME, so a full Gallery offers one).

@@ -42,8 +42,8 @@ use super::pricing::TradeLookup;
 use super::{State, usage};
 use crate::policy::{self, Authoritative, Facts, Quote, Refusal};
 use crate::types::{
-    AssetKind, ChainId, ContractRef, ContractRole, CreditSizing, EvmAddress, ItemKind, ItemRecord,
-    Lookup, ManaUsdRate, ManaWei, NameLabel, Offer, PaymentMethod, SaleKind, Session,
+    AssetId, AssetKind, ChainId, ContractRef, ContractRole, CreditSizing, EvmAddress, ItemKind,
+    ItemRecord, Lookup, ManaUsdRate, ManaWei, NameLabel, Offer, PaymentMethod, SaleKind, Session,
     SettlementOperation, SignedTrade, TokenRef, TradeAsset, TradeAssetType, UsdCents,
 };
 
@@ -1252,6 +1252,10 @@ pub async fn authorize_group(
     };
     let credit_hash = bytes32_hex(identity.credit_hash());
     let records: Vec<GroupLine> = derived.iter().map(|d| d.record.clone()).collect();
+    let assets: Vec<AssetId> = authoritative
+        .iter()
+        .flat_map(|line| line.offer().assets())
+        .collect();
     let group = NewGroup {
         id: &salt_hex,
         address: signer,
@@ -1267,6 +1271,7 @@ pub async fn authorize_group(
         source,
         expires_at,
         lines: &records,
+        assets: &assets,
     };
     let reserved = match state
         .credits

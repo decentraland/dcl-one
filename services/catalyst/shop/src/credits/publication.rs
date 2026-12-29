@@ -510,6 +510,7 @@ pub async fn authorize(
         source: Some("builder"),
         expires_at,
         lines: &lines,
+        assets: &[],
     };
     let reserved = match state
         .credits

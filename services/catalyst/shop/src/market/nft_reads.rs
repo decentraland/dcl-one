@@ -32,6 +32,7 @@ use super::catalog::{
     ACCESSORY_CATEGORIES, Builder, HEAD_CATEGORIES, escape_like, unified_trades_cte,
 };
 use super::chain_walk::ChainNet;
+use super::moderation::{Position, shown};
 use super::nft_index::Catalogue;
 #[cfg(test)]
 use super::nft_index::DCL_REGISTRAR;
@@ -1495,8 +1496,8 @@ async fn account_page(
               o.price::text AS legacy_price_text,o.expires_at AS legacy_expires_at,o.created_at AS legacy_created_at,
               o.updated_at AS legacy_updated_at FROM unnest($1::int[],$2::text[],$3::text[],$5::bigint[],$6::bigint[]) k(pos,addr,token,minted_at,legacy_sold_at)
               CROSS JOIN LATERAL (SELECT d.* FROM ({details}) d WHERE d.contract_address=k.addr AND d.token_id=k.token::numeric OFFSET 0) b
-              LEFT JOIN shop.nft_order o ON o.network=b.network AND o.contract_address=b.contract_address AND o.token_id=b.token_id
-                  AND o.seller=b.owner AND o.status='open' AND o.expires_at>$4");
+              LEFT JOIN {orders} o ON o.network=b.network AND o.contract_address=b.contract_address AND o.token_id=b.token_id
+                  AND o.seller=b.owner AND o.status='open' AND o.expires_at>$4", orders = shown(Position::NftOrder));
         rows.extend(
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(group.positions)
@@ -1570,11 +1571,12 @@ fn on_sale_ctes_sql(now_ms_p: &str, latest: &str, scope: &OnSaleScope) -> String
                 array_agg(x.v3_created_at ORDER BY x.v3_token, x.v3_signer) FILTER (WHERE x.v3_token IS NOT NULL) AS v3_created_ats \
          FROM (SELECT o.network, o.contract_address, o.token_id, NULL::text AS v3_token, NULL::text AS v3_signer, \
                       NULL::numeric AS v3_price, NULL::timestamp AS v3_created_at \
-               FROM shop.nft_order o WHERE o.status = 'open' AND o.expires_at > {now_ms_p}{legacy} \
+               FROM {orders} o WHERE o.status = 'open' AND o.expires_at > {now_ms_p}{legacy} \
                UNION ALL \
                SELECT v.network, v.contract_address, v.token_id::numeric, v.token_id, v.signer, v.amount_received, v.created_at \
                FROM v3_listed v) x \
-         GROUP BY x.network, x.contract_address, x.token_id), "
+         GROUP BY x.network, x.contract_address, x.token_id), ",
+        orders = shown(Position::NftOrder),
     )
 }
 
@@ -2052,8 +2054,9 @@ fn candidate_legs_apart(
         )
     } else {
         format!(
-            "LEFT JOIN LATERAL (SELECT o.* FROM shop.nft_order o WHERE o.network = b.network AND o.contract_address = b.contract_address \
+            "LEFT JOIN LATERAL (SELECT o.* FROM {orders} o WHERE o.network = b.network AND o.contract_address = b.contract_address \
                                AND o.token_id = b.token_id AND o.status = 'open' AND o.expires_at > {now_ms_p} AND o.seller = b.owner{fence}) lo ON true",
+            orders = shown(Position::NftOrder),
             fence = if fence { " OFFSET 0" } else { "" }
         )
     };

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::market::catalog::is_canonical_item_id;
+use crate::market::moderation::{Asset, Position, shown};
 use crate::market::trending_sales::ItemKey;
 
 /// Where a branch's rows come from.
@@ -92,8 +93,9 @@ fn branch_base(
                     NULL::integer AS chain_id, NULL::text AS trade_contract, \
                     NULL::text AS seller, NULL::text AS issued_id \
              FROM shop.items i \
-             WHERE {store}{keys}",
+             WHERE {store}{shown}{keys}",
             store = store_items_predicate(),
+            shown = Asset::item("i.network", "i.contract_address", "i.item_id").and_shown(),
         ),
     }
 }
@@ -112,6 +114,7 @@ fn stored_branch_base(
         .dirty
         .map(|dirty| format!(" AND NOT {dirty}"))
         .unwrap_or_default();
+    let offers = shown(Position::ItemOffer);
     const ITEM: &str = "t.contract_address, t.item_id::text AS item_id";
     const ITEM_COLUMNS: &str = "t.name, t.image, t.rarity, t.item_type, t.category AS wearable_category, \
         t.body_shapes, t.emote_loop, t.emote_outcome_type, t.emote_has_sound, t.emote_has_geometry, t.creator";
@@ -135,7 +138,7 @@ fn stored_branch_base(
                         t.chain_id, lower(t.trade_contract) AS trade_contract, \
                         CASE WHEN t.type = 'public_nft_order' THEN t.signer END AS seller, \
                         CASE WHEN t.token_id IS NOT NULL THEN mod(t.token_id::numeric, {shift}::numeric)::text END AS issued_id \
-                 FROM (SELECT o.*, false AS land_branch FROM shop.item_offer o) t \
+                 FROM (SELECT o.*, false AS land_branch FROM {offers} o) t \
                  WHERE t.acquisition = 'trade' AND t.received_asset_type = {asset_type}{primary}{fresh} \
                    AND {served} \
                    AND (t.type <> 'public_nft_order' OR {backed})",
@@ -151,7 +154,7 @@ fn stored_branch_base(
                     t.available, t.price::numeric AS amount, t.network_key AS network, \
                     (to_timestamp(t.item_created_at) AT TIME ZONE 'UTC') AS created_at, t.approved, \
                     NULL::integer AS chain_id, NULL::text AS trade_contract, NULL::text AS seller, NULL::text AS issued_id \
-             FROM shop.item_offer t WHERE t.acquisition = 'store'{fresh}"
+             FROM {offers} t WHERE t.acquisition = 'store'{fresh}"
         ),
     }
 }
