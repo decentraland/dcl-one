@@ -159,10 +159,32 @@
     color: var(--dcl-feedback-warning);
   }
 
+  /* A step's label and what it cost: on one line while both fit, the cost at the end, and the cost under the label,
+     lined up with it, when they don't; on a phone (the Modal's breakpoint) always under it, so the steps of one purchase
+     never end some here and some there. The label never shrinks below its longest word ("Authorization"). Its own
+     class: the funds check's rows (.check) keep theirs. */
+  .stepText {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: 2px var(--dcl-space-12);
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
   .stepCost {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     flex: none;
+    max-width: 100%;
     color: var(--dcl-text-secondary-on-brand);
+  }
+
+  @media (max-width: 599.95px) {
+    .stepText {
+      flex-direction: column;
+      align-items: flex-start;
+    }
   }
 
   /* A link to the transaction on the block explorer, with the external-link icon after it. */

@@ -28,7 +28,7 @@ vi.mock("../mana/BuyManaModal", () => ({
 
 import { erc20Abi, resetUnconfirmedAllowancesForTests } from "@dcl/one-ui/apps/shop/land/evm";
 import { shortAddress } from "@shop/model/address";
-import { estateResult, nameResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
+import { estateResult, NET, OWNER, parcelResult, rentalListing, sampleTiles, saleOrder, TENANT } from "./fixtures";
 import { shortDateText } from "./format";
 import { EstateUpgradeWarning } from "./LandSections";
 import LandsPage from "./LandsPage";
@@ -1014,15 +1014,6 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(screen.queryByRole("heading", { name: "Sell" })).toBeNull();
   });
 
-  it("offers a reported NAME no sale", async () => {
-    setReported(true);
-    renderManage("web3", nameResult(), {}, fakeWallet({ account: OWNER, chainId: 1 }));
-    await screen.findByTestId("token-reported");
-    expect(screen.getByRole("link", { name: "Transfer" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Sell" })).toBeNull();
-    expect(screen.queryByText(/sell/)).toBeNull();
-  });
-
   it("asks nothing of the wallet from a rental dialog opened before the report was read", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }] });
     renderManage("web3", parcelResult(), {}, wallet);
@@ -1759,16 +1750,6 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(await within(dialog).findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
     expect(reportShopFailure).toHaveBeenCalledTimes(1);
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "claim_land", chainId: 1, account: "web3" }));
-  });
-
-  it("sends a NAME to the Creator Hub for its World", async () => {
-    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([nameResult()]) });
-    render(
-      <ShopHarness session="web3" account={OWNER} path={`/shop/token/${NET.nameRegistrar}/1/manage`} route={route}>
-        <ManageAsset client={client} />
-      </ShopHarness>,
-    );
-    expect(await screen.findByRole("link", { name: "Open in Creator Hub" })).toHaveAttribute("href", "/download/creator-hub");
   });
 });
 

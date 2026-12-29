@@ -23,7 +23,7 @@ import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissions
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { formatDate } from "@/features/shop/market/components/kit";
 import { dateInputMs, dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
-import { createDollarListing, fakeChain, fakeWallet, orderCancelledLog, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { createDollarListing, fakeChain, fakeWallet, manaStub, orderCancelledLog, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, permissionNote } from "./market-test-harness";
 import { liveTradeId, markListingCancelled } from "@/features/shop/market/lib/dead-listings";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -73,7 +73,7 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, market: (
       ...emptyBooks,
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : market() },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved && behind-- <= 0 : 0n) },
-      [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
+      [manaToken(CHAIN.POLYGON).address]: manaStub(),
     },
     ...over,
   });

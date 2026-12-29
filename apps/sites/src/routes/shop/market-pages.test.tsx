@@ -8,6 +8,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
+import { sameAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
 import { formatDate } from "@/features/shop/market/components/kit";
@@ -90,7 +91,8 @@ function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; bal
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" || fn === "globalMinters" ? (overrides.approved ?? true) : 0n) },
       [MANA_POLYGON]: {
         abi: [...ERC20_ABI, ...COLLECTION_V2_ABI.filter((f) => f.name === "getNonce")],
-        answer: (fn) => (fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
+        // Who made the offers can pay them; the rest is the signed-in account's.
+        answer: (fn, [owner]) => (fn !== "getNonce" && [BOOK.reseller, BOOK.creator].some((bidder) => sameAddress(bidder, String(owner))) ? 10n ** 24n : fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
       },
     },
   });
