@@ -2278,9 +2278,10 @@ pub struct WaveSlotSince(Duration);
 fn shrink_empty_scene_storage(world: &mut World) {
     use bevy::ecs::{archetype::ArchetypeId, storage::TableId};
 
-    // Keep room for small groups. A vector can reach 512 slots after just 257 rows.
+    // A vector can reach 512 slots after just 257 rows. Free eligible arrays completely
+    // because even a few slots per column can prevent adjacent free blocks from merging.
     const THRESHOLD: usize = 512;
-    const KEEP: usize = 64;
+    const KEEP: usize = 0;
 
     // Several archetypes can share a table. Check occupancy independently for each.
     for index in 0..world.storages().tables.len() {

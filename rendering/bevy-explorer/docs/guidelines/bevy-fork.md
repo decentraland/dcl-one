@@ -296,10 +296,12 @@ across workers:
   ([upstream #26421](https://github.com/bevyengine/bevy/pull/26421), **throwaway**).
   The 0.16 port uses `ThinColumn`, the existing array layout helpers and `usize` capacities.
   On web, Explorer checks main-world tables and archetypes independently after a batch of
-  scene despawns. Empty ones with capacity for at least 512 entities shrink toward 64 slots.
-  A vector can reach 512 slots after just 257 rows. Component and tick columns follow the
-  table's actual capacity. Loading another large scene can grow the allocations again.
-  Ordinary despawns and the render world keep their capacity.
+  scene despawns. Empty ones with capacity for at least 512 entities release their arrays
+  completely, including the table's component and tick columns. Even a small allocation per
+  column can prevent the allocator from merging adjacent free blocks. A vector can reach
+  512 slots after just 257 rows. Loading another scene can grow those arrays again.
+  Scene UI entities removed by `DespawnWith` are still live during the scan. Their storage
+  can qualify on a later scene unload. Ordinary despawns and the render world keep their capacity.
 - `HierarchyPropagatePlugin`, `Propagate<C>`, `PropagateStop<C>`, `PropagateOver<C>` (upstream
   #17575): propagate a component down the hierarchy.
 - `children!` accepts more than twelve children (upstream #18865, #21099).

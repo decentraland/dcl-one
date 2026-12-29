@@ -135,8 +135,10 @@ fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
     #[derive(Component)]
     struct Item;
 
+    // Reuse the world so each new scene can regrow the same table and archetype.
+    let mut world = lifecycle_world();
+    let current = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
     for (count, keep_one) in [(256, false), (257, false), (512, false), (512, true)] {
-        let mut world = lifecycle_world();
         let root = world
             .spawn((SceneHash("departed".to_owned()), SceneLoading::SceneSpawned))
             .id();
@@ -144,7 +146,6 @@ fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
             .resource_mut::<LiveScenes>()
             .scenes
             .insert("departed".to_owned(), root);
-        let current = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
         let first = world.spawn((Item, ChildOf(root))).id();
         for _ in 1..count {
             world.spawn((Item, ChildOf(root)));
@@ -172,7 +173,7 @@ fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
         let after = capacities(&world);
         for (old, new) in [(before.0, after.0), (before.1, after.1)] {
             if old >= 512 && !keep_one {
-                assert!((64..512).contains(&new));
+                assert_eq!(new, 0);
             } else {
                 assert_eq!(new, old);
             }
