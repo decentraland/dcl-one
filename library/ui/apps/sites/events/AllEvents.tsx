@@ -132,20 +132,13 @@ function DayColumn({ day }: { day: AllEventsDay }) {
   )
 }
 
-function DayList({
-  days,
-  direction
-}: {
-  days: readonly AllEventsDay[]
-  direction?: PageDirection
-}) {
+function DayList({ days }: { days: readonly AllEventsDay[] }) {
   const { text } = useEventsCopy()
   const cards = days.flatMap((day) => day.cards)
   if (!cards.length) return <p className={styles.message}>{text('No events this day.')}</p>
   return (
     <ul
       className={styles.list}
-      data-direction={direction}
       aria-label={days[0] && text('Events for {day}', { day: days[0].fullLabel })}
     >
       {cards.map((card) => (
@@ -162,11 +155,11 @@ const SLIDE_MS = 400
 type Slide = {
   from: AllEventsDay
   step: 1 | -1
-  dx: number
 } & (
-  | { phase: 'drag' | 'return' }
-  | { phase: 'waiting'; preview?: AllEventsDay }
-  | { phase: 'page'; destination: string; preview?: AllEventsDay }
+  | { phase: 'drag' }
+  | { phase: 'return'; dx: number }
+  | { phase: 'waiting'; dx: number; preview?: AllEventsDay }
+  | { phase: 'page'; dx: number; destination: string; preview?: AllEventsDay }
 )
 
 function zoomed() {
@@ -206,7 +199,13 @@ function AllEvents({
   const track = useRef<HTMLDivElement>(null)
   const [slide, setSlide] = useState<Slide | null>(null)
   const [panning, setPanning] = useState(false)
-  const start = useRef<{ id: number; x: number; y: number } | null>(null)
+  const start = useRef<{
+    id: number
+    x: number
+    y: number
+    horizontal?: boolean
+    dx: number
+  } | null>(null)
   useEffect(() => {
     if (!list) return
     const viewport = window.visualViewport
@@ -229,6 +228,8 @@ function AllEvents({
   const adjacent = paged ? slide.from : slide?.phase === 'waiting' ? slide.preview : neighbour
   const dragging = slide?.phase === 'drag' || slide?.phase === 'waiting'
   useLayoutEffect(() => {
+    if (slide?.phase === 'waiting') track.current?.style.setProperty('--day-drag', `${slide.dx}px`)
+    else if (slide?.phase !== 'drag') track.current?.style.removeProperty('--day-drag')
     if (!slide) return
     const key = current?.key
     if (slide.phase === 'waiting') {
@@ -288,8 +289,9 @@ function AllEvents({
     else onPrevious()
   }
   const cancel = () => {
+    const dx = start.current?.dx ?? 0
     start.current = null
-    setSlide((value) => (value?.phase === 'drag' ? { ...value, phase: 'return' } : value))
+    setSlide((value) => (value?.phase === 'drag' ? { ...value, phase: 'return', dx } : value))
   }
   const begin = (event: PointerEvent<HTMLDivElement>) => {
     // Card menus render in a portal, but their pointer events still reach this React ancestor.
@@ -303,27 +305,39 @@ function AllEvents({
       return
     if (!event.isPrimary) return cancel()
     setSlide(null)
-    start.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    start.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 }
   }
   const move = (event: PointerEvent<HTMLDivElement>) => {
     const from = start.current
     if (!from || from.id !== event.pointerId || !current || status !== 'ready') return
     if (zoomed()) return cancel()
     const dx = event.clientX - from.x
+    const dy = event.clientY - from.y
+    // Lock the axis on the first unambiguous move, even if the finger curves later.
+    if (from.horizontal === undefined && Math.abs(dx) !== Math.abs(dy)) {
+      from.horizontal = Math.abs(dx) > Math.abs(dy)
+    }
+    if (!from.horizontal) return
     const step = dx < 0 ? 1 : -1
-    if (Math.abs(dx) <= Math.abs(event.clientY - from.y) || !allowed(step)) {
-      setSlide(null)
+    if (!allowed(step)) {
+      from.dx = 0
+      if (slide) setSlide(null)
       return
     }
-    setSlide({ from: current, step, dx, phase: 'drag' })
+    // React mounts the neighbour only when the side changes. The track follows the finger directly.
+    from.dx = dx
+    track.current?.style.setProperty('--day-drag', `${dx}px`)
+    if (slide?.phase !== 'drag' || slide.step !== step)
+      setSlide({ from: current, step, phase: 'drag' })
   }
   const finish = (event: PointerEvent<HTMLDivElement>) => {
     const from = start.current
-    if (!from || from.id !== event.pointerId || zoomed()) return cancel()
-    start.current = null
+    if (!from || from.id !== event.pointerId || zoomed() || from.horizontal === false)
+      return cancel()
     const dx = event.clientX - from.x
-    const step = swipeStep(dx, event.clientY - from.y)
+    const step = swipeStep(dx, from.horizontal ? 0 : event.clientY - from.y)
     if (!step || !allowed(step)) return cancel()
+    start.current = null
     page(step === 1 ? 'next' : 'previous', false, dx)
   }
   const content =
@@ -342,7 +356,7 @@ function AllEvents({
       <Busy layout="page">{text('Loading events…')}</Busy>
     ) : (
       <>
-        {layout === 'list' && <DayList days={days} direction={direction} />}
+        {layout === 'list' && <DayList days={days} />}
         {layout === 'responsive' && (
           <div className={styles.narrowList}>
             <DayList days={days.slice(0, 1)} />
@@ -438,12 +452,7 @@ function AllEvents({
           </nav>
           {list ? (
             <div className={styles.viewport}>
-              <div
-                ref={track}
-                className={styles.track}
-                data-dragging={dragging ? '' : undefined}
-                style={dragging ? ({ '--day-drag': `${slide.dx}px` } as CSSProperties) : undefined}
-              >
+              <div ref={track} className={styles.track} data-dragging={dragging ? '' : undefined}>
                 <div
                   key={current?.key}
                   className={styles.slide}
