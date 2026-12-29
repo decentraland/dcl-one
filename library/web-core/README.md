@@ -35,6 +35,7 @@ The browser logic the web apps share, with no UI ([ADR](../../docs/adr/2026-11-1
 | `catalyst/backpack.ts`, `catalyst/taxonomy.ts` | The wearables, emotes, equipped avatar and outfits reads and their views |
 | `screens/play.ts` | The `/play` screen contract: its section requests and the shape Sites renders and the HUD reads |
 | `publicImage.ts` | Rewrites marketing images to the site's own origin |
+| `batched.ts` | One read for the many values the cards of a page ask for one at a time |
 | `format.ts` | Address truncation, a stable hue for a seed and the relative age of a date |
 
 ## Rules

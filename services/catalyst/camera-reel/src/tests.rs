@@ -1080,9 +1080,18 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
         .execute(s.db().pool()).await.unwrap();
     let mut sweep = RankingSweep::new(Instant::now());
     sweep.after = Uuid::from_u128(start);
-    let progress = s
-        .state
-        .repair_ranking_publications(&mut sweep, false, Instant::now() + Duration::from_secs(3))
+    // However slow the database, only the broken rows fail: no time limit passes.
+    tokio::time::pause();
+    let clock = crate::shared::test_wait::hold_paused_clock();
+    let progress = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT
+        .scope(
+            (),
+            s.state.repair_ranking_publications(
+                &mut sweep,
+                false,
+                Instant::now() + Duration::from_secs(3),
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1109,11 +1118,19 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
             Uuid::from_u128(start + 101)
         ]
     );
-    let progress = s
-        .state
-        .repair_ranking_publications(&mut sweep, false, Instant::now() + Duration::from_secs(3))
+    let progress = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT
+        .scope(
+            (),
+            s.state.repair_ranking_publications(
+                &mut sweep,
+                false,
+                Instant::now() + Duration::from_secs(3),
+            ),
+        )
         .await
         .unwrap();
+    drop(clock);
+    tokio::time::resume();
     assert!(
         progress.published >= 1,
         "the next page is not starved by faulty rows"
@@ -3003,7 +3020,7 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     let place = Uuid::new_v4().to_string();
     let hidden = Uuid::new_v4().to_string();
     let pool = s.db().pool().clone();
-    // The world's catalogue row (`id = lower(world_name)`) is not one of its places.
+    // Clients store the id of the world's catalogue row (`lower(world_name)`) as a photo's place.
     let catalogue = world.clone();
     for (id, disabled) in [(&place, false), (&hidden, true), (&catalogue, false)] {
         sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', $2, $3)")
@@ -3056,12 +3073,22 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     assert_eq!(status, StatusCode::OK);
     let page = json_of(&resp);
     assert_eq!(
-        page["maxImages"], 1,
-        "neither the disabled place's photo nor one named by the catalogue row is in the world gallery"
+        page["maxImages"], 2,
+        "the world gallery has the photos of its enabled place and of its name, not the disabled place's"
     );
+    let mut urls: Vec<&str> = page["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|photo| photo["url"].as_str().unwrap())
+        .collect();
+    urls.sort();
     assert_eq!(
-        page["images"][0]["url"],
-        format!("{API_URL}/api/images/w1-{t}")
+        urls,
+        [
+            format!("{API_URL}/api/images/w1-{t}"),
+            format!("{API_URL}/api/images/w3-{t}")
+        ]
     );
     let batch = json!({ "placesIds": [world, hidden] })
         .to_string()
@@ -3076,9 +3103,58 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     .await;
     assert_eq!(
         json_of(&resp)["maxImages"],
-        2,
+        3,
         "a place id in the batch is taken as given"
     );
+
+    // The scene has no `world_scene_place` binding, so only the world's own state can hide it.
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(&world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (i, (case, mutation, undo)) in [
+        (
+            "disabled-catalogue",
+            "UPDATE explore.place SET disabled = true WHERE id = $1",
+            "UPDATE explore.place SET disabled = false WHERE id = $1",
+        ),
+        (
+            "disabled-by-moderation",
+            "INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'test')",
+            "DELETE FROM explore.place_moderation WHERE place_id = $1",
+        ),
+        (
+            "blocked",
+            "UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1",
+            "DELETE FROM worlds.worlds WHERE name = $1",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(mutation)
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Another spelling of the name each time, so the answer is not a cached one.
+        let respelled = format!("{}{}", world[..=i].to_uppercase(), &world[i + 1..]);
+        let (status, _, resp) = send(
+            s.app(),
+            "GET",
+            &format!("{PREFIX}/api/places/{respelled}/images"),
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, json_of(&resp)),
+            (StatusCode::OK, json!({ "images": [], "maxImages": 0 })),
+            "{case}"
+        );
+        sqlx::query(undo).bind(&world).execute(&pool).await.unwrap();
+    }
     let (status, _, resp) = send(
         s.app(),
         "GET",
@@ -3219,10 +3295,10 @@ async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_sc
             let photo = image(&owner, &tag(), &tag(), true, &second.to_string());
             s.db().insert_image(&photo).await.unwrap();
             public_ids.push(photo.id.to_string());
-            s.db()
-                .insert_image(&image(&owner, &tag(), &tag(), true, &world))
-                .await
-                .unwrap();
+            // The place a client stores for a photo taken in a world: its name.
+            let photo = image(&owner, &tag(), &tag(), true, &world);
+            s.db().insert_image(&photo).await.unwrap();
+            public_ids.push(photo.id.to_string());
             // A disabled sibling must not hide the world's enabled scenes.
             let disabled = Uuid::new_v4();
             sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'disabled-scene', '[]', '{}', '0xaa', ARRAY['2,0'], 1)")
