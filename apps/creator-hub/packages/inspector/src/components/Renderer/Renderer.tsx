@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useDrop, useDragLayer } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
 import { cx } from '../../lib/utils/cx';
-import type { Entity, Vector3Type } from '@dcl/ecs';
+import type { Vector3Type } from '@dcl/ecs';
 
 import { useAppSelector } from '../../redux/hooks';
 import type {
@@ -69,7 +69,6 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
-import { duplicateEntities } from '../../lib/logic/duplicate-entities';
 import { findDropPosition } from '../../lib/logic/drop-position';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
@@ -90,7 +89,12 @@ import { PreviewStatus } from './PreviewStatus';
 import { EditorToolOverlay } from '../EditorTools';
 import { SdkScope } from '../SdkProvider';
 import { DocumentBar, SelectionBar, ViewportFrame, useBlueprints } from '../Blueprints';
-import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
+import type { Copied } from './entity-shortcuts';
+import {
+  deleteSelectedEntities,
+  duplicateSelectedEntities,
+  pasteEntities,
+} from './entity-shortcuts';
 
 import './Renderer.css';
 
@@ -127,7 +131,7 @@ const Renderer: React.FC = () => {
     useImportAssetToFilesystem();
   const gizmosDisabled = useAppSelector(areGizmosDisabled);
   const groundGridDisabled = useAppSelector(isGroundGridDisabled);
-  const [copyEntities, setCopyEntities] = useState<Entity[]>([]);
+  const [copied, setCopied] = useState<Copied | null>(null);
   const hiddenPanels = useAppSelector(getHiddenPanels);
   const [placeSingleTile, setPlaceSingleTile] = useState(false);
   const [showSingleTileHint, setShowSingleTileHint] = useState(false);
@@ -170,25 +174,18 @@ const Renderer: React.FC = () => {
 
   const copySelectedEntities = useCallback(() => {
     if (!sdk || isUIDesignerOpen) return;
-    const selectedEntitites = sdk.operations.getSelectedEntities();
-    setCopyEntities([...selectedEntitites]);
-  }, [sdk, setCopyEntities, isUIDesignerOpen]);
+    setCopied({ engine: sdk.engine, entities: [...sdk.operations.getSelectedEntities()] });
+  }, [sdk, isUIDesignerOpen]);
 
   const pasteSelectedEntities = useCallback(() => {
-    if (!sdk || isUIDesignerOpen) return;
-    const selectedEntities = sdk.operations.getSelectedEntities();
-    const preferredGizmo =
-      selectedEntities.length > 0
-        ? sdk.components.Selection.getOrNull(selectedEntities[0])?.gizmo
-        : undefined;
-    sdk.operations.removeSelectedEntities();
-    duplicateEntities(
-      sdk,
-      copyEntities,
-      preferredGizmo,
-      copyEntities.length > 1 ? copyEntities[copyEntities.length - 1] : undefined,
+    if (!sdk || isUIDesignerOpen || !copied?.entities.length) return;
+    if (pasteEntities(sdk, copied)) return;
+    void pushNotification(
+      'info',
+      'What you copied is in another tab',
+      'Make a blueprint of it to place it here too',
     );
-  }, [sdk, copyEntities, isUIDesignerOpen]);
+  }, [sdk, copied, isUIDesignerOpen, pushNotification]);
 
   const zoomIn = useCallback(() => {
     if (!sdk) return;

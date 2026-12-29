@@ -53,10 +53,11 @@ function* updateUndoRedoAvailability(): Generator<any, void, any> {
 }
 
 export function* undoSaga(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
-  if (!dataLayer) return;
   try {
+    // First: a tab that is still opening or closing decides whose step it is.
     yield call(settlePendingWork);
+    const dataLayer: IDataLayer = yield call(getActiveDataLayer);
+    if (!dataLayer) return;
     yield call(notifyHistoryEdit, yield select(selectCanUndo));
     const response: UndoRedoResponse = yield call(dataLayer.undo, {});
     yield call(notifyHistoryApplied);
@@ -74,10 +75,11 @@ export function* undoSaga(): Generator<any, void, any> {
 }
 
 export function* redoSaga(): Generator<any, void, any> {
-  const dataLayer: IDataLayer = yield call(getActiveDataLayer);
-  if (!dataLayer) return;
   try {
+    // First: a tab that is still opening or closing decides whose step it is.
     yield call(settlePendingWork);
+    const dataLayer: IDataLayer = yield call(getActiveDataLayer);
+    if (!dataLayer) return;
     yield call(notifyHistoryEdit, yield select(selectCanRedo));
     const response: UndoRedoResponse = yield call(dataLayer.redo, {});
     yield call(notifyHistoryApplied);

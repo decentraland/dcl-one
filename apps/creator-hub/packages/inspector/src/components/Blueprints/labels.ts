@@ -61,7 +61,12 @@ export function describeEvent(event: DocumentEvent): Notice {
       return {
         severity: 'success',
         message: `${name} saved`,
-        description: updated ? `${countCopiesLabel(updated)} updated${changes}` : undefined,
+        description:
+          updated === null
+            ? 'Its copies stay as they were: they would get too many parts at once'
+            : updated
+              ? `${countCopiesLabel(updated)} updated${changes}`
+              : undefined,
       };
     }
     case 'restored':

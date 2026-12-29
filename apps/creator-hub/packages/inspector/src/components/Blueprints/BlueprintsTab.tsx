@@ -87,6 +87,12 @@ export function BlueprintsTab() {
     ...sorted
       .filter(({ id }) => state.loops.has(id))
       .map(({ name }) => `“${name}” contains itself, so its copies don’t follow it.`),
+    ...sorted
+      .filter(({ id }) => state.skipped.has(id))
+      .map(
+        ({ name }) =>
+          `“${name}” has copies that would get too many parts at once. Update them one by one.`,
+      ),
   ];
 
   return (

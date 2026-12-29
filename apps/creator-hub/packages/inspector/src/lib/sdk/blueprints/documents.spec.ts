@@ -53,11 +53,12 @@ async function openEditor(storage = createStorage(), motion?: Motion) {
   await settle();
   const operations = createOperations(engine);
   const showStage = vi.fn();
+  const canShowStage = vi.fn(async () => true);
   const scene = {
     ...inspector,
     operations,
     enumEntity: createEnumEntityId(engine),
-    renderer: { showStage },
+    renderer: { showStage, canShowStage },
     currentRendererId: 'babylon',
   } as unknown as SdkContextValue;
   const session = createBlueprintSession(scene, dataLayer);
@@ -85,6 +86,7 @@ async function openEditor(storage = createStorage(), motion?: Motion) {
     documents,
     events,
     showStage,
+    canShowStage,
     onActivate,
     find,
   };
@@ -370,6 +372,87 @@ describe('the open blueprints', () => {
     expect(editor.documents.getState().tabs[0].isDirty).toBe(true);
     expect(editor.events).toEqual([{ kind: 'conflict', name: 'Gate', isGone: false }]);
     expect(getTransforms(editor.engine).get(wheelOf(editor.engine, first)).position.y).toBe(6);
+  });
+
+  it('should not give a value to a blueprint whose tab would take it away again', async () => {
+    const editor = await openEditor();
+    const { engine, operations, documents, events } = editor;
+    const { id, first, second } = await addGates(editor);
+    await documents.open(id);
+    await moveWheel(editor, 3);
+    await documents.activate(null);
+    const heightOf = (top: Entity) => getTransforms(engine).get(wheelOf(engine, top)).position.y;
+    getTransforms(engine).getMutable(wheelOf(engine, first)).position.y = 7;
+    await operations.dispatch();
+
+    await expect(documents.applyToBlueprint(first)).rejects.toThrow(
+      'Gate is open with changes that are not saved. Save or discard them first',
+    );
+    expect([first, second].map(heightOf)).toEqual([7, 0]);
+
+    await documents.activate(id);
+    await documents.discard(id);
+    await settle(250);
+    await documents.activate(null);
+    await documents.applyToBlueprint(first);
+    await settle(250);
+    expect([first, second].map(heightOf)).toEqual([7, 7]);
+    const { sdk, top } = documents.getAll()[0];
+    expect(getTransforms(sdk.engine).get(wheelOf(sdk.engine, top)).position.y).toBe(7);
+    expect(documents.getState().tabs[0].isDirty).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it('should not blame another program for what an edit here changes in an unsaved tab', async () => {
+    const editor = await openEditor();
+    const { engine, operations, documents, events, session } = editor;
+    const { id: gate, first, second } = await addGates(editor);
+    const tower = operations.addChild(ROOT, 'Tower');
+    operations.setParent(first, tower);
+    await operations.dispatch();
+    await session.create([tower], 'Tower');
+    const towerId = [...session.getState().blueprints.keys()].find(id => id !== gate)!;
+    await documents.open(towerId);
+    const { sdk, top } = documents.getActive()!;
+    const bell = sdk.operations.addChild(top, 'Bell');
+    await sdk.operations.dispatch();
+    await settle(250);
+    await documents.activate(null);
+    getTransforms(engine).getMutable(wheelOf(engine, second)).position.y = 7;
+    await operations.dispatch();
+    await documents.applyToBlueprint(second);
+    await settle(250);
+    expect(events).toEqual([]);
+    const inner = [...sdk.engine.getEntitiesWith(getTransforms(sdk.engine))].find(
+      ([entity, { parent }]) => parent === top && entity !== bell,
+    )![0];
+    expect(getTransforms(sdk.engine).get(wheelOf(sdk.engine, inner)).position.y).toBe(7);
+    expect(documents.getState().tabs[0].isDirty).toBe(true);
+
+    await documents.save(towerId);
+    expect(getTransforms(engine).get(wheelOf(engine, second)).position.y).toBe(7);
+  });
+
+  it('should not wait for ever for an engine that doesn’t answer', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    let answer!: (can: boolean) => void;
+    editor.canShowStage.mockReturnValue(new Promise(resolve => (answer = resolve)));
+    vi.useFakeTimers();
+    try {
+      const opened = editor.documents.open(id);
+      const refused = expect(opened).rejects.toThrow(
+        'The scene is still loading. Try again once it is on screen',
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
+    // It isn't an engine that can't.
+    answer(true);
+    await editor.documents.open(id);
+    expect(editor.documents.getState().active).toBe(id);
   });
 
   it('should stay unsaved, with its edits, when the file can’t be written', async () => {

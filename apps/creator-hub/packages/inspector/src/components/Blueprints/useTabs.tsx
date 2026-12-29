@@ -68,6 +68,7 @@ export function useTabs({ documents, isLoaded, run }: Options) {
         const { active } = documents.getState();
         if (active !== null) void run(async () => documents.discard(active));
       },
+      applyToBlueprint: documents.applyToBlueprint,
       takePicture: documents.takePicture,
       setPicture: documents.setPicture,
       showChanged: documents.showChanged,

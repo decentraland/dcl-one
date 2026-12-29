@@ -85,8 +85,9 @@ export function writeValues(
     CoreComponents.NETWORK_ENTITY,
   ) as SdkComponents['NetworkEntity'];
   for (const name of new Set([...current.keys(), ...values.keys()])) {
-    const value = values.get(name);
-    if (isEqual(value, current.get(name))) continue;
+    if (isEqual(values.get(name), current.get(name))) continue;
+    // An edit in place of this one must not reach the blueprint, or its other copies.
+    const value = structuredClone(values.get(name));
     const isSync = name === CoreComponents.SYNC_COMPONENTS;
     if (value === undefined) {
       getLwwComponent(engine, name)?.deleteFrom(entity);

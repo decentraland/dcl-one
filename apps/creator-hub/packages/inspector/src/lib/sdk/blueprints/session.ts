@@ -47,6 +47,8 @@ export type BlueprintsState = {
   problems: { path: string; message: string }[];
   /** The blueprints that contain themselves, whose insides are left as they are. */
   loops: ReadonlySet<string>;
+  /** The blueprints with copies that would get too many parts at once, and stay as they are. */
+  skipped: ReadonlySet<string>;
 };
 
 /** `missing`: its blueprint is gone. `changed`: another editor added, deleted or moved parts. */
@@ -57,6 +59,7 @@ export const EMPTY_STATE: BlueprintsState = {
   blueprints: new Map(),
   problems: [],
   loops: new Set(),
+  skipped: new Set(),
 };
 
 export type BlueprintSession = ReturnType<typeof createBlueprintSession>;
@@ -100,6 +103,8 @@ export function createBlueprintSession(
   type Contents = ReadonlyMap<string, string | null>;
   /** The text of each blueprint's file, or null when it couldn't be read. */
   let contents: Contents = new Map();
+  /** Those with such copies inside other blueprints. */
+  let skippedInside: ReadonlySet<string> = new Set();
 
   type Read = Pick<BlueprintsState, 'blueprints' | 'problems'> & { contents: Contents };
 
@@ -149,7 +154,11 @@ export function createBlueprintSession(
   const update = async (
     blueprints: Blueprints,
     files: Map<string, Uint8Array>,
-    { edit, read }: { edit?: () => void; read?: Read } = {},
+    {
+      edit,
+      read,
+      skipped = skippedInside,
+    }: { edit?: () => void; read?: Read; skipped?: ReadonlySet<string> } = {},
   ) => {
     const isOpening = !state.isLoaded;
     if (files.size) {
@@ -169,6 +178,10 @@ export function createBlueprintSession(
     setState({ blueprints, problems: read?.problems ?? state.problems, isLoaded: true });
     edit?.();
     const plan = planSync(engine, blueprints, getVersion);
+    skippedInside = skipped;
+    if (skipped.size || plan.skipped.size || state.skipped.size) {
+      setState({ skipped: new Set([...skipped, ...plan.skipped]) });
+    }
     const { hasChanged, lostOverrides } = applySync(engine, plan, getVersion, { isOpening });
     if (lostOverrides) {
       console.warn(`${lostOverrides} changes of blueprint copies no longer have a place`);
@@ -195,7 +208,8 @@ export function createBlueprintSession(
           )
         : new Map();
     const synced = syncBlueprints(blueprints, getVersion, own => refreshInputs(own, inputs));
-    await update(synced.blueprints, synced.files, { read: read ?? undefined });
+    const { skipped } = synced;
+    await update(synced.blueprints, synced.files, { read: read ?? undefined, skipped });
   };
 
   const getCopy = (top: Entity): { copy: Copy; blueprint: Blueprint } => {
@@ -307,7 +321,8 @@ export function createBlueprintSession(
           new Map([...state.blueprints, [saved.id, saved]]),
           getVersion,
         );
-        await update(synced.blueprints, new Map([[saved.path, content], ...synced.files]));
+        const files = new Map([[saved.path, content], ...synced.files]);
+        await update(synced.blueprints, files, { skipped: synced.skipped });
       }),
 
     /**
@@ -448,6 +463,7 @@ export function createBlueprintSession(
           synced.blueprints,
           new Map([[blueprint.path, saved.content], ...synced.files]),
           {
+            skipped: synced.skipped,
             // The copy keeps what the blueprint didn't get: what it names outside of it, and what
             // the creator changed since.
             edit: () => {

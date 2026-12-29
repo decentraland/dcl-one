@@ -244,6 +244,29 @@ test.describe('Blueprints', () => {
     await expect(tab).not.toHaveText('Scene');
   });
 
+  test('paste in the tab it was copied in, and nothing in another', async () => {
+    const tabs = page.getByRole('tablist', { name: 'Open in the editor' }).getByRole('tab');
+    await page.keyboard.press('ControlOrMeta+w');
+    await expect(tabs).toHaveCount(1);
+    const plain = await Hierarchy.getId('Plain');
+    await Hierarchy.select(plain);
+    await page.keyboard.press('ControlOrMeta+c');
+
+    const copy = await Hierarchy.getId('A name that is too long for its row');
+    await page.locator(Hierarchy.getItemAreaSelectorById(copy)).first().dblclick();
+    await expect(tabs).toHaveCount(2);
+    await page.keyboard.press('ControlOrMeta+v');
+    // Longer than an edit takes to show as one that isn't saved.
+    await page.waitForTimeout(500);
+    await expect(page.locator('.Hierarchy .Tree:visible')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Close Coal', exact: true })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+w');
+    await expect(tabs).toHaveCount(1);
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect.poll(() => countNamed('Plain_2')).toBe(1);
+  });
+
   test('show none of it with the switch off', async () => {
     await page.goto(navUrl, { timeout: 90_000 });
     await App.waitUntilReady();

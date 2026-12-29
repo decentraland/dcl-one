@@ -16,19 +16,37 @@ export type Sync = {
   outdated: { copy: Copy; blueprint: Blueprint }[];
   /** The copies whose blueprint is as it was, where only new overrides are to be noted. */
   current: { copy: Copy; blueprint: Blueprint }[];
+  /** How many parts the outdated ones get. */
+  added: number;
+  /** The blueprints whose copies would get more parts than `limit`, and stay as they are. */
+  skipped: Set<string>;
 };
 
+/**
+ * How many parts copies can get at once. A few small files, each with copies of the one before, can
+ * ask for millions, which would stop the editor every time the scene opens.
+ */
+const MAX_ADDED_PARTS = 20_000;
+
 /** Sorts the copies of an engine. One that lost or gained parts is left for the creator. */
-export function planSync(engine: IEngine, blueprints: Blueprints, getVersion: GetBlueprint): Sync {
-  const plan: Sync = { outdated: [], current: [] };
+export function planSync(
+  engine: IEngine,
+  blueprints: Blueprints,
+  getVersion: GetBlueprint,
+  limit = MAX_ADDED_PARTS,
+): Sync {
+  const plan: Sync = { outdated: [], current: [], added: 0, skipped: new Set() };
   const children = getChildren(engine);
   for (const copy of findCopies(engine)) {
     const blueprint = blueprints.get(copy.link.blueprint);
     if (!blueprint || !isIntact(engine, copy, getVersion(copy.link), children)) continue;
     const isCurrent = copy.link.revision === blueprint.revision;
     plan[isCurrent ? 'current' : 'outdated'].push({ copy, blueprint });
+    if (!isCurrent) plan.added += Math.max(blueprint.parts.size - copy.link.parts.length, 0);
   }
-  return plan;
+  if (plan.added <= limit) return plan;
+  const skipped = new Set(plan.outdated.map(({ blueprint }) => blueprint.id));
+  return { ...plan, outdated: [], added: 0, skipped };
 }
 
 /**
@@ -37,7 +55,7 @@ export function planSync(engine: IEngine, blueprints: Blueprints, getVersion: Ge
  */
 export function applySync(
   engine: IEngine,
-  { current, outdated }: Sync,
+  { current, outdated }: Pick<Sync, 'current' | 'outdated'>,
   getVersion: GetBlueprint,
   { isOpening, addEntity }: { isOpening: boolean; addEntity?: () => Entity },
 ): { hasChanged: boolean; lostOverrides: number } {
@@ -79,15 +97,18 @@ export const findLoops = (blueprints: Blueprints): Set<string> =>
  * Brings the blueprints inside other blueprints up to date, from the innermost out. `refresh` can
  * change the engine of each first, and says whether it did. Returns all of them, and the files of
  * the ones that changed by their path. The given ones stay as they are, for a save that fails.
+ * `skipped`: the ones with copies in others that would get too many parts.
  */
 export function syncBlueprints(
   blueprints: Blueprints,
   getVersion: GetBlueprint,
   refresh?: (engine: IEngine) => boolean,
-): { blueprints: Blueprints; files: Map<string, Uint8Array> } {
+): { blueprints: Blueprints; files: Map<string, Uint8Array>; skipped: Set<string> } {
   const loops = findLoops(blueprints);
   const synced = new Map<string, Blueprint>();
   const files = new Map<string, Uint8Array>();
+  const skipped = new Set<string>();
+  let limit = MAX_ADDED_PARTS;
   const visit = (id: string) => {
     const blueprint = blueprints.get(id);
     if (!blueprint || synced.has(id)) return;
@@ -99,7 +120,11 @@ export function syncBlueprints(
     }
     let { nextPart } = blueprint;
     const { engine } = saveBlueprint(blueprint).blueprint;
-    const plan = canFollow ? planSync(engine, synced, getVersion) : { current: [], outdated: [] };
+    const plan = canFollow
+      ? planSync(engine, synced, getVersion, limit)
+      : { current: [], outdated: [], added: 0, skipped: [] };
+    limit -= plan.added;
+    for (const id of plan.skipped) skipped.add(id);
     const { hasChanged } = applySync(engine, plan, getVersion, {
       isOpening: true,
       addEntity: () => nextPart++ as Entity,
@@ -114,5 +139,9 @@ export function syncBlueprints(
     if (!isSame) files.set(blueprint.path, saved.content);
   };
   for (const id of blueprints.keys()) visit(id);
-  return { blueprints: new Map([...blueprints.keys()].map(id => [id, synced.get(id)!])), files };
+  return {
+    blueprints: new Map([...blueprints.keys()].map(id => [id, synced.get(id)!])),
+    files,
+    skipped,
+  };
 }

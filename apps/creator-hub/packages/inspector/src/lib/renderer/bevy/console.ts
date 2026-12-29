@@ -32,9 +32,6 @@ export function engineReady(win: EngineWindow | null | undefined): boolean {
   }
 }
 
-/** One word of a command, such as a file name with spaces. Not for JSON, which goes as it is. */
-export const quoteWord = (word: string): string => `"${word.replace(/["\\]/g, '\\$&')}"`;
-
 /**
  * Run a console command against the engine window. `cmd` is the command name
  * without the leading slash (e.g. `'crdt_snapshot'`). Resolves with the reply

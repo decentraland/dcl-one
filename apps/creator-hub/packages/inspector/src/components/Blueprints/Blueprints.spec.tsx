@@ -153,6 +153,24 @@ describe('the details of a copy', () => {
     );
   });
 
+  it('should let the open tabs know of what it applies', () => {
+    const { top } = setUp({ overrides });
+    const applyToBlueprint = vi.fn(async () => {});
+    const tabs = {
+      active: null,
+      applyToBlueprint,
+      takePicture: vi.fn(async () => null),
+      showChanged: vi.fn(),
+      pictures: new Map(),
+    } as unknown as BlueprintTabs;
+    const session = show(<CopyDetails entity={top} />, { tabs });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Handle › Name to all copies' }));
+
+    expect(applyToBlueprint).toHaveBeenCalledWith(top, expect.objectContaining(overrides[1]));
+    expect(session.applyToBlueprint).not.toHaveBeenCalled();
+  });
+
   it('should only offer to repair a copy that lost or gained parts', () => {
     const { top } = setUp({ overrides });
     const session = show(<CopyDetails entity={top} />, { status: 'changed' });
@@ -253,11 +271,13 @@ describe('the blueprints tab', () => {
     const problems = [{ path: 'assets/blueprints/x/blueprint.json', message: 'Not valid JSON' }];
     const blueprints = new Map([blueprint('a', 'Door')]);
     const loops = new Set(['a']);
-    show(<BlueprintsTab />, { state: { isLoaded: true, blueprints, problems, loops } });
+    const skipped = new Set(['a']);
+    show(<BlueprintsTab />, { state: { isLoaded: true, blueprints, problems, loops, skipped } });
 
     expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([
       'assets/blueprints/x/blueprint.json can’t be used: Not valid JSON.',
       '“Door” contains itself, so its copies don’t follow it.',
+      '“Door” has copies that would get too many parts at once. Update them one by one.',
     ]);
   });
 });

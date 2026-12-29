@@ -97,7 +97,7 @@ export const CopyDetails = withSdk<{ entity: Entity }>(({ sdk, entity }) => {
   };
   const apply = (item?: Override) =>
     edit(async () => {
-      await session.applyToBlueprint(top, item);
+      await (blueprints.tabs ?? session).applyToBlueprint(top, item);
       const all = countCopies(overview, link.blueprint);
       const changed = session.getState().blueprints.get(link.blueprint);
       const name = changed?.name;

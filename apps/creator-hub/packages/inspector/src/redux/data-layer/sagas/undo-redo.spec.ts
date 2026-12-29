@@ -3,7 +3,7 @@ import * as matchers from 'redux-saga-test-plan/matchers';
 import type { IDataLayer } from '..';
 import { getAssetCatalog, getActiveDataLayer } from '..';
 import { notifySceneEdited } from '../../../lib/rpc/scene/scene-edit-notifier';
-import { onHistoryApplied } from '../../../lib/tools/history';
+import { onHistoryApplied, registerPendingWork } from '../../../lib/tools/history';
 import { redoSaga, undoSaga } from './undo-redo';
 
 vi.mock('../../../lib/rpc/scene/scene-edit-notifier', () => ({ notifySceneEdited: vi.fn() }));
@@ -44,6 +44,27 @@ describe('undo/redo sagas', () => {
         .provide([[matchers.call.fn(getActiveDataLayer), dataLayer('crdt')]])
         .not.put(getAssetCatalog())
         .run());
+  });
+
+  describe('when a tab is still opening', () => {
+    it.each([
+      ['undo', undoSaga],
+      ['redo', redoSaga],
+    ] as const)('should %s in that tab, not in what was on screen before', async (step, saga) => {
+      const before = dataLayer('crdt');
+      const opened = dataLayer('crdt');
+      let active = before;
+      const stop = registerPendingWork(async () => void (active = opened));
+      await expectSaga(saga)
+        .withState(state())
+        .provide({
+          call: (effect, next) => (effect.fn === getActiveDataLayer ? active : next()),
+        })
+        .run();
+      stop();
+      expect(opened[step]).toHaveBeenCalledTimes(1);
+      expect(before[step]).not.toHaveBeenCalled();
+    });
   });
 
   describe('when an editor tool listens for history steps', () => {

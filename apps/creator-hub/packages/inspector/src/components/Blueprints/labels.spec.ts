@@ -1,4 +1,4 @@
-import { getOverrideLabel } from './labels';
+import { describeEvent, getOverrideLabel } from './labels';
 
 describe('getOverrideLabel', () => {
   it.each([
@@ -18,5 +18,19 @@ describe('getOverrideLabel', () => {
     ],
   ])('should say what is changed in %s %j', (component, path, label) => {
     expect(getOverrideLabel({ component, path })).toBe(label);
+  });
+});
+
+describe('describeEvent', () => {
+  it.each([
+    [2, '2 copies updated'],
+    [0, undefined],
+    [null, 'Its copies stay as they were: they would get too many parts at once'],
+  ])('should say what became of the copies: %s updated', (updated, description) => {
+    expect(describeEvent({ kind: 'saved', name: 'Gate', updated, kept: [] })).toMatchObject({
+      severity: 'success',
+      message: 'Gate saved',
+      description,
+    });
   });
 });

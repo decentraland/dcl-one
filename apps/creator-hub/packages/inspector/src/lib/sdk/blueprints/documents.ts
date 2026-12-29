@@ -10,8 +10,10 @@ import type { Place } from './document';
 import { getPlace } from './document';
 import { createDrafts } from './drafts';
 import { createPictures, PICTURE_BACKDROP } from './pictures';
+import { getLinks } from './links';
 import type { OpenDocument } from './open-document';
 import { openDocument } from './open-document';
+import type { Override } from './overrides';
 import { countCopies, readOverview } from './overview';
 import { getNames } from './parts';
 import type { BlueprintSession } from './session';
@@ -38,7 +40,8 @@ export const NO_DOCUMENTS: DocumentsState = { tabs: [], active: null, pictures: 
 
 /** What the creator is told. */
 export type DocumentEvent =
-  | { kind: 'saved'; name: string; updated: number; kept: string[] }
+  /** `updated` is null when the copies would get too many parts at once, and stay as they are. */
+  | { kind: 'saved'; name: string; updated: number | null; kept: string[] }
   /** It opened with the edits that were not saved when the editor closed. */
   | { kind: 'restored'; name: string; isOutdated: boolean }
   /** The edits that were not saved when the editor closed can't be read. */
@@ -109,6 +112,7 @@ export function createDocuments(options: Options) {
   let active: string | null = null;
   let sceneSelection: Entity[] = [];
   let state = NO_DOCUMENTS;
+  let isDisposed = false;
 
   const getName = ({ document }: Entry) =>
     getNames(document.sdk.engine).getOrNull(document.top)?.value ?? '';
@@ -209,11 +213,28 @@ export function createDocuments(options: Options) {
     { position: getMiddle(scene), rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: ONE },
   ];
 
+  /**
+   * Whether the engine can show a blueprint alone. It answers once it has the scene, so a tab
+   * doesn't wait for that longer than the creator would.
+   */
+  const canShow = async (): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const isLate = new Promise<never>((_, reject) => {
+      const error = new Error('The scene is still loading. Try again once it is on screen');
+      timer = setTimeout(reject, SHOW_LIMIT_MS, error);
+    });
+    try {
+      return await Promise.race([scene.renderer.canShowStage?.() ?? true, isLate]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const openTab = async (id: string, top?: Entity) => {
     const blueprint = session.getState().blueprints.get(id);
     if (!blueprint) throw new Error('This blueprint is not in the scene');
     if (!canStage(scene.engine)) throw new Error('The scene is too big to open a blueprint in it');
-    if ((await scene.renderer.canShowStage?.()) === false) {
+    if (!(await canShow())) {
       throw new Error(
         'This 3D engine cannot open a blueprint. Its copies still work. Update Creator Hub to open it.',
       );
@@ -257,26 +278,27 @@ export function createDocuments(options: Options) {
     await activate(id);
   };
 
-  let isSaving = false;
+  /** Whether the files are changing because of an edit made here, which brings the tabs along. */
+  let isWriting = false;
   const save = async (id: string) => {
     const entry = getEntry(id);
     const { document } = entry;
     const blueprint = await document.build();
     if (!document.isDirty()) return;
-    isSaving = true;
+    isWriting = true;
     try {
       await session.save(blueprint);
     } catch (cause) {
       // What went wrong is a system's message, such as of a disk that is full.
       throw new Error(`${blueprint.name} was not saved. Your changes are still here.`, { cause });
     } finally {
-      isSaving = false;
+      isWriting = false;
     }
     entry.onDisk = session.getState().blueprints.get(id) ?? null;
     document.setSaved(blueprint);
     if (!document.isDirty()) await drafts.remove(id);
-    await followFiles();
-    const { blueprints } = session.getState();
+    await followFiles({ isOwn: true });
+    const { blueprints, skipped } = session.getState();
     const copies = findCopies(scene.engine).filter(
       ({ link }) => link.blueprint === id || contains(blueprints, link.blueprint, id),
     );
@@ -295,7 +317,7 @@ export function createDocuments(options: Options) {
     onEvent({
       kind: 'saved',
       name: blueprint.name,
-      updated: countCopies(readOverview(scene.engine), id),
+      updated: skipped.has(id) ? null : countCopies(readOverview(scene.engine), id),
       kept,
     });
     if (active === id) await updatePicture(document);
@@ -317,8 +339,12 @@ export function createDocuments(options: Options) {
     refresh();
   };
 
-  /** Brings the open blueprints up to date with the files, without losing what isn't saved. */
-  const followFiles = async () => {
+  /**
+   * Brings the open blueprints up to date with the files, without losing what isn't saved. `isOwn`:
+   * they changed because of an edit made here. A tab with edits then only gets new copies inside,
+   * as its file did, and saving it loses nothing.
+   */
+  const followFiles = async ({ isOwn = false } = {}) => {
     const { blueprints } = session.getState();
     for (const [id, entry] of entries) {
       const { document } = entry;
@@ -330,7 +356,7 @@ export function createDocuments(options: Options) {
         if (blueprint && !document.isDirty()) await document.reload(blueprint);
         else {
           document.setSaved(blueprint);
-          onEvent({ kind: 'conflict', name: getName(entry), isGone: !blueprint });
+          if (!isOwn) onEvent({ kind: 'conflict', name: getName(entry), isGone: !blueprint });
         }
       }
       await document.session.load();
@@ -345,6 +371,26 @@ export function createDocuments(options: Options) {
   };
   /** What an edit from the panels goes through: undo takes it back where it was made. */
   const getSession = () => (active === null ? session : getEntry(active).document.session);
+
+  /** Makes the own values of a copy on screen the blueprint's, for one override or for all. */
+  const applyToBlueprint = async (top: Entity, override?: Override) => {
+    const id = getLinks(getSdk().engine).getOrNull(top)?.blueprint;
+    const entry = id === undefined ? undefined : entries.get(id);
+    if (entry?.document.isDirty()) {
+      // Saving that tab later would take the value away again, from this copy too.
+      throw new Error(
+        `${getName(entry)} is open with changes that are not saved. Save or discard them first`,
+      );
+    }
+    isWriting = true;
+    try {
+      await getSession().applyToBlueprint(top, override);
+      if (active !== null) await session.load();
+    } finally {
+      isWriting = false;
+    }
+    await followFiles({ isOwn: true });
+  };
 
   /** The name of a blueprint that has a copy of this one inside, saved or not. */
   const findUser = (id: string): string | null => {
@@ -404,7 +450,8 @@ export function createDocuments(options: Options) {
   /** Shows a blueprint alone for as long as it takes to get a picture of it. */
   const takePicture = async (blueprint: Blueprint) => {
     if (!motion || !canStage(scene.engine)) return null;
-    if ((await scene.renderer.canShowStage?.()) === false) return null;
+    // A blueprint without a picture is as good as any other.
+    if (!(await canShow().catch(() => false))) return null;
     const document = await openDocument({
       scene,
       rendererEngine,
@@ -445,7 +492,7 @@ export function createDocuments(options: Options) {
       const next = session.getState().blueprints;
       if (next === blueprints) return;
       blueprints = next;
-      if (!isSaving && entries.size) void enqueue(followFiles).catch(reportError);
+      if (!isWriting && entries.size) void enqueue(() => followFiles()).catch(reportError);
     }),
     onHistoryApplied(() => {
       const document = active === null ? null : getEntry(active).document;
@@ -469,20 +516,28 @@ export function createDocuments(options: Options) {
     /** Opens the blueprint in a tab, where its copy `top` is, or goes to the tab it is open in. */
     open: (id: string, top?: Entity) => enqueue(() => open(id, top)),
     /** Opens tabs for the edits that were not saved when the editor closed, behind the scene. */
-    restore: () =>
-      enqueue(async () => {
+    async restore() {
+      await enqueue(async () => {
         await pictures.load(session.getState().blueprints.values());
         refresh();
+      });
+      // The scene can take a while, and what the creator does meanwhile doesn't wait for this.
+      await scene.renderer.canShowStage?.();
+      await enqueue(async () => {
+        if (isDisposed) return;
         for (const id of await drafts.list(session.getState().blueprints.values())) {
           if (!entries.has(id)) await openTab(id);
         }
-      }),
+      });
+    },
     activate: (id: string | null) => enqueue(() => activate(id)),
     save: (id: string) => enqueue(() => save(id)),
     /** Closes the tab with what isn't saved in it, and goes back to where it was opened from. */
     close: (id: string) => enqueue(() => close(id)),
     /** Goes back to the version in the file, as one undo step. */
     discard: (id: string) => enqueue(() => discard(id)),
+    applyToBlueprint: (top: Entity, override?: Override) =>
+      enqueue(() => applyToBlueprint(top, override)),
     rename: (id: string, name: string) => enqueue(() => rename(id, name)),
     /** Returns the id of the new one. */
     duplicate: (id: string) => enqueue(() => duplicate(id)),
@@ -501,6 +556,7 @@ export function createDocuments(options: Options) {
     },
     settle: () => enqueue(async () => {}),
     async dispose() {
+      isDisposed = true;
       for (const stop of stops) stop();
       await enqueue(async () => {
         await activate(null);
@@ -516,6 +572,9 @@ export function createDocuments(options: Options) {
 
 const reportError = (error: unknown) =>
   console.error('Failed to bring an open blueprint up to date:', error);
+
+/** How long a tab or a picture waits for the engine to say whether it can show a blueprint. */
+const SHOW_LIMIT_MS = 10_000;
 
 const ONE = { x: 1, y: 1, z: 1 };
 const PARCEL = 16;

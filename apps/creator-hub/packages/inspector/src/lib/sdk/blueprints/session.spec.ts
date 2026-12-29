@@ -663,6 +663,61 @@ describe('blueprints', () => {
     });
   });
 
+  describe('when blueprints ask for more parts than an editor can hold', () => {
+    /** Each has ten copies of the one before, that have none of its parts yet. */
+    const addNest = async (scene: Scene, depth: number) => {
+      const group = scene.operations.addChild(ROOT, 'Level');
+      for (let i = 0; i < 10; i++) scene.operations.addChild(group, `Slot ${i}`);
+      await scene.operations.dispatch();
+      const top = await scene.session.create([group], 'Level');
+      const base = scene.Link.get(top).blueprint;
+      const path = pathOf(scene, base);
+      const text = new TextDecoder().decode(scene.dataLayer.files.get(path));
+      for (let level = 1; level <= depth; level++) {
+        const file = JSON.parse(text) as BlueprintFile;
+        file.id = `level-${level}`;
+        file.name = `Level ${level}`;
+        const slots = Object.keys(dataOf(file, 'core::Transform')).map(Number);
+        file.composite.components.push({
+          name: EditorComponentNames.BlueprintInstance,
+          jsonSchema: scene.Link.schema.jsonSchema,
+          data: Object.fromEntries(
+            slots
+              .filter(slot => slot !== 512)
+              .map(entity => [
+                entity,
+                {
+                  json: {
+                    blueprint: level === 1 ? base : `level-${level - 1}`,
+                    revision: '',
+                    parts: [{ part: 512, entity }],
+                    overrides: [],
+                  },
+                },
+              ]),
+          ),
+        });
+        scene.dataLayer.files.set(
+          `assets/blueprints/level-${level}/blueprint.json`,
+          new TextEncoder().encode(JSON.stringify(file)),
+        );
+      }
+    };
+
+    it('should leave those copies as they are, and say which', async () => {
+      const nest = openScene();
+      await addNest(nest, 6);
+      const again = reopen(nest);
+      await again.session.load();
+
+      const { blueprints, skipped } = again.session.getState();
+      const sizeOf = (level: number) => blueprints.get(`level-${level}`)!.parts.size;
+      expect([1, 2, 3].map(sizeOf)).toEqual([111, 1111, 11111]);
+      expect(sizeOf(4)).toBe(11);
+      expect(skipped).toEqual(new Set(['level-3']));
+    });
+  });
+
   describe('when a script of a blueprint gets a new input', () => {
     it('should give it to the blueprint and to every copy', async () => {
       const copy = placeAt(9);

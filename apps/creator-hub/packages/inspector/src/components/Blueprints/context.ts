@@ -12,7 +12,7 @@ import type {
 
 /** The blueprints that are open in tabs. */
 export type BlueprintTabs = DocumentsState &
-  Pick<Documents, 'takePicture' | 'setPicture' | 'showChanged'> & {
+  Pick<Documents, 'applyToBlueprint' | 'takePicture' | 'setPicture' | 'showChanged'> & {
     /** The one on screen, or null while that is the scene. */
     document: OpenDocument | null;
     /** All of them, in the order of the tabs. */
