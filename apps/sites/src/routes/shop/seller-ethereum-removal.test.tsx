@@ -407,6 +407,51 @@ describe("when an email account takes its listing on Ethereum down from its own 
       patched.mockRestore();
     });
 
+    // Opened again after a reload, with the marketplace already without it and the Shop still listing it.
+    const sent = (wallet: FakeWallet, over: object) => {
+      kept = [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n];
+      const record = { purchase: `1:action:removeOrder:${BOOK.land.toLowerCase()}:${ID}:${ORDER.toLowerCase()}`, step: "buy", attempt: "0f", hash: `0x${"cd".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now(), ...over };
+      localStorage.setItem(`dcl:shop:eth-sends:v1:${wallet.address.toLowerCase()}`, JSON.stringify([record]));
+    };
+    it.each<[string, object]>([
+      ["still on its way", {}],
+      ["mined", { outcome: "success", settledAt: Date.now(), block: "90", removed: ORDER.toLowerCase() }],
+    ])("should follow the removal it sent before, %s, and send nothing again", async (_, over) => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, over);
+      show({ review: null });
+      const view = mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      await waitFor(() => expect(handed()?.action).toMatchObject(REMOVAL));
+      expect(screen.getByText("Checking active listings…")).toBeInTheDocument();
+      expect(screen.queryByTestId("shop-remove-confirm")).toBeNull();
+      show({ done: { kind: "unlisted", steps: [] } });
+      view.setHost({});
+      expect(await screen.findByTestId("shop-remove-done")).toHaveTextContent("Nobody can buy Parcel 12,-4 from that listing anymore.");
+      expect(did.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, object]>([
+      ["failed", { outcome: "reverted", settledAt: Date.now(), block: "90" }],
+      ["was of another listing", { purchase: `1:action:removeOrder:${BOOK.land.toLowerCase()}:${ID}:0x${"8b".repeat(32)}` }],
+    ])("should not follow a removal that %s", async (_, over) => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, over);
+      mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      expect(await blocked()).toHaveTextContent("We couldn't match the listing of Parcel 12,-4 to the one shown here, so nothing was sent.");
+      expect(handed()).toBeUndefined();
+    });
+
+    it("should not offer to confirm it when the purchase reads the listing as still there", async () => {
+      const wallet = account();
+      const row = older(wallet);
+      sent(wallet, {});
+      mount(wallet, [nfts(parcelOfOlder(wallet)), book(row)]);
+      await waitFor(() => expect(handed()?.action).toMatchObject(REMOVAL));
+      expect(await blocked()).toHaveTextContent("We couldn't match the listing of Parcel 12,-4 to the one shown here, so nothing was sent.");
+    });
+
     it("should send the one chosen when it also has a signed one", async () => {
       const wallet = account();
       const trade = await signedListing(wallet);
