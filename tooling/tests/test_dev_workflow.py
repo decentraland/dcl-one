@@ -57,6 +57,50 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_disposable_postgres_storage_requires_space_and_preserves_existing_data(self):
+        rust = jobs()['rust']
+        step = rust.split('      - name: Prepare memory storage for disposable PostgreSQL\n')[1].split('      - name:', 1)[0]
+        self.assertIn("github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'", step)
+        self.assertLess(rust.index('Prepare memory storage'), rust.index('bash tooling/dev-test.sh rust'))
+        script = textwrap.dedent(step.split('        run: |\n')[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            link = root / '.cache/dev/postgres'
+            shm = root / 'shm'
+            shm.mkdir()
+            command = script.replace('/dev/shm', str(shm)).replace('/proc/meminfo', str(root / 'meminfo'))
+            if os.uname().sysname == 'Darwin':
+                command = command.replace('ln -sT ', 'ln -s ')  # BSD ln lacks GNU no-target-directory.
+
+            def prepare(free, memory, disposable='1', filesystem='tmpfs'):
+                (root / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
+                stubs = 'stat() { echo "$FS"; }\ndf() { echo header; echo "a b c $FREE"; }\n'
+                env = dict(os.environ, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable, FREE=str(free), FS=filesystem)
+                subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + command], env=env, cwd=root, check=True,
+                               capture_output=True)
+
+            enough = 12 * 1024 ** 2
+            prepare(enough, enough, '0')
+            prepare(enough, enough, filesystem='ext4')
+            prepare(enough, 1)
+            prepare(1, enough)
+            self.assertFalse(link.is_symlink())
+            self.assertFalse(list(shm.iterdir()))
+            prepare(enough, enough)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve().parent, shm.resolve())
+            self.assertEqual(link.stat().st_mode & 0o777, 0o700)
+            (link / 'sentinel').touch()
+            prepare(enough, enough)
+            self.assertTrue((link / 'sentinel').is_file())
+            self.assertEqual(len(list(shm.iterdir())), 1)
+            link.unlink()
+            link.mkdir()
+            (link / 'keep').touch()
+            prepare(enough, enough)
+            self.assertTrue((link / 'keep').is_file())
+            self.assertEqual(len(list(shm.iterdir())), 1)
+
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
         for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
