@@ -27,7 +27,8 @@ Used NAMEs stay with web3 wallets for now, offers on them included. Their
 buyer has to reclaim the NAME's ENS record in another transaction. The Shop
 doesn't send that reclaim after a purchase yet, and an email account sends only
 what the Shop's screens confirm. A transfer is not that case: it hands the
-record over itself, as below.
+record over itself, as below. Nor is taking a NAME off sale: an account that
+holds one with a listing, signed or older, removes it as it does a LAND's.
 
 The account qualifies while the switch is on and this browser holds its
 sign-in:

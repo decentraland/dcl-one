@@ -880,8 +880,9 @@ export default function ItemDetail() {
   const canReprice = !reported && (marketplaceWeb3 || emailTrades);
   // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
   const canSell = !reported && (canReprice || tradesOnEthereum);
-  // On Ethereum an email account takes its listing down from its own address (RemoveEthereumListing).
-  const canRemove = marketplaceWeb3 || emailTrades || sendsOnEthereum;
+  // On Ethereum an email account takes its listing down from its own address (RemoveEthereumListing), a NAME's too: no buyer's
+  // reclaim is involved.
+  const canRemove = marketplaceWeb3 || emailTrades || (byEmail && current.chainId === landChainId());
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";

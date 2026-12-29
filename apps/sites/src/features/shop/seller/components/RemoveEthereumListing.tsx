@@ -14,13 +14,14 @@ import type { EthereumAction } from "@shop/market/lib/ethereumActions";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { parseManaWei } from "@shop/model/money";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ProcessingBody } from "../../checkout/components/CheckoutDialog";
-import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import { listingLabel, USD_PRICE_TEXT, usdPrice } from "../../market/components/AssetTile";
-import { formatDate, ManaAmount, manaNetworkOf, useRelaysOnly } from "../../market/components/kit";
+import { formatDate, ManaAmount, manaNetworkOf } from "../../market/components/kit";
 import { useIsOwner, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, DialogHint, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { useEthereumAction } from "../../market/components/useEthereumAction";
 import { listingRemoval, orderRemoval } from "../../market/ethereum/actions";
+import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { persistedEthereumSend } from "../../market/ethereum/persisted";
 import { unresolved } from "../../market/ethereum/records";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
@@ -32,10 +33,13 @@ import { patchManageCaches } from "../lib/manage-cache";
 import { usePreparedListing } from "../lib/usePreparedListing";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
 
-/** Whether the signed-in email account takes `token`'s listing down from its own address: a token on Ethereum. */
-export function useRemovesOnEthereum(token: TokenRecord): boolean {
-  const relaysOnly = useRelaysOnly();
-  return useSendsOnEthereum(token) && relaysOnly;
+/**
+ * Whether the signed-in email account takes `token`'s listing down from its own address: any token on Ethereum, a NAME too.
+ * It can't buy a used one (`useSendsOnEthereum`), but it may hold one that is on sale, and taking that down moves nothing.
+ */
+export function useRemovesOnEthereum(token: { chainId: number }): boolean {
+  const byEmail = useEthereumByEmail();
+  return byEmail && token.chainId === landChainId();
 }
 
 /** The id `order` is prepared under. */
