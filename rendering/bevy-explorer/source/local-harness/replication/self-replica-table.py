@@ -120,9 +120,9 @@ in E P95) falls in its window. Times are the player's clock, s.
                              recording has no floor height, so it holds on a level floor only)
              g ratio         the ghost's g over the player's: each side's height over the arc (take-off to
                              landing or the next take-off, 50 ms in from each end) fitted by a parabola,
-                             g = -2 c; the player's on its clock, the ghost's on the observer's clock over
-                             the frames whose playhead lies in the arc, so a ghost that plays the arc at a
-                             rate r draws r² g
+                             g = -2 c, over the ghost's frames whose playhead lies in the arc: the
+                             player's at those playheads, over them, the ghost's on the observer's clock,
+                             so a ghost that plays the arc at a rate r draws r² g
 
 `--perception` adds the perception metrics M1-M13 and their bars, a column per edges mode: the
 header's `playback.edges`, then each `playback` line's (`-`, `edges not recorded`, without one).
@@ -173,8 +173,8 @@ same time as v_o, up to the playhead.
        past their end, P95 and largest (no bar: not tightened).
   M10  the rate's largest change from one frame to the next (`play.rate`; a hard reset or a frame
        without a rate starts over), C3 r(t) = (playhead(t + 0.5 s) - playhead(t - 0.5 s)) / 1 s over
-       steady frames whose whole second has the player moving and no hard reset, P1 >= 0.90 and
-       P99 <= 1.06, and the hard resets.
+       steady frames whose whole second, up to the frame its end is read toward, has the player moving
+       and no hard reset, P1 >= 0.90 and P99 <= 1.06, and the hard resets.
   M11  the sideways speed |v| |sin(yaw - course)| of the ghost (v_o) and of the player (frame to frame, at
        the same steady frames' playheads), moving at >= 0.5 m/s: P95 and the share above
        0.2 m/s. The foot slip against the clip's tempo needs each clip's stride (n/a).
@@ -780,8 +780,9 @@ def find_jumps(rec, ctx):
         around = use & (np.abs(tau - t_to) <= JUMP_NEAR)
         if rec.p_grounded[a] and around.any():
             dip = max(0.0, float(ctx["src"].at(tau[around])[:, 1].min() - go[around, 1].min())) * 100
-        # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end; the
-        # ghost's on the observer's clock, so a ghost that plays the arc slower than the player draws a lower g
+        # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end, both read at
+        # the ghost's playheads there (the arc is no parabola, so the same samples on each side); the player's over
+        # those playheads, the ghost's on the observer's clock, so a ghost that plays the arc slower draws a lower g
         g_ratio = NAN
         arc_end = float(pt[land]) if land is not None else (float(pt[nxt]) if nxt < pt.size else NAN)
         lo, hi = t_to + ARC_TRIM, arc_end - ARC_TRIM
@@ -789,7 +790,7 @@ def find_jumps(rec, ctx):
             ps = (pt >= lo) & (pt <= hi)
             gs = use & (tau >= lo) & (tau <= hi)
             if ps.sum() >= 6 and gs.sum() >= 6:
-                g_src = -2 * np.polyfit(pt[ps], py[ps], 2)[0]
+                g_src = -2 * np.polyfit(tau[gs], ctx["src"].at(tau[gs])[:, 1], 2)[0]
                 g_obs = -2 * np.polyfit(gt[gs], go[gs, 1], 2)[0]
                 g_ratio = float(g_obs / g_src) if g_src > 0 else NAN
         out.append({"t": t_to, "air_s": float(rec.p_t[land]) - t_to if land is not None else NAN,
@@ -1151,7 +1152,7 @@ def tempo(rec, ctx, F, sel):
     """M10: the playback rate's largest change from one frame to the next (`play.rate`, as the rig's
     `largest_step`: where the player moves at the playhead; a hard reset or a frame without a rate starts it
     over), C3 r(t) = (tau(t + 0.5) - tau(t - 0.5)) / 1 s at P1 and P99 (the player moving for the whole second,
-    with no hard reset in it), and the hard resets."""
+    with no hard reset in it or on the frame its end is read toward), and the hard resets."""
     gt, tau, masked = rec.g_t, ctx["tau"], ctx["masked"]
     rate, hard = rec.g_rate, rec.g_hard
     step, last = NAN, None
@@ -1165,7 +1166,9 @@ def tempo(rec, ctx, F, sel):
     half = C3_SPAN / 2
     r = (np.interp(gt + half, gt, tau) - np.interp(gt - half, gt, tau)) / C3_SPAN
     bad_t = gt[(F["sp_s"] < MOVING) | hard | masked]
-    clear = np.searchsorted(bad_t, gt + half, side="right") == np.searchsorted(bad_t, gt - half)
+    # up to the frame r(t) reads the window's end toward: a hard reset there moves the playhead read between frames
+    ends = gt[np.searchsorted(gt, gt + half).clip(max=gt.size - 1)]
+    clear = np.searchsorted(bad_t, ends, side="right") == np.searchsorted(bad_t, gt - half)
     ok = (gt - half >= gt[0]) & (gt + half <= gt[-1]) & clear & sel & F["steady"]
     return {"m10_rate_step": step, "m10_c3_p1": q(r[ok], 1), "m10_c3_p99": q(r[ok], 99),
             "m10_hard_resets": int((hard & sel).sum())}

@@ -505,6 +505,44 @@ class SelfReplicaTableTest(unittest.TestCase):
         (jump,) = srt.measure(str(path), with_events=True)[2]['jumps']
         self.assertAlmostEqual(jump['g_ratio'], 0.85 ** 2, delta=0.01)
 
+    def test_g_ratio_of_an_exact_double_jump_at_any_frame_phase(self):
+        # the movement's jump is no parabola: it rises against 40 m/s², falls under 10 m/s² and holds its height for
+        # 0.2 s before an air jump. Fitted on the player's own frames and on the ghost's playheads, a part of a frame
+        # between the two sets of samples moved the ratio; both sides are now read at the ghost's playheads
+        def y_of(t):
+            s = t - 1.0
+            if s <= 0:
+                return 0.0
+            if s < 0.2:
+                return 8 * s - 20 * s * s
+            if s < 0.35:
+                return 0.8 - 5 * (s - 0.2) ** 2
+            if s < 0.55:
+                return 0.6875
+            if s < 0.75:
+                return 0.6875 + 8 * (s - 0.55) - 20 * (s - 0.55) ** 2
+            return max(0.0, 1.4875 - 5 * (s - 0.75) ** 2)
+
+        def at(t):
+            y = y_of(t)
+            return 0.0, y, 0.0, 0.0, y < srt.LANDED
+
+        def recorded(fps):  # the player's frames, drawn straight between them at the playhead
+            def ghost(tau, v):
+                k = math.floor(tau * fps + 1e-9)
+                a, b = at(k / fps), at((k + 1) / fps)
+                return (*v[:1], a[1] + (b[1] - a[1]) * (tau * fps - k), *v[2:])
+            return ghost
+        for fps in (30, 60, 144):
+            for part in (0.1, 0.3, 0.5, 0.7, 0.9):
+                with self.subTest(fps=fps, part=part):
+                    path = self.dir / 'custom__double.jsonl'
+                    write_perfect(path, at, 3.0, fps=fps, delay=0.2 + part / fps, ghost=recorded(fps))
+                    jumps = srt.measure(str(path), with_events=True)[2]['jumps']
+                    self.assertEqual(len(jumps), 2, jumps)
+                    for jump in jumps:
+                        self.assertAlmostEqual(jump['g_ratio'], 1.0, delta=0.03)
+
     def test_an_air_jumps_first_apex_counts(self):
         def y_of(t):
             s = t - 1.0
@@ -847,6 +885,33 @@ class SelfReplicaTableTest(unittest.TestCase):
                 got = srt.measure(live=(str(a), str(b)), with_perception=True)[0].perception['-']
                 self.assertEqual(got['m8_backward'], 0)
 
+    def test_m8_no_backward_of_a_perfect_ghost_of_w_s_w_at_other_frame_rates(self):
+        # forward at 6 m/s, back at 2 m/s for 1 s, forward again: a ghost that plays the source's frames exactly,
+        # each client at its own frame rate, the keys pressed at points across a source frame
+        def wsw(t1):
+            def at(t):
+                return 6.0 * min(t, t1) - 2.0 * (min(max(t, t1), t1 + 1.0) - t1) + 6.0 * max(t - t1 - 1.0, 0.0), \
+                    0.0, 0.0, -90.0, True
+            return at
+
+        def recorded(at, fps):
+            def ghost(tau, v):
+                k = math.floor(tau * fps + 1e-9)
+                a, b = at(k / fps), at((k + 1) / fps)
+                return (a[0] + (b[0] - a[0]) * (tau * fps - k), *v[1:])
+            return ghost
+        a, b, unused = self.dir / 'a.jsonl', self.dir / 'b.jsonl', self.dir / 'unused.jsonl'
+        for src_fps, obs_fps in ((30, 144), (60, 240), (60, 60), (144, 144)):
+            for part in [i / 8 for i in range(8)]:
+                with self.subTest(src_fps=src_fps, obs_fps=obs_fps, part=part):
+                    at = wsw(2.0 + part / src_fps)
+                    write_perfect(self.dir / 'custom__src.jsonl', at, 5.0, fps=src_fps)
+                    write_perfect(self.dir / 'custom__obs.jsonl', at, 5.0, fps=obs_fps, ghost=recorded(at, src_fps))
+                    srt.split_live(str(self.dir / 'custom__src.jsonl'), str(a), str(unused))
+                    srt.split_live(str(self.dir / 'custom__obs.jsonl'), str(unused), str(b))
+                    got = srt.measure(live=(str(a), str(b)), with_perception=True)[0].perception['-']
+                    self.assertEqual(got['m8_backward'], 0)
+
     def test_m4_sees_a_playhead_faster_than_the_clock(self):
         # catching up 200 ms at rate 1.1: 0.4 m/s over the player's 4 m/s
         got = self.perceive(at=run_along_x, until=8.0, delay=0.4,
@@ -923,6 +988,23 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertGreater(got['m10_c3_p99'], 1.08)
         self.assertLessEqual(got['m10_c3_p99'], 1.1 + 1e-6)
         self.assertAlmostEqual(got['m10_c3_p1'], 1.0, delta=1e-3)
+
+    def test_m10_c3_leaves_out_a_hard_reset_on_the_frame_its_window_ends_toward(self):
+        # 1.2 s jogs at 4 m/s with 0.6 s pauses; the playhead 1 s behind until one flagged hard reset moves it 0.7 s
+        # forward. Where the window's end falls between frames (59.94 and 75 frames a second), r(t) reads it toward
+        # the reset frame: that window is no clear second, so a ghost played at rate 1 reads 1
+        def at(t):
+            x, start = 0.0, 0.5
+            while start < t:
+                x += 4.0 * (min(t, start + 1.2) - start)
+                start += 1.8
+            return x, 0.0, 0.0, -90.0, True
+        for fps in (59.94, 75, 60):
+            with self.subTest(fps=fps):
+                got = self.perceive(at=at, until=12.0, fps=fps, tau_of=lambda t: t - (1.0 if t < 6.2 else 0.3),
+                                    play=lambda tau, fps=fps: {'hardReset': 5.9 <= tau + 1e-9 < 5.9 + 1 / fps})['-']
+                self.assertEqual(got['m10_hard_resets'], 1)
+                self.assertAlmostEqual(got['m10_c3_p99'], 1.0, delta=1e-3)
 
     def test_m11_a_ghost_facing_30_degrees_off_its_way(self):
         got = self.perceive(at=run_along_x, until=8.0, ghost=lambda tau, v: (*v[:3], v[3] + 30.0, v[4]))['-']
