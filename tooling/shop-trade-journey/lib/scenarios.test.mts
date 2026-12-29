@@ -97,6 +97,14 @@ describe("the use cases in a run that sends", () => {
   });
 });
 
+describe("the use cases about a wallet that can't sign", () => {
+  const cases = CASES.filter((s) => s.id.startsWith("UC-45"));
+  it("send nothing, wait for nothing, and expect the wallet to be asked for nothing", () => {
+    assert.equal(cases.length, 11);
+    for (const s of cases) assert.deepEqual([s.sends, s.blocked, onPaper(s).filter((x) => x.stops || x.asks).map((x) => x.name)], [undefined, undefined, []], s.id);
+  });
+});
+
 describe("the use cases that wait for something", () => {
   it("say what, and only they have steps that can't run", () => {
     for (const s of CASES) assert.equal(onPaper(s).some((x) => x.blocked), s.blocked !== undefined, s.id);

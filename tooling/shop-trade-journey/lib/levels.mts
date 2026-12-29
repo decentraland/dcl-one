@@ -9,8 +9,8 @@ export const FLOWS = {
   buy: "UC-01 UC-02 UC-03 UC-04 UC-05 UC-06 UC-11 UC-12 UC-25 UC-43b UC-43f UC-44f",
   cart: "UC-07 UC-08 UC-35e",
   credits: "UC-02 UC-03 UC-04 UC-07e UC-07f UC-09 UC-10 UC-22c UC-32b UC-32c UC-42",
-  sell: "UC-13 UC-14 UC-15 UC-26 UC-33a UC-33e UC-43c UC-43g UC-44b UC-44g",
-  offers: "UC-16 UC-17 UC-18 UC-19 UC-27 UC-43a UC-43d UC-43g UC-43h UC-44a UC-44c UC-44f",
+  sell: "UC-13 UC-14 UC-15 UC-26 UC-33a UC-33e UC-43c UC-43g UC-44b UC-44g UC-45a UC-45b UC-45c UC-45e UC-45g UC-45h UC-45j",
+  offers: "UC-16 UC-17 UC-18 UC-19 UC-27 UC-43a UC-43d UC-43g UC-43h UC-44a UC-44c UC-44f UC-45d UC-45f UC-45g UC-45i UC-45k",
   transfer: "UC-20 UC-31 UC-33c UC-33d UC-43e UC-43i UC-44e UC-44g",
   rent: "UC-28 UC-29 UC-30 UC-44d UC-44g",
   names: "UC-32 UC-33",
@@ -35,7 +35,7 @@ const ADDS: Record<Exclude<Tier, "full">, string> = {
     UC-07d UC-07f UC-07g UC-08a UC-08b UC-08c UC-09d UC-09e UC-11a UC-11c UC-11e UC-11f UC-12a UC-12c UC-12d UC-12e UC-12f UC-13b UC-13d UC-13e
     UC-14b UC-15b UC-16b UC-16d UC-16e UC-17b UC-18b UC-19a UC-19b UC-19c UC-19d UC-19e UC-20b UC-20c UC-20d UC-21c UC-21d
     UC-25c UC-25d UC-25e UC-25f UC-25g UC-25k UC-29b UC-29c UC-29e UC-30b UC-31b UC-32c UC-33b UC-35c UC-35d UC-36b UC-37c UC-38a UC-39b UC-41b UC-41c UC-42b
-    UC-07j UC-07k UC-09g UC-10b UC-11i UC-15d UC-18d UC-18e UC-22e UC-25l UC-25m UC-26e UC-27e UC-33e UC-33f UC-43 UC-44`,
+    UC-07j UC-07k UC-09g UC-10b UC-11i UC-15d UC-18d UC-18e UC-22e UC-25l UC-25m UC-26e UC-27e UC-33e UC-33f UC-43 UC-44 UC-45`,
 };
 const ids = (list: string) => list.trim().split(/\s+/);
 const isIn = (list: string, id: string) => ids(list).some((x) => x === id || x === id.replace(/[a-z]$/, ""));

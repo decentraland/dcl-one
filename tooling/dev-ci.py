@@ -166,7 +166,7 @@ def plan(event, base, head):
 # Shared types, configuration, manifests, schemas and unknown crates keep full CI.
 BACKEND_CRATES = frozenset({
     'builder', 'camera-reel', 'chain-index', 'comms', 'content', 'db', 'explore',
-    'fed', 'jobs', 'land-authz', 'price', 'shop', 'social', 'storage', 'testing', 'worlds',
+    'fed', 'jobs', 'land-authz', 'price', 'social', 'storage', 'testing', 'worlds',
 })
 FRONTEND_ROOTS = ('apps/sites', 'apps/bevy-explorer/src/play', 'library')
 SOURCE_EXTENSIONS = ('ts', 'tsx', 'js', 'jsx', 'mts', 'mjs', 'cts', 'cjs', 'json')
@@ -190,6 +190,10 @@ def backend_source(path):
         return False
     if parts[:2] != ('services', 'catalyst'):
         return False
+    # Only Shop market implementations are eligible. Keep full Web coverage for
+    # credits, MANA, the relay and any new Shop modules.
+    if parts[2:5] == ('shop', 'src', 'market'):
+        return len(parts) >= 6
     if len(parts) >= 4 and parts[2] in ('src', 'tests'):
         return True
     return (len(parts) >= 5 and parts[2] in BACKEND_CRATES
