@@ -532,17 +532,17 @@ jobs:
       - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
-          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-default-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
-          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-default-
+          primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-web-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
+          restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-web-
           save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'sites' }}
           gc-max-store-size: 0
       - name: Root the shell and the flake inputs
         run: |
           mkdir -p .cache/nix-roots
-          nix develop --profile .cache/nix-roots/env --command true
+          nix develop .#web --profile .cache/nix-roots/env --command true
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
       - name: Build the development shell and locate the pnpm store
-        run: echo "PNPM_STORE=$(nix develop --command pnpm store path)" >> "$GITHUB_ENV"
+        run: echo "PNPM_STORE=$(nix develop .#web --command pnpm store path)" >> "$GITHUB_ENV"
       - name: Restore the pnpm store
         id: pnpm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -554,45 +554,45 @@ jobs:
       # Sites compiles the /play web host, and the browser tests of both serve their pages with Sites' Vite.
       - name: Install web dependencies
         run: |
-          nix develop --command pnpm --dir apps/bevy-explorer/src/play install --frozen-lockfile
-          nix develop --command pnpm --dir apps/sites install --frozen-lockfile
+          nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play install --frozen-lockfile
+          nix develop .#web --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
         if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.split-web != 'true')
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
+        run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
         if: matrix.app == 'play'
         timeout-minutes: 10
-        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
+        run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
         if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
+        run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
-        run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
+        run: nix develop .#web --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
       # Run Sites browser tests alongside its unit tests on separate runners.
       - name: Run Sites browser tests
         if: matrix.app == 'play'
         timeout-minutes: 10
-        run: nix develop --command pnpm --dir apps/sites test:browser
+        run: nix develop .#web --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types
         id: play-types
         if: matrix.app == 'play' || matrix.app == 'contracts'
         timeout-minutes: 15
-        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
+        run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play typecheck
       # Keep both Sites shards free of the serial type and generator checks.
       - name: Check Sites types and generated artifacts
         if: ${{ !cancelled() && (matrix.app == 'contracts' || matrix.app == 'play-unit' || (matrix.app == 'sites' && needs.changes.outputs.split-web != 'true')) && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
-          nix develop --command pnpm --dir apps/sites typecheck
-          nix develop --command pnpm --dir apps/sites typecheck:scripts
+          nix develop .#web --command pnpm --dir apps/sites typecheck
+          nix develop .#web --command pnpm --dir apps/sites typecheck:scripts
           for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
-            nix develop --command pnpm --dir apps/sites "$check"
+            nix develop .#web --command pnpm --dir apps/sites "$check"
           done
       # The single contracts job reuses the Sites and Play cache.
       - name: Save the pnpm store from main
