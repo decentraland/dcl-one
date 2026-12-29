@@ -23,13 +23,13 @@ The comms workflow owns `catalyst-comms` and the crates `ownership.json` places 
 
 ## Contracts every proposal keeps
 
-Every contract in root `AGENTS.md`, with any file its "Ownership" names, `README.md`, `DATABASE.md` and the comms decisions holds (layers per `docs/module-layers.toml`, one PostgreSQL database with one fresh-schema bootstrap, no database reset, direct SQL and a passed transaction for atomic workflows, no internal HTTP hops or per-service pools, preserved paths, room names, authorization and crash/resume). In particular:
+Every contract in root `AGENTS.md`, with any file its "Ownership" names for the areas in scope, `README.md`, `DATABASE.md` and the comms decisions holds (layers per `docs/module-layers.toml`, one PostgreSQL database with one fresh-schema bootstrap, no database reset, direct SQL and a passed transaction for atomic workflows, no internal HTTP hops or per-service pools, preserved paths, room names, authorization and crash/resume). In particular:
 
 - Dependencies never point upward; peers on one layer do not use each other.
 - A back-edge is designed away with a trait the lower layer owns; it is never added to `[allow]`.
 - A new crate needs an independent consumer or a concrete build requirement (e.g. dev-loop compile time in the measurement record); size alone is not a reason.
 - A change lands with everything it touches; internal contracts get no compatibility shims, only client-facing contracts stay compatible.
-- Comms placement follows root `AGENTS.md` "Ownership", with any file it names, `docs/module-layers.toml` and `docs/comms/comms-crate.md`. Read the current decisions before proposing changes; older review snapshots are not a separate ownership authority.
+- Comms placement follows root `AGENTS.md` "Ownership", with any comms ownership file it names, `docs/module-layers.toml` and `docs/comms/comms-crate.md`. Read the current decisions before proposing changes; older review snapshots are not a separate ownership authority.
 
 ## What to judge
 
