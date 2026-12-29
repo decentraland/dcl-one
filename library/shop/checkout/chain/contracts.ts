@@ -11,7 +11,7 @@ export type ContractInfo = {
   chainId: ChainId;
   /** The contract's own name, its EIP-712 domain's: what a signature names, never changed for display. */
   name: string;
-  /** The name a person reads, where `name` is a technical one (one word, the network in it). */
+  /** The name a person reads after "the", where `name` is a technical one (one word, the network in it) or no contract's. */
   displayName?: string;
   version: string;
   metaTx: MetaTxStyle | null;
@@ -64,7 +64,7 @@ const market = (chainId: ChainId, label: string, address: string, name: string, 
 const POLYGON: ChainContracts = {
   chainId: CHAIN.POLYGON,
   mana: c(CHAIN.POLYGON, "MANAToken", "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "(PoS) Decentraland MANA", "1", "functionSignature"),
-  creditsManager: c(CHAIN.POLYGON, "CreditsManager", "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5", "Decentraland Credits", "1.0.0", "functionData"),
+  creditsManager: { ...c(CHAIN.POLYGON, "CreditsManager", "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5", "Decentraland Credits", "1.0.0", "functionData"), displayName: "Decentraland Credits contract" },
   collectionStore: c(
     CHAIN.POLYGON,
     "CollectionStore",
@@ -87,7 +87,7 @@ const POLYGON: ChainContracts = {
 const AMOY: ChainContracts = {
   chainId: CHAIN.AMOY,
   mana: c(CHAIN.AMOY, "MANAToken", "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0", "Decentraland MANA(PoS)", "1", "functionSignature"),
-  creditsManager: c(CHAIN.AMOY, "CreditsManager", "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3", "Decentraland Credits", "1.0.0", "functionData"),
+  creditsManager: { ...c(CHAIN.AMOY, "CreditsManager", "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3", "Decentraland Credits", "1.0.0", "functionData"), displayName: "Decentraland Credits contract" },
   collectionStore: c(
     CHAIN.AMOY,
     "CollectionStore",

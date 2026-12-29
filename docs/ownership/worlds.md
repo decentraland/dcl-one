@@ -1,0 +1,5 @@
+# `worlds` ownership
+
+One of the [area contracts](../../AGENTS.md#ownership). A change that affects a paragraph updates it, and the `DATABASE.md` section it names, in the same change.
+
+- `worlds`: world catalogues, deployments, permissions, world/player storage, encrypted env values, SDK7 scene hosting with per-scene isolation, limits and cancellation. Its scene host reads Social-owned `social.world_access_rechecks` (`world_name`, `revision`) before and after admission and during mandatory local-connection recovery; it never claims or deletes that retry work. Its access edits and community closures queue that work only through `comms::gatekeeper::revocation` (`queue_access_recheck` on the edit's transaction, `wake_access_rechecks` for the worlds listing a closed community). The `worlds_host_access_change` trigger advances its retained revision/cutoff/schedule on actual changes to `worlds.worlds` (`access_type`, `access_secret_hash`, `access_nft`), including SQL and mirror writes. Changes update this ownership edge and DATABASE.md.

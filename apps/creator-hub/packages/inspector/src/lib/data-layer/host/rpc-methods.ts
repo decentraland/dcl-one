@@ -88,6 +88,16 @@ async function removeEmptyDirectoryRecursive(
   }
 }
 
+/** Tells if the folder of `filePath` lists it: an entry can be there and still not be a file that can be read. */
+async function isListed(fs: FileSystemInterface, filePath: string): Promise<boolean> {
+  try {
+    const name = fs.basename(filePath);
+    return (await fs.readdir(fs.dirname(filePath))).some(entry => entry.name === name);
+  } catch (_) {
+    return false;
+  }
+}
+
 export async function initRpcMethods(
   fs: FileSystemInterface,
   engine: IEngine,
@@ -177,6 +187,7 @@ export async function initRpcMethods(
 
     async getFiles({ path, ignore = [] }) {
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignore);
+      // the callers take the list as complete: a listed file that can not be read fails the call
       const files = await Promise.all(
         filesInDir.map(async $ => ({
           path: $,
@@ -307,6 +318,11 @@ export async function initRpcMethods(
                 const prevValue = await fs.readFile(filePath);
                 await fs.rm(filePath);
                 undoAcc.push({ prevValue, newValue: null, path: filePath });
+              } else if (await isListed(fs, filePath)) {
+                // it is there but can not be read, such as a link to a place outside the
+                // project: it was not removed
+                failed.push(filePath);
+                continue;
               }
             } catch (e) {
               console.error(`Failed to delete ${filePath}:`, e);

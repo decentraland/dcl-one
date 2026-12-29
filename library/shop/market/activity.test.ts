@@ -54,7 +54,7 @@ describe("purchase history folded into orders", () => {
     expect(foldOrderLines(orders[2]!.lines)).toEqual([expect.objectContaining({ quantity: 2, credits: 24 })]);
   });
 
-  it("the feed keeps an EXPIRED purchase only when it was submitted, drops dead pack orders, and never double-counts a credits settlement", () => {
+  it("the feed keeps an EXPIRED purchase only when it was submitted, drops pack orders nobody paid, not the failed ones, and never double-counts a credits settlement", () => {
     const feed = buildActivityFeed({
       purchases: [rec({ id: "shown", status: "EXPIRED", submittedTxHash: "0xs", createdAt: 5 }), rec({ id: "noise", status: "EXPIRED", createdAt: 6 }), rec({ id: "ok", txHash: "0xdup", createdAt: 7 })],
       sales: [sale({ id: "sold", createdAt: 9 })],
@@ -62,10 +62,11 @@ describe("purchase history folded into orders", () => {
         { id: "paid", credits: 100, usdCents: 1199, status: "credited", createdAt: 8 },
         { id: "dead", credits: 40, usdCents: 599, status: "abandoned", createdAt: 3 },
         { id: "open", credits: 40, usdCents: 599, status: "initiated", createdAt: 4 },
+        { id: "failed", credits: 40, usdCents: 599, status: "failed", createdAt: 1 },
       ],
       manaPurchases: [sale({ id: "via-credits", txHash: "0xDUP", createdAt: 7 }), sale({ id: "mana", txHash: "0xmana", createdAt: 2 })],
     });
-    expect(feed.map((e) => e.id)).toEqual(["sale:sold", "credit:paid", "purchase:0xdup", "purchase:shown", "credit:open", "mana-purchase:mana"]);
+    expect(feed.map((e) => e.id)).toEqual(["sale:sold", "credit:paid", "purchase:0xdup", "purchase:shown", "credit:open", "mana-purchase:mana", "credit:failed"]);
     expect(filterActivity(feed, "sales").map((e) => e.kind)).toEqual(["sale"]);
     expect(filterActivity(feed, "purchases").some((e) => e.kind === "sale")).toBe(false);
   });

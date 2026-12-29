@@ -89,7 +89,7 @@ export function buildActivityFeed(input: {
     return { kind: "sale", id: `sale:${sale.id}`, createdAt: sale.createdAt, sale };
   });
   const creditEntries: ActivityEntry[] = distinct(input.creditOrders ?? [])
-    .filter((o) => o.status !== "failed" && o.status !== "abandoned")
+    .filter((o) => o.status !== "abandoned")
     .map((order) => ({ kind: "credit", id: `credit:${order.id}`, createdAt: order.createdAt, order }));
   const creditsTxs = new Set(input.purchases.flatMap((p) => (p.txHash ? [p.txHash.toLowerCase()] : [])));
   const manaEntries: ActivityEntry[] = distinct(input.manaPurchases ?? [])

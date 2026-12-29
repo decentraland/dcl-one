@@ -27,7 +27,8 @@ Used NAMEs stay with web3 wallets for now, offers on them included. Their
 buyer has to reclaim the NAME's ENS record in another transaction. The Shop
 doesn't send that reclaim after a purchase yet, and an email account sends only
 what the Shop's screens confirm. A transfer is not that case: it hands the
-record over itself, as below.
+record over itself, as below. Nor is taking a NAME off sale: an account that
+holds one with a listing, signed or older, removes it as it does a LAND's.
 
 The account qualifies while the switch is on and this browser holds its
 sign-in:
@@ -139,9 +140,10 @@ entry per action: the contract of the book its one call goes to, what it
 refuses, the call, and the most gas it may take. The sender compares each
 transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
-carries an address or calldata of its own. It has six:
+carries an address or calldata of its own. It has seven:
 
 - taking down a listing the account signed;
+- taking down an older listing, an order that the older marketplace keeps;
 - withdrawing the rental listings of a LAND or an Estate it owns;
 - claiming one back from the Rentals contract once its rental ended;
 - allowing the Rentals contract to move its LAND, or its Estates, when they are
@@ -154,8 +156,15 @@ carries an address or calldata of its own. It has six:
 Its dialog reads the listing and matches it to the account's list before it can
 be confirmed: who signed it, the token, the price and the date. It sends that
 one, whatever a later read says. The dialog shows the fee, and the day the
-listing ends by itself at no cost. A legacy order is still taken down from a web3
-wallet.
+listing ends by itself at no cost.
+
+An older listing is matched to the order its marketplace holds: the seller, the
+token, the price and the date. Its call names the token, not the order, and the
+marketplace removes whichever order it holds for that token. So the order is read
+again before the call is signed, and it counts as removed only when the receipt's
+`OrderCancelled` event names it. When the event names another one, the dialog
+says that another listing of the token was removed. When the event is missing,
+the marketplace is read again.
 
 A removal under way is kept in the purchase records, as every send from the
 account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
