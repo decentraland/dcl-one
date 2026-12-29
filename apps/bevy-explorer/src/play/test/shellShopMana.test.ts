@@ -2819,6 +2819,19 @@ describe('the in-world purchase with MANA', () => {
       expect(w.relay.posts).toHaveLength(0)
     })
 
+    it.each(['cancelled', 'sold'] as const)('asks for no signature when the listing was %s after it was shown', async (status) => {
+      const w = world()
+      w.chain.allowances.set(`137:${BUYER}:${BOOK.marketplace.contract.toLowerCase()}`, maxUint256)
+      let reads = 0
+      const listing = manaTrade()
+      const p = page(w, { offer: manaListingOffer, trade: () => (++reads === 1 ? listing : { ...listing, status }) })
+      await p.payMana()
+      const failed = await p.until('failed')
+      expect((failed.view as { message: string }).message).toContain("This item can't be bought right now.")
+      expect(w.wallet.requests.some((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toBe(false)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
     it('asks for a new confirmation when the sale changed since it was shown', async () => {
       const w = world({ allowance: maxUint256 })
       let reads = 0
