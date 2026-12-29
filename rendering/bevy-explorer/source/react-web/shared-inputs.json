@@ -14619,7 +14619,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLinkedWearables.test.tsx",
-      "sha256": "1fea2f7b8edd36b5fde5095cdfb4db28d695930fa4cab703e075545299e2bd6a"
+      "sha256": "5338501b0e39d575d0cd5ef9af5710b75ff88a128e6c29c890acc6d4bba8323b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLobbyStage.test.ts",
