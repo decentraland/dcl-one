@@ -72,11 +72,6 @@ impl<const N: usize> Fields<N> {
         }
     }
 
-    /// The interned name for callers that need a full property lookup.
-    pub(crate) fn name(&self, field: usize) -> qjs::JSAtom {
-        self.names[field]
-    }
-
     /// What `ask` answers for the object's field at the place the last object had it, or
     /// else at the place this one has it.
     fn at<T>(
