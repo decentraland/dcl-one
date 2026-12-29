@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 
 import type { SdkContextValue } from '../sdk/context';
-import { getDataLayerInterface } from '../../redux/data-layer';
+import { getAssetCatalog, getDataLayerInterface } from '../../redux/data-layer';
+import { store } from '../../redux/store';
 import type { ToolDataLayer } from './context';
 import { createToolContext } from './context';
 import { createToolCatalog } from './catalog';
@@ -25,6 +26,16 @@ let cleanup: (() => void) | null = null;
 let generation = 0;
 /** The last closed session's unfinished saves: the next one reads the files after them. */
 let closing: Promise<void> = Promise.resolve();
+/** The open tool saved files the editor's list of the scene's assets doesn't have yet. */
+let savedFiles = false;
+/** Files tools saved that the list of the scene's assets has not been seen to have. */
+const unlisted = new Set<string>();
+
+/** Whether the scene has the file, by `listed` or because a tool saved it since that was read. */
+export function hasSceneFile(path: string, listed: boolean): boolean {
+  if (listed) unlisted.delete(path);
+  return listed || unlisted.has(path);
+}
 
 // An undo or redo waits for the saves of the open tool and of one just closed.
 registerPendingWork(() => Promise.all([closing, session?.settled?.()]));
@@ -53,11 +64,19 @@ export function deactivateTool(): void {
   cleanup = null;
   const settled = session?.dispose();
   if (settled) closing = settled.catch(() => undefined);
+  if (session) void closing.then(refreshCatalog);
   session = null;
   if (active) {
     active = null;
     notify();
   }
+}
+
+/** List the scene's assets again: until then its inspector calls a model just saved missing. */
+function refreshCatalog() {
+  if (!savedFiles) return;
+  savedFiles = false;
+  store.dispatch(getAssetCatalog());
 }
 
 export function dataLayerFor(): ToolDataLayer {
@@ -66,13 +85,20 @@ export function dataLayerFor(): ToolDataLayer {
   return {
     getFile: req => dataLayer.getFile(req),
     getFilesSizes: req => dataLayer.getFilesSizes(req),
-    importAsset: req => dataLayer.importAsset(req),
+    importAsset: req => {
+      savedFiles = true;
+      for (const file of req.content.keys()) {
+        unlisted.add([req.basePath, req.assetPackageName, file].filter(Boolean).join('/'));
+      }
+      return dataLayer.importAsset(req);
+    },
     saveFile: req => dataLayer.saveFile(req),
     // An "orphan" may still be what an undo step points back to (a chunk replaced by a stroke
     // before the tool was closed and opened again, or, on a WS host, before an editor reload),
     // and the host deletes it for good: only while there is no undo history is one safe to delete.
     removeFiles: async req => {
       if (!(await undoHistoryIsEmpty(dataLayer))) return undefined;
+      for (const path of req.filePaths) unlisted.delete(path);
       return dataLayer.removeFiles(req);
     },
     discardFiles: req => dataLayer.removeFiles(req),
@@ -90,7 +116,12 @@ async function undoHistoryIsEmpty(
   }
 }
 
-export async function activateTool(tool: EditorTool, sdk: SdkContextValue): Promise<void> {
+/** Start a tool, and with `first` make that its first action. */
+export async function activateTool(
+  tool: EditorTool,
+  sdk: SdkContextValue,
+  first?: unknown,
+): Promise<void> {
   deactivateTool();
   const mine = ++generation;
   const dataLayer = dataLayerFor();
@@ -121,4 +152,5 @@ export async function activateTool(tool: EditorTool, sdk: SdkContextValue): Prom
     notify();
   });
   notify();
+  if (first !== undefined) await next.perform(first);
 }
