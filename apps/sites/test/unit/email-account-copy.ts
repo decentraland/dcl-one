@@ -4,7 +4,7 @@
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, vi } from "vitest";
 
-const NAMES_A_WALLET = /web3 wallet|your wallet|metamask|connect (?:a|your|the) wallet/i;
+const NAMES_A_WALLET = /web3 wallet|your wallet|wallet pop-?up|metamask|connect (?:a|your|the) wallet/i;
 const NAMED_BY = ["aria-label", "aria-description", "title", "placeholder"];
 
 let byEmail = false;

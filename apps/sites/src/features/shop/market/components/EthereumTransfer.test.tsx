@@ -246,12 +246,12 @@ describe("an email account's transfer on Ethereum", () => {
   });
 
   describe("at its review", () => {
-    it("should show the fee and a NAME's two steps, then send both from the account with no wallet pop-up", async () => {
+    it("should show the fee and a NAME's two steps, then send both from the account", async () => {
       open();
       const review = await toReview();
       expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent("Network fee for bothabout 0.001 ETH · up to 0.003 ETH");
       expect(within(review).getByTestId("shop-transfer-steps")).toHaveTextContent("A NAME takes two transactions: first the other account gets control of it, then the NAME itself.");
-      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends both from your email account.");
+      expect(review).toHaveTextContent("Confirming here sends both from your email account.");
       fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
       expect(did.confirm).toHaveBeenCalledOnce();
     });
@@ -262,7 +262,7 @@ describe("an email account's transfer on Ethereum", () => {
       const review = await toReview();
       expect(within(review).queryByTestId("shop-transfer-steps")).toBeNull();
       expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent(/^Network feeabout/);
-      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends it from your email account.");
+      expect(review).toHaveTextContent("Confirming here sends it from your email account.");
     });
 
     it.each([
