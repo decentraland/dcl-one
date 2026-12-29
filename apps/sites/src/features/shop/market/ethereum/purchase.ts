@@ -774,7 +774,9 @@ export class EthereumPurchaseStore {
       elsewhere !== null ? isContractOnOtherChain(chainId, elsewhere) : false,
     ]);
     // A sale read before a block seen meanwhile is read again, whole, at a newer one.
-    if (state.kind === "live" && !readsStand(asked.kind, chainId, block)) return tries > 1 ? this.makePlan(purchase, tries - 1) : unknown(needed);
+    const older = () => !readsStand(asked.kind, chainId, block);
+    const atNewer = () => (tries > 1 ? this.makePlan(purchase, tries - 1) : unknown(needed));
+    if (state.kind === "live" && older()) return atNewer();
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
     // An order is bought as this review found it: every step has to find that one still.
     const venue =
@@ -814,6 +816,8 @@ export class EthereumPurchaseStore {
       if (again.kind === "over") return nothing;
       return again.kind === "ended" ? { kind: "ended", cause: pairedCause(again.cause, venue), funds: noFee } : unread;
     }
+    // The estimates may have taken long: from here to the review nothing is waited for.
+    if (older()) return atNewer();
     const gas = stepGas(approveEstimate, buyEstimate, approve);
     if (venue.kind === "rent") {
       // A bound on what the intent may carry, not the gas sent: only an estimate above it stops the rent.

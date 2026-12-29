@@ -696,6 +696,31 @@ describe("an email account's Ethereum purchase", () => {
       await s.refresh();
       expect([s.snapshot().review, reads]).toEqual([null, 3]);
     });
+
+    it("should review it again there when it is found while the fee is estimated", async () => {
+      chain.calls.set(ALL, (call) => allowed(call.block! < 101n));
+      chain.estimate = () => {
+        chain.block = 101n;
+        noteHead(TEST_CHAIN, 101n);
+        return 50_000n;
+      };
+      const s = store(LAND);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", cause: "not-selling" } });
+    });
+
+    it("should offer nothing when one is found at every estimate", async () => {
+      let estimates = 0;
+      chain.estimate = () => {
+        estimates++;
+        chain.block += 1n;
+        noteHead(TEST_CHAIN, chain.block);
+        return 50_000n;
+      };
+      const s = store(LAND);
+      await s.refresh();
+      expect([s.snapshot().review, estimates]).toEqual([null, 3]);
+    });
   });
 
   describe("when a wallet's fee for an order or a trade is read", () => {

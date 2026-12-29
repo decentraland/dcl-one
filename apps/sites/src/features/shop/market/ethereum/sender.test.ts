@@ -595,16 +595,16 @@ describe("the Ethereum purchase sender", () => {
       chain.block = 200n;
       const intent = intentFor(signer.address, listedVenue(kind), 5n);
       const sign = signer.signTransaction.bind(signer);
-      let answer = (_: Hex) => {};
+      let asked = (_: (permission: Hex) => void) => {};
+      const lastRead = new Promise<(permission: Hex) => void>((resolve) => (asked = resolve));
       signer.signTransaction = async (tx, ask) => {
         const raw = await sign(tx, ask);
-        chain.calls.set(ALL, () => new Promise<Hex>((resolve) => (answer = resolve)) as unknown as Hex);
-        chain.asked.length = 0;
+        chain.calls.set(ALL, () => new Promise<Hex>(asked) as unknown as Hex);
         return raw;
       };
       const failed = sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: unknown) => e);
-      await vi.waitFor(() => expect(signer.signed).toHaveLength(1));
-      await new Promise((r) => setTimeout(r, 20));
+      const answer = await lastRead;
+      expect(signer.signed).toHaveLength(1);
       noteHead(TEST_CHAIN, 201n);
       answer(yes);
       expect(await failed).toMatchObject({ reason: "unreadable" });
