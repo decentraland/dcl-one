@@ -1158,6 +1158,31 @@ describe("Buy now's dialog", () => {
     expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
   });
 
+  it("the split's second step asks to confirm in the wallet when the wallet itself sends the sale, until it is sent", async () => {
+    const { demo } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
+    const dialog = await settledDialog();
+    const confirm = within(await within(dialog).findByTestId("payment-method-step")).getByRole("button", { name: "Buy" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await act(async () => fireEvent.click(confirm));
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    const request = demo.wallet.request.bind(demo.wallet);
+    let signed = 0;
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      // The relay takes the authorization, and refuses the signed sale: the wallet is asked to send it.
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.relay.state.mode = "refuse";
+      if (args.method === "eth_sendTransaction") demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await act(async () => fireEvent.click(authorize));
+    await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
+    const buying = within(dialog).getByRole("group", { name: "Buy Rainbow Hat" });
+    expect(buying).toHaveTextContent(/Now confirm the purchase in your wallet: Rainbow Hat for 3 Credits and [\d.]+ MANA\./);
+    expect(buying).not.toHaveTextContent("was sent");
+    await act(async () => demo.wallet.release());
+    await waitFor(() => expect(dialog).toHaveTextContent("Your purchase is still being confirmed."), { timeout: 5000 });
+    expect(demo.wallet.sent).toHaveLength(1);
+  });
+
   it("an approval signed after the dialog is gone is neither recorded nor sent, and nothing is bought", async () => {
     const { demo, unmount } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
     const dialog = await settledDialog();
@@ -1581,6 +1606,37 @@ describe("Buy now's dialog", () => {
     expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
     fireEvent.click(within(held).getByRole("button", { name: "Connect wallet" }));
     expect(connects).toBe(1);
+  });
+
+  it("an email account that can't sign: it says why, and Sign in takes the place of Buy, never a wallet", async () => {
+    const onSignIn = vi.fn();
+    renderBuy({ session: "web2", noSigner: true }, { tweak: (d) => (d.host.onSignIn = onSignIn) });
+    const dialog = await settledDialog();
+    const held = await within(dialog).findByTestId("buy-modal-held");
+    expect(held).toHaveTextContent("Your sign-in can't confirm purchases right now. Sign in again to continue.");
+    expect(within(held).queryByRole("button")).toBeNull();
+    expect(within(dialog).queryByTestId("buy-modal-buy")).toBeNull();
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent).filter(Boolean)).toEqual(["Cancel", "Sign in"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(onSignIn).toHaveBeenCalledWith();
+  });
+
+  it("an email account with MANA that can't sign: the payment method step offers Sign in too, whatever is ticked", async () => {
+    const onSignIn = vi.fn();
+    renderBuy({ session: "web2", noSigner: true }, { tweak: (d) => { holdMana(10n ** 21n)(d); d.host.onSignIn = onSignIn; } });
+    const step = await within(await settledDialog()).findByTestId("payment-method-step");
+    const offersSignIn = () => {
+      expect(within(step).getByTestId("buy-modal-held")).toHaveTextContent("Your sign-in can't confirm purchases right now. Sign in again to continue.");
+      expect(within(step).getAllByRole("button").map((b) => b.textContent).filter(Boolean)).toEqual(["Cancel", "Sign in"]);
+    };
+    await waitFor(offersSignIn);
+    fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
+    await waitFor(offersSignIn);
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
+    fireEvent.click(within(step).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(onSignIn).toHaveBeenCalledWith();
   });
 
   it("back from a top-up at a higher price with the wallet gone: both the new price and why Buy waits are said", async () => {

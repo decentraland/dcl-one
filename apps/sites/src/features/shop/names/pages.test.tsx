@@ -1335,7 +1335,7 @@ describe("the NAME buy dialog", () => {
     reenter(dialog, "nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    expect(within(done).getByText("Your purchase was successful! You can find your NAME in the My Items tab.")).toBeInTheDocument();
+    expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
@@ -1369,7 +1369,7 @@ describe("the NAME buy dialog", () => {
   });
 
   const creditRoute = (answer?: Answer) => {
-    const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: "0x000000000000000000000000000000000000c0de" };
+    const credit = { id: `0x${"ab".repeat(32)}`, amount: "102000000000000000000", availableAmount: "102000000000000000000", expiresAt: 1, signature: "0x5151", contract: requireContracts(CHAIN.POLYGON).creditsManager!.address as string };
     // As the node answers: the authorization's credit unsigned, and the route carrying it signed.
     const route = { body: { externalCall: { target: "0x000000000000000000000000000000000000e0e0", selector: "0x11223344", data: "0x", expiresAt: 1, salt: "0x01" }, customExternalCallSignature: "0x", quoteId: "q", estimatedRouteDuration: 1, fromChainId: "137", toChainId: "1", credit } };
     const { signature: _withheld, ...unsigned } = credit;

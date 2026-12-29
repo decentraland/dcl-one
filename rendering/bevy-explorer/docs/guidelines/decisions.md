@@ -181,10 +181,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   64 a frame, for the reflections, the ambient and the stars' cloud cover: its refresh smears
   scrolling cloud and its texels soften the disc's edge, which those uses do not show. The
   strips ship at 1024 by 128, a quarter of their authored 4096 by 512 (about 2.8
-  texels a degree around the sky, against 11): the wasm build resizes any image over 1024 to fit
-  (`reduce_image_sizes`), so larger files would only add to the download and to startup, and
-  the clouds look right at that size on web. Native uses the same files; it is not released, so
-  its sharper strips are not worth a second set.
+  texels a degree around the sky, against 11). The clouds look right at that size on web,
+  and larger strips would add to the download and startup time. Native uses the same files.
+  It is unreleased, so the sharper strips are not worth a second set.
 - **The stylized sky is the sky for every scene, `PBSkybox` ones included.** Unity switches a
   sky that a scene controls (any `PBSun`, `PBSkybox` or fog) to its Legacy look; here the
   scene's values override the StylizedV1 lookup instead, and a scene with none sees the preset.
@@ -2669,8 +2668,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
   previous realm. Here the 2 minutes restart whenever the loading moves forward (a scene model
   loaded, or the next stage began), so a slow connection that keeps loading never sees the
-  dialog, and any loading screen that stops, in-world teleports included, shows it. The loading
-  carries on behind it: a loading that moves again, or finishes, closes the dialog. Continue (the
+  dialog. A World password prompt or a platform ban blocking first entry stops the timer.
+  When the prompt closes or the ban lifts the player gets a fresh two minutes. A World trip
+  sent by welcome and refused by the ban retries on lift unless the player picked another
+  destination or signed out. Other stalls, including in-world teleports, show the dialog.
+  Loading continues behind it. Progress or completion closes the dialog. Continue (the
   web only) drops the place from the address and loads the page again, still signed in, so it
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
