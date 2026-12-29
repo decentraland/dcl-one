@@ -27,6 +27,8 @@ export type ShopEthereumFundsCheckProps = {
   address?: string
   /** Read the balances and the fee again. */
   onRetry(): void
+  /** A connected wallet sends it, and picks the most it pays: the ETH row checks and shows the likely fee alone. */
+  walletFee?: boolean
 }
 
 type RowProps = {
@@ -108,8 +110,8 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 }
 
 /** The rows, and where to send what is short. */
-export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBuyEth, onItsWay, address, onRetry }: ShopEthereumFundsCheckProps) {
-  const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
+export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBuyEth, onItsWay, address, onRetry, walletFee = false }: ShopEthereumFundsCheckProps) {
+  const checks = funds === 'checking' ? null : shopEthereumChecks(funds, { walletFee })
   const focusOwner = useRef<string | null>(null)
   const names = (mana: boolean, eth: boolean) => [mana ? 'MANA' : null, eth ? 'ETH' : null].filter(Boolean).join(' and ')
   const short = { mana: !feeOnly && checks?.mana.state === 'short', eth: checks?.eth.state === 'short' }
