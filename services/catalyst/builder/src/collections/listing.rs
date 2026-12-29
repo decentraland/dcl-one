@@ -137,9 +137,6 @@ const ADDRESS_IDS: &str = "SELECT o.id FROM builder.collections o WHERE o.eth_ad
     UNION SELECT b.id FROM shop.collections s JOIN builder.collections b ON b.contract_address = s.contract_address \
     WHERE s.network = 'matic' AND (s.creator = $1 OR EXISTS (SELECT 1 FROM unnest(s.managers || s.minters) r \
     WHERE lower(r) = $1))";
-const PUBLISHED: &str = "(EXISTS (SELECT 1 FROM builder.items m WHERE m.collection_id = c.id \
-    AND m.blockchain_item_id IS NOT NULL) OR EXISTS (SELECT 1 FROM builder.items m \
-    JOIN builder.item_curations k ON k.item_id = m.id WHERE m.collection_id = c.id))";
 const UNPUBLISHED: &str = "NOT EXISTS (SELECT 1 FROM builder.items m WHERE m.collection_id = c.id \
     AND m.blockchain_item_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM builder.items m \
     JOIN builder.item_curations k ON k.item_id = m.id WHERE m.collection_id = c.id)";
@@ -299,6 +296,8 @@ impl Sort {
 enum Filter {
     Fragment(&'static str),
     Sql(String),
+    /// Published or not by the chain copy and the node's own records, as each row's `is_published`.
+    Published(bool),
     Assignees(Vec<String>, bool),
     Name(String),
     Tags(Vec<String>),
@@ -360,7 +359,9 @@ fn invalid(error: &str, data: Value) -> ApiError {
     ApiError::bad_request(error).with_data(data)
 }
 
-fn common(q: &ListQuery, filters: &mut Vec<Filter>) -> Result<bool, ApiError> {
+/// The filters both listings share. Answers `is_published` as asked, for each
+/// listing to apply its own rule.
+fn common(q: &ListQuery, filters: &mut Vec<Filter>) -> Result<Option<bool>, ApiError> {
     if let Some(text) = q.non_empty("q")? {
         if text.chars().count() > Q_MAX {
             return Err(invalid("Invalid q", json!({ "max": Q_MAX })));
@@ -377,14 +378,7 @@ fn common(q: &ListQuery, filters: &mut Vec<Filter>) -> Result<bool, ApiError> {
         Some("third_party") => filters.push(Filter::Fragment("c.third_party_id IS NOT NULL")),
         Some(other) => return Err(invalid("Invalid type", json!({ "type": other }))),
     }
-    match q.non_empty("is_published")? {
-        Some("true") => Ok(true),
-        Some(_) => {
-            filters.push(Filter::Fragment(UNPUBLISHED));
-            Ok(false)
-        }
-        None => Ok(false),
-    }
+    Ok(q.non_empty("is_published")?.map(|asked| asked == "true"))
 }
 
 fn distinct(values: Vec<&str>) -> Vec<String> {
@@ -450,7 +444,10 @@ impl Listing {
         {
             return Err(invalid("Invalid assignee", json!({ "assignee": bad })));
         }
-        let published_only = common(q, &mut filters)?;
+        let published = common(q, &mut filters)?;
+        if published == Some(false) {
+            filters.push(Filter::Fragment(UNPUBLISHED));
+        }
         if !assignees.is_empty() {
             let unassigned = assignees.iter().any(|a| a == UNASSIGNED);
             let curators = assignees.into_iter().filter(|a| a != UNASSIGNED).collect();
@@ -490,7 +487,7 @@ impl Listing {
         }
         Ok(Self {
             filters,
-            published_only,
+            published_only: published == Some(true),
             address: None,
             providers: Vec::new(),
             status: None,
@@ -534,8 +531,8 @@ impl Listing {
                 ));
             }
         };
-        if common(q, &mut filters)? {
-            filters.push(Filter::Fragment(PUBLISHED));
+        if let Some(published) = common(q, &mut filters)? {
+            filters.push(Filter::Published(published));
         }
         Ok(Self {
             filters,
@@ -575,6 +572,7 @@ impl Listing {
     fn push_where(
         &self,
         sql: &mut QueryBuilder<Postgres>,
+        published: &str,
         ids: Option<&[Uuid]>,
         with_status: bool,
     ) {
@@ -604,6 +602,9 @@ impl Listing {
                 }
                 Filter::Sql(condition) => {
                     sql.push(condition.as_str());
+                }
+                Filter::Published(wanted) => {
+                    sql.push(if *wanted { "" } else { "NOT " }).push(published);
                 }
                 Filter::Assignees(curators, unassigned) => {
                     sql.push("(")
@@ -819,7 +820,7 @@ impl ItemsComponent {
             .push(view.collections())
             .push(" WHERE c.id = ANY(ARRAY(SELECT c.id FROM ")
             .push(view.collections());
-        listing.push_where(&mut sql, ids, true);
+        listing.push_where(&mut sql, view.published(), ids, true);
         let order = listing.sort.order_by(listing.review_flow);
         sql.push(order.as_str())
             .push(" LIMIT ")
@@ -835,7 +836,7 @@ impl ItemsComponent {
         if listing.page.page.is_some() {
             let mut count = QueryBuilder::new("SELECT count(*) FROM ");
             count.push(view.collections());
-            listing.push_where(&mut count, ids, true);
+            listing.push_where(&mut count, view.published(), ids, true);
             total = count.build_query_scalar().fetch_one(&mut *tx).await?;
             if !view_only {
                 let mut by_status = QueryBuilder::new("SELECT ");
@@ -843,7 +844,7 @@ impl ItemsComponent {
                     .push(STATUS.as_str())
                     .push(" AS status, count(*) FROM ");
                 by_status.push(view.collections());
-                listing.push_where(&mut by_status, ids, false);
+                listing.push_where(&mut by_status, view.published(), ids, false);
                 by_status.push(" GROUP BY 1");
                 let rows: Vec<(Option<String>, i64)> =
                     by_status.build_query_as().fetch_all(&mut *tx).await?;
@@ -1040,7 +1041,7 @@ mod tests {
         let listing = Listing::everyone(&query(&raw), false).unwrap();
         assert_eq!(listing.sort, Sort::Unordered);
         let mut sql = QueryBuilder::<Postgres>::new("SELECT 1 FROM x");
-        listing.push_where(&mut sql, None, true);
+        listing.push_where(&mut sql, "true", None, true);
         sql.push(listing.sort.order_by(false).as_str());
         let text = sql.sql().as_str().to_string();
         assert!(!text.contains("DROP"), "{text}");

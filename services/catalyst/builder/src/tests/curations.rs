@@ -1135,6 +1135,59 @@ async fn an_address_listing_of_published_collections_counts_a_curated_third_part
     assert_eq!(listed("is_published=false").await, [uncurated.to_string()]);
 }
 
+/// A standard collection the chain holds is published in its owner's listing before its items have their
+/// on-chain ids, as its own body says.
+#[tokio::test]
+async fn an_address_listing_counts_a_collection_the_chain_holds_as_published() {
+    let Some(store) = super::support::scratch_component().await else {
+        return;
+    };
+    let pool = store.pool().clone();
+    let (on_chain, draft) = (collection(&pool, None).await, collection(&pool, None).await);
+    item(&pool, on_chain).await;
+    item(&pool, draft).await;
+    sqlx::query("UPDATE builder.collections SET contract_address = $2 WHERE id = $1")
+        .bind(on_chain)
+        .bind(format!("0x{}", &content_hash()[..40]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, \
+           is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+         SELECT 'matic', lower(contract_address), 137, name, lower(eth_address), lower(eth_address), 'urn:c', true, false, true, \
+           1, 1, 1, timezone('UTC', now()) FROM builder.collections WHERE id = $1",
+    )
+    .bind(on_chain)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let wallet = crate::access::granted::managing(OWNER, &[]);
+    for (asked, expected) in [("true", on_chain), ("false", draft)] {
+        let raw = format!("type=standard&page=1&limit=100&is_published={asked}");
+        let query = crate::collections::listing::ListQuery::parse(Some(&raw));
+        let request = crate::collections::listing::OwnListing::new(&wallet, &query).unwrap();
+        let body = store.address_collections(&request).await.unwrap();
+        let rows: Vec<(String, bool)> = body["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap().into(),
+                    r["is_published"].as_bool().unwrap(),
+                )
+            })
+            .filter(|(id, _)| [on_chain, draft].iter().any(|own| *id == own.to_string()))
+            .collect();
+        assert_eq!(
+            rows,
+            [(expected.to_string(), asked == "true")],
+            "{asked}: {body}"
+        );
+    }
+}
+
 fn scans(plan: &serde_json::Value, alias: &str) -> f64 {
     let own = if plan["Alias"] == alias {
         plan["Actual Loops"].as_f64().unwrap_or(0.0)
