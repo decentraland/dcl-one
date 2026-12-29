@@ -91,15 +91,25 @@ export function ShopActivityFooter({
   label,
   previousLabel = pdpText('activity.previous'),
   nextLabel = pdpText('activity.next'),
-  pageSize = SHOP_ACTIVITY_PAGE
-}: Paging & { label: string; previousLabel?: string; nextLabel?: string; pageSize?: number }) {
+  pageSize = SHOP_ACTIVITY_PAGE,
+  showRange = true
+}: Paging & {
+  label: string
+  previousLabel?: string
+  nextLabel?: string
+  pageSize?: number
+  showRange?: boolean
+}) {
   const count = Math.max(1, Math.ceil(total / pageSize))
   const phone = useMediaQuery(PHONE)
+  if (!showRange && count <= 1) return null
   const from = total === 0 ? 0 : page * pageSize + 1
   const to = Math.min(total, (page + 1) * pageSize)
   return (
     <div className={styles.footer}>
-      <p className={styles.summary}>{pdpText('activity.showing', { from, to, total })}</p>
+      {showRange ? (
+        <p className={styles.summary}>{pdpText('activity.showing', { from, to, total })}</p>
+      ) : null}
       {count > 1 ? (
         <Pager
           variant="catalogue"
@@ -227,6 +237,7 @@ function Panel({
   chevron = false,
   loading = false,
   listingPage = false,
+  unavailable = false,
   empty,
   notice,
   footer,
@@ -241,15 +252,26 @@ function Panel({
   /** Until the read answers, keep a known listing total and show placeholders. */
   loading?: boolean
   listingPage?: boolean
+  unavailable?: boolean
   empty: ReactNode
   /** Above the rows: a read that failed while others answered. */
   notice?: ReactNode
   footer: ReactNode
   children: ReactNode
 }) {
+  const sortSlot = <div className={styles.sortSlot}>{sort}</div>
+  if (unavailable) {
+    return (
+      <>
+        {sortSlot}
+        {notice}
+        {footer}
+      </>
+    )
+  }
   return (
     <>
-      <div className={styles.sortSlot}>{sort}</div>
+      {sortSlot}
       {empty ?? (
         <>
           {notice}
@@ -356,8 +378,10 @@ export function ShopActivityListings({
   }) {
   // Figma's phone Buy is a label alone; the desktop one leads with the price tag (`general/sale`).
   const phone = useMediaQuery(PHONE)
+  const unavailable = Boolean(failed && rows.length === 0)
   return (
     <Panel
+      unavailable={unavailable}
       label={pdpText('activity.listings')}
       listingPage
       loading={!loaded && !failed && rows.length === 0}
@@ -398,7 +422,15 @@ export function ShopActivityListings({
         ) : null
       }
       footer={
-        total > 0 ? <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.listings')} /> : null
+        total > 0 ? (
+          <ShopActivityFooter
+            page={page}
+            total={total}
+            onPage={onPage}
+            showRange={!unavailable}
+            label={pdpText('activity.listings')}
+          />
+        ) : null
       }
     >
       {rows.map((r) => (

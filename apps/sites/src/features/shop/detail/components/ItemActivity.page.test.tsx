@@ -76,6 +76,8 @@ describe("the listing page", () => {
     }));
     fireEvent.click(await screen.findByRole("button", { name: "Next page" }));
     const failed = await screen.findByRole("alert");
+    expect(screen.queryByRole("columnheader")).toBeNull();
+    expect(screen.queryByText(/^Showing /)).toBeNull();
     expect(screen.getByRole("button", { name: "Previous page" })).toBeEnabled();
     expect(screen.queryByTestId("activity-listing")).toBeNull();
     fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));

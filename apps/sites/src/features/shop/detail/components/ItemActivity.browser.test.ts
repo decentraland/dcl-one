@@ -79,12 +79,17 @@ describe("when the activity block is drawn at Figma's phone width", () => {
 
 it.each([1280, 390])("keeps the listing rows and pager in place while page 208 loads at %i px", async (width) => {
   const { listings } = await measure(width);
-  const pending = await page.evaluate<{ heights: number[]; height: number; fits: boolean; total: string }>(`(() => {
+  const pending = await page.evaluate<{ heights: number[]; centered: boolean; rowsHeight: number; fits: boolean; total: string }>(`(() => {
     const table = document.querySelector('#frame-pending [data-testid="item-activity"]');
     const nav = table.querySelector("nav[data-layout]");
     return {
       heights: [...table.querySelectorAll('[data-testid="activity-placeholder"]')].map(r => Math.round(r.getBoundingClientRect().height)),
-      height: Math.round(table.getBoundingClientRect().height),
+      centered: [...table.querySelectorAll('[data-testid="activity-placeholder"]')].every(row => {
+        const bar = row.firstElementChild.getBoundingClientRect();
+        const outer = row.getBoundingClientRect();
+        return Math.abs(bar.top - outer.top - (outer.bottom - bar.bottom)) <= 1;
+      }),
+      rowsHeight: table.querySelector('[role="rowgroup"]').offsetHeight,
       fits: nav.scrollWidth <= nav.clientWidth && nav.getBoundingClientRect().right <= innerWidth
         && nav.parentElement.querySelector("p").scrollWidth <= nav.parentElement.querySelector("p").clientWidth
         && [...nav.querySelectorAll("button")].every((button) => {
@@ -96,7 +101,8 @@ it.each([1280, 390])("keeps the listing rows and pager in place while page 208 l
   })()`);
   expect(pending.total).toBe("Showing 1036-1040 of 1040");
   expect(pending.heights).toEqual(Array(5).fill(listings.row));
-  expect(pending.height).toBe(listings.height);
+  expect(pending.centered).toBe(true);
+  expect(pending.rowsHeight).toBe(await page.evaluate<number>(`document.querySelector('#frame-listings [role="rowgroup"]').offsetHeight`));
   expect(pending.fits).toBe(true);
 });
 
