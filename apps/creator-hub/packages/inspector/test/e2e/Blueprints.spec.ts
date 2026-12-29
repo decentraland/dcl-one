@@ -244,7 +244,7 @@ test.describe('Blueprints', () => {
     await expect(tab).not.toHaveText('Scene');
   });
 
-  test('paste in the tab it was copied in, and nothing in another', async () => {
+  test('paste in another tab, take it back, and paste in the tab it was copied in', async () => {
     const tabs = page.getByRole('tablist', { name: 'Open in the editor' }).getByRole('tab');
     await page.keyboard.press('ControlOrMeta+w');
     await expect(tabs).toHaveCount(1);
@@ -256,9 +256,11 @@ test.describe('Blueprints', () => {
     await page.locator(Hierarchy.getItemAreaSelectorById(copy)).first().dblclick();
     await expect(tabs).toHaveCount(2);
     await page.keyboard.press('ControlOrMeta+v');
-    // Longer than an edit takes to show as one that isn't saved.
-    await page.waitForTimeout(500);
-    await expect(page.locator('.Hierarchy .Tree:visible')).toHaveCount(1);
+    const inTab = page.locator('.Hierarchy .Tree:visible');
+    await expect(inTab.filter({ hasText: 'Plain' })).not.toHaveCount(0);
+    await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
+    await undo();
+    await expect(inTab).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Close Coal', exact: true })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+w');
