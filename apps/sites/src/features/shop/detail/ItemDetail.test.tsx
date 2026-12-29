@@ -998,6 +998,25 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(red(buy)).toBe("text");
       expect((await screen.findByTestId("cta-make-offer")).compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     });
+
+    it.each([
+      ["a copy of an item", {}, true, "Epic", "Wearable"],
+      ["a NAME", { category: "ens", itemId: null, data: { ens: { subdomain: "nacho" } } }, true, null, "NAME"],
+      ["LAND with the Marketplace off", { category: "parcel", itemId: null, data: { parcel: { x: 12, y: -4, description: null, estate: null } } }, false, null, "parcel"],
+    ] as const)("should tag %s with the rarity it has, if any, and what it is", async (_, asset, marketplace, rarity, category) => {
+      onTestFinished(marketplaceOn(marketplace));
+      const row = tokenNft();
+      tokenPage({
+        tokenId: "42",
+        session: "web3",
+        overrides: {
+          "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: null, chainId: 1, network: "ETHEREUM", activeOrderId: null, ...asset }, order: null }] } : { data: [] }),
+          "/v3/catalog/unified": { data: [], total: 0 },
+        },
+      });
+      const tags = await screen.findByTestId("detail-tags");
+      expect([...tags.children].map((tag) => tag.textContent)).toEqual(rarity ? [rarity, category] : [category]);
+    });
   });
 
   describe("the network an item's sales are read on", () => {
