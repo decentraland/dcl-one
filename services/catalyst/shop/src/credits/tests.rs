@@ -4483,6 +4483,85 @@ async fn processing_order(app: &Router, state: &SharedState, addr: &str, tag: &s
     session
 }
 
+/// Only a Checkout order with no payment recorded is one the buyer can go back to.
+#[tokio::test]
+async fn the_credit_orders_tell_an_unpaid_checkout_from_a_payment_on_its_way() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let w = scratch_wallet();
+    let status = async || {
+        let path = format!("/credits/users/{}/credit-orders", w.address);
+        let (status, out) = call(&app, &w, "get", &path, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        out["orders"][0]["status"].as_str().unwrap().to_string()
+    };
+
+    let (_, session) = session_order_fixture(&state, &w.address).await;
+    assert_eq!(status().await, "initiated");
+    for (kind, payment_status, expected) in [
+        ("checkout.session.completed", "unpaid", "processing"),
+        (
+            "checkout.session.async_payment_succeeded",
+            "paid",
+            "credited",
+        ),
+    ] {
+        let event = session_event(
+            &unique("evt_order_list"),
+            kind,
+            &session,
+            Some(payment_status),
+            500,
+            "usd",
+        );
+        assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        assert_eq!(status().await, expected);
+    }
+    // Refunded in part, then whole.
+    for (cents, expected) in [(100, "partially_reversed"), (500, "reversed")] {
+        state
+            .credits
+            .record_charge_refund(&format!("pi_{session}"), cents, &unique("evt_order_list"))
+            .await
+            .unwrap();
+        assert_eq!(status().await, expected);
+    }
+
+    // Charged at once, and not what the order asks.
+    for (cents, currency) in [(400, "usd"), (500, "eur")] {
+        let (_, session) = session_order_fixture(&state, &w.address).await;
+        assert_eq!(status().await, "initiated");
+        let event = session_event(
+            &unique("evt_order_list"),
+            "checkout.session.completed",
+            &session,
+            Some("paid"),
+            cents,
+            currency,
+        );
+        assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        assert_eq!(status().await, "processing");
+    }
+
+    // No page to go back to: a payment without Checkout, and an order whose session never came back.
+    for (order_id, payment_intent) in [(None, Some(unique("pi"))), (Some(unique("ord")), None)] {
+        sqlx::query(
+            "INSERT INTO credits.purchases (address, sku, credits, amount_cents, currency, order_id, stripe_payment_intent) \
+             VALUES ($1, 'settle-pack', 50, 500, 'usd', $2, $3)",
+        )
+        .bind(&w.address)
+        .bind(order_id)
+        .bind(payment_intent)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status().await, "processing");
+    }
+    delete_events(&pool, "evt_order_list").await;
+    cleanup(&pool, &w.address).await;
+}
+
 #[tokio::test]
 async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() {
     let Some(pool) = pool().await else { return };
@@ -7462,6 +7541,44 @@ async fn the_split_vector_reserves_its_part_and_signs_the_same_credit_at_any_siz
             10,
             "and what is reserved"
         );
+        let share = |id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT purchase_wei::text FROM credits.authorizations WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            share(v["credit"]["id"].as_str().unwrap().to_string()).await,
+            "30",
+            "a Credits part is all its purchase's"
+        );
+
+        // The whole price: the purchase's share is the value without the headroom.
+        let (status, whole) = call_signed(
+            &lane,
+            &wallet,
+            "/credits/credits/authorize",
+            WEB3,
+            json!({ "usdPriceCents": 30, "tradeId": "5b1a" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{buffer} bps, {headroom}%: {whole}");
+        let value =
+            alloy_primitives::U256::from_str_radix(whole["credit"]["amount"].as_str().unwrap(), 10)
+                .unwrap();
+        assert_eq!(
+            share(whole["credit"]["id"].as_str().unwrap().to_string()).await,
+            (value * alloy_primitives::U256::from(100u64))
+                .div_ceil(alloy_primitives::U256::from(headroom))
+                .to_string(),
+            "{buffer} bps, {headroom}%: {whole}"
+        );
     }
 
     db.drop().await;
@@ -7644,6 +7761,7 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
             quoted_cents: 200,
             charged_cents: 200,
             amount_wei: "1",
+            purchase_wei: None,
             oracle_rate: "1",
             oracle_decimals: 8,
             source: None,
@@ -8242,6 +8360,10 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
     let (_, out) = deliver(&app, &settled(&mismatched, 400)).await;
     assert_eq!(out["detail"], "processed");
     assert_eq!(session_order_row(&pool, &mismatched).await.0, "pending");
+    // Charged at once, and not its amount.
+    let (_, charged) = session_order_fixture(&state, &addr).await;
+    let (_, out) = deliver(&app, &settled(&charged, 400)).await;
+    assert_eq!(out["detail"], "processed");
     // Processing, its outcome never delivered.
     let lost = processing_order(&app, &state, &addr, "evt_stale").await;
     // Processing, but recent: its debit may still be on its way.
@@ -8254,6 +8376,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
 
     let aged = vec![
         mismatched.clone(),
+        charged.clone(),
         lost.clone(),
         unseen.clone(),
         credited.clone(),
@@ -8273,7 +8396,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
     assert_eq!(
         stale,
         super::orders::StaleProcessing {
-            count: 2,
+            count: 3,
             oldest_order: Some(order_of_session(&pool, &mismatched).await),
         }
     );
@@ -8293,7 +8416,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
     super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
-    for session in [&mismatched, &lost, &recent, &unseen] {
+    for session in [&mismatched, &charged, &lost, &recent, &unseen] {
         assert_eq!(session_order_row(&pool, session).await.0, "pending");
     }
 
@@ -11944,6 +12067,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
                 quoted_cents: 500,
                 charged_cents: 500,
                 amount_wei: "1",
+                purchase_wei: None,
                 oracle_rate: "1",
                 oracle_decimals: 8,
                 source: None,
@@ -13833,6 +13957,17 @@ mod card_admission_tests {
             orders.push(id.to_owned());
         }
         assert_eq!(sessions.lock().unwrap().len(), 3);
+        let listed = async || {
+            let path = format!("/shop-api/v1/users/{}/credit-orders", wallet.address);
+            let (status, out) = call(&api, &wallet, "get", &path, &[], None).await;
+            assert_eq!(status, StatusCode::OK, "{out}");
+            let status_of = |id: &String| {
+                let rows = out["orders"].as_array().unwrap();
+                rows.iter().find(|row| row["id"] == id.as_str()).unwrap()["status"].clone()
+            };
+            orders.iter().map(status_of).collect::<Vec<_>>()
+        };
+        assert_eq!(listed().await, ["initiated"; 3]);
         let paid = json!({"id":"evt_resume_paid","type":"checkout.session.completed","data":{"object":{"id":"cs_resume_0","payment_intent":"pi_resume_0","payment_status":"paid","amount_total":500,"currency":"usd"}}}).to_string();
         assert_eq!(deliver(&api, &paid).await.0, StatusCode::OK);
         sessions.lock().unwrap()[1] =
@@ -13870,6 +14005,16 @@ mod card_admission_tests {
         let (status, out) = resume(&orders[2]).await;
         assert_eq!(status, StatusCode::OK, "{out}");
         assert_eq!(out["url"], "https://example.com/pay");
+        assert_eq!(listed().await, ["credited", "abandoned", "initiated"]);
+        // Reopening it opened no other session, so there is still one page to pay each order on.
+        assert_eq!(sessions.lock().unwrap().len(), 3);
+
+        // Paid, its webhook still on its way: Stripe's word keeps the page closed.
+        sessions.lock().unwrap()[2] =
+            json!({"id": "cs_resume_2", "status": "complete", "payment_status": "paid"});
+        let (status, out) = resume(&orders[2]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{out}");
+        assert_eq!(out["status"], "processing");
         server.abort();
     }
 

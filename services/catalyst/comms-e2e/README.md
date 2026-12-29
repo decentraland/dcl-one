@@ -355,7 +355,7 @@ jitter; `hold` starts a given time after the call.
 
 `tests/fixtures/link_conformance.json` holds the loss, burst, reordering and delays that a set of
 profiles must show, and what a stream shows under repeated holds, computed from these definitions. The relay's model is tested against it on a
-virtual clock, and another model of the same profiles can read the same file.
+virtual clock. The Explorer's `link_sim.rs` has its own tests and does not read this fixture.
 
 ## Limits
 

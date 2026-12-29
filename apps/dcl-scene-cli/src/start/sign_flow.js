@@ -167,6 +167,13 @@ const signInit = () => {
   // from the page too, through the same resource a program would use.
   const cancel = $('sign-cancel');
   const deployToken = new URLSearchParams(location.hash.replace(/^#/, '')).get('token');
+  // The panel's own POSTs carry what this page was handed: the run's token
+  // (a browser that opened the edit link) and the token of the signing link.
+  const signHeaders = () => ({
+    'content-type': 'application/json',
+    ...pageAuthHeaders(),
+    ...(deployToken ? { 'x-deploy-token': deployToken } : {}),
+  });
   if (cancel && deployToken) {
     cancel.hidden = false;
     cancel.addEventListener('click', async () => {
@@ -211,20 +218,26 @@ const signInit = () => {
           await pageRememberWallet(address);
         } catch {}
       }
+      // A refused check is a refused signature: said before the wallet opens.
+      let refused = '';
       try {
-        const pf = await (
-          await fetch(panel.dataset.api.replace(/\/sign$/, '/preflight'), {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ address }),
-          })
-        ).json();
-        if (pf.verdict === 'may_not') {
-          status('err', '✗ ' + pf.why + (pf.remedy ? ' — ' + pf.remedy : ''));
-          go.disabled = false;
-          return;
+        const pre = await fetch(panel.dataset.api.replace(/\/sign$/, '/preflight'), {
+          method: 'POST',
+          headers: signHeaders(),
+          body: JSON.stringify({ address }),
+        });
+        if (pre.status === 403) {
+          refused = (await pre.text()).trim();
+        } else {
+          const pf = await pre.json();
+          if (pf.verdict === 'may_not') {
+            status('err', '✗ ' + pf.why + (pf.remedy ? ' — ' + pf.remedy : ''));
+            go.disabled = false;
+            return;
+          }
         }
       } catch {}
+      if (refused) throw new Error(refused);
       // A rebuild while the wallet is opening can retire the prepared entity.
       // Check before asking for a signature that the server would reject.
       const review = await fetch(location.href, { headers: { accept: 'text/html', ...pageAuthHeaders() } });
@@ -249,18 +262,18 @@ const signInit = () => {
       }
       status('info', 'Sending the signed deployment…');
       startPolling();
-      const r = await (
-        await fetch(panel.dataset.api, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            address,
-            signature,
-            entityId: panel.dataset.entityId,
-            deleteSignature,
-          }),
-        })
-      ).json();
+      const sent = await fetch(panel.dataset.api, {
+        method: 'POST',
+        headers: signHeaders(),
+        body: JSON.stringify({
+          address,
+          signature,
+          entityId: panel.dataset.entityId,
+          deleteSignature,
+        }),
+      });
+      if (sent.status === 403) throw new Error((await sent.text()).trim());
+      const r = await sent.json();
       stopPolling();
       const last = await progress();
       if (last) draw(last);

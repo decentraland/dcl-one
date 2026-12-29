@@ -103,6 +103,50 @@ describe("useSuggestedForYou when the visitor changes account", () => {
   });
 });
 
+describe("the rail while its next answer is read", () => {
+  const contract = toCatalogItem(catalogRow(PRIMARY_WEARABLE)).contractAddress.toLowerCase();
+  const few = rows.slice(0, 2);
+  const enough = [...rows, { ...catalogRow({ ...PRIMARY_WEARABLE, itemId: "104", name: "Hat 4" }), reason: { kind: "seed_similar" } }];
+
+  /** My Favorites' rail: saving an item leaves it out, and what else to suggest is read again. */
+  async function saving(answered: typeof rows, personalized = true) {
+    let next!: (body: unknown) => void;
+    let reads = 0;
+    const client = catalogClient("ok", {
+      "/v3/catalog/suggested": () => (reads++ === 0 ? { data: answered, personalized, algorithm: "fixture" } : new Promise((resolve) => (next = resolve))),
+    });
+    const page = (exclude?: string[]) => (
+      <ShopHarness session="web3" client={client} remoteFlags={ON}>
+        <SuggestedForYouRow title="More like what you saved" exclude={exclude} />
+      </ShopHarness>
+    );
+    const view = render(page());
+    await waitFor(() => expect(screen.queryByTestId("suggested-row-skeleton")).toBeNull());
+    await settle();
+    const before = screen.queryAllByTestId("card").length;
+    view.rerender(page([`${contract}-101`]));
+    await waitFor(() => expect(reads).toBe(2));
+    return { before, names: () => screen.queryAllByTestId("card").map((card) => card.textContent), answer: (data: typeof rows) => act(async () => next({ data, personalized: true, algorithm: "fixture" })) };
+  }
+
+  it.each<[string, () => ReturnType<typeof saving>]>([
+    ["had too few", () => saving(few)],
+    ["wasn't this visitor's", () => saving(enough, false)],
+  ])("shows none of the last answer's cards when that one %s to show", async (_, page) => {
+    const rail = await page();
+    expect(rail.before).toBe(0);
+    expect(rail.names()).toEqual([]);
+    await rail.answer(few);
+    await waitFor(() => expect(screen.queryByText("More like what you saved")).toBeNull());
+  });
+
+  it("keeps the cards it was showing, without the one saved, though fewer than it would open with", async () => {
+    const rail = await saving(enough);
+    expect(rail.before).toBe(4);
+    expect(rail.names()).toEqual([expect.stringContaining("Hat 2"), expect.stringContaining("Hat 3"), expect.stringContaining("Hat 4")]);
+  });
+});
+
 describe("Suggested for you behind its flag", () => {
   function row(remoteFlags?: Record<string, boolean>) {
     const client = catalogClient();

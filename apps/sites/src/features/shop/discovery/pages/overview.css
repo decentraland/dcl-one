@@ -38,8 +38,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 24px;
 }
-.shop-overview__empty,
-.shop-overview__error {
+.shop-overview__empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -52,8 +51,7 @@
 .shop-overview__empty h2 {
   margin: 0;
 }
-.shop-overview__empty p,
-.shop-overview__error p {
+.shop-overview__empty p {
   margin: 0;
   color: var(--ui-muted);
 }

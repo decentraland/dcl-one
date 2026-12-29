@@ -20,6 +20,11 @@
   padding: var(--dcl-space-24) var(--dcl-space-16) var(--dcl-space-48);
   color: var(--dcl-neutrals-snow);
 }
+/* A page that is only a notice: as wide as the page, not as the notice. */
+.shop-land-page--notice {
+  box-sizing: border-box;
+  width: 100%;
+}
 .shop-land-page h1 {
   margin: 0;
   font-size: 28px;

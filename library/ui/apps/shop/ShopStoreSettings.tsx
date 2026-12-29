@@ -210,6 +210,7 @@ export function ShopStoreSettingsForm({
           />
         )
       })}
+      {status}
       <div className={styles.actions}>
         <Button
           type="submit"
@@ -221,7 +222,6 @@ export function ShopStoreSettingsForm({
           {busy ? 'Saving…' : 'Save'}
         </Button>
       </div>
-      {status}
     </form>
   )
 }

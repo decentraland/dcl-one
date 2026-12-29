@@ -1,7 +1,8 @@
 //! The self replica's recording, one JSON object a line:
 //!
 //! - `header`, first: `format` ([`FORMAT`]), `clock` (what `t` counts), `tickMs` (the server
-//!   model's tick), `seed`, `offsetEast` (metres the ghost is drawn east of where it plays; its
+//!   model's tick), `seed`, `tier` (how often the server model sends the ghost the player: `near`,
+//!   `mid` or `far`), `offsetEast` (metres the ghost is drawn east of where it plays; its
 //!   recorded `pos` has it taken off), `tuning` (what reaches the ghost and where it is
 //!   drawn, as `/self_replica status` reports it), `playback` (how every remote avatar plays, the
 //!   ghost among them, as `/remote_playback show` reports it) and `net` (the conditions, as

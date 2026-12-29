@@ -11,7 +11,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use catalyst_comms_e2e::engine::{Ctx, expect_or};
-use catalyst_comms_e2e::fault::{Direction, Fate, Fault, FaultLink, Jitter, LinkProfile, windows};
+use catalyst_comms_e2e::fault::{
+    Direction, Fate, Fault, FaultLink, HELD_FOR_GOOD, Jitter, LinkProfile, Stall, windows,
+};
 use catalyst_comms_e2e::pulse::{ConnectOptions, HandshakeOptions, HandshakeOutcome, PulseBot};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -1545,6 +1547,55 @@ async fn a_delay_keeps_packets_in_order() {
     assert_eq!(back, (10..60).collect::<Vec<u8>>());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_ended_hold_over_repeating_stalls_does_not_stop_the_relay() {
+    let ctx = ctx("udp-hold-forever");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    let every_600_ms = LinkProfile {
+        stall: Some(Stall {
+            at_ms: Some(0.0),
+            ms: 500.0,
+            every_ms: Some(600.0),
+            spread_ms: 0.0,
+        }),
+        ..LinkProfile::default()
+    };
+    // the shared case `handover`
+    let handover = LinkProfile {
+        delay_ms: 40.0,
+        jitter_ms: 5.0,
+        jitter: Jitter::Nr,
+        stall: Some(Stall {
+            at_ms: None,
+            ms: 1500.0,
+            every_ms: Some(15_000.0),
+            spread_ms: 3000.0,
+        }),
+        ..LinkProfile::default()
+    };
+    for profile in [every_600_ms, handover] {
+        for lasts in [Duration::MAX, HELD_FOR_GOOD] {
+            link.set(Direction::Uplink, Fault::Path(profile));
+            link.hold(Direction::Uplink, Duration::ZERO, lasts).unwrap();
+            let packets = link.counters().up_packets;
+            client.send(b"one").await.unwrap();
+            client.send(b"two").await.unwrap();
+            expect_or(&ctx, "the relay takes both", SOON, || {
+                (link.counters().up_packets == packets + 2)
+                    .then_some(())
+                    .ok_or(format!("{lasts:?}: {:?}", link.counters()))
+            })
+            .await
+            .unwrap();
+        }
+    }
+    assert_eq!(receive(&client, QUIET).await, None);
+}
+
 /// A delay too long for the clock holds what it delays; the relay goes on relaying.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delay_too_long_for_the_clock_does_not_stop_the_relay() {
@@ -1630,7 +1681,11 @@ async fn a_path_carries_out_its_profile_on_real_packets() {
     let back = echoes(&client, 100).await;
     let order: Vec<u8> = back.iter().map(|(_, index)| *index).collect();
     assert_eq!(order, (0..100).collect::<Vec<u8>>());
-    assert!(back[0].0 >= ms(10), "{:?}", back[0]);
+    // `echoes` reads only after its last send, so time one packet on its own: 60 ± 50 ms
+    let sent = std::time::Instant::now();
+    client.send(&[100]).await.unwrap();
+    assert!(receive(&client, SOON).await.is_some());
+    assert!(sent.elapsed() >= ms(10), "back after {:?}", sent.elapsed());
 
     up(jittered(Jitter::Uniform));
     let back = echoes(&client, 100).await;
@@ -1821,8 +1876,9 @@ async fn packets_on_a_path_do_not_hold_the_port_after_the_link_is_dropped() {
         .await
         .unwrap();
     let client = udp_client(&link).await;
+    // the reply waits on its way back, holding the socket of the link's own port
     link.set(
-        Direction::Both,
+        Direction::Downlink,
         Fault::Path(LinkProfile {
             delay_ms: 60_000.0,
             ..LinkProfile::default()
