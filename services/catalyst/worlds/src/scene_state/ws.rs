@@ -23,6 +23,9 @@ use super::protocol::{MessageType, decode_message, encode_init_message, encode_m
 use super::scene::{Scene, SceneIdentity};
 use super::{SceneHostState, SceneKey, SharedState, loader};
 
+/// What each socket keeps allocated to read into. The library's default is 128 KiB; a larger message still grows it.
+const READ_BUFFER_BYTES: usize = 16 * 1024;
+
 /// What a socket joins: a hosted scene, or one loaded once the client is admitted.
 enum Target {
     Hosted(Arc<Scene>),
@@ -223,6 +226,7 @@ pub async fn ws_upgrade(
     let route = format!("/ws/{scene_name}");
     let paths = candidate_paths(&headers, uri.path(), &route);
     let ws = ws
+        .read_buffer_size(READ_BUFFER_BYTES)
         .max_frame_size(state.settings.ws_max_frame_bytes)
         .max_message_size(state.settings.ws_max_frame_bytes);
     let caller_ip = crate::shared::client_ip::client_ip(&headers);
