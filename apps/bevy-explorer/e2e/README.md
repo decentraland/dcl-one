@@ -380,8 +380,8 @@ stub, a `/changerealm` refused while banned, including for a new sign-in before 
 `driver/builder-stub.ts` (a loopback builder that serves preview grants: a collection's item
 listing, its access check (`GET /v1/collections/{id}/preview-access`) and the files under a grant,
 whose layout and times it checks but not its signatures; `DCL_E2E_BUILDER_PORT`, 18746 by default,
-closed with the file) and `selfPreviewBuilderCollections`: the drafts lead the wearables grid and
-the emotes list, the listing and the access check are signed, a collection answering 403 adds a
+closed with the file) and `selfPreviewBuilderCollections`: the draft wearable leads the wearables
+grid and the draft emote is listed, the listing and the access check are signed, a collection answering 403 adds a
 line to the `Preview session` notice, an equipped draft renders after a file read refused as
 expired led to a new token, and a read refused as invalid is signed once more and then fails the
 collection as unreachable; `/self_preview_state` holds no token. On the web those scenarios are todos, as
@@ -708,7 +708,7 @@ change on the left updates what is on the right in the same change, then runs th
 | A file under `apps/bevy-explorer/src/play` (the Sites `/play` web host, which Sites compiles) | Nothing here: the suite drives `react-web`'s web artifact and reads none of that folder, and this workflow's `paths` filter excludes it. A change to the shared HUD it hosts (`library/ui/apps/hud`, `library/explorer-core`) follows the rows above | none |
 | The CI workflow's file, its job names, the `bevy-explorer-web-<sha>` artifact or the status comment's sections | `tooling/bevy-e2e-inputs.py`, `tooling/bevy-e2e-report.py` and their tests | the tooling tests |
 | The self-preview launch options (`selfPreviewBuilderCollections`, `selfPreviewWearables`, `selfPreviewEmotes`, `forceOpenBackpack`: `crates/system_api_types/src/launch_options.rs`, `web_params.rs`), the Backpack's `Preview session` notice, `/self_preview_state`, or `/profile_requests`' `ownVersion`, `peerVersion`, `deployPending` and `localEdits` | `launchArgs`, `withLaunchParams` and `BACKPACK_HUD` in `driver/session.ts` and `test/session.test.ts`; `PREVIEW_NOTICE` in `specs/backpack.ts`; `specs/self-preview.test.ts`; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `pnpm test`; `cargo test -p restricted_actions self_preview`; the scenarios in CI |
-| The builder preview: `bridge-scene/src/domains/builderPreview.ts` (the builder routes it reads, its signed requests, renewal), `setPreviewCollection` and its checks (`crates/restricted_actions/src/self_preview/builder.rs`), the draft URN type, the notice's failure line (`failureNotice`), or `/self_preview_state`'s `collections` and `privateReads` | `driver/builder-stub.ts` (the routes and their shapes); `specs/builder-preview.test.ts` | `pnpm test`; `cargo test -p restricted_actions self_preview`; the scenarios natively |
+| The builder preview: `bridge-scene/src/domains/builderPreview.ts` (the builder routes it reads, its signed requests), the engine's grant renewal, `setPreviewCollection` and its checks (`crates/restricted_actions/src/self_preview/builder.rs`), the draft URN type, the notice's failure line (`failureNotice`), or `/self_preview_state`'s `collections` and `privateReads` | `driver/builder-stub.ts` (the routes and their shapes); `specs/builder-preview.test.ts` | `pnpm test`; `cargo test -p restricted_actions self_preview`; the scenarios natively |
 | A scenario the HUD can no longer run, or a Gap whose feature landed | A `todo` with the reason, or the todo back into a scenario; its header row and the scenario map | the scenarios in CI |
 
 ```sh

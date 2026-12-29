@@ -213,7 +213,7 @@ export function registerEmotes(ctx: Ctx): void {
     if (previewUrns != null || builderCollections != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       const drafts = (builderCollections != null ? await builderDrafts(builderCollections, 'emote') : []).map(
-        (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, draft: true, thumbnail: d.def.thumbnailUrl, slot: slotByItem.get(d.urn) })
+        (d): Emote => ({ urn: d.urn, name: d.name, description: d.description, rarity: d.rarity, draft: true, thumbnail: d.def.thumbnailUrl })
       )
       for (const draft of drafts) seen.add(draft.urn)
       // The slots keep the player's own emotes, which the wheel and the Backpack find in this list.
@@ -222,12 +222,13 @@ export function registerEmotes(ctx: Ctx): void {
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
         if (def == null) return []
-        return [{ ...collectionEmote(base, urn, def), slot: slotByItem.get(urn) }]
+        return [collectionEmote(base, urn, def)]
       })
       // read again after the waits, so an emote moved meanwhile shows in its new slot
       const slots = slotsNow()
       const emotes = [...baseEmotes, ...drafts, ...previewed].map((e) => ({ ...e, slot: slots.get(itemUrn(e.urn)) }))
-      send(emotes)
+      // a resend after the drafts changed only logs the throw, so the list itself says it is short
+      send(emotes, failed.size > 0)
       if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)
       return
     }

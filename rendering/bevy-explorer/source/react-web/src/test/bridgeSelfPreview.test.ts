@@ -214,10 +214,13 @@ describe('self-preview emotes', () => {
     const { sent, ask } = ctxFor(emotes.registerEmotes)
     getJson.mockRejectedValueOnce(new Error('lambdas down'))
     await expect(ask('getEmotes')).rejects.toThrow('no answer for 1 preview emotes')
+    // a resend that only logs the throw still tells the page the list is short
+    expect(sent.at(-1)).toMatchObject({ kind: 'emotes', failed: true })
     getJson.mockResolvedValueOnce({ emotes: [{ id: 'urn:emote:x', name: 'Dance', rarity: 'rare' }] })
     await ask('getEmotes')
     const message = sent.at(-1)
     expect(message?.kind === 'emotes' && message.emotes.at(-1)?.urn).toBe('urn:emote:x')
+    expect(message?.kind === 'emotes' && message.failed).toBeFalsy()
   })
 
   it('reads the owned catalog outside a self-preview session', async () => {

@@ -91,7 +91,8 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   the browser holds a copy without the headers and answers the engine's request with it, which
   fails. The engine's own cache is read first, so a url it holds is not downloaded again. A
   download named by a content hash, and one with no cache key (preview content, an inline
-  entity's files), keep the browser's cache.
+  entity's files), keep the browser's cache, except a read under a private prefix (a builder
+  draft's files and pictures), which the browser never stores.
 - **Two GPUs: Chrome takes the low-power one.** On a laptop with integrated and discrete GPUs,
   Chrome's WebGPU renders on the integrated one while native wgpu takes the discrete one: on one
   laptop the same web build ran much slower (measurements (evidence supplied for the task)).
