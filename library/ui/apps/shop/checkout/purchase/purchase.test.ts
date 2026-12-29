@@ -996,6 +996,30 @@ describe("a Credits payment whose transaction has no receipt, checked in the buy
     expect([...s.h.storage.data.keys()].filter((k) => k.includes("checkout"))).toEqual([]);
   });
 
+  it("ended and paid for again by another tab, isn't ended or paid for from this one's copy", async () => {
+    const s = await sent();
+    s.node.lines = [line("EXPIRED")];
+    later(EXPIRY);
+    await s.check();
+    // Both hold what the first check saw.
+    const [other, stale] = [s.tab(), s.tab()];
+    later(15 * MINUTE);
+    expect(await other.check()).toMatchObject({ status: "failed" });
+    s.h.relay.state.confirm = "success";
+    const relayed = s.h.relay.posts.length;
+    await other.pay();
+    s.h.chain.receipts.set(other.group().txHash!.toLowerCase(), "success");
+    expect(await other.check()).toMatchObject({ status: "confirmed" });
+    other.store.removeLines(other.group().lineIds);
+    other.store.replaceCheckout(null);
+    expect(s.h.relay.posts).toHaveLength(relayed + 1);
+    expect(await stale.check()).toEqual(s.paid);
+    expect([...s.h.storage.data.keys()].filter((k) => k.includes("checkout"))).toEqual([]);
+    expect(await stale.pay()).toMatchObject({ status: "skipped" });
+    expect(s.asked("authorizeCreditBatch")).toBe(2);
+    expect(s.h.relay.posts).toHaveLength(relayed + 1);
+  });
+
   it("is left to a caller that reads the credit's record itself", async () => {
     const s = await sent();
     s.node.lines = [line("SETTLED", { txHash: HASH })];

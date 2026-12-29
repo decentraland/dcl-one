@@ -1018,6 +1018,22 @@ describe("a MANA payment whose answer was lost", () => {
         expect(b.relay.posts).toHaveLength(2);
       });
 
+      it("ended and paid for again by the other tab, isn't paid for from this one's copy", async () => {
+        const b = await unconfirmed({ mint: true });
+        const stale = b.tab();
+        b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+        expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+        later(25 * HOUR);
+        b.relay.mines = true;
+        expect(await b.pay()).toMatchObject({ status: "confirmed" });
+        b.store.removeLines(b.group().lineIds);
+        b.store.replaceCheckout(null);
+        await stale.checkAgain();
+        expect(await b.pay(stale)).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.relay.posts).toHaveLength(2);
+        expect(b.signatures()).toBe(2);
+      });
+
       it("ended by the other tab, isn't sent again from this one's copy", async () => {
         const b = await unconfirmed({ mint: true });
         const other = b.tab();

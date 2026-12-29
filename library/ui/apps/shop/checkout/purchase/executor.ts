@@ -1197,16 +1197,19 @@ async function followCredit(deps: CheckoutDeps, progress: GroupProgress): Promis
  * notes it on the group. One stored with no expiry stays pending. What another page made of the group meanwhile stands.
  */
 async function creditStillHeld({ store, manaEvidence }: CheckoutDeps, progress: GroupProgress): Promise<GroupResult | null> {
-  if (!manaEvidence) return { status: "pending", txHash: progress.txHash };
+  const waiting: GroupResult = { status: "pending", txHash: progress.txHash };
+  if (!manaEvidence) return waiting;
   const credit = ({ creditExpiresAt, creditOverAt, key }: GroupProgress) => ({ creditExpiresAt: creditExpiresAt ?? null, chainId: key.chainId, expiryProvenAt: creditOverAt ?? null });
   const over = await expiredCredit(credit(progressOf(store, progress.keyId) ?? progress), (chainId) => manaEvidence.finalizedTime(chainId));
   store.syncCheckout();
   const moved = movedOn(store, progress);
-  if (moved || over === "released") return moved;
+  if (moved) return moved;
+  // A checkout storage no longer holds was ended by another page, which may have paid again since: nothing is written back.
+  if (over === null || !store.checkoutKept()) return waiting;
+  if (over === "released") return null;
   const now = progressOf(store, progress.keyId);
-  // A checkout storage no longer holds was ended by another page: it isn't written back.
-  if (over === "expiring" && now && expiryProvenSince(credit(now)) === null && store.checkoutKept()) dispatchSafe(store, progress.keyId, { type: "creditOver" });
-  return { status: "pending", txHash: progress.txHash };
+  if (now && expiryProvenSince(credit(now)) === null) dispatchSafe(store, progress.keyId, { type: "creditOver" });
+  return waiting;
 }
 
 /**
