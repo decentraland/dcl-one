@@ -683,7 +683,7 @@ export default function ItemDetail() {
   // The offer dialog opened in place from the Offers tab (below).
   const [offering, setOffering] = useState(false);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
-  const ownResalesId = useId();
+  const buttonsNoteId = useId();
   // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
   const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
@@ -962,7 +962,6 @@ export default function ItemDetail() {
         <Button variant="secondary" size="lg" startIcon={<GeneralEdit size={24} aria-hidden="true" />} onClick={() => (picksCopy ? openActivity("owners") : openOffer?.())} data-testid="cta-make-offer">
           {pdpText("itemDetail.makeOffer")}
         </Button>
-        {picksCopy ? <p>{pdpText("itemDetail.offerOnCopy")}</p> : null}
       </div>
     ) : null;
   // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
@@ -993,17 +992,25 @@ export default function ItemDetail() {
       data-testid="buy-resale"
       aria-controls="shop-resales"
       aria-disabled={onlyOwnResales || undefined}
-      aria-describedby={onlyOwnResales ? ownResalesId : undefined}
+      aria-describedby={onlyOwnResales ? buttonsNoteId : undefined}
       onClick={openResales}
     >
       {pdpText("itemDetail.buyResale")}
     </Button>
   ) : null;
-  const ownResales = onlyOwnResales ? (
-    <p id={ownResalesId} className="shop-pdp__note">
-      {pdpText("itemDetail.ownResales", { count: resales.length + (classicQ.data?.length ?? 0) })}
-    </p>
-  ) : null;
+  /** Whether Notify me or a resale goes under Make offer. */
+  const hasLinks = notifies || (!!buyResale && !resaleLeads);
+  // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
+  const saysOfButtons = [
+    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: resales.length + (classicQ.data?.length ?? 0) }) : null,
+    makeOffer && picksCopy && !awaitsResales ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
+  ].filter(Boolean);
+  const buttonsNote =
+    saysOfButtons.length > 0 ? (
+      <Alert tone="info" id={buttonsNoteId} data-testid="buttons-note">
+        {saysOfButtons.join(" ")}
+      </Alert>
+    ) : null;
   const reportedNotice = reported ? (
     <Alert tone="warning" data-testid="token-reported">
       {REPORTED_LINE}
@@ -1326,13 +1333,13 @@ export default function ItemDetail() {
                   ) : null}
                   {resaleLeads ? buyResale : null}
                   {awaitsResales ? <Skeleton tone="neutral" className="shop-pdp__resale-wait" data-testid="resales-loading" /> : makeOffer}
-                  {resaleLeads ? ownResales : null}
-                  {notifies || (buyResale && !resaleLeads) ? (
+                  {hasLinks ? null : buttonsNote}
+                  {hasLinks ? (
                     <div className="shop-pdp__ctas">
                       {/* The alert is the item's: on one copy's page it would not tell of that copy. */}
                       {notifies ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
                       {resaleLeads ? null : buyResale}
-                      {resaleLeads ? null : ownResales}
+                      {buttonsNote}
                     </div>
                   ) : null}
                   {similar.length > 0 ? (

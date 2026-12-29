@@ -19,6 +19,7 @@ const LOCAL: Readonly<Record<string, string>> = {
   "itemDetail.fromOwners": "You can buy one from its owners.",
   "itemDetail.notifyHint": "Get notified when it becomes available.",
   "itemDetail.offerOnCopy": "Offers on this item are made on one copy. Pick it from its owners.",
+  "itemDetail.offerOnOther": "To make an offer, pick another copy from its owners.",
   "itemDetail.similarOnSale": "Similar products on sale",
   "itemDetail.editPrice": "Edit price",
   "itemDetail.resell": "Resell item",

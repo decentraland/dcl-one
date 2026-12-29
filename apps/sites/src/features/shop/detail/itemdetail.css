@@ -371,19 +371,11 @@
   height: 48px;
   border-radius: var(--dcl-radius-md);
 }
-.shop-pdp__make-offer > p,
-.shop-pdp__note {
-  margin: var(--dcl-space-8) 0 0;
-  font-size: var(--dcl-font-size-body-sm);
-  line-height: 20px;
-  color: var(--dcl-text-secondary);
-}
 /* Under a purchase's buttons; the not-for-sale section spaces its own. */
 .shop-pdp__make-offer {
   margin-top: var(--dcl-space-16);
 }
-.shop-pdp__nfs > .shop-pdp__make-offer,
-.shop-pdp__nfs .shop-pdp__note {
+.shop-pdp__nfs > .shop-pdp__make-offer {
   margin-top: 0;
 }
 

@@ -890,6 +890,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(within(section).queryByText(/notif/i)).toBeNull();
       expect(buy.compareDocumentPosition(await within(section).findByTestId("cta-make-offer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(hint()).toBe("No new copies are for sale. You can buy one from its owners.");
+      expect(within(section).getByTestId("buttons-note")).toHaveTextContent(/^Offers on this item are made on one copy\. Pick it from its owners\.$/);
       // Its links' row has nothing left to hold.
       expect(section.querySelector(".shop-pdp__ctas")).toBeNull();
       fireEvent.click(buy);
@@ -919,6 +920,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(within(section).getByTestId("resales-loading")).toBeInTheDocument();
       expect(section).toHaveAttribute("aria-busy", "true");
       expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      expect(within(section).queryByTestId("buttons-note")).toBeNull();
       await act(async () => answer());
       expect(await within(section).findByTestId("cta-make-offer")).toBeInTheDocument();
       expect(within(section).queryByTestId("resales-loading")).toBeNull();
@@ -931,14 +933,17 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(within(section).queryByTestId("resales-loading")).toBeNull();
       expect(section).not.toHaveAttribute("aria-busy");
       expect(within(section).queryByTestId("buy-resale")).toBeNull();
+      // Nor the offer, so nothing is said of how it is made.
+      expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
+      expect(within(section).queryByTestId("buttons-note")).toBeNull();
     });
 
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
     const EARLIER_ME = ME.toUpperCase().replace("0X", "0x");
     it.each([
-      ["one, on Ethereum", ETHEREUM, [ME], [], "primary", "The only copy on sale is yours.", "No new copies are for sale."],
-      ["one in the earlier order book", ETHEREUM, [], [EARLIER_ME], "primary", "The only copy on sale is yours.", "No new copies are for sale."],
-      ["one in each", ETHEREUM, [ME], [EARLIER_ME], "primary", "The only copies on sale are yours.", "No new copies are for sale."],
+      ["one, on Ethereum", ETHEREUM, [ME], [], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
+      ["one in the earlier order book", ETHEREUM, [], [EARLIER_ME], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
+      ["one in each", ETHEREUM, [ME], [EARLIER_ME], "primary", "The only copies on sale are yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one, on Polygon", MATIC, [ME], [], "text", "The only copy on sale is yours.", "This item isn't listed for sale right now. Get notified when it becomes available."],
     ] as const)("should turn Buy resale off, and say why, while every copy on sale is the visitor's own: %s", async (_, chain, sellers, orders, variant, reason, text) => {
       show(chain, true, "web3", undefined, sellers, orders);
@@ -947,7 +952,10 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(button.querySelector("svg")).not.toBeNull();
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(reason);
-      expect(screen.getByTestId("cta-make-offer").compareDocumentPosition(screen.getByText(reason))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      const note = screen.getByText(reason).closest("[role=status]")!;
+      expect(note).toHaveAttribute("data-tone", "info");
+      expect(screen.getByTestId("detail-not-for-sale").querySelectorAll("[role=status]")).toHaveLength(1);
+      for (const above of [button, screen.getByTestId("cta-make-offer")]) expect(above.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(hint()).toBe(text);
       fireEvent.click(screen.getByRole("tab", { name: /Owners/ }));
       fireEvent.click(button);
@@ -1002,6 +1010,8 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const buy = await screen.findByTestId("buy-resale");
       expect(red(buy)).toBe("text");
       expect(screen.getByTestId("notify").compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      // The offer is made on the item itself there, so its buttons need nothing said.
+      expect(screen.queryByTestId("buttons-note")).toBeNull();
       expect(hint()).toBe("This item isn't listed for sale right now. Get notified when it becomes available.");
     });
 
@@ -1026,10 +1036,13 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       await waitFor(() => expect(hint()).toBe(text));
     });
 
-    it("should keep another copy's resale as a link on a copy's own page, on Ethereum too", async () => {
+    it.each([
+      ["someone else's", OTHER, null],
+      ["the visitor's own", ME, "The only copy on sale is yours."],
+    ] as const)("should keep another copy's resale as a link on a copy's own page, on Ethereum too: %s", async (_, seller, reason) => {
       onTestFinished(marketplaceOn());
       const row = tokenNft();
-      const copy = { ...RESALE_WEARABLE, ...ETHEREUM, tokenId: "43" };
+      const copy = { ...RESALE_WEARABLE, ...ETHEREUM, tokenId: "43", seller };
       tokenPage({
         tokenId: "42",
         session: "web3",
@@ -1041,6 +1054,9 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       const buy = await screen.findByTestId("buy-resale");
       expect(red(buy)).toBe("text");
       expect((await screen.findByTestId("cta-make-offer")).compareDocumentPosition(buy)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      const note = screen.queryByTestId("buttons-note");
+      expect(note?.textContent ?? null).toBe(reason);
+      if (note) expect(buy.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     });
 
     it.each([
