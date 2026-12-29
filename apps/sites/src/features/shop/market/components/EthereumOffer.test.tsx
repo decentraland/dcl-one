@@ -613,6 +613,16 @@ describe("EthereumOffer", () => {
     expect(sendButton()).toBeDisabled();
   });
 
+  it("should say that another transaction goes first over a failed approval read again, link it and look again", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 1n }] } });
+    await mount();
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
   describe("on an Estate", () => {
     const target = { contractAddress: net.estate, chainId: 1, tokenId: "7" };
     const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
