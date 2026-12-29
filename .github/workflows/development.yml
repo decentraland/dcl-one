@@ -312,6 +312,15 @@ jobs:
           prepare_catalyst_test_resources
           python3 tooling/dev-regressions.py --auth-stress
           '
+      - name: Measure Cargo reuse in a scratch checkout
+        if: >-
+          success() && github.event_name == 'pull_request' && github.run_attempt == '1' &&
+          github.head_ref == 'ci/rust-snapshot-measurement' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          runner.os == 'Linux' && runner.environment == 'github-hosted' &&
+          needs.changes.outputs.draft-rust == ''
+        timeout-minutes: 12
+        run: nix develop .#ci --command python3 tooling/catalyst-snapshot-trial.py
       - name: Preserve database logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
