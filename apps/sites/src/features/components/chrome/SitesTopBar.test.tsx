@@ -1457,6 +1457,7 @@ describe("when the browser is offline while the header reads its MANA balances",
     const request = vi.fn(async ({ method }: { method: string }) => (method === "eth_accounts" ? [checksummedAccount] : "0x1"));
     vi.stubGlobal("ethereum", { ...walletEvents(), request });
     recordSignIn(shopAccount, "web3");
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     onlineManager.setOnline(false);
     render(
       <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
@@ -1467,12 +1468,14 @@ describe("when the browser is offline while the header reads its MANA balances",
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     onlineManager.setOnline(true);
   });
 
   // A Shop purchase shares the header's read: one held until the browser is back online would keep it waiting, untold.
   it("should end them as failed instead of holding them", async () => {
     await waitFor(() => expect(reads()).toEqual(["error idle", "error idle"]));
+    expect(callBalance).not.toHaveBeenCalled();
   });
 });
 

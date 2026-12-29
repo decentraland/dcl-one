@@ -75,6 +75,7 @@ export type ShopEthereumRefusal =
   | 'reported'
   | 'already-rented'
   | 'too-large'
+  | 'reserved'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -180,6 +181,12 @@ export type ShopEthereumSendProps = {
   onDismiss?: () => void
   /** The purchase couldn't be put away: the browser didn't keep it. */
   dismissFailed?: boolean
+  /**
+   * `sending` and `unconfirmed`, for a rent: what shows is a rental sent earlier, which goes on, and not the one just chosen
+   * in this dialog. The screen says so, and that nothing new was sent; or, with `onTryAgain`, that trying again rents what
+   * was just chosen.
+   */
+  earlier?: boolean
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -336,7 +343,8 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'bidder-short': "The buyer can't pay this offer right now",
   reported: 'This item was reported as stolen',
   'already-rented': "You're already renting this LAND",
-  'too-large': 'This Estate has too many parcels to rent with this account'
+  'too-large': 'This Estate has too many parcels to rent with this account',
+  reserved: 'This listing is for another account'
 }
 
 /** A rent's refusals, whole sentences, in the rent page's words where it has them; then what was or wasn't sent (`RENT_UNSENT`). */
@@ -346,8 +354,16 @@ const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
   'already-rented': "You're already renting this LAND.",
   'estate-empty': 'This Estate has no parcels, so there is no land to rent.',
   'estate-changed': "This Estate's parcels changed since you reviewed it.",
-  'too-large': 'This Estate has too many parcels to rent with this account.'
+  'too-large': 'This Estate has too many parcels to rent with this account.',
+  reserved: "This listing is for another account, so you can't rent it."
 }
+
+/**
+ * A rent's dialog showing a rental sent earlier, in place of the one just chosen (`earlier`). Once that one can be replaced,
+ * Try again reviews what was just chosen.
+ */
+const EARLIER_RENT = "This is the rental you sent earlier. What you chose now wasn't sent."
+const EARLIER_RENT_REPLACEABLE = 'This is the rental you sent earlier. To rent what you chose now, try again.'
 
 /** `charged`: the MANA authorization went through, and stays. */
 const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent." } as const
@@ -533,6 +549,7 @@ function Body({
   onCheckAgain,
   onDismiss,
   dismissFailed,
+  earlier = false,
   onMyItems,
   usd,
   wentTo,
@@ -561,6 +578,7 @@ function Body({
             : `Sending to Ethereum. It can take a few minutes; keep this open until ${purpose === 'purchase' ? 'the purchase' : thing} is sent.`}
         </Status>
         <Steps steps={state.steps} />
+        {earlier && purpose === 'rent' ? <Alert tone="info">{EARLIER_RENT}</Alert> : null}
         <div className={dialog.action}>
           <ShopEthereumExplorer txUrl={txUrl} />
         </div>
@@ -729,6 +747,7 @@ function Body({
               : `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
             : `Ethereum hasn't confirmed ${thing} yet. It can still go through: check Etherscan before trying again.`}
       </Status>
+      {earlier && purpose === 'rent' ? <Alert tone="info">{onTryAgain ? EARLIER_RENT_REPLACEABLE : EARLIER_RENT}</Alert> : null}
       {dismissFailed ? (
         <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
       ) : null}
