@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { BrowserContext } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import { hexToString, type Hex } from "viem";
-import { askedOfWallet, mailFor, signsByEmail } from "./email.mts";
+import { askedOfWallet, losesSigner, mailFor, signedBySite, signsByEmail } from "./email.mts";
 import { maskAddresses } from "./report.mts";
 import { testnetWallet, type TestnetWallet } from "./wallet.mts";
 
@@ -128,6 +128,24 @@ describe("the wallet of an account by email", () => {
     const wallet = byEmail({ holds: false });
     await assert.rejects(wallet.request({ method: "eth_sendTransaction", params: [{ from: ME, to: OTHER, data: "0x", chainId: "0x13882" }] }), /refused/);
     assert.deepEqual(wallet.sent, []);
+  });
+});
+
+describe("an account by email whose browser loses what signs for it", () => {
+  it("keeps the rest of what the browser has, and the site signs nothing for it any more", async (t) => {
+    const kept = new Map([["dcl:auth:thirdweb:v1", JSON.stringify({ token: "a-token" })], ["the session", "still here"]]);
+    const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, removeItem: (k: string) => kept.delete(k) } });
+    t.after(() => (had ? Object.defineProperty(globalThis, "localStorage", had) : Reflect.deleteProperty(globalThis, "localStorage")));
+    const asked: unknown[] = [];
+    const page = { url: () => "https://shop.example/shop", evaluate: async (f: (x: unknown) => unknown, x: unknown) => f(x), context: () => ({ request: { post: async (...a: unknown[]) => { asked.push(a); return { ok: () => false, status: () => 403, json: async () => ({}) }; } } }) } as unknown as Page;
+    const signs = () => signedBySite(page, `0x${"aa".repeat(20)}`, { domain: {}, types: {}, primaryType: "Trade", message: {} }, 80002);
+    await assert.rejects(signs(), /answered 403/);
+    assert.equal(asked.length, 1);
+    await losesSigner(page);
+    assert.deepEqual([...kept.keys()], ["the session"]);
+    await assert.rejects(signs(), /isn't signed in by email/);
+    assert.equal(asked.length, 1);
   });
 });
 
