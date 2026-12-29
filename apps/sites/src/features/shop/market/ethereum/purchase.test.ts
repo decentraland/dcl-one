@@ -3,7 +3,7 @@ import { keccak256, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
 import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
@@ -16,7 +16,7 @@ import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, installChain, memoryRecords, pageTurn, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { pairedCause, purchaseKey, venueOf, type EthereumPurchase } from "./venue";
 
 const net = landNetwork(TEST_CHAIN);
@@ -495,7 +495,7 @@ describe("an email account's Ethereum purchase", () => {
       }) as unknown as EthereumPurchase;
     const reviewed = async (assetType: 1 | 2, allowance: bigint) => {
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       scriptCall(chain, MANA, ERC20_READS, "allowance", allowance);
       const s = store(trade(assetType));
       await s.refresh();
@@ -647,7 +647,7 @@ describe("an email account's Ethereum purchase", () => {
     beforeEach(() => {
       scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
     });
 
     it("should count an approve's estimate and what the purchase was measured to take when the allowance is short, its ceiling at most, against the ETH held", async () => {
@@ -791,7 +791,7 @@ describe("an email account's Ethereum purchase", () => {
     beforeEach(() => {
       scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, MARKET, STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
     });
 
     describe.each([
@@ -838,7 +838,7 @@ describe("an email account's Ethereum purchase", () => {
       const legacy = LEGACY_MARKETPLACE[TEST_CHAIN]!.address;
       // The seller asks 6 now.
       scriptCall(chain, legacy, LEGACY_ORDER, "orderByAssetId", [`0x${"0a".repeat(32)}`, SELLER, net.land as Hex, 6n, 4_000_000_000n]);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const key = [...chain.calls.keys()].find((k) => k.startsWith(legacy.toLowerCase()))!;
       const order = chain.calls.get(key) as Hex;
       reads = 0;
@@ -1624,7 +1624,7 @@ describe("an email account's Ethereum purchase", () => {
         (): EthereumPurchase => ({ kind: "legacy", order: { contractAddress: net.land, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "Parcel", kind: "LAND" } }),
         () => {
           scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, chain.time + 3_600n]);
-          scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+          scriptSeller(chain, net.land, SELLER);
         },
         () => void (chain.time += 3_600n),
       ],

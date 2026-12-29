@@ -562,6 +562,7 @@ describe('ShopEthereumSend', () => {
   it.each([
     ['sold', 'Someone else bought it first'],
     ['listing-ended', 'The listing is no longer available'],
+    ['not-selling', "The seller isn't selling this item right now"],
     ['name-taken', 'Someone else registered this NAME first'],
     ['reported', 'This item was reported as stolen']
   ] as const)('should say why it was stopped before anything was sent when the check found it %s', (cause, lead) => {

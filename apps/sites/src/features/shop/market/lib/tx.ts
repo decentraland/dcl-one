@@ -113,6 +113,34 @@ export class ListingEndedError extends RefusedBeforeWallet {
   }
 }
 
+/** The seller holds the token and doesn't let the marketplace take it right now: the purchase wasn't signed or sent. It can be tried again. */
+export class SellerPermissionOffError extends RefusedBeforeWallet {
+  override name = "SellerPermissionOffError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA authorization went out, but the seller isn't selling this item right now, so nothing was bought. You can try again later, or turn that authorization off in Settings."
+        : "The seller isn't selling this item right now, so nothing was bought.",
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
+/** The chain didn't say in time whether the listing can be sold: the purchase wasn't signed or sent. It can be tried again. */
+export class SellerPermissionUnreadError extends RefusedBeforeWallet {
+  override name = "SellerPermissionUnreadError";
+  readonly approvalSent: boolean;
+  constructor(opts: { approvalSent?: boolean } = {}) {
+    super(
+      opts.approvalSent
+        ? "Your MANA authorization went out, but we then couldn't check this listing, so nothing was bought. Try again in a moment, or turn that authorization off in Settings."
+        : "We couldn't check this listing, so nothing was bought. Try again in a moment.",
+    );
+    this.approvalSent = !!opts.approvalSent;
+  }
+}
+
 /** The wallet didn't say which account or network it is on: it is locked, or doesn't answer. It was asked for nothing else. */
 export class WalletUnreadError extends RefusedBeforeWallet {
   override name = "WalletUnreadError";
@@ -199,6 +227,7 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (sent) return { kind: "pending", txHash: sent };
   // It ended right after an earlier allowance was cleared for it: both are said.
   if (e instanceof AllowanceClearedError && e.cause instanceof ListingEndedError) return { kind: "error", message: `${e.message} ${e.cause.message}`, final: true };
+  if (e instanceof AllowanceClearedError && (e.cause instanceof SellerPermissionOffError || e.cause instanceof SellerPermissionUnreadError)) return { kind: "error", message: `${e.message} ${e.cause.message}` };
   return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError ? { final: true } : {}) };
 }
 
@@ -227,6 +256,8 @@ export type WriteCall = {
    * before the wallet is asked. Ended, nothing is asked of it (`ReviewEndedError`).
    */
   review: ReviewToken;
+  /** The caller's last look at what it buys, once more than any wait before this call. Throwing asks the wallet for nothing. */
+  check?: () => Promise<void>;
   /** Every check passed and the wallet is asked next. */
   onAsk?: () => void;
 };
@@ -239,7 +270,8 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
   };
   const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args } as never);
   // Asked before the wallet's network and account are read: it can move while the node answers.
-  if (await sellsReported({ chainId: call.chainId, to: call.to, data })) throw new ReportedTokenError();
+  const [reported] = await Promise.all([sellsReported({ chainId: call.chainId, to: call.to, data }), call.check?.()]);
+  if (reported) throw new ReportedTokenError();
   await read(requireChain(provider, call.chainId));
   const from = await read(walletAccount(provider));
   if (call.account && from !== call.account.toLowerCase()) throw new WalletAccountChangedError();

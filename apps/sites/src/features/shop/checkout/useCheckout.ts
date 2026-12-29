@@ -655,7 +655,7 @@ export function useCheckout(
           grant: async () => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
-            const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review };
+            const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review, check: request.check };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait });
             await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });

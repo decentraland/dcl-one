@@ -40,7 +40,8 @@ export type ShopEthereumCompleteSteps =
 
 /**
  * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
- * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
+ * ended (`listing-ended`: cancelled or expired), its seller lets no marketplace take it now (`not-selling`) or the NAME was
+ * registered first (`name-taken`). For a cancel, the offer
  * was accepted first (`accepted`). For a transfer: the token isn't the account's anymore (`moved`), the contract at the
  * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
  * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
@@ -58,6 +59,7 @@ export type ShopEthereumCompleteSteps =
 export type ShopEthereumRefusal =
   | 'sold'
   | 'listing-ended'
+  | 'not-selling'
   | 'name-taken'
   | 'accepted'
   | 'moved'
@@ -348,6 +350,7 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
 const REFUSED: Record<ShopEthereumRefusal, string> = {
   sold: 'Someone else bought it first',
   'listing-ended': 'The listing is no longer available',
+  'not-selling': "The seller isn't selling this item right now",
   'name-taken': 'Someone else registered this NAME first',
   accepted: 'The seller already accepted this offer',
   moved: "This isn't in your account anymore",

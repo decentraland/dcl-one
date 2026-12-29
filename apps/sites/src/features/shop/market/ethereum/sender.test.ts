@@ -17,7 +17,7 @@ import { SendLockUnavailableError } from "./lock";
 import { localRecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
-import { ERC20_READS, fakeChain, fakeMagic, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, fakeMagic, installChain, memoryRecords, queueLock, scriptCall, scriptSeller, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { magicSigner, resetMagicForTests, setMagicConnectForTests } from "./magic";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { createWalletSigner } from "./wallets";
@@ -471,12 +471,47 @@ describe("the Ethereum purchase sender", () => {
     });
   });
 
+  /** A LAND its seller lists for 5, as the chain holds it: a signed listing, or an order of the older marketplace. */
+  const listedVenue = (kind: "trade" | "legacy"): EthereumVenue => {
+    scriptSeller(chain, net.land, SELLER);
+    scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+    for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+    const nft = net.land.toLowerCase() as Hex;
+    if (kind === "legacy") return { kind, marketplace: LEGACY, nft, tokenId: 7n, price: 5n, fingerprint: null };
+    const trade = {
+      signer: SELLER,
+      signature: `0x${"11".repeat(65)}` as Hex,
+      checks: { uses: 1n, expiration: BigInt(NOW / 1000 + 3600), effective: 0n, salt: `0x${"00".repeat(32)}` as Hex, contractSignatureIndex: 0n, signerSignatureIndex: 0n, allowedRoot: `0x${"00".repeat(32)}` as Hex, allowedProof: [], externalChecks: [] },
+      sent: [{ assetType: 3n, contractAddress: nft, value: 7n, beneficiary: signer.address as Hex, extra: "0x" as Hex }],
+      received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
+    };
+    return { kind, marketplace: TRADES, nft: { contract: nft, tokenId: 7n }, trade, manaCap: 5n };
+  };
+
   describe("when the venue no longer sells before the approve", () => {
     it("should name a taken NAME", async () => {
       scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "name-taken" });
       expect(chain.sent).toEqual([]);
+    });
+
+    it.each(["trade", "legacy"] as const)("should name a %s whose seller lets no marketplace take it, before each step", async (kind) => {
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      scriptSeller(chain, net.land, SELLER, { sells: false });
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "not-selling" });
+      const covered = { ...intent, approve: null, fee: { ...intent.fee, gas: { ...intent.fee.gas, approve: null } } };
+      await expect(sender()(signer.address, requestOf(covered, "buy"), confirmIntent(covered), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "not-selling" });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
+      scriptSeller(chain, net.land, SELLER);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x/);
+    });
+
+    it("should ask for nothing while the seller's permission can't be read", async () => {
+      const intent = intentFor(signer.address, listedVenue("trade"), 5n);
+      chain.calls.delete(`${net.land.toLowerCase()}:${toFunctionSelector("isApprovedForAll(address,address)")}`);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "unreadable", cause: null });
+      expect([signer.signed, chain.sent]).toEqual([[], []]);
     });
 
     it("should name a trade whose uses are spent as sold", async () => {
@@ -489,7 +524,7 @@ describe("the Ethereum purchase sender", () => {
       };
       const venue: EthereumVenue = { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 1n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const intent = intentFor(signer.address, venue, 5n);
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "sold" });
     });
@@ -511,7 +546,7 @@ describe("the Ethereum purchase sender", () => {
           return encodeFunctionResult({ abi: TRADES_STATE, functionName: fn, result: asked === key ? hit : miss } as never);
         });
       for (const [fn, result] of [["paused", false], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const intent = intentFor(signer.address, venue, 5n);
       keyed("signatureUses", 1n, 0n);
       keyed("cancelledSignatures", false, false);
@@ -530,6 +565,8 @@ describe("the Ethereum purchase sender", () => {
         received: [{ assetType: 2n, contractAddress: MANA as Hex, value: 4n, beneficiary: SELLER, extra: "0x" as Hex }],
       };
       const venue = { kind: "trade" as const, marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 10n };
+      for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
+      scriptSeller(chain, net.land, SELLER);
       const buy = (v: EthereumVenue) => {
         const base = intentFor(signer.address, v, 10n);
         const intent = { ...base, approve: null, fee: { ...base.fee, gas: { approve: null, buy: 300_000n } } };
@@ -560,7 +597,7 @@ describe("the Ethereum purchase sender", () => {
       };
       const venue: EthereumVenue = { kind: "trade", marketplace: TRADES, nft: { contract: estate, tokenId: 3n }, trade: t, manaCap: 5n };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, estate, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, estate, SELLER);
       const VERIFY = parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]);
       const asked: readonly unknown[][] = [];
       const answer = (same: boolean) =>
@@ -584,6 +621,7 @@ describe("the Ethereum purchase sender", () => {
         const asked = intentFor(signer.address, venue, 5n);
         const intent = { ...asked, approve: null, fee: { ...asked.fee, gas: { ...asked.fee.gas, approve: null } } };
         scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        scriptSeller(chain, net.land, SELLER);
         await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "reported" });
         expect(reportedToken).toHaveBeenCalledWith({ chainId: TEST_CHAIN, contractAddress: net.land.toLowerCase(), tokenId: "7" });
         expect(signer.signed).toEqual([]);
@@ -599,7 +637,7 @@ describe("the Ethereum purchase sender", () => {
         const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
         const intent = intentFor(signer.address, venue, 5n);
         scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
-        scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+        scriptSeller(chain, net.land, SELLER);
         const lock = queueLock();
         let release = () => {};
         void lock(signer.address, () => new Promise<void>((resolve) => (release = resolve)));
@@ -625,7 +663,7 @@ describe("the Ethereum purchase sender", () => {
     it("should name an Estate whose composition changed since the review as ended", async () => {
       const estate = net.estate.toLowerCase();
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, estate, 5n, BigInt(NOW / 1000 + 3600)]);
-      scriptCall(chain, estate, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, estate, SELLER);
       scriptCall(chain, estate, parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"]), "verifyFingerprint", false);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: estate, tokenId: 3n, price: 5n, fingerprint: `0x${"f0".repeat(32)}` };
       const intent = intentFor(signer.address, venue, 5n);
@@ -1132,9 +1170,15 @@ describe("the Ethereum purchase sender", () => {
         received: [{ assetType: 1n, contractAddress: MANA as Hex, value: 5n, beneficiary: SELLER, extra: "0x" as Hex }],
       };
       for (const [fn, result] of [["paused", false], ["cancelledSignatures", false], ["signatureUses", 0n], ["contractSignatureIndex", 0n], ["signerSignatureIndex", 0n]] as const) scriptCall(chain, TRADES, TRADES_STATE, fn, result);
-      scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+      scriptSeller(chain, net.land, SELLER);
       const intent = { ...intentFor(signer.address, { kind: "trade", marketplace: TRADES, nft: { contract: net.land.toLowerCase(), tokenId: 7n }, trade: t, manaCap: 5n }, 5n), clock: { chain: chain.time, device: clock } };
       await expect(sendWhile(() => (clock += 31_000), intent)).rejects.toMatchObject({ reason: "intent", cause: "listing-ended" });
+      nothingLeft();
+    });
+
+    it.each(["trade", "legacy"] as const)("should drop the signature of a %s whose seller stopped letting the marketplace take it", async (kind) => {
+      const intent = intentFor(signer.address, listedVenue(kind), 5n);
+      await expect(sendWhile(() => scriptSeller(chain, net.land, SELLER, { sells: false }), intent)).rejects.toMatchObject({ reason: "simulation", cause: "not-selling" });
       nothingLeft();
     });
 

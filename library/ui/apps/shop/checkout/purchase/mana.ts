@@ -260,6 +260,7 @@ async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: 
     gasless: ctx.gasless,
     relayOnly: ctx.relayOnly,
     review: ctx.review,
+    check: ctx.check,
     requiredWei,
     exact,
   });
@@ -304,6 +305,7 @@ async function relayOrSend(
         relayerUrl: ctx.relayerUrl,
         fetchImpl: ctx.fetchImpl,
         review: ctx.review,
+        check: ctx.check && (() => ctx.check!()),
         onSigned,
         onSignedCall: opts.onSignedCall,
       });
@@ -324,6 +326,7 @@ async function relayOrSend(
     to: opts.target.address,
     data: opts.data,
     review: ctx.review,
+    check: ctx.check && (() => ctx.check!()),
     onHandoff: () => {
       onSigned();
       opts.onWalletSend?.();

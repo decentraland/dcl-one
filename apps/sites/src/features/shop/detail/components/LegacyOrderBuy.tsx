@@ -14,6 +14,8 @@ import { CheckboxLabel, GeneralVerified, ShopEthereumNotice, ShopManaText } from
 import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { useTxWatch, type TxLook } from "../../market/components/useTxWatch";
 import { lookAtPurchase, type SentPurchase } from "../../market/purchase/lookAtPurchase";
+import { orderSellerPermission } from "../../market/purchase/sellerPermission";
+import { CHECKING_SELLER, SELLER_STOP, useSellerPermission } from "../../market/purchase/useSellerPermission";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -114,7 +116,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     : wallet.accountMismatch
       ? WALLET_ON_ANOTHER_ACCOUNT
       : estate.blocked;
-  const ready = !changed && !blocked && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+  const seller = useSellerPermission([chainId, order.marketplaceAddress.toLowerCase(), contractAddress.toLowerCase(), tokenId, order.price, order.id], () =>
+    orderSellerPermission({ chainId, marketplace: order.marketplaceAddress, contractAddress, tokenId, price: BigInt(order.price), id: order.id }),
+  );
+  const stopped = changed || blocked ? null : seller.stop;
+  const ready = !changed && !blocked && !stopped && !estate.changed && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   // The MANA that pays, on the order's network: the head's balance.
   const mana = useManaPayment(provider ? wallet.account : null, chainId, price);
@@ -131,6 +137,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   const close = () => {
     if (!busy) onClose();
   };
+  // What stopped the purchase may be over by now, or not: the seller's permission is read again with it.
+  const retry = () => {
+    seller.again();
+    setPhase({ kind: "review" });
+  };
   useLeaveHold(busy);
 
   function bought(hash: string) {
@@ -141,7 +152,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
   }
 
   async function buy() {
-    if (!ready || !mana.covers || fee.short || fee.reading || !provider || busy || !wallet.account) return;
+    if (!ready || !mana.covers || fee.short || fee.reading || seller.reading || !provider || busy || !wallet.account) return;
     const spender = LEGACY_MARKETPLACE[chainId]?.address ?? null;
     setPhase(purchaseOf({ name, price, chainId, spender: spender ?? order.marketplaceAddress }));
     let sent: string | null = null;
@@ -151,7 +162,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
         provider,
         account: wallet.account,
         review: attempts.begin(),
-        order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
+        order: { id: order.id, contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         ...(estate.fingerprint ? { fingerprint: estate.fingerprint } : {}),
         onPhase: (step) => setPhase((from) => movedTo(step, from)),
         onSubmitted: (h) => {
@@ -213,7 +224,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
                 ? CHECKING_MANA
                 : phase.kind === "review" && ready && fee.reading
                   ? CHECKING_FEE
-                  : "";
+                  : phase.kind === "review" && ready && seller.reading
+                    ? CHECKING_SELLER
+                    : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
   if (typeof document === "undefined") return null;
@@ -259,21 +272,26 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
             </DialogWarning>
           ) : null}
           {blocked ? <DialogWarning>{blocked}</DialogWarning> : null}
-          {!blocked && wrongNetwork ? (
+          {stopped ? <DialogWarning testId="seller-permission">{SELLER_STOP[stopped]}</DialogWarning> : null}
+          {!blocked && !stopped && wrongNetwork ? (
             <DialogWarning testId="order-network">
               Your wallet is on <b>{chainLabel(wallet.chainId!)}</b>. This purchase runs on <b>{network}</b>.
             </DialogWarning>
           ) : null}
-          <DialogCtas stack={!blocked && wrongNetwork}>
+          <DialogCtas stack={!blocked && !stopped && wrongNetwork}>
             <DialogButton variant="secondary" onClick={close}>
-              Cancel
+              {stopped === "off" || stopped === "moved" ? "Close" : "Cancel"}
             </DialogButton>
-            {!blocked && wrongNetwork ? (
+            {stopped === "off" || stopped === "moved" ? null : stopped === "unread" ? (
+              <DialogButton variant="primary" onClick={seller.again} data-testid="order-check-again">
+                Try again
+              </DialogButton>
+            ) : !blocked && wrongNetwork ? (
               <DialogButton variant="primary" disabled={switching} onClick={() => void wallet.switchTo(chainId)} data-testid="order-switch">
                 {switching ? "Confirm in your wallet…" : `Switch to ${network}`}
               </DialogButton>
             ) : (
-              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading)} data-testid="order-buy">
+              <DialogButton variant="primary" onClick={() => void buy()} disabled={!ready || !mana.covers || fee.short} loading={ready && (mana.reading || fee.reading || seller.reading)} data-testid="order-buy">
                 Buy
               </DialogButton>
             )}
@@ -299,7 +317,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

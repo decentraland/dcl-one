@@ -41,7 +41,8 @@ const GONE = "This listing is no longer available, so nothing was bought. Refres
 const WENT = "Your MANA authorization went out, but this listing is no longer available, so nothing was bought. You can turn that authorization off in Settings.";
 
 /** `cancelled` is which of its keys the listing is recorded under. */
-type Listing = { seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; indexes?: Partial<Record<string, unknown>>; order?: unknown; parcels?: unknown };
+/** `all`, `one`: what the token's contract says of the permission the seller gave over all of theirs, and over that one. */
+type Listing = { all?: unknown; one?: unknown; seller?: string; id?: Hex; price?: bigint; owner?: unknown; cancelled?: unknown; indexes?: Partial<Record<string, unknown>>; order?: unknown; parcels?: unknown };
 type State = { allowance: bigint; time?: number; listing: Listing; keys?: readonly Hex[] };
 
 let restore: (() => void) | null = null;
@@ -63,6 +64,12 @@ afterEach(() => {
 /** The chain as `chain` says it is at each read. */
 function listen() {
   restore?.();
+  /** What a token's contract says of the marketplace that sells it here, and of no other. */
+  const permission = (fn: string, args: readonly unknown[]) => {
+    const { all = true, one = NONE } = chain.listing;
+    if (fn === "getApproved") return one;
+    return typeof all === "boolean" ? all && String(args[0]).toLowerCase() === SELLER.address && [LEGACY, MARKET].some((book) => book.toLowerCase() === String(args[1]).toLowerCase()) : all;
+  };
   const answer = (fn: string, args: readonly unknown[]) => {
     if (fn === "cancelledSignatures") return typeof chain.listing.cancelled === "number" ? args[0] === chain.keys![chain.listing.cancelled] : (chain.listing.cancelled ?? false);
     // Another account's index says nothing of this listing.
@@ -75,10 +82,11 @@ function listen() {
     },
     contracts: {
       [MANA]: { abi: ERC20_ABI, answer: () => chain.allowance },
-      [BOOK.land]: { abi: ERC721_ABI, answer: (_, args) => (String(args[0]) !== TOKEN.tokenId ? NEXT : "owner" in chain.listing ? chain.listing.owner : SELLER.address) },
+      [BOOK.land]: { abi: ERC721_ABI, answer: (fn, args) => (fn !== "ownerOf" ? permission(fn, args) : String(args[0]) !== TOKEN.tokenId ? NEXT : "owner" in chain.listing ? chain.listing.owner : SELLER.address) },
       [ESTATE.contractAddress]: {
         abi: [...ERC721_ABI, ...parseAbi(["function verifyFingerprint(uint256,bytes) view returns (bool)"])],
         answer: (fn, args) => {
+          if (fn === "getApproved" || fn === "isApprovedForAll") return permission(fn, args);
           const same = String(args[0]) === ESTATE.tokenId;
           return fn === "ownerOf" ? (same ? SELLER.address : NEXT) : (chain.listing.parcels ?? (same && args[1] === PARCELS));
         },
@@ -207,13 +215,10 @@ describe("a purchase whose listing still stands", () => {
   });
 
   it.each<[string, "an order" | "a signed listing", (chain: State) => void]>([
-    ["the order", "an order", ({ listing }) => void (listing.order = STALL)],
-    ["the token's owner", "an order", ({ listing }) => void (listing.owner = STALL)],
     ["the time", "an order", (now) => void (now.time = undefined)],
     ["the cancellation", "a signed listing", ({ listing }) => void (listing.cancelled = STALL)],
     ["whether all its seller had signed was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { signerSignatureIndex: STALL })],
     ["whether all that was signed for its contract was cancelled", "a signed listing", ({ listing }) => void (listing.indexes = { contractSignatureIndex: STALL })],
-    ["the token's owner", "a signed listing", ({ listing }) => void (listing.owner = STALL)],
     ["the time", "a signed listing", (now) => void (now.time = undefined)],
   ])("goes on when nobody answers %s, as the contract has the last word: %s", async (_, kind, silence) => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
@@ -339,5 +344,110 @@ describe("a purchase the buyer declines in the wallet", () => {
       });
       expect(asked(wallet)).toEqual(allowance ? [] : ["approve"]);
     }
+  });
+});
+
+/** The seller's permission as the chain says it, and how each purchase ends then. */
+const OFF = "The seller isn't selling this item right now, so nothing was bought.";
+const OFF_WENT = "Your MANA authorization went out, but the seller isn't selling this item right now, so nothing was bought. You can try again later, or turn that authorization off in Settings.";
+const UNREAD = "We couldn't check this listing, so nothing was bought. Try again in a moment.";
+const UNREAD_WENT = "Your MANA authorization went out, but we then couldn't check this listing, so nothing was bought. Try again in a moment, or turn that authorization off in Settings.";
+const kinds = ["an order", "a signed listing"] as const;
+const book = (kind: (typeof kinds)[number]) => (kind === "an order" ? LEGACY : MARKET);
+
+describe("a seller who doesn't let the marketplace take the token", () => {
+  const stops: [string, (listing: Listing, kind: (typeof kinds)[number]) => void, string, string][] = [
+    ["neither over all of theirs nor over that one", (l) => void (l.all = false), OFF, OFF_WENT],
+    ["but another marketplace", (l) => Object.assign(l, { all: false, one: NEXT }), OFF, OFF_WENT],
+    ["over all of theirs, and nobody answers about that one", (l) => Object.assign(l, { all: false, one: STALL }), UNREAD, UNREAD_WENT],
+    ["over that one, and nobody answers about all of theirs", (l) => Object.assign(l, { all: STALL }), UNREAD, UNREAD_WENT],
+    ["that anybody answers for", (l) => Object.assign(l, { all: STALL, one: STALL }), UNREAD, UNREAD_WENT],
+    ["as nobody answers who holds it", (l) => void (l.owner = STALL), UNREAD, UNREAD_WENT],
+  ];
+  const cases = kinds.flatMap((kind) => stops.map((stop) => [kind, ...stop] as const));
+
+  it.each(cases)("asks the wallet for nothing: %s, %s", async (kind, _, stop, message) => {
+    for (const allowance of [PRICE, 0n]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      chain = { allowance, time: NOW, listing: {} };
+      stop(chain.listing, kind);
+      listen();
+      const phases: string[] = [];
+      const failed = await buyerOf(kind)(wallet, (phase) => phases.push(phase)).catch((e: unknown) => e);
+      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message });
+      expect(phases).toEqual(["checking"]);
+      expect(asked(wallet)).toEqual([]);
+    }
+  });
+
+  it.each(cases)("sends no purchase once its approval went out: %s, %s", async (kind, _, stop, _message, went) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 0n;
+    listen();
+    const failed = await buyerOf(kind)(wallet, (phase) => void (phase === "approving" && stop(chain.listing, kind))).catch((e: unknown) => e);
+    expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: went });
+    expect(asked(wallet)).toEqual(["approve"]);
+  });
+
+  it.each(kinds)("isn't asked for the new approval once an earlier one was cleared: %s", async (kind) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.allowance = 1n;
+    listen();
+    const failed = await buyerOf(kind)(wallet, (phase) => void (phase === "clearing" && (chain.listing.all = false))).catch((e: unknown) => e);
+    const ended = purchaseFailure(failed, null);
+    expect(ended).toEqual({ kind: "error", message: expect.stringMatching(/^Your earlier MANA authorization was cleared, and the new one didn't go through\. Nothing else was sent\./) });
+    expect(ended).toMatchObject({ message: expect.stringContaining(OFF) });
+    expect(asked(wallet)).toEqual(["approve"]);
+  });
+
+  it.each(kinds)("sells it again as soon as they do, with the same listing: %s", async (kind) => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.listing.all = false;
+    listen();
+    await expect(buyerOf(kind)(wallet)).rejects.toMatchObject({ name: "SellerPermissionOffError" });
+    chain.listing.all = true;
+    await buyerOf(kind)(wallet);
+    expect(asked(wallet)).toEqual([kind === "an order" ? "executeOrder" : "accept"]);
+  });
+
+  it.each(kinds)("sells it with that token's permission alone, or with one of the two read: %s", async (kind) => {
+    for (const listing of [{ all: false, one: book(kind) }, { all: STALL, one: book(kind) }, { all: true, one: STALL }]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      chain.listing = listing;
+      listen();
+      await buyerOf(kind)(wallet);
+      expect(asked(wallet)).toHaveLength(1);
+    }
+  });
+});
+
+describe("an order that took the place of the one reviewed", () => {
+  const REVIEWED: Hex = `0x${"01".repeat(32)}`;
+  const buyThat = (wallet: FakeWallet, id?: string) =>
+    executeLegacyOrder({ review: reviewAttempt(), provider: wallet, account: wallet.address, order: { id, ...TOKEN, price: PRICE.toString(), chainId: CHAIN.ETHEREUM, marketplaceAddress: LEGACY }, wait: quick });
+
+  it("isn't bought, even at the same price", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.listing.id = `0x${"02".repeat(32)}`;
+    listen();
+    await expect(buyThat(wallet, REVIEWED)).rejects.toMatchObject({ name: "ListingEndedError" });
+    expect(asked(wallet)).toEqual([]);
+  });
+
+  it("is told by its ID alone, when the page has the marketplace's", async () => {
+    for (const id of [REVIEWED, REVIEWED.toUpperCase().replace("0X", "0x"), "order-1", undefined]) {
+      const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+      listen();
+      await buyThat(wallet, id);
+      expect(asked(wallet)).toEqual(["executeOrder"]);
+    }
+  });
+
+  it("isn't bought when nobody answers which one there is", async () => {
+    const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+    chain.listing.order = STALL;
+    listen();
+    expect(purchaseFailure(await buyThat(wallet, REVIEWED).catch((e: unknown) => e), null)).toEqual({ kind: "error", message: UNREAD });
+    expect(asked(wallet)).toEqual([]);
   });
 });

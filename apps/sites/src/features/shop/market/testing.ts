@@ -10,7 +10,7 @@ import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import type { Bid } from "@shop/market/lib/api";
-import { COLLECTION_V2_ABI, ERC20_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
@@ -99,6 +99,24 @@ export const STALL = Symbol("stall");
 
 /** `block`: the one the call is asked as of, or null for the newest. */
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[], block: number | null) => unknown };
+
+/** A collection whose every token `seller` holds, and lets each of `operators` take. */
+export const heldBy = (seller: string, ...operators: string[]): ContractStub => ({
+  abi: [...ERC721_ABI, ...COLLECTION_V2_ABI],
+  answer: (fn, args) => {
+    const [owner, operator] = args.map((a) => String(a).toLowerCase());
+    if (fn === "ownerOf") return seller;
+    if (fn === "getApproved") return `0x${"0".repeat(40)}`;
+    if (fn === "isApprovedForAll") return owner === seller.toLowerCase() && operators.some((o) => o.toLowerCase() === operator);
+    return 0n;
+  },
+});
+
+/** The marketplace of older orders, with `seller`'s order for each token at `price`, which ends in the year 2096. */
+export const orderedBy = (seller: string, price: bigint, id: Hex = `0x${"01".repeat(32)}`): ContractStub => ({
+  abi: LEGACY_MARKETPLACE_ABI,
+  answer: (_, args) => [id, seller, args[0], price, 4_000_000_000n],
+});
 
 /** MANA of which everyone holds `holds` and lets any contract take `allows`: plenty of both by default. */
 export function manaStub(holds: () => bigint = () => 10n ** 24n, allows: () => bigint = holds): ContractStub {

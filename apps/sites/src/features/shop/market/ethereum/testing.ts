@@ -126,6 +126,15 @@ export function scriptCall<const abi extends Abi>(chain: FakeChain, to: string, 
   chain.calls.set(`${to.toLowerCase()}:${selector}`, encodeFunctionResult({ abi, functionName, result } as never));
 }
 
+const TOKEN_READS = parseAbi(["function ownerOf(uint256) view returns (address)", "function isApprovedForAll(address, address) view returns (bool)", "function getApproved(uint256) view returns (address)"]);
+
+/** Scripts every token of `collection` as `seller`'s, who lets any marketplace take it, or none with `sells` off. */
+export function scriptSeller(chain: FakeChain, collection: string, seller: string, { sells = true }: { sells?: boolean } = {}): void {
+  scriptCall(chain, collection, TOKEN_READS, "ownerOf", seller);
+  scriptCall(chain, collection, TOKEN_READS, "isApprovedForAll", sells);
+  scriptCall(chain, collection, TOKEN_READS, "getApproved", `0x${"0".repeat(40)}`);
+}
+
 export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
 
 /**

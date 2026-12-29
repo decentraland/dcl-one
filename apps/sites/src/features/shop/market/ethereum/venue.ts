@@ -218,7 +218,7 @@ export function pairedCause(cause: ShopEthereumRefusal | null, venue: EthereumVe
   if (venue.kind === "transfer") return TRANSFER_CAUSES.has(cause) ? cause : null;
   if (venue.kind === "action") return actionProves(venue.action, cause) ? cause : null;
   if (venue.kind === "rent") return RENT_CAUSES.has(cause) ? cause : null;
-  return cause === "sold" || cause === "listing-ended" ? cause : null;
+  return cause === "sold" || cause === "listing-ended" || cause === "not-selling" ? cause : null;
 }
 
 /**
@@ -454,6 +454,7 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         if (/^0x0{40}$/i.test(seller) || price !== venue.price || expiresAt <= time) return { kind: "ended", cause: "listing-ended" };
         const owner = (await at({ address: venue.nft, abi: ERC721_ABI, functionName: "ownerOf", args: [venue.tokenId] })) as string;
         if (owner.toLowerCase() !== seller.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
+        if (!(await mayTake(at, { contract: venue.nft, tokenId: venue.tokenId, owner, operator: venue.marketplace }))) return { kind: "ended", cause: "not-selling" };
         if (venue.fingerprint === null) return { kind: "live" };
         const same = (await at({ address: venue.nft, abi: ESTATE_REGISTRY_ABI, functionName: "verifyFingerprint", args: [venue.tokenId, venue.fingerprint] })) as boolean;
         return same ? { kind: "live" } : { kind: "ended", cause: "listing-ended" };
@@ -484,6 +485,7 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
           return { kind: "ended", cause: "listing-ended" };
         }
         if (trade.checks.expiration <= time || owner.toLowerCase() !== trade.signer.toLowerCase() || !same) return { kind: "ended", cause: "listing-ended" };
+        if (!(await mayTake(at, { contract: venue.nft.contract, tokenId: venue.nft.tokenId, owner, operator: venue.marketplace }))) return { kind: "ended", cause: "not-selling" };
         // A paused venue can't sell now, which says nothing of the listing itself.
         return paused ? { kind: "ended", cause: null } : { kind: "live", time };
       }
@@ -589,7 +591,24 @@ export function rentFactsOf(records: readonly SendRecord[], purchase: string): R
 
 type Read = (call: { address: string; abi: Abi; functionName: string; args?: readonly unknown[] }) => Promise<unknown>;
 
-const RENT_ERC721_ABI = parseAbi(["function getApproved(uint256) view returns (address)", "function isApprovedForAll(address, address) view returns (bool)"]);
+/**
+ * Whether `operator` may take the token from its `owner`: allowed over their whole collection, or over that token. Either
+ * read as given settles it; a failed read is thrown unless the other one did, as only both read as missing deny it.
+ */
+async function mayTake(at: Read, { contract, tokenId, owner, operator }: { contract: string; tokenId: bigint; owner: string; operator: string }): Promise<boolean> {
+  const read = (functionName: "isApprovedForAll" | "getApproved", args: readonly unknown[]) => at({ address: contract, abi: PERMISSION_ABI, functionName, args });
+  const given = [
+    read("isApprovedForAll", [owner, operator]).then((all) => all === true),
+    read("getApproved", [tokenId]).then((one) => (one as string).toLowerCase() === operator.toLowerCase()),
+  ];
+  const answers = await Promise.allSettled(given);
+  if (answers.some((a) => a.status === "fulfilled" && a.value)) return true;
+  const failed = answers.find((a) => a.status === "rejected");
+  if (failed) throw failed.reason;
+  return false;
+}
+
+const PERMISSION_ABI = parseAbi(["function getApproved(uint256) view returns (address)", "function isApprovedForAll(address, address) view returns (bool)"]);
 
 /**
  * A rent, at the pinned block, in this order. `over` first, as our own accept bumps the asset index: the rent the account's
@@ -631,8 +650,8 @@ async function rentState(venue: Extract<EthereumVenue, { kind: "rent" }>, accoun
   if (!contractHolds) {
     if (owner.toLowerCase() !== signer) return { kind: "ended", cause: "listing-ended" };
     const [every, approved] = (await Promise.all([
-      at({ address: listing.contractAddress, abi: RENT_ERC721_ABI, functionName: "isApprovedForAll", args: [listing.signer, rentals] }),
-      at({ address: listing.contractAddress, abi: RENT_ERC721_ABI, functionName: "getApproved", args: [listing.tokenId] }),
+      at({ address: listing.contractAddress, abi: PERMISSION_ABI, functionName: "isApprovedForAll", args: [listing.signer, rentals] }),
+      at({ address: listing.contractAddress, abi: PERMISSION_ABI, functionName: "getApproved", args: [listing.tokenId] }),
     ])) as readonly [boolean, string];
     if (!every && approved.toLowerCase() !== rentals.toLowerCase()) return { kind: "ended", cause: "listing-ended" };
   }

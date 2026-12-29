@@ -205,6 +205,60 @@ describe("the dialog on a resale, which only MANA pays", () => {
     expect(demo.relay.posts).toHaveLength(0);
   });
 
+  const PERMISSION = `137:${BOOK.collection}:${BOOK.reseller}:${BOOK.marketplace.contract}`.toLowerCase();
+  const signed = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction");
+
+  it.each(["web2", "web3"] as const)("whose seller lets no marketplace take it: no Buy, and why (%s)", async (session) => {
+    const { demo } = buyResale(session, 10n ** 21n, { tweak: (d) => void d.chain.approvals.set(PERMISSION, false) });
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("seller-permission")).toHaveTextContent("The seller isn't selling this item right now.");
+    expect(within(dialog).queryByTestId("buy-modal-buy")).toBeNull();
+    expect(within(dialog).queryByTestId("order-check-again")).toBeNull();
+    expect(dialog).not.toHaveTextContent(/wallet/i);
+    expect(signed(demo)).toEqual([]);
+  });
+
+  it.each(["web2", "web3"] as const)("that can't be checked: no Buy until Try again reads it (%s)", async (session) => {
+    let down = true;
+    const { demo } = buyResale(session, 10n ** 21n, { tweak: (d) => {
+      const block = d.chain.blockNumber!;
+      d.chain.blockNumber = async (...args) => {
+        if (down) throw new Error("the RPC is down");
+        return block(...args);
+      };
+    } });
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("seller-permission", undefined, { timeout: 5000 })).toHaveTextContent("We couldn't check this listing. Try again in a moment.");
+    expect(within(dialog).queryByTestId("buy-modal-buy")).toBeNull();
+    down = false;
+    fireEvent.click(within(dialog).getByTestId("order-check-again"));
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-buy")).toBeEnabled());
+    expect(signed(demo)).toEqual([]);
+  });
+
+  it.each(["web2", "web3"] as const)("whose seller stops selling it with the dialog open: Buy asks for no signature (%s)", async (session) => {
+    const { demo } = buyResale(session, 10n ** 21n);
+    const dialog = await settledDialog();
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-buy")).toBeEnabled());
+    demo.chain.approvals.set(PERMISSION, false);
+    await pressBuy(dialog);
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent("The seller isn't selling this item right now");
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(signed(demo)).toEqual([]);
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it.each(["web2", "web3"] as const)("whose seller stops selling it at the Authorize step: pressing it signs nothing (%s)", async (session) => {
+    const { demo } = buyResale(session, 10n ** 21n);
+    await pressBuy(await settledDialog());
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    demo.chain.approvals.set(PERMISSION, false);
+    await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(document.body).toHaveTextContent(/The seller isn't selling this item right now/), { timeout: 5000 });
+    expect(signed(demo)).toEqual([]);
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
   it("sold by this very purchase, the listing is offered no more: opened again, the dialog still follows the purchase to its end", async () => {
     onTestFinished(marketplaceOn());
     const listing = endingListing("sold");

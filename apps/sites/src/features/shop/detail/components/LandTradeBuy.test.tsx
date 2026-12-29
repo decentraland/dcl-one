@@ -23,6 +23,7 @@ import { tokenAsset } from "@shop/model/asset";
 import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
+import { tradeSellerPermission } from "../../market/purchase/sellerPermission";
 import LandTradeBuy from "./LandTradeBuy";
 import { readEthereumFee, readEthereumHeld } from "../../market/ethereum/purchase";
 import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
@@ -34,6 +35,9 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
 
+/** What the chain says of the seller's permission: given, unless a test says otherwise. */
+vi.mock("../../market/purchase/sellerPermission", async (original) => ({ ...(await original<typeof import("../../market/purchase/sellerPermission")>()), tradeSellerPermission: vi.fn() }));
+
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
@@ -43,6 +47,7 @@ vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await origi
 const ethUsd = vi.hoisted(() => ({ rate: null as { rate: bigint; decimals: number } | null }));
 vi.mock("../../market/ethereum/usd", async (original) => ({ ...(await original<typeof import("../../market/ethereum/usd")>()), useEthUsd: () => ethUsd.rate }));
 beforeEach(() => {
+  vi.mocked(tradeSellerPermission).mockReset().mockResolvedValue("on");
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
 
@@ -1249,5 +1254,50 @@ describe("LandTradeBuy of an Estate", () => {
     expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chainId: 1 }), estate, "7", parcels, expect.anything());
     fireEvent.click(screen.getByTestId("order-buy"));
     expect(buyTradeWithMana).not.toHaveBeenCalled();
+  });
+});
+
+describe("LandTradeBuy while its seller lets no marketplace take it", () => {
+  const shows = () => {
+    open();
+  };
+
+  it.each([
+    ["off", "The seller isn't selling this item right now."],
+    ["moved", "This listing is no longer available. Refresh the page to see it as it is now."],
+  ] as const)("offers no Buy, and says so (%s)", async (stop, text) => {
+    vi.mocked(buyTradeWithMana).mockClear();
+    vi.mocked(tradeSellerPermission).mockResolvedValue(stop);
+    shows();
+    expect(await screen.findByTestId("seller-permission")).toHaveTextContent(text);
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(screen.queryByTestId("order-check-again")).toBeNull();
+    expect(buyTradeWithMana).not.toHaveBeenCalled();
+  });
+
+  it("offers to check again when it couldn't be read, and Buy once it could", async () => {
+    vi.mocked(tradeSellerPermission).mockResolvedValueOnce("unread").mockRejectedValueOnce(new Error("offline"));
+    shows();
+    for (let asked = 1; asked < 3; asked++) {
+      await waitFor(() => expect(tradeSellerPermission).toHaveBeenCalledTimes(asked));
+      expect(await screen.findByTestId("seller-permission")).toHaveTextContent("We couldn't check this listing. Try again in a moment.");
+      expect(screen.queryByTestId("order-buy")).toBeNull();
+      fireEvent.click(screen.getByTestId("order-check-again"));
+    }
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.queryByTestId("seller-permission")).toBeNull();
+  });
+
+  it("holds Buy while it is read", async () => {
+    let answer!: (found: "on") => void;
+    vi.mocked(tradeSellerPermission).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    shows();
+    await waitFor(() => expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Checking the listing…"));
+    expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true");
+    vi.mocked(buyTradeWithMana).mockClear();
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(buyTradeWithMana).not.toHaveBeenCalled();
+    await act(async () => answer("on"));
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   });
 });

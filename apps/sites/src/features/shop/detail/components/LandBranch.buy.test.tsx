@@ -30,6 +30,13 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
   executeLegacyOrder: vi.fn(async () => `0x${"e".repeat(64)}`),
 }));
 
+// Nor is its seller's permission: the marketplace may take what is listed.
+vi.mock("@/features/shop/market/purchase/sellerPermission", async (original) => ({
+  ...(await original<typeof import("../../market/purchase/sellerPermission")>()),
+  tradeSellerPermission: async () => "on",
+  orderSellerPermission: async () => "on",
+}));
+
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 // Nor is the wallet's ETH for the network fee: unread, so Buy never waits on it.
 vi.mock("@/features/shop/market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(async () => null) }));

@@ -43,21 +43,23 @@ function together(answers: readonly SellerPermission[]): SellerPermission {
 /**
  * Whether every one of `tokens` can be sold, as of one block that is no older than any this page saw a transaction mined in.
  * Either permission will do, the seller's over the whole collection or over that token, and only both read as missing say
- * that it is off. No answer is kept: the next check reads the chain again.
+ * that it is off. No answer is kept: the next check reads the chain again. `tokens` may itself be read as of that block, for
+ * an order kept on chain, which says who sells it: "moved" when the one reviewed isn't there any more.
  */
 export async function readSellerPermission<Chain extends number>(
   chainId: Chain,
-  tokens: readonly ListedToken[],
+  tokens: readonly ListedToken[] | ((callAt: (to: string, data: Hex) => Promise<Hex>) => Promise<readonly ListedToken[] | "moved">),
   reader: PermissionReader<Chain>,
   { ms = CHECK_MS, sleep = (gap: number) => new Promise<void>((resolve) => setTimeout(resolve, gap)) }: { ms?: number; sleep?: (gap: number) => Promise<void> } = {},
 ): Promise<SellerPermission> {
-  if (!tokens.length || !tokens.every(known) || !reader.blockNumber || !reader.callAt) return "unread";
+  const sellable = (listed: readonly ListedToken[]) => listed.length > 0 && listed.every(known);
+  if (!reader.blockNumber || !reader.callAt || (typeof tokens !== "function" && !sellable(tokens))) return "unread";
   const over = new AbortController();
   const timer = setTimeout(() => over.abort(), ms);
   const late = new Promise<null>((resolve) => over.signal.addEventListener("abort", () => resolve(null), { once: true }));
   /** The answer, or null when it fails or comes after the deadline: then it says nothing. */
   const said = <T>(read: Promise<T>): Promise<T | null> => Promise.race([read.catch(() => null), late]);
-  const unique = [...new Map(tokens.map((t) => [[t.contractAddress, BigInt(t.tokenId), t.seller, t.operator].join(":").toLowerCase(), t])).values()];
+  const once = (listed: readonly ListedToken[]) => [...new Map(listed.map((t) => [[t.contractAddress, BigInt(t.tokenId), t.seller, t.operator].join(":").toLowerCase(), t])).values()];
 
   const read = async (token: ListedToken, block: bigint): Promise<SellerPermission> => {
     const ask = async (functionName: "ownerOf" | "getApproved" | "isApprovedForAll", args: readonly unknown[]) => {
@@ -79,6 +81,10 @@ export async function readSellerPermission<Chain extends number>(
       if (tries > 0) await Promise.race([sleep(GAP_MS), late]);
       const block = await said(reader.blockNumber(chainId, over.signal));
       if (block === null || block < (minedThrough(chainId) ?? 0n)) continue;
+      const listed = typeof tokens === "function" ? await said(tokens((to, data) => reader.callAt!(chainId, to, data, block, over.signal))) : tokens;
+      if (listed === "moved") return "moved";
+      if (!listed || !sellable(listed)) continue;
+      const unique = once(listed);
       const answers: SellerPermission[] = [];
       for (let from = 0; from < unique.length && !over.signal.aborted; from += AT_ONCE) answers.push(...(await Promise.all(unique.slice(from, from + AT_ONCE).map((token) => read(token, block)))));
       answer = answers.length === unique.length ? together(answers) : together([...answers, "unread"]);
