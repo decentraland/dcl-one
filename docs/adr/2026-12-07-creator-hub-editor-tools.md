@@ -88,23 +88,23 @@ terrain is its first tool.
    In Babylon each set clones the model's meshes once and draws every copy as a thin instance.
 5d. **One entity of a scene can be shown alone.** In Bevy it is the editor-only console command
    `/editor_isolate <entity> [timeout_ms]`, and `/editor_isolate off` (engine crate
-   `scene_inspector`, `editor_isolate.rs`). The main camera then draws the entity and what hangs
-   from it on a plain colour, in its own place, by a fixed light: no scene around it, no
+   `scene_inspector`, `editor_isolate.rs`). The main camera then draws the entity and what
+   hangs from it on a plain colour, in its own place, by a fixed light: no scene around it, no
    landscape, sea, sky, avatars, fog or scene post-processing, and no effect at the edge of the
    scene's parcels. The system scene (grid, handles) and the editor's own meshes stay in view,
-   the pointer passes through what is not shown, and so do the system scene's raycasts while the
-   scene is pinned (`/set_scene`), as the editor's always is. Texture cameras keep drawing the
-   same things, by the fixed light, without the scene's lamps, and with the entity whole at the
-   edge of the scene's parcels. Nothing in the scene's data changes. The view is one render layer
-   that the entity's parts gain beside the layers they have, so one rule leaves everything else
-   out. A lamp in view has that layer only: a lamp takes shadows from every mesh it shares a layer
-   with, so it would otherwise show the shadows of what is out of view. `off` gives each part its
-   own layers back. The command answers
-   once every model under the entity has loaded or failed and that frame has been presented, or
-   at the timeout, with the number of models, failed ones and ones still loading. `off` answers
-   once the scene has been presented again, or at once when nothing is shown alone, so a caller
-   also learns from it whether the engine has the command. When the scene reloads the view stays
-   plain until the next command.
+   the pointer passes through what is not shown, which sends no proximity events either, and so
+   do the system scene's raycasts while the scene is pinned (`/set_scene`), as the editor's
+   always is. Texture cameras keep drawing the same things, by the fixed light, without the
+   scene's lamps, and with the entity whole at the edge of the scene's parcels. Nothing in the
+   scene's data changes. The view is one render layer that the entity's parts gain beside the
+   layers they have, so one rule leaves everything else out. A lamp in view has that layer
+   only: a lamp takes shadows from every mesh it shares a layer with, so it would otherwise
+   show the shadows of what is out of view. `off` gives each part its own layers back. The
+   command answers once every model under the entity has loaded or failed and that frame has
+   been presented, or at the timeout, with the number of models, failed ones and ones still
+   loading. `off` answers once the scene has been presented again, or at once when nothing is
+   shown alone, so a caller also learns from it whether the engine has the command. When the
+   scene reloads the view stays plain until the next command.
 5b. **The terrain's maths runs in a worker.** A `TerrainEngine` (`tools/terrain/engine.ts`)
    holds its own copy of the height and paint field and answers preview, bake, triangle count,
    usage and height sample requests; it runs in a web worker (`public/terrain-worker.js`,

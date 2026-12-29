@@ -206,7 +206,8 @@ fn editor_isolate_cmd(
 ) {
     while let Some(Ok(cmd)) = input.take() {
         let shown = if cmd.entity == OFF {
-            if !view.asked {
+            // one on its way out is waited for
+            if !view.asked && !view.shown && waits.is_empty() {
                 input.reply_ok(OFF);
                 continue;
             }
@@ -253,6 +254,8 @@ fn change_view(
     mut commands: Commands,
     light: Res<SceneGlobalLight>,
     roots: Query<Entity, With<Propagate<Isolated>>>,
+    editor_roots: Query<(), EditorRoot>,
+    parents: Query<&ChildOf>,
     mut view: ResMut<IsolatedView>,
     mut isolation: ResMut<Isolation>,
     mut camera: MainCamera,
@@ -263,12 +266,17 @@ fn change_view(
     let Some(asked) = isolation.asked.take() else {
         return;
     };
-    let before = std::mem::replace(&mut isolation.shown, asked);
+    isolation.shown = asked;
     if let Some(shown) = &isolation.shown {
-        if let Some(before) = before.filter(|before| before.root != shown.root) {
-            commands
-                .entity(before.root)
-                .try_remove::<Propagate<Isolated>>();
+        for root in &roots {
+            // a root under the new one keeps its mark until the next change: taking it away would
+            // hide its children for a frame
+            let kept = editor_roots.contains(root)
+                || root == shown.root
+                || parents.iter_ancestors(root).any(|e| e == shown.root);
+            if !kept {
+                commands.entity(root).try_remove::<Propagate<Isolated>>();
+            }
         }
         commands.entity(shown.root).try_insert(Propagate(Isolated));
         if isolation.camera.is_none() {
@@ -743,6 +751,24 @@ mod tests {
         assert_eq!(layers(&app, first), world_layers);
         assert_eq!(layers(&app, second), in_view);
 
+        // from an entity to what it hangs from, to another part of that, and back
+        let leaf = app.world_mut().spawn(ChildOf(second)).id();
+        let [outer, other] = std::array::from_fn(|_| app.world_mut().spawn_empty().id());
+        app.world_mut().entity_mut(second).insert(ChildOf(outer));
+        app.world_mut().entity_mut(other).insert(ChildOf(outer));
+        app.update();
+        for (root, shown) in [
+            (outer, [true, true, true, true]),
+            (other, [false, false, false, true]),
+            (outer, [true, true, true, true]),
+            (second, [false, true, true, false]),
+        ] {
+            ask(&mut app, Some(root));
+            for (part, shown) in [outer, second, leaf, other].into_iter().zip(shown) {
+                assert_eq!(layers(&app, part) == in_view, shown);
+            }
+        }
+
         ask(&mut app, None);
         assert_eq!(layers(&app, camera), ISOLATED_RENDERLAYER);
         assert_eq!(layers(&app, second), in_view);
@@ -752,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_command_changes_nothing() {
+    fn off_waits_for_the_world_and_a_refused_command_changes_nothing() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_event::<ConsoleCommandEntered>()
@@ -777,8 +803,15 @@ mod tests {
             let asked = app.world().resource::<IsolatedView>().asked;
             (isolation.round, isolation.asked.is_some(), asked)
         };
+        // with nothing shown it is answered at once
+        assert_eq!(off(&mut app), (0, false, false));
         app.world_mut().resource_mut::<IsolatedView>().asked = true;
         assert_eq!(off(&mut app), (1, true, false));
+        // a second one waits as the first does, until that one is answered
+        app.world_mut().resource_mut::<IsolatedView>().shown = true;
+        assert_eq!(off(&mut app), (2, true, false));
+        app.world_mut().resource_mut::<IsolatedView>().shown = false;
+        assert_eq!(off(&mut app), (3, true, false));
 
         let world = app.world_mut();
         world.resource_mut::<IsolatedView>().asked = true;
@@ -791,7 +824,7 @@ mod tests {
             };
             while waits.push(wait(), None, 0.0, &mut pending, None) {}
         });
-        assert_eq!(off(&mut app), (1, false, true));
+        assert_eq!(off(&mut app), (3, false, true));
     }
 
     #[test]
