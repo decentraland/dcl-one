@@ -9,7 +9,9 @@
 import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+
+import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 
 import { chainLabel } from "@shop/model/chain";
 import { manaWei } from "@shop/model/money";
@@ -220,6 +222,21 @@ function useContinueOrder(list: string | null): ContinueOrder {
     };
   }, [list, presses]);
 
+  /**
+   * Whether the account's orders still have this one as unpaid, once a read of them under way ends. One that fails, or
+   * takes too long, leaves the orders as they were last read.
+   */
+  async function stillUnpaid(orderId: string): Promise<boolean> {
+    const queryKey = [SHOP_QUERY_KEYS.creditOrders, list];
+    const reading = () => qc.getQueryCache().find({ queryKey, fetchStatus: "fetching" });
+    const readsEnd = async () => {
+      for (let read = reading(); read; read = reading()) await read.promise?.catch(() => undefined);
+    };
+    await bounded(readsEnd(), READ_TIMEOUT_MS).catch(() => undefined);
+    const orders = qc.getQueryData<InfiniteData<{ items: CreditOrder[] }>>(queryKey);
+    return !!orders?.pages.some((page) => page.items.some((order) => order.id === orderId && order.status === "initiated"));
+  }
+
   async function resume(orderId: string) {
     const press = presses.begin();
     setContinuing({ orderId, state: "busy" });
@@ -229,6 +246,10 @@ function useContinueOrder(list: string | null): ContinueOrder {
     if (!opens) void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.creditOrders] });
     if (!press.live()) return;
     if (opens) {
+      // The orders may have been read again since the press, with this one paid or gone: its card says so, and nothing opens.
+      const unpaid = await stillUnpaid(orderId);
+      if (!press.live()) return;
+      if (!unpaid) return setContinuing(null);
       // This order finishes nothing another top-up left behind, only what its own did: Buy now's at the price the buyer
       // confirmed, the cart's waiting for a press. Dropped only now: an order that doesn't open takes nobody's way back.
       keepHandoffsOf(orderId);
