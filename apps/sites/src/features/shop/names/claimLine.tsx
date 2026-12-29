@@ -10,8 +10,11 @@ export type NameClaimStatus =
   | { kind: "idle" | "checking" | "available" | "taken" | "banned" | "error" }
   | { kind: "invalid"; text: string };
 
-/** A taken NAME's error while the Marketplace is on: the longest error the field shows, so its space is kept. */
+/** A taken NAME's error while the Marketplace is on. */
 export const NAME_TAKEN_TEXT = "This NAME is taken. Choose another NAME or make an offer to the owner.";
+
+/** The check failed: whether anyone has the NAME isn't known. The longest error the field shows, so its space is kept. */
+export const NAME_UNCHECKED_TEXT = "We couldn’t check whether this NAME is available. Try again in a moment.";
 
 export type NameClaimLine = {
   /** A NAME that can't be claimed: the field takes the error ring. */
@@ -46,7 +49,7 @@ export function nameClaimLine(
     case "error":
       return {
         invalid: false,
-        error: "We couldn’t check that NAME right now.",
+        error: NAME_UNCHECKED_TEXT,
         action: (
           <Button variant="inline" onClick={retry}>
             Try again

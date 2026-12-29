@@ -729,7 +729,7 @@ describe("the offer seam", () => {
     }, 1)!;
     const offer = await source(label, web3(), new AbortController().signal);
     expect(offer.sale).toBe("primaryNameRegistration");
-    expect(asked[0]).toMatchObject({ listing: { name: "Nacho" }, asset: { chainId: 1, contract: MAINNET.nameRegistrar, token: { kind: "token", tokenId: nameTokenIdOf("Nacho") } } });
+    expect(asked[0]).toMatchObject({ nullOnlyFor: "nameTaken", listing: { name: "Nacho" }, asset: { chainId: 1, contract: MAINNET.nameRegistrar, token: { kind: "token", tokenId: nameTokenIdOf("Nacho") } } });
     const taken = seamNameOffer(async (queries) => ({ [queries[0]!.key]: null }), 1)!;
     await expect(taken(label, web3(), new AbortController().signal)).rejects.toBeInstanceOf(NameAlreadyRegisteredError);
   });
