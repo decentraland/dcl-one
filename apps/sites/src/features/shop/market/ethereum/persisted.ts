@@ -3,7 +3,7 @@
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { pageRecords, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { isOfToken, purchaseKey, transfersOf, type EthereumPurchase } from "./venue";
+import { isOfToken, purchaseKey, rentKey, transfersOf, type EthereumPurchase } from "./venue";
 
 /**
  * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
@@ -29,6 +29,27 @@ export function keptPurchase(
   const open = records.show(account).filter((r) => unresolved(r) && !r.dismissed && isOfToken(r, token.chainId as EthereumChainId, token.contractAddress, token.tokenId));
   const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
   return newest && { kind: "kept", key: newest.purchase, item };
+}
+
+/** A rent followed from its records, with the days its rent step was sent for: the rent page says when it ends with them. */
+export type KeptRent = Extract<EthereumPurchase, { kind: "kept" }> & { days: number | null };
+
+/**
+ * The account's rent of a LAND or an Estate that this browser hasn't seen end, from storage alone: the rent page opens its
+ * dialog on it, after a reload too. `days`: the newest rent step's; null if none was sent. Null when there is none, and
+ * once the account dismissed it.
+ */
+export function keptRent(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  item: EthereumPurchase["item"],
+  records: RecordStore = pageRecords,
+): KeptRent | null {
+  const key = rentKey(token.chainId, token.contractAddress, token.tokenId);
+  const mine = recordsOf(records.show(account), key);
+  if (!mine.some((r) => unresolved(r) && !r.dismissed)) return null;
+  const sent = mine.filter((r) => r.days !== undefined && /^\d+$/.test(r.days)).reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
+  return { kind: "kept", key, item, days: sent ? Number(sent.days) : null };
 }
 
 /**

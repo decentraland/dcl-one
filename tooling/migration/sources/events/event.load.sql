@@ -51,6 +51,8 @@ ON CONFLICT (id) DO UPDATE SET
     description    = EXCLUDED.description,
     raw            = EXCLUDED.raw,
     fetched_at     = EXCLUDED.fetched_at,
-    origin         = 'local'
+    origin         = 'local',
+    -- The source's dates are back, so the node checks the series again.
+    recurrence_checked_at = NULL
 WHERE t.origin = 'upstream'
    OR NOT EXISTS (SELECT 1 FROM explore.events_local l WHERE l.id = t.id);

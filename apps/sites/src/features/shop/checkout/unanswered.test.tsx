@@ -3,6 +3,7 @@ import "../test-setup";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { batchAuthorization } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import type { Hex } from "viem";
 import type { CartStorage } from "@shop/cart/storage";
 import { BOOK, storeMint } from "@shop/payment/fixtures";
@@ -280,13 +281,16 @@ describe("a cart whose Credits payment got no answer", () => {
   const listed = (status: string, txHash: string | null = null) => ({ id: `${CREDIT}:0`, status, usdCents: 115, createdAt: 1, txHash });
 
   /** The cart in one tab of a browser that keeps `storage`: a mint to pay with Credits. `history` is what the node lists of the buyer's purchases. */
-  function openCreditsCart(storage: CartStorage, relay: DemoScenario["relay"], history: unknown[]) {
+  function openCreditsCart(storage: CartStorage, relay: DemoScenario["relay"], history: unknown[], credit = CREDIT) {
     const demo = createDemo({
       session: "web3",
       storage,
       relay,
       lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat", method: "credits" }],
-      handlers: { userPurchases: () => ({ purchases: history, total: history.length }) },
+      handlers: {
+        userPurchases: () => ({ purchases: history, total: history.length }),
+        authorizeCreditBatch: ({ body }) => batchAuthorization((body as { items: { usdPriceCents: number }[] }).items, credit),
+      },
     });
     demo.cart.setQuantity(demo.lines[0]!.id, 1);
     render(
@@ -358,7 +362,7 @@ describe("a cart whose Credits payment got no answer", () => {
   }, 20_000);
 
   it.each(visits)("left waiting by %s, can be paid again once the credit expired unspent", async (_visit, checkout) => {
-    const demo = openCreditsCart(waitingSince(checkout), "ok", [listed("EXPIRED")]);
+    const demo = openCreditsCart(waitingSince(checkout), "ok", [listed("EXPIRED")], `0x${"b2".repeat(32)}`);
     await screen.findByText("A purchase from this cart didn't finish");
     expect(screen.queryByText(CONFIRMING)).toBeNull();
     expect(sent(demo)).toEqual({ credits: 0, relayed: 0, signed: 0 });

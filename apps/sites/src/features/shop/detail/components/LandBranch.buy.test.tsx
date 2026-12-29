@@ -16,6 +16,8 @@ import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
 import { purchaseKey } from "../../market/ethereum/venue";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
+import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { fakeWallet } from "../../market/testing";
 import { marketplaceOn } from "../../market/testing-flags";
 import { rentalListing } from "../../land/fixtures";
@@ -88,9 +90,14 @@ beforeEach(() => {
   replaced = false;
   report = null;
   SOLD.contract = null;
+  // The buyer's wallet holds enough MANA for the price, on Ethereum.
+  const chain = createFakeChain();
+  chain.manaBalances.set(`1:${fakeWallet().address}`, 10n ** 24n);
+  setShopChainReader(chain);
 });
 
 afterEach(() => {
+  setShopChainReader(null);
   vi.unstubAllGlobals();
 });
 
@@ -379,6 +386,20 @@ describe("an email account on a LAND for sale", () => {
       await act(async () => {});
       expect(screen.queryByTestId("land-transfer")).toBeNull();
     });
+  });
+
+  it.each([
+    ["can send there", true],
+    ["can't send there", false],
+  ])("is sent to the rent page of a LAND listed for rent on Ethereum when it %s", async (_, sends) => {
+    capability.on = sends;
+    const { nft } = parcel(BOUGHT);
+    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: rentalOf(BOUGHT) });
+    expect(await screen.findByText("/day")).toBeInTheDocument();
+    await act(async () => {});
+    // Its period is chosen first, as for a web3 account (LandBranch.view.test.tsx).
+    if (sends) expect(screen.getByTestId("land-rent")).toHaveAttribute("aria-disabled", "true");
+    else expect(screen.queryByTestId("land-rent")).toBeNull();
   });
 
   it("sees the price and no way to buy it while it can't send on Ethereum", async () => {
