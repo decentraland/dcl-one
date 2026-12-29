@@ -778,7 +778,8 @@ function Body({
             />
           }
         >
-          {onMyItems ? 'Your purchase was successful! You can find it in the My Items tab.' : 'Your purchase was successful!'}
+          {/* The index shows it in My Items only minutes after it lands. */}
+          {onMyItems ? 'Your purchase was successful! It shows in My Items in a few minutes, once Ethereum confirms it.' : 'Your purchase was successful!'}
         </Status>
         <Steps steps={state.steps} />
         {txUrl ? (

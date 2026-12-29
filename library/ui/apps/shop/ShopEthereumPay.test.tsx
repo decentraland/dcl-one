@@ -721,7 +721,7 @@ describe('ShopEthereumSend', () => {
       <ShopEthereumSend state={complete} txUrl="https://etherscan.io/tx/0x4" onMyItems={onMyItems} onClose={onClose} />
     )
     const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
-    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! You can find it in the My Items tab.')
+    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! It shows in My Items in a few minutes, once Ethereum confirms it.')
     // The item as the cart draws it (the NAME purchase ends the same way): its picture with its rarity, its name, what
     // it is and its price, above the line.
     const card = screen.getByTestId('ethereum-complete-item')
