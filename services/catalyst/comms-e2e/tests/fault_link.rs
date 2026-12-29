@@ -1581,11 +1581,12 @@ async fn an_open_ended_hold_over_repeating_stalls_does_not_stop_the_relay() {
         for lasts in [Duration::MAX, HELD_FOR_GOOD] {
             link.set(Direction::Uplink, Fault::Path(profile));
             link.hold(Direction::Uplink, Duration::ZERO, lasts).unwrap();
-            let packets = link.counters().up_packets;
+            // a packet counts as delayed once the path has placed it
+            let delayed = link.counters().delayed;
             client.send(b"one").await.unwrap();
             client.send(b"two").await.unwrap();
-            expect_or(&ctx, "the relay takes both", SOON, || {
-                (link.counters().up_packets == packets + 2)
+            expect_or(&ctx, "the relay places both", SOON, || {
+                (link.counters().delayed == delayed + 2)
                     .then_some(())
                     .ok_or(format!("{lasts:?}: {:?}", link.counters()))
             })
