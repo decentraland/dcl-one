@@ -2064,7 +2064,7 @@ describe('in-world shop', () => {
     }
   })
 
-  it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {
+  it("draws a card that isn't for sale with the large flap, its status beside the tags and an outlined VIEW that fits beside TAKE OFF", async () => {
     serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
     renderShop()
     await openTab('Wearables')
@@ -2077,6 +2077,9 @@ describe('in-world shop', () => {
     const view = within(card).getByRole('button', { name: /view/i })
     expect(view).toHaveTextContent(/^VIEW$/)
     expect(view.children).toHaveLength(0)
+    // Two buttons side by side never look alike: VIEW, which leaves for the web, is outlined beside TRY ON's fill.
+    expect(view).toHaveAttribute('data-variant', 'ghost')
+    expect(within(card).getByRole('button', { name: 'TRY ON' })).toHaveAttribute('data-variant', 'secondary')
   })
 
   it('keeps an amount price as an amount, on the large-flap card', async () => {
