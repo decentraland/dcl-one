@@ -277,8 +277,10 @@ describe("an account's older listing taken down on Ethereum", () => {
   let owner: string;
   let mined: string[];
   let status: 0 | 1;
-  /** Leaves its receipt without what the marketplace logs. */
-  let silent: boolean;
+  /** What a call that goes through logs. */
+  let logged: () => ReceiptLog[];
+  /** Whether the marketplace still holds the order once the call went through. */
+  let stays: boolean;
   /** Runs as a call reaches the chain, before it is mined. */
   let before: () => void;
 
@@ -307,7 +309,8 @@ describe("an account's older listing taken down on Ethereum", () => {
     owner = account;
     mined = [];
     status = 1;
-    silent = false;
+    logged = () => [orderCancelledLog(BOOK, slot.id, account, TOKEN_7)];
+    stays = false;
     before = () => undefined;
     const answer = (to: string, abi: Abi, functionName: string, result: () => unknown) =>
       chain.calls.set(`${to.toLowerCase()}:${toFunctionSelector((abi as readonly { name?: string }[]).find((f) => f.name === functionName) as never)}`, () => encodeFunctionResult({ abi, functionName, result: result() } as never));
@@ -324,8 +327,8 @@ describe("an account's older listing taken down on Ethereum", () => {
       mined.push([functionName, tx.to!.toLowerCase(), ...(args as readonly unknown[]).map((arg) => String(arg).toLowerCase())].join(" "));
       chain.pendingNonce += 1;
       chain.minedNonce += 1n;
-      chain.receipts.set(hash, { status, gasUsed: 40_000n, price: 1n, block: chain.block, logs: status && !silent ? [orderCancelledLog(BOOK, slot.id, account, TOKEN_7)] : [] });
-      if (status) slot = EMPTY;
+      chain.receipts.set(hash, { status, gasUsed: 40_000n, price: 1n, block: chain.block, logs: status ? logged() : [] });
+      if (status && !stays) slot = EMPTY;
       return hash;
     };
   });
@@ -360,13 +363,28 @@ describe("an account's older listing taken down on Ethereum", () => {
   });
 
   it("should read the marketplace again when its receipt doesn't say what came down", async () => {
-    silent = true;
+    logged = () => [];
     const s = store();
     await s.refresh();
     await s.confirm();
     await until(() => s.snapshot().done !== null);
     expect(s.snapshot().done).toMatchObject({ kind: "unlisted" });
     expect(records.read(account)[0]).toMatchObject({ outcome: "success" });
+    expect(records.read(account)[0]).not.toHaveProperty("removed");
+  });
+
+  it.each<[string, () => ReceiptLog[]]>([
+    ["names nothing", () => []],
+    ["names it from another contract", () => [orderCancelledLog(MARKET, ORDER, account, TOKEN_7)]],
+  ])("should not say that it came down, and review it again, when its receipt %s and the marketplace still holds it", async (_, logs) => {
+    logged = logs;
+    stays = true;
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(false);
+    await until(() => s.snapshot().review !== null && !s.snapshot().busy);
+    expect(s.snapshot()).toMatchObject({ done: null, review: { steps: ["unlist"] } });
+    expect(mined).toHaveLength(1);
     expect(records.read(account)[0]).not.toHaveProperty("removed");
   });
 

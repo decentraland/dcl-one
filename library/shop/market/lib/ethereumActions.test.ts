@@ -196,6 +196,10 @@ describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("the action
   });
 });
 
+it("should let taking a listing down use at most 150,000 gas, one signed or an older one", () => {
+  expect([ETHEREUM_ACTIONS.unlist.gasCeiling, ETHEREUM_ACTIONS.removeOrder.gasCeiling]).toEqual([150_000n, 150_000n]);
+});
+
 /** The table under the bound sender's own check, which every action goes through. */
 describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("an intent of the action %s", (name) => {
   const { good } = ROWS[name];
