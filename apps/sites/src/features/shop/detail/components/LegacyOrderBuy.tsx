@@ -190,6 +190,12 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     },
     watchMs,
   );
+  // Back to the review after a failure: the fee is read again, since an approval may have confirmed and been paid for in
+  // the purchase that failed.
+  const retry = () => {
+    fee.reread();
+    setPhase({ kind: "review" });
+  };
   // What is read out as the purchase moves: each wallet step, an approval or a sale still confirming, the purchase done.
   // Failures and a moved price are announced as alerts where they are drawn.
   const status =
@@ -291,7 +297,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

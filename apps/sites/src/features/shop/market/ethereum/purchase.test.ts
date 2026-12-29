@@ -647,8 +647,13 @@ describe("an email account's Ethereum purchase", () => {
       scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
     });
 
-    it("should count an approve's estimate and the purchase's ceiling when the allowance is short, against the ETH held", async () => {
-      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 300_000n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 10n ** 18n });
+    it("should count an approve's estimate and what the purchase was measured to take when the allowance is short, its ceiling at most, against the ETH held", async () => {
+      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
+    it("should count what an Estate's purchase was measured to take, its own ceiling at most, when the allowance is short", async () => {
+      const estate: Extract<EthereumPurchase, { kind: "legacy" }> = { kind: "legacy", order: { contractAddress: net.estate, tokenId: "7", price: "5", chainId: TEST_CHAIN }, fingerprint: `0x${"cd".repeat(32)}`, item: { name: "Riverside", kind: "Estate" } } as Extract<EthereumPurchase, { kind: "legacy" }>;
+      expect(await read(estate)).toEqual({ likelyFee: (46_000n + 273_081n) * 11_000_000_000n, maxFee: (55_200n + 400_000n) * 21_000_000_000n, balance: 10n ** 18n });
     });
 
     it("should estimate the purchase itself once the allowance covers it", async () => {
@@ -656,19 +661,23 @@ describe("an email account's Ethereum purchase", () => {
       expect(await read(LISTED.order())).toEqual({ likelyFee: 200_000n * 11_000_000_000n, maxFee: 240_000n * 21_000_000_000n, balance: 10n ** 18n });
     });
 
+    // Each purchase's ceiling, and what it was measured to take, once its approve lands: a LAND's order, a trade.
+    const AFTER_APPROVE = { order: { ceiling: 300_000n, measured: 230_766n }, trade: { ceiling: 480_000n, measured: 339_013n } };
+
     describe.each([
-      ["no allowance", 0n],
-      ["an allowance to clear first", 3n],
-      ["an allowance that covers it", 10n ** 21n],
-    ])("with %s", (_, allowance) => {
-      it.each(["order", "trade"] as const)("should read for a %s what an email account's review counts", async (kind) => {
+      ["no allowance", 0n, true],
+      ["an allowance to clear first", 3n, true],
+      ["an allowance that covers it", 10n ** 21n, false],
+    ])("with %s", (_, allowance, approves) => {
+      it.each(["order", "trade"] as const)("should read for a %s what an email account's review counts, save the purchase's likely gas once its approve lands", async (kind) => {
         scriptCall(chain, MANA, ERC20_READS, "allowance", allowance);
         const s = store(LISTED[kind]());
         await s.refresh();
         const funds = s.snapshot().funds;
         const shown = funds && funds !== "checking" ? funds.eth : null;
         expect(shown).toBeTruthy();
-        expect(await read(LISTED[kind]())).toEqual(shown);
+        const { ceiling, measured } = AFTER_APPROVE[kind];
+        expect(await read(LISTED[kind]())).toEqual({ ...shown, likelyFee: shown!.likelyFee - (approves ? (ceiling - measured) * 11_000_000_000n : 0n) });
       });
     });
 
@@ -710,7 +719,7 @@ describe("an email account's Ethereum purchase", () => {
         chain.ethBalance = 0n;
         chain.code = holding("0x");
         const told = await read(LISTED.order());
-        expect(told).toEqual({ likelyFee: (46_000n + 300_000n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 0n });
+        expect(told).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 0n });
         expect(told!.balance! < told!.likelyFee).toBe(true);
       });
     });
@@ -719,7 +728,7 @@ describe("an email account's Ethereum purchase", () => {
       chain.ethBalanceAt = () => {
         throw new RpcError("header not found", -32000);
       };
-      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 300_000n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: null });
+      expect(await read(LISTED.order())).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: null });
     });
   });
 

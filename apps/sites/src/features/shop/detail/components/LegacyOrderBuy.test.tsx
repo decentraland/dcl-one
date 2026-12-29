@@ -929,6 +929,19 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     expect(screen.getByTestId("order-buy")).toBeDisabled();
   });
 
+  it("reads the fee again on Try again after a failed purchase, which may have paid for an approval, and holds Buy if the ETH left no longer covers it", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    const dialog = openOnEthereum();
+    vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 15n));
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Try again" })));
+    await within(dialog).findByTestId("wallet-fee-short");
+    expect(readEthereumFee).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+  });
+
   it("Buy waits while the fee is read, says so to a screen reader, and asks the wallet for nothing", async () => {
     const answers: ((told: ReturnType<typeof fee>) => void)[] = [];
     vi.mocked(readEthereumFee).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));

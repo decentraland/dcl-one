@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readEthereumFee } from "../../market/ethereum/purchase";
 import type { Trade } from "../../market/lib/trades";
-import { WALLET_FEE_DEADLINE_MS, WALLET_FEE_RECHECK_MS, walletFeeQuery, walletFeeRecheck, type WalletFeePurchase } from "./WalletFee";
+import { keptReading, WALLET_FEE_DEADLINE_MS, WALLET_FEE_RECHECK_MS, walletFeeQuery, walletFeeRecheck, type WalletFeePurchase } from "./WalletFee";
 
 vi.mock("../../market/ethereum/purchase", () => ({ readEthereumFee: vi.fn() }));
 
@@ -80,5 +80,30 @@ describe("walletFeeRecheck", () => {
     expect(walletFeeRecheck({ likelyFee: 5n, maxFee: 9n, balance: null })).toBe(false);
     expect(walletFeeRecheck(null)).toBe(false);
     expect(walletFeeRecheck(undefined)).toBe(false);
+  });
+});
+
+describe("keptReading", () => {
+  const short = { likelyFee: 5n, maxFee: 9n, balance: 4n };
+
+  it("should keep a shortfall it knew, and its reading again, when a reading again can't tell the ETH", () => {
+    expect(keptReading(null, short)).toBe(short);
+    expect(keptReading({ likelyFee: 6n, maxFee: 9n, balance: null }, short)).toBe(short);
+    expect(walletFeeRecheck(keptReading(null, short))).toBe(WALLET_FEE_RECHECK_MS);
+  });
+
+  it("should take any reading that tells the ETH, short or not", () => {
+    const funded = { likelyFee: 5n, maxFee: 9n, balance: 5n };
+    expect(keptReading(funded, short)).toBe(funded);
+    const shorter = { likelyFee: 5n, maxFee: 9n, balance: 1n };
+    expect(keptReading(shorter, short)).toBe(shorter);
+  });
+
+  it("should leave a reading that can't tell as it is when none before was short, so Buy works as before", () => {
+    expect(keptReading(null, undefined)).toBeNull();
+    expect(keptReading(null, null)).toBeNull();
+    expect(keptReading(null, { likelyFee: 5n, maxFee: 9n, balance: 5n })).toBeNull();
+    const untold = { likelyFee: 5n, maxFee: 9n, balance: null };
+    expect(keptReading(untold, undefined)).toBe(untold);
   });
 });

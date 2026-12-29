@@ -142,7 +142,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const mana = useManaPayment(provider && current ? wallet.account : null, chainId, shown);
   // The ETH that pays the network fee on Ethereum: Buy waits while it falls short, never while it can't be told. The trade as
   // an email account would buy it.
-  const fee = useWalletFee(provider && !blocked && current ? { kind: "trade", trade: current, manaQuote: null } : null, provider ? wallet.account : null, chainId);
+  const fee = useWalletFee(provider && !blocked && !estate.changed && current ? { kind: "trade", trade: current, manaQuote: null } : null, provider ? wallet.account : null, chainId);
   const manaNetwork = manaNetworkOf(chainId);
   const close = () => {
     if (!busy) onClose();
@@ -206,6 +206,12 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
     },
     watchMs,
   );
+  // Back to the review after a failure: the fee is read again, since an approval may have confirmed and been paid for in
+  // the purchase that failed.
+  const retry = () => {
+    fee.reread();
+    setPhase({ kind: "review" });
+  };
   // What is read out as the purchase moves: each wallet step, an approval or a sale still confirming, the purchase done.
   // Failures and a moved price are announced as alerts where they are drawn.
   const status =
@@ -307,7 +313,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

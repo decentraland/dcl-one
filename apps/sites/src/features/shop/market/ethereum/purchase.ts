@@ -50,6 +50,11 @@ import { ethereumMana, isRent, isUsdPegged, pairedCause, purchaseKey, recordIsWi
  */
 export const BUY_GAS_CEILING = { legacy: 300_000n, estate: 400_000n, trade: 480_000n, name: 400_000n } as const;
 /**
+ * The gas those purchases took on that fork, the most of each kind: what a wallet's purchase likely costs once its approve
+ * lands, where the ceiling above is only the most the review lets it take.
+ */
+const BUY_GAS_MEASURED = { legacy: 230_766n, estate: 273_081n, trade: 339_013n } as const;
+/**
  * MANA's approve from a zero allowance: 46,448 gas measured on the same fork. It is estimated before signing when it can
  * be; after a reset it can only be once the reset lands, so the review confirms this ceiling for both.
  */
@@ -1244,7 +1249,9 @@ function stepFees(gas: { approve: bigint | null; buy: bigint }, approveEstimate:
 /**
  * The network fee of a listing's purchase for `account` on `chainId`, about and at most, and the ETH the account holds
  * there, worked out as an email account's review does (`latestPlan`): for a connected wallet's dialog to tell, before
- * Buy, whether its ETH covers the fee. All read at one block. Null when it can't be told: a read failed or wasn't
+ * Buy, whether its ETH covers the fee. One difference: when the purchase can only be tried after its approve, its likely
+ * fee counts the gas measured for it, not its ceiling. The wallet sets its own most, and is held back on the likely fee,
+ * which the ceiling would raise past what the purchase takes. All read at one block. Null when it can't be told: a read failed or wasn't
  * answered, or a step's call won't estimate (the listing may be gone or changed, which the dialog finds out on its own).
  * Null too for an account with code (a Safe, a smart wallet, an EIP-7702 delegated key), or whose code can't be read:
  * whoever sends its transaction may pay the fee, so its own ETH tells nothing. A failed balance read alone leaves
@@ -1273,13 +1280,21 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
     const estimate = (step: SendStep) => onceBlockIsThere(() => estimateGasAt(chainId, { from: account, ...stepCall(draft, step)! }, block), sleep);
     const [first] = stepsOf(draft);
     const approveEstimate = first && first !== "buy" ? await estimate(first) : null;
-    // The purchase can't be tried before its approve: its ceiling stands for it.
+    // The purchase can't be tried before its approve: its ceiling stands for it at most, and what it was measured to take
+    // for about.
     const buyEstimate = approve ? ceilingFor(venue) : await estimate("buy");
-    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve), approveEstimate, buyEstimate, approve, terms);
+    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve), approveEstimate, approve ? measuredFor(venue) : buyEstimate, approve, terms);
     return { likelyFee: likely, maxFee: max, balance };
   } catch {
     return null;
   }
+}
+
+/** What a legacy order's purchase or a trade was measured to take (`BUY_GAS_MEASURED`); the ceiling for anything else. */
+function measuredFor(venue: EthereumVenue): bigint {
+  if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_MEASURED.estate : BUY_GAS_MEASURED.legacy;
+  if (venue.kind === "trade") return BUY_GAS_MEASURED.trade;
+  return ceilingFor(venue);
 }
 
 function ceilingFor(venue: EthereumVenue): bigint {

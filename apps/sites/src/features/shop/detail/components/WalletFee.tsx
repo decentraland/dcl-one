@@ -83,12 +83,24 @@ const isShort = (eth: ShopEthereumFunds["eth"] | undefined): boolean => !!eth &&
 /** When the fee and the ETH are read again by themselves: while the ETH falls short, so Buy comes back once more arrives. */
 export const walletFeeRecheck = (eth: ShopEthereumFunds["eth"] | undefined): number | false => (isShort(eth) ? WALLET_FEE_RECHECK_MS : false);
 
+/**
+ * What a reading stands as, given the one it replaces: a reading again that can't tell the ETH keeps a shortfall the last
+ * one knew, so Buy stays off and the ETH is still read again. Only a first reading that can't tell leaves Buy as it was.
+ */
+export const keptReading = (read: ShopEthereumFunds["eth"], known: ShopEthereumFunds["eth"] | undefined): ShopEthereumFunds["eth"] =>
+  (read !== null && read.balance !== null) || !isShort(known) ? read : known!;
+
 /** `account`'s ETH on `chainId` against the fee of `purchase`, read again while it falls short. */
 export function useWalletFee(purchase: WalletFeePurchase | null, account: string | null, chainId: ChainId): WalletFee {
   const qc = useQueryClient();
   const options = walletFeeQuery(purchase, account, chainId);
   // Also each time the page comes back into view: the buyer may have just added ETH from the wallet.
-  const query = useQuery({ ...options, refetchInterval: (q) => walletFeeRecheck(q.state.data), refetchOnWindowFocus: "always" });
+  const query = useQuery({
+    ...options,
+    queryFn: async () => keptReading(await options.queryFn(), qc.getQueryData<ShopEthereumFunds["eth"]>(options.queryKey)),
+    refetchInterval: (q) => walletFeeRecheck(q.state.data),
+    refetchOnWindowFocus: "always",
+  });
   const eth = query.data ?? null;
   return {
     eth,
