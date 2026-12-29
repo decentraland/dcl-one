@@ -2,7 +2,8 @@
 
 export const DEFAULT_STALE_MS = 30_000;
 
-type Entry = { data: unknown; at: number };
+/** An answer, and whether the last attempt to replace it failed. */
+type Entry = { data: unknown; at: number; outdated?: true };
 
 const cache = new Map<string, Entry>();
 type RequestController = { signal: AbortSignal; abort(): void };
@@ -32,6 +33,12 @@ export function invalidateShopQueries(prefix?: string): void {
  */
 export function storeShopQuery(id: string, signal: AbortSignal, data: unknown): void {
   if (!signal.aborted) cache.set(id, { data, at: Date.now() });
+}
+
+/** Keeps with the answer under `id` that reading it again failed, until a read of it succeeds. One that was given up says nothing. */
+export function failShopQuery(id: string, signal: AbortSignal): void {
+  const entry = cache.get(id);
+  if (entry && !signal.aborted) cache.set(id, { ...entry, outdated: true });
 }
 
 export function joinShopQuery<T>(createController: () => RequestController, id: string, fetcher: (signal: AbortSignal) => Promise<T>): { promise: Promise<T>; signal: AbortSignal; leave(): void } {
@@ -80,7 +87,7 @@ export function prefetchShopQuery<T>(createController: () => RequestController, 
   if ((cached && Date.now() - cached.at < staleMs) || inflight.has(id)) return;
   // Held until it lands, so a page that mounts meanwhile joins it rather than asking again.
   const flight = joinShopQuery(createController, id, fetcher);
-  flight.promise.then((data) => storeShopQuery(id, flight.signal, data), () => {}).finally(flight.leave);
+  flight.promise.then((data) => storeShopQuery(id, flight.signal, data), () => failShopQuery(id, flight.signal)).finally(flight.leave);
 }
 
 export function peekShopQuery<T>(key: readonly unknown[], staleMs: number = DEFAULT_STALE_MS): T | undefined {

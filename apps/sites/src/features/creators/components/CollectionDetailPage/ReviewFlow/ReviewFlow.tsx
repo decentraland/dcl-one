@@ -292,15 +292,14 @@ export function ReviewFlow({
     <>
       <Alert
         tone={tone ?? 'info'}
-        stackControl
         icon={
           stage === ReviewStage.AUTOMATED_REVIEWING ? (
             <Spinner variant="light" size={20} data-testid="review-notice-spinner" aria-hidden />
           ) : undefined
         }
-        control={
+        actions={
           hasActions ? (
-            <div className={styles.noticeActions}>
+            <>
               {hasIssues && (
                 <Button size="sm" viewport="responsive" data-testid="review-see-issues" onClick={() => open('issues')}>
                   {t('review_flow.issues.see')}
@@ -349,7 +348,7 @@ export function ReviewFlow({
                   {t('review_flow.issues.see')}
                 </Button>
               )}
-            </div>
+            </>
           ) : undefined
         }
         role="status"

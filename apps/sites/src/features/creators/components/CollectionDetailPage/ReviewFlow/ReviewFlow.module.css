@@ -3,21 +3,6 @@
   margin-top: 20px;
 }
 
-.noticeActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-
-  @media (max-width: 768px) {
-    width: 100%;
-
-    & > * {
-      flex: 1 1 auto;
-      min-height: 44px;
-    }
-  }
-}
-
 .attempts {
   display: inline-flex;
   align-items: center;
