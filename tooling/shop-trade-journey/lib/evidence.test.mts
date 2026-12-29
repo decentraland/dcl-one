@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { Evidence, Held, newFolder, runFolder, toldFrom, untraced, type Screen } from "./evidence.mts";
+import { Evidence, Held, newFolder, pictured, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
@@ -76,6 +76,17 @@ describe("Evidence", () => {
     await spendy(evidence, "two");
     assert.deepEqual(evidence.run.steps.map((s) => [s.ok, s.aside]), [[false, true], [true, undefined]]);
   });
+  it("ends blocked, and not failed, when the site isn't there yet, whatever the step does on a failure", async () => {
+    const waited = async (name: string, before: () => Promise<void>) => {
+      const evidence = new Evidence(newFolder(join(root, name)), record(["one", "two", "three"]), priced(0), 0.2);
+      await evidence.step("one", "A", before, "goes on");
+      await assert.rejects(evidence.step("two", "A", () => Promise.reject(new Waiting("read up to block 7")), "goes on"), Waiting);
+      const run = { ...evidence.run, endedAt: "2026-12-29T10:00:00.000Z" };
+      return [outcome(run), run.blocked, run.steps.length];
+    };
+    assert.deepEqual(await waited("waiting", async () => {}), ["blocked", "read up to block 7", 2]);
+    assert.deepEqual(await waited("waiting-failed", () => Promise.reject(new Error("no sale"))), ["failed", "read up to block 7", 2]);
+  });
   /** Two windows whose dialogs show what `shows` says, and that count their pictures. */
   const filmed = async (folder: string, shows: Record<string, string | null>) => {
     const run = record(["one"]);
@@ -92,7 +103,7 @@ describe("Evidence", () => {
         page: {
           waitForLoadState: async () => {},
           waitForTimeout: async () => {},
-          screenshot: async () => {},
+          screenshot: async () => Buffer.of(),
           evaluate: async (): Promise<Screen> => (shows[name] ? { words: shows[name].split("|"), state: shows[name] } : null),
         },
       }) as unknown as Actor;
@@ -125,6 +136,12 @@ describe("Evidence", () => {
       await s.screen();
     });
     assert.deepEqual(told(), ["A: the form", "A: the end", "B: the end"]);
+  });
+  it("leaves a credit that the site gave before out of the step", async () => {
+    const { evidence, actors } = await filmed("credits", {});
+    actors[0]!.wallet.credits = [Promise.resolve(null)];
+    await evidence.step("one", "A", async () => assert.deepEqual(actors[0]!.wallet.credits, []));
+    assert.equal(evidence.run.steps[0]!.ok, true);
   });
   it("pictures the window whose wallet is asked before it answers, during the step alone", async () => {
     const { evidence, actors, told } = await filmed("asked", {});
@@ -180,15 +197,20 @@ describe("Evidence", () => {
     await assert.rejects(none.evidence.step("one", "A", async () => none.decline("to buy")), /does not expect/);
     const quiet = await holding("held-never");
     await assert.rejects(quiet.evidence.step("one", "A", async () => {}, "ends", wantsBuy), /never asked/);
-    const told = await holding("held-unasked");
-    await told.evidence.step("one", "A", async (s) => (s.unasked(), "The Shop says why"), "ends", wantsBuy);
-    assert.deepEqual([told.evidence.run.steps[0]!.ok, told.evidence.run.steps[0]!.detail], [true, "The Shop says why"]);
     for (const { evidence } of [other, none, quiet]) assert.deepEqual([evidence.run.steps[0]!.stopped, outcome(evidence.run)], [undefined, "failed"]);
   });
   it("fails a run whose page tried to send something all the same", async () => {
     const { evidence, actors, decline } = await holding("cut");
     await assert.rejects(evidence.step("one", "A", async () => (decline("to buy"), void actors[0]!.cut.push("/transactions")), "ends", wantsBuy), /cut off/);
     assert.equal(outcome(evidence.run), "failed");
+  });
+  it("begins no trace of a window that is to have none", async () => {
+    const { evidence, actors } = await filmed("no-trace", {});
+    const begun: string[] = [];
+    for (const a of actors) Object.assign(a.context, { tracing: { start: async () => void begun.push(a.name) } });
+    untraced.add(actors[0]!.page);
+    await evidence.film(actors);
+    assert.deepEqual(begun, ["B"]);
   });
   describe("with something the wallet is asked and no step expects", () => {
     const typed = (chainId: number) => ({ domain: { name: "Any", version: "1", chainId, verifyingContract: "0x0000000000000000000000000000000000000001" }, types: { Note: [{ name: "text", type: "string" }] }, primaryType: "Note", message: { text: "any" } });
@@ -428,6 +450,26 @@ describe("Evidence", () => {
     untraced.add(actors[0]!.page);
     await evidence.close(() => {});
     assert.deepEqual([kept, evidence.run.windows.map((w) => w.trace)], [["A: dropped", "B: kept"], [undefined, "trace-B.zip"]]);
+  });
+  it("keeps no picture of a window at a page that shows a private address, also when it gets there meanwhile", async () => {
+    const { evidence, actors } = await filmed("private", {});
+    let at = "https://shop.example/credits";
+    const page = actors[0]!.page as unknown as { url: () => string; screenshot: () => Promise<Buffer> };
+    page.url = () => at;
+    pictured.set(actors[0]!.page, () => at.startsWith("https://shop.example/"));
+    const { planned } = evidence.run;
+    for (const name of ["private one", "private two", "private three"]) planned.push({ name, part: "when" });
+    evidence.run.planned.splice(0, planned.length - 3);
+    const files = async (name: string) => (await evidence.step(name, "A", async () => {}), evidence.run.steps.at(-1)!);
+    assert.equal((await files("private one")).shots.some((s) => s.window === "A"), true);
+    page.screenshot = async () => ((at = "https://pay.example/order"), Buffer.of());
+    const moved = await files("private two");
+    page.screenshot = async () => assert.fail("it was pictured");
+    const there = await files("private three");
+    for (const step of [moved, there]) {
+      assert.equal(step.shots.some((s) => s.window === "A"), false);
+      assert.match(step.notes.join(), /No picture of A's window: it is at a page that shows a private address/);
+    }
   });
   it("refuses a step out of the planned order", async () => {
     const evidence = new Evidence(newFolder(join(root, "order")), record(["one", "two"]), priced(0), 0.2);

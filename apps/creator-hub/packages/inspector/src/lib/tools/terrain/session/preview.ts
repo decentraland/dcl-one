@@ -236,6 +236,17 @@ export function installPreview(shared: Shared): void {
     }
   };
 
+  /** Draw the saved models again on the parcels showing a preview model, except on `kept`. */
+  const dropModelPreviews = (kept: ReadonlyMap<string, Coords>) => {
+    shared.modelDirty.clear();
+    const dropped = [...shared.modelShown].filter(([key]) => !kept.has(key));
+    for (const [key, entity] of dropped) {
+      ctx.surface?.setPreviewModel?.(entity, null);
+      shared.modelShown.delete(key);
+    }
+    watchSavedModels(dropped.map(([key]) => key));
+  };
+
   /** After a save: draw the saved models again and delete the preview files nothing uses. */
   const endModelPreview = async () => {
     shared.modelDirty.clear();
@@ -257,6 +268,7 @@ export function installPreview(shared: Shared): void {
     drawPreview,
     showAnalysis,
     queueModelPreview,
+    dropModelPreviews,
     endModelPreview,
     watchSavedModels,
   } satisfies Partial<Shared>);

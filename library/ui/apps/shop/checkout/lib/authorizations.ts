@@ -56,11 +56,13 @@ function allowanceData(auth: ShopAuthorization, owner: string): Hex {
   return encodeFunctionData({ abi: ERC20_ABI, functionName: "allowance", args: [owner as Hex, auth.spenderAddress as Hex] });
 }
 
+/** Whether an allowance is enough for `requiredWei`, or there is any when nothing is required. */
+export const allowanceCovers = (allowance: bigint, requiredWei?: bigint): boolean => (requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei);
+
 export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider(), signal?: AbortSignal): Promise<boolean> {
   switch (auth.kind) {
     case AuthorizationKind.Allowance: {
-      const allowance = await readAllowance(auth, owner, reader, signal);
-      return requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei;
+      return allowanceCovers(await readAllowance(auth, owner, reader, signal), requiredWei);
     }
     case AuthorizationKind.Approval: {
       const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner as Hex, auth.spenderAddress as Hex] });

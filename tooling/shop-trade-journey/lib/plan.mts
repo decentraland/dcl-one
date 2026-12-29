@@ -15,6 +15,7 @@ const GAS = {
   "relayed: buy new": [380_600, 416_500, true], "relayed: buy two new": [597_000, 640_000, false], "relayed: buy a listed new item": [480_000, 560_000, false],
   "relayed: buy a token": [457_000, 489_000, true], "relayed: cancel": [95_300, 113_200, true], "relayed: transfer": [115_000, 160_000, false],
   "buy new": [349_700, 420_000, true], "buy two new": [565_000, 620_000, false], "take a listing or an offer": [424_400, 434_200, true],
+  "relayed: pay with Credits": [520_000, 620_000, false], "relayed: pay for two with Credits": [740_000, 860_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [80_000, 120_000, false],
   "take a LAND's listing or offer": [350_000, 500_000, false], "transfer a LAND": [130_000, 220_000, false],
   "rent": [350_000, 500_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
@@ -60,6 +61,8 @@ const ONCE = "It works once.";
 
 /** What keeps a use case from running, found as it is followed. */
 class Cant extends Error {}
+/** The same for one that a run wouldn't even start, as it waits for something. */
+class Waits extends Cant {}
 
 class Pages {
   readonly entry: Entry;
@@ -129,7 +132,7 @@ class Pages {
   }
   /** A has a LAND whose rental is over. */
   wasRented() {
-    if (!this.#at.A.ended) throw new Cant("it waits for a LAND of A whose rental is over, and there is none left");
+    if (!this.#at.A.ended) throw new Waits("it waits for a LAND of A whose rental is over, and there is none left");
   }
   claims() {
     this.wasRented();
@@ -198,6 +201,13 @@ class Pages {
     this.pays(x, STORE_FEE, count);
     // Only those of the run's collection can be sold in a later one.
     if (!elsewhere && !listed) this.#at[x].tokens += count;
+  }
+  /** The Credits come from the site's mock card, at no charge. */
+  buysWithCredits(x: Who, { count = 1, relay = true, sure = true } = {}) {
+    const [does, lets] = [`Buys ${count === 1 ? "a new item" : `${count} new items`} with Credits`, `Takes Credits that cost nothing. ${ONCE}`];
+    if (relay) this.relayed(x, does, count === 1 ? "relayed: pay with Credits" : "relayed: pay for two with Credits", lets);
+    else this.refused(x, does, "pay with Credits", lets);
+    if (sure) this.#at[x].tokens += count;
   }
   buysToken(x: Who, { or = false } = {}) {
     this.relayed(x, `Buys ${other(x)}'s token for 1 MANA`, "relayed: buy a token", `Takes 1 test MANA. ${ONCE}`, or ? "take a listing or an offer" : undefined);
@@ -280,6 +290,10 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   "UC-01e": newFor("A", (p) => p.buysNew("A")),
   "UC-01f": newFor("A", (p) => p.buysNew("A")),
   "UC-01l": newFor("A", (p) => p.buysNew("A", { elsewhere: true })),
+  "UC-02a": (p) => p.buysWithCredits("A"),
+  // It leaves before the end, and may get nothing.
+  "UC-02d": (p) => p.buysWithCredits("A", { sure: false }),
+  "UC-02e": (p) => p.buysWithCredits("A", { relay: false }),
   "UC-07a": firstNew(2, true),
   "UC-07b": newFor("A", (p) => p.buysNew("A", { count: 2 })),
   "UC-07c": newFor("A", (p) => p.buysNew("A", { count: 2 })),
@@ -289,6 +303,7 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.allows("A", "market");
     p.buysNew("A", { listed: true, or: true });
   }),
+  "UC-07e": (p) => p.buysWithCredits("A", { count: 2 }),
   "UC-07g": newFor("A", (p) => p.buysNew("A", { count: 2 })),
   "UC-08a": newFor("A", (p) => p.buysNew("A")),
   "UC-08c": newFor("A", (p) => {
@@ -468,6 +483,7 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     const on = networkOf(s) === "amoy" ? "Amoy" : "Sepolia";
     const at = now[on];
     const p = new Pages({ id: s.id, title: s.title, on, sends: [], signs: [], moves: [], cancels: [], stays: [] }, at, prices[on]);
+    const before = structuredClone(at);
     const needs = (s.needs ?? TWO_OF_EACH)(price);
     const funds = (x: Who) => ({ to: "0x" as const, name: x, funds: { gas: parseEther(Math.max(at[x].gas, 0).toFixed(6)), mana: parseEther(at[x].mana.toFixed(6)) }, needs: needs[x === "A" ? "a" : "b"] });
     for (const t of planTopUps([funds("A"), funds("B")], target[on])) {
@@ -486,6 +502,13 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     } catch (e) {
       if (!(e instanceof Cant)) throw e;
       p.entry.cant = e.message;
+      // Not started, so neither wallet gets anything for it.
+      if (e instanceof Waits || (s.mayBeFreed && p.entry.sends.every((t) => t.part === "top-up"))) {
+        Object.assign(at.A, before.A);
+        Object.assign(at.B, before.B);
+        p.entry.sends = [];
+        p.entry.moves = [];
+      }
     }
     p.tidies();
     return p.entry;

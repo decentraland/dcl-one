@@ -25,6 +25,12 @@ fn reason_from_label(label: &str) -> FailureReason {
     }
 }
 
+/// The kind of failure a stored `reason` records, one of the four labels: what
+/// `/failed-deployments` answers as a record's description.
+pub fn failure_kind(label: &str) -> &'static str {
+    reason_label(&reason_from_label(label))
+}
+
 /// The `reason` labels the retry worker branches on (the column is free text).
 pub const VALIDATION_UNDECIDED: &str = "Validation undecided";
 pub const DEPLOYMENT_REJECTED: &str = "Deployment rejected";
@@ -420,6 +426,11 @@ mod tests {
             assert_eq!(reason_from_label(label), reason);
         }
         assert_eq!(reason_label(&FailureReason::NoEntity), "No entity");
+        assert_eq!(failure_kind("No entity"), "No entity");
+        assert_eq!(failure_kind(VALIDATION_UNDECIDED), VALIDATION_UNDECIDED);
+        assert_eq!(failure_kind(DEPLOYMENT_REJECTED), DEPLOYMENT_REJECTED);
+        assert_eq!(failure_kind("DEPLOYMENT_ERROR"), "Deployment error");
+        assert_eq!(failure_kind("anything else"), "Deployment error");
         assert_eq!(
             reason_label(&FailureReason::DeploymentError),
             "Deployment error"

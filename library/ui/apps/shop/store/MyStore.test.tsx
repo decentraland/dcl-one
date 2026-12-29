@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
 import type { SaleRow } from '../../../../shop/market/sales'
 import { resolveRange } from '../../../../shop/market/storeRange'
-import { StoreRoyalties } from './StoreAudience'
+import { StoreAudienceTiles, StoreRoyalties } from './StoreAudience'
 import { StoreCollectionsPanel, StoreSparkline } from './StoreCollections'
 import { StoreDiscountsPanel, StoreEndConfirm, type StoreDiscountRow } from './StoreDiscounts'
 import { StoreAmount, StoreCurrencyContext, StoreDelta } from './StoreFigures'
@@ -426,6 +426,64 @@ describe('StoreSalesPanel', () => {
   })
 })
 
+describe("the marks of the store's totals, which add up both networks", () => {
+  const now = new Date(2026, 11, 4, 12).getTime()
+  const range = resolveRange({ key: '7d' }, now)
+  // A tile's own explanation is a tooltip too.
+  const networkTips = () => screen.queryAllByRole('tooltip').filter(tip => tip.textContent?.startsWith('MANA on'))
+
+  it('should name no network on hover in the volume of the resales', async () => {
+    render(
+      <CurrencyTips>
+        <StoreAudienceTiles
+          stats={{ ...stats([]), royalties: { resales: 7, volumeWei: 900n * MANA, paidWei: 2n * MANA } }}
+          collectors={{ total: 0, repeat: 0, repeatPct: 0, top: [], topSharePct: 0 }}
+          royaltiesDelta={null}
+          period="30d"
+          royaltiesOpen={false}
+          onToggleRoyalties={() => {}}
+        />
+      </CurrencyTips>
+    )
+    const tile = screen.getByTestId('store-tile-royalties')
+    expect(marks(tile)).toEqual(['ethereum', 'ethereum'])
+    const user = userEvent.setup()
+    for (const mark of tile.querySelectorAll('[data-network]')) {
+      await user.hover(mark)
+      expect(networkTips()).toEqual([])
+    }
+  })
+
+  it("should name no network on hover in the chart's earnings", async () => {
+    render(
+      <CurrencyTips>
+        <StoreCurrencyContext.Provider value="mana">
+          <StoreSalesPanel
+            range={range}
+            rows={[]}
+            truncated={false}
+            fetching={false}
+            collections={[]}
+            compare="previous"
+            onCompare={() => {}}
+            comparison={{ rows: [], truncated: false, isFetching: false }}
+            currency="mana"
+            rateBook={new Map()}
+          />
+        </StoreCurrencyContext.Provider>
+      </CurrencyTips>
+    )
+    fireEvent.click(screen.getByTestId('store-chart-metric-earnings'))
+    const found = screen.getByTestId('store-chart-panel').querySelectorAll('[data-network]')
+    expect(found.length).toBeGreaterThan(0)
+    const user = userEvent.setup()
+    for (const mark of found) {
+      await user.hover(mark)
+      expect(networkTips()).toEqual([])
+    }
+  })
+})
+
 describe('StoreEndConfirm', () => {
   describe('when the wallet refuses under StrictMode', () => {
     it('should say so and let the creator try again', async () => {
@@ -437,6 +495,8 @@ describe('StoreEndConfirm', () => {
       fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
       expect(await screen.findByTestId('creator-sale-end-error')).toHaveTextContent('Couldn’t end the discount. Please try again.')
       expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
+      // A line of its own in the discount, not squeezed beside the buttons.
+      expect(screen.getByTestId('creator-sale-end-confirm').parentElement).not.toContainElement(screen.getByTestId('creator-sale-end-error'))
     })
   })
 

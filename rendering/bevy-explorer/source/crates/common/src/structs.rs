@@ -2803,6 +2803,40 @@ pub const PRIMARY_AVATAR_LIGHT_LAYER: RenderLayers =
 pub const PROFILE_UI_RENDERLAYER: RenderLayers = RenderLayers::layer(3);
 // layer for ground
 pub const GROUND_RENDERLAYER: RenderLayers = RenderLayers::layer(4);
+// layer for the one entity the editor shows alone (`IsolatedView`); 5 bakes imposters
+pub const ISOLATED_RENDERLAYER: RenderLayers = RenderLayers::layer(6);
+
+/// The editor shows one entity of a scene alone (`/editor_isolate`, scene_inspector): the main
+/// camera draws `ISOLATED_RENDERLAYER` only, by a light that no scene and no clock changes.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
+pub struct IsolatedView {
+    /// the main camera shows it
+    pub shown: bool,
+    /// it was asked for: what `SceneGlobalLight` is made for from now on. `shown` follows on the
+    /// frame that light is applied
+    pub asked: bool,
+}
+
+impl IsolatedView {
+    /// The hour whose sun and sky light an isolated view: high enough for no long shadow, low
+    /// enough for a box to have a dark side.
+    const LIGHT_HOUR: f32 = 10.0;
+
+    /// The hour whose sun and sky light an `isolated` view or the world, at the world's `time`.
+    pub fn light_hour(isolated: bool, time: &TimeOfDay) -> f32 {
+        if isolated {
+            Self::LIGHT_HOUR
+        } else {
+            time.elapsed_secs() / 3600.0
+        }
+    }
+
+    /// Whether an isolated view leaves out what is on `layers`: it is not drawn by the main camera,
+    /// lit, heard or met by the pointer.
+    pub fn hides(&self, layers: Option<&RenderLayers>) -> bool {
+        self.shown && !layers.is_some_and(|layers| layers.intersects(&ISOLATED_RENDERLAYER))
+    }
+}
 
 #[derive(PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
 pub enum SceneImposterBake {
@@ -3234,6 +3268,9 @@ pub struct SceneGlobalLight {
     /// a scene hid the sun and moon discs (not their light)
     pub sun_hidden: bool,
     pub layers: RenderLayers,
+    /// made for an isolated view: it comes and goes at once and draws no fog. A light is applied
+    /// the frame after it is made, and the camera changes its view on that frame
+    pub isolated: bool,
 }
 
 /// The time the sky shows and who sets it. Sent whole to every scene, which reads it with

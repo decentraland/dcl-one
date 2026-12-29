@@ -1,4 +1,4 @@
-.PHONY: check develop windoctor windoctor-install windoctor-uninstall figma-key-guard owners bevy-web bevy-headless bevy-avatar-render catalyst-build catalyst-test sites-install sites-build
+.PHONY: test-affected check develop windoctor windoctor-install windoctor-uninstall figma-key-guard owners bevy-web bevy-headless bevy-avatar-render catalyst-build catalyst-test sites-install sites-build
 
 NODE_CRATES = --workspace --exclude dcl-scene-cli --exclude dcl-scene-authoring --exclude dcl-scene-build --exclude dcl-preview-tunnel --exclude dcl-preview-tunnel-protocol --features catalyst/test-support
 
@@ -9,6 +9,15 @@ check:
 	python3 tooling/ui_standards.py --shared-imports
 	python3 tooling/ui_standards.py --kit-ceiling
 	python3 tooling/ui_standards.py --control-ceiling
+
+# Preserve literal dollar signs in route names passed on the command line.
+ifneq ($(filter test-affected,$(MAKECMDGOALS)),)
+override FILES := $(value FILES)
+export FILES
+endif
+
+test-affected:
+	python3 tooling/test-affected.py
 
 # The development environment: on Linux and macOS the Nix development shell (docs/development.md);
 # on Windows, windoctor's check of this machine against tooling/versions.toml.

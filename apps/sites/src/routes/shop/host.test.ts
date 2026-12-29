@@ -14,6 +14,7 @@ import { useSitesShopHost } from "./host";
 
 const ACCOUNT = "0x0000000000000000000000000000000000000B0B";
 const POLYGON_MARKETPLACE_V3 = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
+const POLYGON_CREDITS_MANAGER = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
 const ATTACKER = "0x000000000000000000000000000000000000dead";
 
 const approve = (spender: string, amount: bigint) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as `0x${string}`, amount] });
@@ -61,15 +62,17 @@ describe("the managed wallet's signing seam for the Shop", () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
-  it("refuses a MANA approval to anyone but Decentraland's contracts, or without limit, before the in-app signer sees it", async () => {
+  it("signs a MANA approval without limit to a contract that sells for MANA, and refuses any other before the in-app signer sees it", async () => {
     const sign = vi.fn(async () => "0xsigned");
     const provider = managedShopProvider(ACCOUNT, sign);
     const POLYGON_MANA = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4";
     const request = (typed: unknown) => provider.request({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(typed)] });
     await expect(request(manaMetaTx(POLYGON_MANA, 137, approve(ATTACKER, maxUint256)))).rejects.toMatchObject({ code: 4100 });
     await expect(request(manaMetaTx(POLYGON_MANA, 137, approve(ATTACKER, 1n)))).rejects.toMatchObject({ code: 4100 });
-    await expect(request(manaMetaTx(POLYGON_MANA, 137, approve(POLYGON_MARKETPLACE_V3, maxUint256)))).rejects.toMatchObject({ code: 4100 });
+    await expect(request(manaMetaTx(POLYGON_MANA, 137, approve(POLYGON_CREDITS_MANAGER, maxUint256)))).rejects.toMatchObject({ code: 4100 });
     expect(sign).not.toHaveBeenCalled();
+    await expect(request(manaMetaTx(POLYGON_MANA, 137, approve(POLYGON_MARKETPLACE_V3, maxUint256)))).resolves.toBe("0xsigned");
+    expect(sign).toHaveBeenCalledTimes(1);
   });
 
   it("signs a trade or an NFT transfer only through the operation the account confirmed", async () => {

@@ -377,6 +377,9 @@ describe("an email account's Ethereum purchase", () => {
       await s.confirm();
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }, { step: "register", state: "waiting" }] });
+      // The reset landed and nothing replaced what it took away: the approve step says so, at the reset's fee.
+      const [approve] = (s.snapshot().send as { steps: readonly { cleared?: boolean; fee?: bigint }[] }).steps;
+      expect(approve).toMatchObject({ cleared: true, fee: expect.any(BigInt) });
       expect(chain.sent).toHaveLength(1);
       await s.confirmFee();
       await settle(s);
@@ -1506,6 +1509,102 @@ describe("an email account's Ethereum purchase", () => {
       expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "waiting" }] });
     });
 
+    it("should show the purchase through, not refused, when the lost registration landed after all", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      // The registration is mined after all, so the NAME is this account's: Try again finds it taken.
+      chain.receipts.set(lost, { status: 1, gasUsed: 3n, price: 1n, block: chain.block });
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "confirmed", fee: 3n }] });
+      // Read again, it is still through: the registration that landed stays why the NAME isn't available.
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete" });
+    });
+
+    it("should show the purchase through when the lost registration lands between the new review and its confirmation", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      // Mined after all once the new review was made: the NAME is this account's, and a new registration is refused.
+      chain.receipts.set(lost, { status: 1, gasUsed: 3n, price: 1n, block: chain.block });
+      chain.minedNonce = 6n;
+      chain.pendingNonce = 6;
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "complete", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "confirmed", fee: 3n }] });
+      expect(chain.sent).toHaveLength(0);
+    });
+
+    it("should say once that the lost registration reverted when a new one is refused, and then why it was", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      const lost = `0x${"04".repeat(32)}` as const;
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: lost, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      // Mined once the new review was made, and reverted; someone else registered the NAME, so the new one is refused.
+      chain.receipts.set(lost, { status: 0, gasUsed: 3n, price: 1n, block: chain.block });
+      chain.minedNonce = 6n;
+      chain.pendingNonce = 6;
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      chain.estimate = () => {
+        throw new RpcError("execution reverted", 3);
+      };
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "name-taken" });
+      expect(chain.sent).toHaveLength(0);
+    });
+
+    it("should keep the refusal when the lost registration is still lost after the read", async () => {
+      const base = { purchase: purchaseKey(NAME, TEST_CHAIN), maxFee: "1", attempt: "a1" };
+      records.write(signer.address, [
+        { ...base, step: "approve", hash: `0x${"03".repeat(32)}`, nonce: 4, sentAt: clock - LOST_AFTER_MS - 4000, outcome: "success", block: "91", fee: "8", settledAt: clock - LOST_AFTER_MS - 3500 },
+        { ...base, step: "buy", hash: `0x${"04".repeat(32)}`, nonce: 5, sentAt: clock - LOST_AFTER_MS },
+      ]);
+      chain.pendingNonce = 5;
+      chain.minedNonce = 5n;
+      const s = store();
+      s.start();
+      for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "available", false);
+      await s.refresh();
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "name-taken", steps: [{ step: "approve", state: "confirmed", fee: 8n }, { step: "register", state: "waiting" }] });
+    });
+
     const SELLER = `0x${"b2".repeat(20)}` as const;
     /** What a lost try had sent, in order, and what landed: the network never got the last one, and its nonce is free. */
     const tries = [
@@ -1552,6 +1651,50 @@ describe("an email account's Ethereum purchase", () => {
         refuse();
         await s.refresh();
         expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause, steps: kept.map((step) => ("step" in step ? step : { step: buyStep, ...step })) });
+      });
+
+      it("should keep why it was refused when the lost authorization landed since", async () => {
+        listed();
+        const approve = `0x${"01".repeat(32)}` as const;
+        records.write(signer.address, [{ purchase: purchaseKey(purchase(), TEST_CHAIN), maxFee: "1", attempt: "a1", step: "approve", hash: approve, nonce: 4, sentAt: clock - LOST_AFTER_MS }]);
+        chain.pendingNonce = 4;
+        chain.minedNonce = 4n;
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        // The authorization is mined after all, and the purchase is refused for a reason of its own: the authorization
+        // can't be that reason, so the screen keeps it, read after read.
+        chain.receipts.set(approve, { status: 1, gasUsed: 7n, price: 1n, block: chain.block });
+        chain.minedNonce = 5n;
+        chain.pendingNonce = 5;
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+      });
+
+      it("should say once that the lost purchase reverted, and then why it is refused", async () => {
+        listed();
+        const buy = `0x${"01".repeat(32)}` as const;
+        records.write(signer.address, [{ purchase: purchaseKey(purchase(), TEST_CHAIN), maxFee: "1", attempt: "a1", step: "buy", hash: buy, nonce: 4, sentAt: clock - LOST_AFTER_MS }]);
+        chain.pendingNonce = 4;
+        chain.minedNonce = 4n;
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        // The lost purchase is mined after all and reverts, and the purchase is refused for a reason of its own: the
+        // revert is said once, and the next read says that reason.
+        chain.receipts.set(buy, { status: 0, gasUsed: 7n, price: 1n, block: chain.block });
+        chain.minedNonce = 5n;
+        chain.pendingNonce = 5;
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
       });
     });
   });

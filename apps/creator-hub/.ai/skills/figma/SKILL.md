@@ -7,7 +7,7 @@ description: Project umbrella for Figma→code work in the inspector / Creator H
 
 ## When to use
 
-Any visual/design task tied to Figma: a figma.com URL, "figma", "design from figma", "match the design", or restyling a panel / building icons / tuning colours-sizes-spacing to a spec. NOT for logic changes or refactors.
+Not for logic changes or refactors.
 
 Visual pixel-match is a render→adjust loop. Run it against **Figma** and the **real render** (the running app) — never guess-and-check through the user. If you have neither, you become the spec sheet and the screen. Figma wins where it draws: where Figma draws a value or a control, the code follows it.
 

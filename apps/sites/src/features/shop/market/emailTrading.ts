@@ -11,13 +11,16 @@ import { friendlyError, reportedText } from "@shop/checkout/lib/errors";
 import { emailTradingAccess, emailTradingToken, marketplaceSession, type MarketplaceAccess } from "@shop/market/access-rule";
 
 import { managedSignIn } from "@/data/lib/auth/typed-data";
+import { landChainId } from "@/data/lib/shop/land-chain";
 import { soldCollections } from "@shop/market/lib/sendable";
 import { useSendsOnEthereum } from "../detail/lib/useEthereumPay";
+import { useEthereumAfterSignIn, useSignerAway } from "./signerAway";
 import { WalletAccountChangedError } from "./lib/tx";
 
 /**
- * For the signed-in account, per render: "on" only for an email account signed in here with its in-app signer, while the
- * Marketplace is on for everyone and the switch is on; "pending" while either is unread. `token`: the resale in question,
+ * For the signed-in account, per render: "on" only for an email account signed in here with its in-app signer, or one whose
+ * signer is gone and signs in again first (`signerAway.ts`), while the Marketplace is on for everyone and the switch is on;
+ * "pending" while either is unread. `token`: the resale in question,
  * which must be a Polygon collection's wearable or emote; null for a page that checks its token itself.
  */
 export function useEmailTrading(token: { chainId: number; category: string } | null): MarketplaceAccess {
@@ -26,8 +29,9 @@ export function useEmailTrading(token: { chainId: number; category: string } | n
   const flag = useRemoteFlagState(REMOTE_FLAG.emailTrading);
   const wallet = useShopWallet();
   const session = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false);
-  const signsHere = wallet.host?.walletKind === "managed" && session.kind === "web2" && managedSignIn(session.account) !== null;
-  const access = emailTradingAccess(marketplace, flag, session, signsHere);
+  const away = useSignerAway() === "managed";
+  const signs = wallet.host?.walletKind === "managed" && session.kind === "web2" && (away || managedSignIn(session.account) !== null);
+  const access = emailTradingAccess(marketplace, flag, session, signs);
   return access !== "off" && token !== null && !emailTradingToken(token) ? "off" : access;
 }
 
@@ -37,9 +41,20 @@ export function useEmailTrading(token: { chainId: number; category: string } | n
  */
 export function useTradesOnEthereum(token: { chainId: number; contractAddress: string } | null): boolean {
   const sends = useSendsOnEthereum(token);
+  return useSoldByEmail(token) && sends;
+}
+
+/** The same once it signs in again, for an account whose signer is gone (`signerAway.ts`): its actions show, and ask for that first. */
+export function useTradesAfterSignIn(token: { chainId: number; contractAddress: string } | null): boolean {
+  const sends = useEthereumAfterSignIn();
+  return useSoldByEmail(token) && sends;
+}
+
+/** Whether `token` is one on Ethereum of a collection an email account sells from, while the switch is on. */
+function useSoldByEmail(token: { chainId: number; contractAddress: string } | null): boolean {
   const on = useRemoteFlag(REMOTE_FLAG.emailTrading);
   const marketplace = useMarketplaceAccess("everyone");
-  return sends && on && marketplace === "on" && !!token && soldCollections(token.chainId).includes(token.contractAddress.toLowerCase());
+  return on && marketplace === "on" && !!token && token.chainId === landChainId() && soldCollections(token.chainId).includes(token.contractAddress.toLowerCase());
 }
 
 /**

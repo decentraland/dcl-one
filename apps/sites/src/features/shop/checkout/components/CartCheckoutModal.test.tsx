@@ -49,6 +49,7 @@ describe("the payment under way in the cart's checkout dialog", () => {
     ["the first", ["authorizing", "idle"], "1/2"],
     ["the second, after the first went through", ["confirmed", "submitted"], "2/2"],
     ["the second, after the first failed", ["failed", "authorizing"], "2/2"],
+    ["the second, not started yet after the first failed", ["failed", "idle"], "2/2"],
     ["the one resumed, with the later one already confirmed", ["failed", "confirmed"], "2/2"],
     ["the first of two resumed", ["failed", "failed", "confirmed"], "2/3"],
     ["the last, just confirmed", ["confirmed", "confirmed"], "2/2"],

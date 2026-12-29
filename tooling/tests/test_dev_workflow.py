@@ -57,6 +57,51 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_disposable_postgres_storage_requires_space_and_preserves_existing_data(self):
+        rust = jobs()['rust']
+        step = rust.split('      - name: Prepare memory storage for disposable PostgreSQL\n')[1].split('      - name:', 1)[0]
+        self.assertIn("github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'", step)
+        self.assertLess(rust.index('Prepare memory storage'), rust.index('bash tooling/dev-test.sh rust'))
+        script = textwrap.dedent(step.split('        run: |\n')[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            link = root / '.cache/dev/postgres'
+            shm = root / 'shm'
+            shm.mkdir()
+            command = script.replace('/dev/shm', str(shm)).replace('/proc/meminfo', str(root / 'meminfo'))
+            command = command.replace('ln -sT ', 'ln -s ')  # BSD ln lacks GNU no-target-directory.
+            def prepare(free, memory, disposable='1', filesystem='tmpfs'):
+                (root / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
+                stubs = 'stat() { echo "$FS"; }\ndf() { echo header; echo "a b c $FREE"; }\n'
+                env = dict(os.environ, FOUNDATION_DEV_DISPOSABLE_POSTGRES=disposable, FREE=str(free), FS=filesystem,
+                           GITHUB_ENV=str(root / 'exports'))
+                subprocess.run(['bash', '-eo', 'pipefail', '-c', stubs + command], env=env, cwd=root, check=True,
+                               capture_output=True)
+            enough = 12 * 1024 ** 2
+            prepare(enough, enough, '0')
+            prepare(enough, enough, filesystem='ext4')
+            prepare(enough, 1)
+            prepare(1, enough)
+            self.assertFalse((root / 'exports').exists())
+            self.assertFalse(link.is_symlink())
+            self.assertFalse(list(shm.iterdir()))
+            prepare(enough, enough)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve().parent, shm.resolve())
+            self.assertEqual(link.stat().st_mode & 0o777, 0o700)
+            (link / 'sentinel').touch()
+            prepare(enough, enough)
+            self.assertTrue((link / 'sentinel').is_file())
+            self.assertEqual(len(list(shm.iterdir())), 1)
+            link.unlink()
+            link.mkdir()
+            (link / 'keep').touch()
+            prepare(enough, enough)
+            self.assertTrue((link / 'keep').is_file())
+            self.assertEqual(len(list(shm.iterdir())), 1)
+            self.assertEqual((root / 'exports').read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2'])
+
+
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
         for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (WORKFLOW, 'gate', 'web'),
@@ -185,7 +230,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn("run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}\n", original)
+        self.assertIn("run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}\n", original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -193,7 +238,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('timeout-minutes: 4', control)
         self.assertNotIn('continue-on-error', control)
         self.assertNotIn('|', control)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts\n', control)
+        self.assertIn('run: nix develop .#web --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts\n', control)
         self.assertLess(web.index('name: Run Sites unit tests'), web.index('name: Diagnose isolated header geometry startup'))
         expression = re.search(r'^        if: \$\{\{ (.*?) \}\}$', control, re.M).group(1)
         expression = expression.replace('&&', 'and')
@@ -414,6 +459,9 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     installs += 1
                     snapshot, roots = steps[i + 1], steps[i + 2]
                     shell = 'ci' if 'dev-test.sh rust' in job or 'cargo clippy' in job or 'social-voice-release-test.sh' in job else 'default'
+                    if job.startswith('web:\n'):
+                        shell = 'web'
+                    develop = 'nix develop' if shell == 'default' else f'nix develop .#{shell}'
                     key = 'nix-store-${{ runner.os }}-${{ runner.arch }}-' + shell + '-'
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
@@ -424,10 +472,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                                      " && matrix.app == 'sites' }}" if job.startswith('web:\n') else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
-                    self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
+                    self.assertIn(develop + ' --profile .cache/nix-roots/env --command true', roots)
                     self.assertIn('nix flake archive --json', roots)
                     for command in re.findall(r'nix develop(?: \.#\w+)?', job):
-                        self.assertEqual(command, 'nix develop .#ci' if shell == 'ci' else 'nix develop', name)
+                        self.assertEqual(command, develop, name)
         self.assertEqual(installs, 7)
 
     def test_nix_installs_go_through_the_retrying_action(self):
