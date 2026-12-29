@@ -1176,8 +1176,8 @@ async fn community_voice_join_is_refused_when_the_named_wallet_is_platform_banne
     let body = |address: &Address, role: &str, action: &str| -> CommunityVoiceChatBody {
         serde_json::from_value(serde_json::json!({ "community_id": community.to_string(), "user_address": address.as_str(), "user_role": role, "action": action })).unwrap()
     };
-    // A connected moderator keeps the room live: the expiry sweep, which a
-    // sibling test runs over this process's database, deletes any room without one.
+    // A connected moderator keeps the room live: the expiry sweep deletes any
+    // room without one.
     let opened = voice::community_voice_chat_create_or_join(
         State(state.clone()),
         Json(body(&s.moderator, "moderator", "create")),
@@ -2671,7 +2671,10 @@ async fn the_scene_adapter_records_the_connection_only_while_social_writes_go_th
 
 #[tokio::test]
 async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle() {
-    let Some(pool) = scratch().await else { return };
+    // It runs the expiry sweep, which reads every call of its database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let (settings, media) = webhook_voice_settings().await;
     let state = state_with(pool.clone(), settings);
     let (a, b, c) = (wallet(), wallet(), wallet());

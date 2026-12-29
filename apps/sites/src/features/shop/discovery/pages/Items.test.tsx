@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import { marketplaceOn } from "../../market/testing-flags";
-import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
+import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, ethereumRow, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
 import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
 import { itemsFilterDefaults, itemsGrid } from "@shop/discovery/lib/itemsGrid";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
@@ -19,6 +20,11 @@ import Items from "./Items";
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   invalidateShopQueries();
+});
+// The cards of a page ask for their prices on Ethereum a moment later: a page that is gone must not ask the next test's client.
+afterEach(() => {
+  cleanup();
+  return new Promise((asked) => setTimeout(asked, 20));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -35,20 +41,21 @@ function Where() {
 }
 
 // `marketplace`: the grid as a web3 session with the Marketplace on sees it, resales mixed in (market/access.tsx).
-function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean } = {}) {
+function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean; manaHeld?: boolean | null } = {}) {
   if (opts.marketplace) onTestFinished(marketplaceOn());
   return render(
     <ShopHarness path="/shop/*" entry={entry} scenario={opts.scenario} session={opts.session ?? (opts.marketplace ? "web3" : undefined)} client={opts.client}>
-      <>
+      <ShopManaHeldContext.Provider value={opts.manaHeld === undefined ? false : opts.manaHeld}>
         <Items paginated={opts.paginated} />
         <Where />
-      </>
+      </ShopManaHeldContext.Provider>
     </ShopHarness>,
   );
 }
 
+/** The last read of the grid. Its cards on Ethereum ask for their own prices, by item. */
 function lastUrl(client: ShopClient & { calls: { url: string }[] }): URL {
-  const catalogue = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog/"));
+  const catalogue = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog") && !u.searchParams.has("id"));
   return catalogue.at(-1)!;
 }
 
@@ -178,6 +185,250 @@ describe("the collectibles grid", () => {
     expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM");
   });
 
+  describe("Ethereum, for who sees its resales", () => {
+    const resold = () => catalogClient("ok", { "/v2/catalog": { data: [ethereumRow("15", "Pumpkin Mouth", 60)], total: 1 } });
+    const pick = (group: string, name: string) => fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name }));
+
+    it.each(["signedOut", "web3"] as const)("lists what is on sale there with what the cheapest copy costs (%s)", async (session) => {
+      const client = resold();
+      items("/shop/items?network=ethereum", { client, marketplace: true, session });
+      const shown = await screen.findByTestId("card");
+      expect(within(shown).getByTestId("card-price")).toHaveTextContent("60 MANA");
+      expect(within(shown).queryByTestId("card-cart")).toBeNull();
+      expect(within(shown).getByTestId("card-view")).toBeTruthy();
+      expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog");
+      expect(lastUrl(client).searchParams.get("isOnSale")).toBe("true");
+      // The rows say their price: no card asks for it again, and no other catalogue was read.
+      expect(client.calls.filter((c) => c.url.includes("/catalog"))).toHaveLength(1);
+    });
+
+    it.each([
+      ["60 MANA", 60, "card-price"],
+      ["Not for Sale", null, "card-nfs"],
+    ])("keeps the items but no longer says %s when reading them again fails, until a retry answers", async (said, mana, testId) => {
+      let down = false;
+      const client = catalogClient("ok", { "/v2/catalog": () => (down ? Promise.reject(new Error("down")) : { data: [ethereumRow("15", "Pumpkin Mouth", mana)], total: 1 }) });
+      items("/shop/items?network=ethereum&status=all", { client, marketplace: true });
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      await waitFor(() => expect(lastUrl(client).searchParams.get("network")).not.toBe("ETHEREUM"));
+      vi.setSystemTime(Date.now() + 31_000);
+      down = true;
+      pick("Network", "Ethereum");
+      const failed = await screen.findByTestId("browse-error");
+      expect(screen.getByTestId("card")).toHaveTextContent("Pumpkin Mouth");
+      expect([screen.queryByTestId("card-price"), screen.queryByTestId("card-nfs")]).toEqual([null, null]);
+      down = false;
+      fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+      expect(screen.queryByTestId("browse-error")).toBeNull();
+    });
+
+    it.each([
+      ["60 MANA", 60, "card-price"],
+      ["Not for Sale", null, "card-nfs"],
+    ])("still doesn't say %s back on Ethereum after that, until the items are read", async (said, mana, testId) => {
+      const row = { data: [ethereumRow("15", "Pumpkin Mouth", mana)], total: 1 };
+      let read: () => unknown = () => row;
+      const client = catalogClient("ok", { "/v2/catalog": () => read() });
+      items("/shop/items?network=ethereum&status=all", { client, marketplace: true });
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      const leave = async () => {
+        pick("Network", "Polygon");
+        await waitFor(() => expect(lastUrl(client).searchParams.get("network")).not.toBe("ETHEREUM"));
+      };
+      await leave();
+      vi.setSystemTime(Date.now() + 31_000);
+      read = () => Promise.reject(new Error("down"));
+      pick("Network", "Ethereum");
+      await screen.findByTestId("browse-error");
+      vi.setSystemTime(Date.now() + 31_000);
+      await leave();
+      let answer = () => {};
+      const held = new Promise((resolve) => (answer = () => resolve(row)));
+      read = () => held;
+      pick("Network", "Ethereum");
+      await waitFor(() => expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM"));
+      expect(await screen.findByText("Pumpkin Mouth")).toBeInTheDocument();
+      expect([screen.queryByTestId("card-price"), screen.queryByTestId("card-nfs"), screen.queryByTestId("browse-error")]).toEqual([null, null, null]);
+      answer();
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+    });
+
+    it("asks for the range in MANA, and drops it when the network's money changes", async () => {
+      const client = resold();
+      items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });
+      await screen.findByTestId("card");
+      expect(lastUrl(client).searchParams.get("minPrice")).toBe("50");
+      fireEvent.click(screen.getByRole("button", { name: "Price" }));
+      expect(screen.getByRole("spinbutton", { name: "Minimum price in MANA" })).toHaveValue(50);
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+      expect(screen.getByTestId("where").textContent).not.toMatch(/priceMin|manaMin/);
+      expect(screen.getByRole("spinbutton", { name: "Minimum price in Credits" })).toHaveValue(null);
+    });
+
+    it("drops the range as Deals moves the grid to Credits, and again as it comes back to MANA", async () => {
+      const client = resold();
+      items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });
+      act(() => primeRemoteFlags({ "dapps-shop-marketplace-features": true, "dapps-shop-creator-sales": true }));
+      const where = () => screen.getByTestId("where").textContent;
+      const turn = (deals: boolean) => fireEvent.click(deals ? screen.getByRole("switch", { name: "Deals" }) : screen.getByRole("button", { name: "Remove Deals filter" }));
+      const setMinimum = (value: string) => {
+        const field = screen.getByRole("spinbutton", { name: /^Minimum price/ });
+        fireEvent.change(field, { target: { value } });
+        fireEvent.blur(field);
+      };
+      await screen.findByTestId("card");
+      turn(true);
+      await waitFor(() => expect(lastUrl(client).searchParams.get("discounted")).toBe("true"));
+      expect(where()).not.toMatch(/priceMin|manaMin/);
+      setMinimum("20");
+      await waitFor(() => expect(where()).toContain("priceMin=20"));
+      turn(false);
+      await waitFor(() => expect(where()).not.toContain("priceMin"));
+      expect(where()).toContain("network=ethereum");
+      expect(lastUrl(client).searchParams.get("minPrice")).toBeNull();
+    });
+
+    // The same link, opened by who sees the resales there and by who doesn't.
+    describe.each([
+      { reader: "an account that sees the resales", over: { session: "web3" as const }, route: "/shop-api/v2/catalog", unit: "MANA", bounds: ["minPrice", "maxPrice"], own: ["manaMin", "manaMax"], other: ["priceMin", "priceMax"] },
+      { reader: "an account that doesn't", over: { session: "web2" as const, manaHeld: false }, route: "/shop-api/v3/catalog/items", unit: "Credits", bounds: ["minPriceCredits", "maxPriceCredits"], own: ["priceMin", "priceMax"], other: ["manaMin", "manaMax"] },
+    ])("a range in a link, for $reader", ({ over, route, unit, bounds, own, other }) => {
+      const open = (query: string) => {
+        const client = resold();
+        items(`/shop/items?network=ethereum&status=all&${query}`, { client, marketplace: true, ...over });
+        return client;
+      };
+      const reads = (client: ReturnType<typeof resold>) => client.calls.map((c) => new URL(c.url)).filter((u) => /v2\/catalog$|v3\/catalog\/(items|unified)$/.test(u.pathname) && u.searchParams.has("sortBy"));
+      const box = (end: "Minimum" | "Maximum") => screen.getByRole("spinbutton", { name: `${end} price in ${unit}` });
+
+      it(`is asked for when it is in ${unit}`, async () => {
+        const client = open(`${own[0]}=50&${own[1]}=80`);
+        await screen.findAllByTestId("card");
+        expect(reads(client).map((u) => [u.pathname, ...bounds.map((bound) => u.searchParams.get(bound))])).toEqual([[route, "50", "80"]]);
+        fireEvent.click(screen.getByRole("button", { name: "Price" }));
+        expect([box("Minimum"), box("Maximum")].map((field) => (field as HTMLInputElement).value)).toEqual(["50", "80"]);
+        fireEvent.click(screen.getByRole("button", { name: "Remove Price filter" }));
+        await waitFor(() => expect(screen.getByTestId("where").textContent).not.toMatch(/Min|Max/));
+      });
+
+      it("is left out before anything is read when it isn't, and one typed then is", async () => {
+        const client = open(`${other[0]}=50&${other[1]}=80`);
+        await screen.findAllByTestId("card");
+        expect(reads(client).map((u) => [u.pathname, ...bounds.map((bound) => u.searchParams.get(bound))])).toEqual([[route, null, null]]);
+        expect(screen.queryByRole("button", { name: "Remove Price filter" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Price" }));
+        expect([box("Minimum"), box("Maximum")].map((field) => (field as HTMLInputElement).value)).toEqual(["", ""]);
+        fireEvent.change(box("Maximum"), { target: { value: "20" } });
+        await waitFor(() => expect(bounds.map((bound) => reads(client).at(-1)!.searchParams.get(bound))).toEqual([null, "20"]));
+        fireEvent.change(box("Minimum"), { target: { value: "10" } });
+        await waitFor(() => expect(bounds.map((bound) => reads(client).at(-1)!.searchParams.get(bound))).toEqual(["10", "20"]));
+        expect(screen.getByTestId("where")).toHaveTextContent(new RegExp(`${own[1]}=20&${own[0]}=10`));
+      });
+    });
+
+    it("keeps a range between two networks priced in Credits", async () => {
+      const client = resold();
+      items("/shop/items?priceMin=50", { client, marketplace: true });
+      await screen.findAllByTestId("card");
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      await waitFor(() => expect(lastUrl(client).searchParams.get("network")).toBe("MATIC"));
+      expect(screen.getByTestId("where")).toHaveTextContent("priceMin=50");
+    });
+
+    it("offers no network among emotes, ignores the one picked, and drops its range in MANA both ways", async () => {
+      const client = resold();
+      items("/shop/items?category=wearable&network=ethereum&manaMin=50", { client, marketplace: true });
+      const where = () => screen.getByTestId("where").textContent;
+      await screen.findByTestId("card");
+      expect(screen.getByRole("button", { name: "Advanced filters" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+      await waitFor(() => expect(lastUrl(client).pathname).toContain("/v3/catalog/unified"));
+      expect(lastUrl(client).searchParams.get("category")).toBe("emote");
+      for (const param of ["network", "minPriceCredits", "minPrice"]) expect(lastUrl(client).searchParams.has(param), param).toBe(false);
+      expect(where()).not.toMatch(/priceMin|manaMin/);
+      expect(screen.queryByRole("button", { name: "Advanced filters" })).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: "Network" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Remove Ethereum/ })).toBeNull();
+      expect(await screen.findAllByTestId("card")).not.toHaveLength(0);
+      fireEvent.change(screen.getByRole("spinbutton", { name: "Minimum price in Credits" }), { target: { value: "20" } });
+      await waitFor(() => expect(where()).toContain("priceMin=20"));
+      fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+      await waitFor(() => expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog"));
+      expect(where()).not.toMatch(/priceMin|manaMin/);
+      expect(lastUrl(client).searchParams.has("minPrice")).toBe(false);
+    });
+
+    it("keeps a range in Credits between emotes and wearables", async () => {
+      const client = resold();
+      items("/shop/items?category=wearable&priceMin=50", { client, marketplace: true });
+      await screen.findAllByTestId("card");
+      fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+      await waitFor(() => expect(lastUrl(client).searchParams.get("category")).toBe("emote"));
+      expect(screen.getByTestId("where")).toHaveTextContent("priceMin=50");
+    });
+
+    it("reads the emotes not for sale once, by name too", async () => {
+      const client = resold();
+      items("/shop/items?category=emote&status=not_for_sale&sort=name", { client, marketplace: true });
+      await screen.findAllByTestId("card");
+      const reads = client.calls.map((c) => new URL(c.url)).filter((u) => /catalog\/(items|unified)$|v2\/catalog$/.test(u.pathname) && u.searchParams.has("sortBy"));
+      expect(reads.map((u) => [u.pathname, u.searchParams.get("isOnSale"), u.searchParams.get("sortBy")])).toEqual([["/shop-api/v3/catalog/items", "false", "name"]]);
+    });
+
+    it("keeps what an account without MANA had: every item, with no resale price", async () => {
+      const client = catalogClient("ok", { "/v3/catalog/items": { data: [ethereumRow("15", "Pumpkin Mouth", null)], total: 1 } });
+      items("/shop/items?network=ethereum", { client, marketplace: true, session: "web2", manaHeld: false });
+      expect(within(await screen.findByTestId("card")).getByTestId("card-nfs")).toBeTruthy();
+      expect(client.calls.filter((c) => c.url.includes("/v2/catalog"))).toEqual([]);
+      expect(lastUrl(client).searchParams.get("isOnSale")).toBeNull();
+    });
+
+    it("leaves an item whose copy is on sale out of Not for Sale on every network, and out of its count", async () => {
+      const client = catalogClient("ok", {
+        "/v3/catalog/items": { data: [catalogRow({ ...PRIMARY_WEARABLE, name: "Polygon Hat" }, false)], total: 1 },
+        "/v2/catalog": (url: URL) => ({ data: url.searchParams.get("isOnSale") === "false" ? [ethereumRow("16", "Nobody's Hat", null)] : [ethereumRow("15", "Pumpkin Mouth", 80)], total: 1 }),
+      });
+      items("/shop/items?status=not_for_sale", { client, marketplace: true });
+      const cards = await screen.findAllByTestId("card");
+      expect(cards.map((card) => within(card).getByTestId("card-link").textContent)).toEqual(["Polygon Hat", "Nobody's Hat"]);
+      expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+      expect(screen.getByTestId("browse-count")).toHaveTextContent("2");
+      fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
+      expect(within(screen.getByTestId("sort-select")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
+    });
+
+    it.each(["", "&status=not_for_sale"])("reads what is resold on Ethereum for an email account that holds MANA (%s)", async (query) => {
+      const client = resold();
+      items(`/shop/items?network=ethereum${query}`, { client, marketplace: true, session: "web2", manaHeld: true });
+      await screen.findAllByTestId("card");
+      expect(lastUrl(client).pathname).toBe("/shop-api/v2/catalog");
+    });
+
+    it("keeps that list as it was for an account that doesn't see resales", async () => {
+      const client = catalogClient("ok", { "/v3/catalog/items": { data: [ethereumRow("15", "Pumpkin Mouth", null)], total: 1 } });
+      items("/shop/items?status=not_for_sale", { client, marketplace: true, session: "web2", manaHeld: false });
+      expect(within(await screen.findByTestId("card")).getByTestId("card-nfs")).toBeTruthy();
+      expect(client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.includes("/catalog")).map((u) => [u.pathname, u.searchParams.get("network")])).toEqual([["/shop-api/v3/catalog/items", null]]);
+    });
+
+    it.each(["?network=ethereum", "?status=not_for_sale"])("waits for the account before it reads or says that nothing is on sale (%s)", async (query) => {
+      const client = resold();
+      // A managed account's MANA isn't read yet: whether it sees resales is unknown.
+      items(`/shop/items${query}`, { client, marketplace: true, session: "web2", manaHeld: null });
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("browse-empty")).toBeNull();
+      expect(client.calls.filter((c) => c.url.includes("/catalog"))).toEqual([]);
+    });
+  });
+
   it("loading: skeleton cards and a count shimmer, never zero", () => {
     items("/shop/items", { scenario: "loading" });
     expect(screen.getAllByTestId("skeleton-card").length).toBe(15);
@@ -198,7 +449,7 @@ describe("the collectibles grid", () => {
     expect(resale.textContent).not.toMatch(/Credit/);
     // On Ethereum, where nothing sells it new, whatever its row says.
     const boots = byName("Genesis Boots")[0]!;
-    expect(boots).toHaveTextContent("Not for Sale");
+    await waitFor(() => expect(boots).toHaveTextContent("Not for Sale"));
     expect(within(boots).queryByTestId("card-price")).toBeNull();
     expect(screen.getByTestId("browse-count")).toHaveTextContent("5 Items");
   });
@@ -404,6 +655,19 @@ describe("the collectibles grid", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
     fireEvent.click(within(screen.getByTestId("sort-select")).getByRole("option", { name: /cheapest/i }));
     await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(before));
+  });
+
+  it("offers no Smart switch among emotes and ignores a link's, which comes back with the wearables", async () => {
+    const client = catalogClient();
+    items("/shop/items?category=emote&network=ethereum&smart=true", { client, marketplace: true });
+    await waitFor(() => expect(lastUrl(client)?.searchParams.get("category")).toBe("emote"));
+    expect(lastUrl(client).searchParams.has("isWearableSmart")).toBe(false);
+    expect(screen.queryByRole("switch", { name: /smart/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove .*smart/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await waitFor(() => expect(lastUrl(client).searchParams.get("isWearableSmart")).toBe("true"));
+    expect(lastUrl(client).searchParams.get("category")).toBe("wearable");
+    expect(screen.getByRole("switch", { name: /smart/i })).toBeChecked();
   });
 
   it("Not for Sale reads the catalogue as view cards with no purchase", async () => {

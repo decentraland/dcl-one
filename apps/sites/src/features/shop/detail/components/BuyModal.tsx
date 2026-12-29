@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -50,9 +51,9 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
 import { Alert, GeneralVerified, JumpInCTA, ShopManaText } from "@dcl/one-ui";
 import { chainLabel, isPolygon } from "@shop/model/chain";
-import { creditsCeil, manaWei, ZERO_MANA } from "@shop/model/money";
+import { creditsCeil, creditsFloor, manaWei, ZERO_CENTS, ZERO_MANA } from "@shop/model/money";
 import type { CartLineDisplay } from "@shop/model/purchase";
-import { manaChainOf } from "@shop/payment/rule";
+import { belowRelayMinimum, manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { purchaseStopped } from "../reportedToken";
 import { backpackDeepLink, jumpUrl } from "../lib/jump";
@@ -182,8 +183,7 @@ function clearWhenSent(cart: CartStore, buyerCart: CartStore, buyer: string | nu
   watched.add(cart);
   const token = { chainId: asset.chainId, contractAddress: asset.contract, tokenId: asset.token.tokenId };
   cart.subscribe(() => {
-    const sent = cart.getSnapshot().checkout?.groups.some((g) => g.status === "pending" || g.status === "confirmed" || (g.status === "submitted" && g.txHash !== null));
-    if (sent) removeSentToken(buyerCart, buyer, token);
+    if (cart.getSnapshot().checkout?.groups.some(groupSent)) removeSentToken(buyerCart, buyer, token);
   });
 }
 
@@ -478,9 +478,10 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // What is read out as the purchase moves, through the shell's status region (kept from the first render): the
   // purchase on its way, still confirming, then done. Failures, notices and a moved price announce where they are drawn.
   const status = phase === "processing" ? processingText : phase === "pending" ? pendingText : phase === "complete" ? TEXT.success : "";
+  const spendable = co.balanceError ? null : creditsFloor(co.creditsBalance ?? ZERO_CENTS);
   const balance = manaOnly
     ? { mana: co.railManaBalance === null ? null : manaWei(co.railManaBalance), network: manaNetwork as "polygon" | "ethereum" }
-    : { credits: co.balanceError ? null : (co.balance?.credits ?? 0) };
+    : { credits: spendable };
   return (
     <DialogShell
       title={title}
@@ -502,7 +503,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             priceCredits={priceCredits}
             rails={rails}
             priceManaWei={priceManaWei}
-            balanceCredits={co.balanceError ? null : (co.balance?.credits ?? 0)}
+            balanceCredits={spendable}
             manaBalanceWei={co.railManaBalance === null ? ZERO_MANA : manaWei(co.railManaBalance)}
             onPick={pick}
             initial={rail}
@@ -548,7 +549,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             testId="buy-modal"
             units={1}
             items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" />}
-            shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (co.balance?.credits ?? 0)))}
+            shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (spendable ?? 0)))}
             // A listing the page has moved from buys no pack: the button stays off, and no checkout is created.
             checking={!checked || changed}
             notice={
@@ -603,7 +604,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
               <ManaShortWarning balance={manaShort.balance} chainId={manaChain} />
             ) : manaOnly ? (
               <Alert tone="info">
-                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.{co.session.kind === "web2" ? " There's no network fee." : ""}
+                Paid with <ShopManaText network={manaNetwork} /> on <b>{chainLabel(manaChain)}</b>.
+                {co.session.kind === "web2" ? " There's no network fee." : pricedOffer && belowRelayMinimum(pricedOffer) ? " Your wallet also pays the network fee." : ""}
               </Alert>
             ) : null}
             {held ? (

@@ -94,6 +94,11 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
     if (open && left) onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per account that leaves it open
   }, [open, left]);
+  // Only the session on screen closes the dialog: a Dismiss that ends late (it waited for another tab) speaks for the
+  // session it was pressed in, which another opening, or another account's, may have replaced since.
+  const onScreen = useRef(session.id);
+  onScreen.current = session.id;
+  const ownId = session.id;
   return (
     <PaySession
       key={session.id}
@@ -103,7 +108,9 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       reported={props.reported}
       nothingOnSale={props.listing === null || !!props.gone}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
-      onClose={props.onClose}
+      onClose={() => {
+        if (onScreen.current === ownId) props.onClose();
+      }}
       onBought={props.onBought}
       onMyItems={props.onMyItems}
     />

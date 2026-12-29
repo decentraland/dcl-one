@@ -1128,6 +1128,37 @@ describe("a transfer on Ethereum", () => {
       expect([controller, owner]).toEqual([ANA, ANA]);
     });
 
+    it("should stop saying another transaction goes first once a read after it can't tell, and keep that the record went", async () => {
+      const s = await feeRisesAfterRecord();
+      const nonce = parseTransaction(raws[0]!).nonce! + 1;
+      const elsewhere = { purchase: purchaseKey(transfer(BETO, { tokenId: "8" }), TEST_CHAIN), step: "buy" as const, attempt: "elsewhere", hash: `0x${"b7".repeat(32)}` as Hex, nonce, maxFee: "1", sentAt: clock };
+      records.write(account, [...records.read(account), elsewhere]);
+      chain.known.add(elsewhere.hash);
+      chain.pendingNonce = nonce + 1;
+      expect(await s.confirmFee()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ cause: "another-pending" });
+      // The other one went through, and the read after it gets no answer for the transfer's gas.
+      chain.receipts.set(elsewhere.hash, { status: 1, gasUsed: 130_000n, price: 1n, block: chain.block });
+      chain.minedNonce = BigInt(nonce + 1);
+      chain.estimate = () => {
+        throw new RpcError("timeout", null);
+      };
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ waitsForAnother: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] } });
+      expect(s.snapshot().send).not.toHaveProperty("cause");
+      expect(raws).toHaveLength(1);
+    });
+
+    it("should keep that the record went when Check again over its new fee ends in a refusal", async () => {
+      const s = await feeRisesAfterRecord();
+      // Read again, the recipient now takes more gas than a transfer may: the rest can't go.
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 500_001n);
+      await s.refresh();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] });
+      expect(raws).toHaveLength(1);
+    });
+
     it("should say that another transaction goes first, with no hash to link, when another send holds the account's turn", async () => {
       const s = await feeRisesAfterRecord();
       let release!: () => void;
@@ -1194,6 +1225,49 @@ describe("a transfer on Ethereum", () => {
       expect(raws.map(isRecord)).toEqual([true, false, false]);
       expect(owner).toBe(ANA);
       expect(kept()).toBeNull();
+    });
+
+    it("should keep the record that went and the transfer that was turned down, with its fee, when Try again ends in a refusal", async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        status = isRecord(raw) ? 1 : 0;
+        return broadcast(raw);
+      };
+      expect(await s.confirm()).toBe(false);
+      chain.broadcast = broadcast;
+      status = 1;
+      const turnedDown = s.snapshot().send;
+      expect(turnedDown).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed", fee: expect.any(BigInt) }] });
+      // Read again, the recipient now takes more gas than a transfer may: no new try goes.
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 500_001n);
+      await s.refresh();
+      expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause: "cannot-receive", steps: turnedDown!.kind === "failed" ? turnedDown!.steps : [] });
+      expect(raws).toHaveLength(2);
+    });
+
+    it("should keep the record that went, with its fee, when Try again over a transfer the network lost ends in a refusal", async () => {
+      const s = store(name());
+      await s.refresh();
+      const broadcast = chain.broadcast;
+      // The record is mined; the network never gets the NAME's own step.
+      chain.broadcast = (raw) => {
+        fate = isRecord(raw) ? "mined" : "lost";
+        return broadcast(raw);
+      };
+      await s.confirm();
+      chain.broadcast = broadcast;
+      fate = "mined";
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      clock += LOST_AFTER_MS;
+      // Read again, the recipient now takes more gas than a transfer may: no new try goes.
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 500_001n);
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "cannot-receive", steps: [{ step: "record", state: "confirmed", fee: expect.any(BigInt) }, { step: "transfer", state: "waiting" }] }, halfway: true });
+      expect(raws).toHaveLength(2);
     });
 
     it("should say after a reload that only the record went, and go on from there", async () => {
