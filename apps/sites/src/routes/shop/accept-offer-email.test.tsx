@@ -452,6 +452,8 @@ describe("when an email account accepts an offer on its wearable", () => {
       answer = () => refused("relay_disabled", 503);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await screen.findByTestId("shop-accept-approval");
+      // Back at the review, the sale can still go on: only what it asks for is said.
+      expect(permissionNote()).toBeNull();
       const again = await retype();
       // One it gave is read again for a few seconds before it counts as missing.
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });

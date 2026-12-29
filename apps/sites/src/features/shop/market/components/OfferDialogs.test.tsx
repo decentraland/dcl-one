@@ -569,12 +569,15 @@ describe("AcceptOfferDialog", () => {
       expect(step()).toBe("Step 1 of 2 · Authorize");
       await authorize();
       await screen.findByRole("heading", { name: "Accept the offer" });
+      // The sale can still go on: its step says nothing of what stays.
+      expect(permissionNote()).toBeNull();
       wallet.failNext("eth_sendTransaction", cancelled());
       await acceptNow();
       expect((await screen.findByRole("alert")).textContent).toBe("The offer wasn't accepted. You cancelled the request in your wallet.");
       expect(permissionNote()).toBe(STAYS);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(step()).toBe("Step 2 of 2 · Accept");
+      expect(permissionNote()).toBeNull();
       await acceptNow();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect(permissionNote()).toBeNull();
