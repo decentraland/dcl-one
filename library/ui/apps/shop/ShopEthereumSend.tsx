@@ -391,9 +391,17 @@ const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorizat
 
 const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
 
-/** A rent refused in its own words after its MANA authorization went through: that message already says it stays. */
+/**
+ * A rent refused in its own words after its MANA authorization went through: that message already says it stays. Not
+ * once a step was turned down, which it says instead (nothing more was sent): the footnote says it then.
+ */
 const rentSaysApprovalStays = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>, purpose: ShopEthereumPurpose) =>
-  purpose === 'rent' && state.reason === 'rejected' && !!state.cause && !!FOR_RENT[state.cause] && approvedIn(state)
+  purpose === 'rent' &&
+  state.reason === 'rejected' &&
+  !!state.cause &&
+  !!FOR_RENT[state.cause] &&
+  approvedIn(state) &&
+  !state.steps.some((step) => step.state === 'failed')
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
