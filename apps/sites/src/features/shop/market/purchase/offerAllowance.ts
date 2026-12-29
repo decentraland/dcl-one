@@ -32,6 +32,14 @@ export type OfferTerms = Readonly<{
   allowance: bigint;
 }>;
 
+/** The account's open offers couldn't be read. Nothing was asked of the wallet. */
+export class OffersUnreadError extends Error {
+  override name = "OffersUnreadError";
+  constructor() {
+    super("We couldn't check your other offers, so the offer wasn't sent. Try again in a moment.");
+  }
+}
+
 /** The offers or the allowance are no longer the ones the buyer was shown. Nothing was asked of the wallet. */
 export class OfferTermsChangedError extends Error {
   override name = "OfferTermsChangedError";
@@ -120,7 +128,7 @@ export async function readOpenOffers(scope: Pick<OfferTerms, "account" | "chainI
     if (total >= MAX_UINT256) throw new Error("More than any approval can carry.");
     return total as ManaWei;
   } catch {
-    throw new Error("We couldn't check your other offers, so the offer wasn't sent. Try again in a moment.");
+    throw new OffersUnreadError();
   } finally {
     // Out of time: the pages left aren't asked for.
     stop.abort();

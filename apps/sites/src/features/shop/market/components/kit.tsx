@@ -8,8 +8,8 @@ import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import { QueryClient, QueryClientContext, QueryClientProvider, type UseInfiniteQueryResult } from "@tanstack/react-query";
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 
 import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -134,8 +134,8 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-/** `valueClassName`: styles the figure alone, such as a price that wraps. */
-export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. `tip={false}`: a total of both networks, whose mark names neither. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals, tip }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number; tip?: boolean }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
@@ -143,6 +143,7 @@ export function ManaAmount({ wei, network = "polygon", className, valueClassName
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
+      tip={tip}
     />
   );
 }
@@ -157,41 +158,6 @@ const SOURCE_TEXT: Record<string, string> = {
   coupons: "the coupons index",
   "catalyrst-fed": "federation",
 };
-
-type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
-
-/**
- * The next page of `list`: whether it is on its way, whether it failed (the list keeps what it shows, with the failure after
- * it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would take that read's
- * place. When their last read failed they are read again first, as a page after them would count them as just read. Called
- * beside the query, so that both are of the same render.
- */
-export function useNextPage(list: string, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
-  const [step, setStep] = useState<"none" | "asked" | "reread" | "next" | "failed">("none");
-  // What was asked of another list ends with it.
-  const [shown, setShown] = useState(list);
-  if (shown !== list) {
-    setShown(list);
-    setStep("none");
-  }
-  // Once the list is read again by itself, that failure is over: another one is not of a page asked for.
-  if (step === "failed" && !isRefetchError) setStep("none");
-  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
-  useEffect(() => {
-    if (step === "none" || step === "failed" || fetchStatus !== "idle") return;
-    // The page asked for has ended. By this render its request had begun, or waited for a connection.
-    if (step === "next") setStep("none");
-    else if (!isRefetchError) {
-      setStep("next");
-      void fetchNextPage();
-    } else if (step === "asked") {
-      setStep("reread");
-      void refetch();
-    } else setStep("failed");
-  }, [step, fetchStatus, isRefetchError, fetchNextPage, refetch]);
-  const loading = step === "asked" || step === "reread" || (step === "next" && fetchStatus !== "idle") || isFetchingNextPage;
-  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load: () => setStep("asked") };
-}
 
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {

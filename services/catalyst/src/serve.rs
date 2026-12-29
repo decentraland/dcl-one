@@ -1054,13 +1054,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         broker_reconcile_interval: Duration::from_millis(
             config.economy.broker_reconcile_interval_ms,
         ),
-        mana_usd_aggregator: Config::non_empty(&config.economy.mana_usd_aggregator_address)
-            .map(|s| s.trim().parse())
-            .transpose()
-            .context("MANA_USD_AGGREGATOR_ADDRESS")?
-            .unwrap_or(shop::evm::oracle::MANA_USD_AGGREGATOR_POLYGON),
-        usd_pegged_oracle_max_age_secs: config.economy.usd_pegged_oracle_max_age_secs,
-        usd_pegged_slippage_bps: config.economy.usd_pegged_slippage_bps,
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
@@ -1440,6 +1433,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                         .max(1),
                 ),
                 collections_chain_id: config.economy.collections_chain_id,
+                relay_minimum: alloy_primitives::U256::from_str_radix(
+                    &config.economy.min_sale_value_in_wei,
+                    10,
+                )
+                .map(shop::types::ManaWei::new)
+                .context("MIN_SALE_VALUE_IN_WEI")?,
             },
             eip1654.clone(),
         )
@@ -1537,6 +1536,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
     );
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
+    shop::market::moderation::follow(&jobs, &market.pool);
     explore
         .live
         .set_population(Arc::new(adapters::CommsPopulation::new(
@@ -1799,6 +1799,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .with_domains(ops::admin::console::Domains {
             credits: Some(stage5_ops.credits.clone()),
             price: Some(price.clone()),
+            market: Some(market.clone()),
             comms: Some(comms_stage.gatekeeper.clone()),
             social_rpc: Some(social.rpc.clone()),
             communities: Some(social.communities.clone()),

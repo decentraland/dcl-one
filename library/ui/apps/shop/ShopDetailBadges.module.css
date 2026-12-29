@@ -56,6 +56,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.root[data-wrap] .name {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .display {
   color: var(--dcl-system-blue-light-1);
 }

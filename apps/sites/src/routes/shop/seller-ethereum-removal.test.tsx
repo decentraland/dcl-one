@@ -14,8 +14,8 @@ import { BOOK } from "@shop/payment/fixtures";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import type { EthereumPurchase } from "@/features/shop/market/ethereum/venue";
-import { createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
-import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { createManaListing, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
+import { createDollarListing, fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import * as manageCache from "@/features/shop/seller/lib/manage-cache";
 import { clearPendingManaOrder, writePendingManaOrder } from "@/features/shop/mana/pendingManaOrder";
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -88,7 +88,7 @@ const reads = (...answers: Trade[]): FakeRoute => {
 };
 /** The parcel's listing at 12.50 dollars, signed by `wallet`. */
 async function signedInDollars(wallet: FakeWallet, over: Partial<Trade> = {}): Promise<Trade> {
-  const made = await createUsdPeggedListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: BOOK.land, tokenId: ID, chainId: CHAIN.ETHEREUM }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
+  const made = await createDollarListing({ review: reviewAttempt(), provider: Object.assign(wallet, { chainId: 1 }), nft: { contractAddress: BOOK.land, tokenId: ID, chainId: CHAIN.ETHEREUM }, usdCents: 1250, expiresAtMs: LISTED_UNTIL });
   wallet.signed.length = 0;
   return { ...made, id: "old-1", contract: MARKET, ...over } as Trade;
 }
@@ -102,6 +102,14 @@ function account() {
 const mount = (wallet: FakeWallet, routes: FakeRoute[], path = PAGE) => mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes });
 const confirm = async () => within(await screen.findByTestId("shop-remove-confirm"));
 const blocked = () => screen.findByTestId("shop-remove-blocked");
+
+// Refresh the listings that changed while removal was pending. Other queries have their own retry timers.
+async function rereadListings({ client, shop, wallet }: ReturnType<typeof mountShop>) {
+  const orderReads = () => shop.requests.filter((request) => request.url.pathname.endsWith("/v1/orders")).length;
+  const before = orderReads();
+  await act(() => client.invalidateQueries({ queryKey: ["private", wallet.address.toLowerCase(), "shop", "seller-listings"] }));
+  expect(orderReads()).toBeGreaterThan(before);
+}
 
 describe("when an email account takes its listing on Ethereum down from its own address", () => {
   it("should show the fee and the free way out, and send only the trade it signed, once confirmed", async () => {
@@ -138,7 +146,8 @@ describe("when an email account takes its listing on Ethereum down from its own 
     expect(dialog.getByText("$12.50")).toBeInTheDocument();
     expect(dialog.queryByText("5")).toBeNull();
     expect(dialog.queryByText("12.5")).toBeNull();
-    expect(dialog.getByText(RATE)).toBeInTheDocument();
+    expect(dialog.getByTestId("shop-remove-in-usd")).toHaveTextContent(RATE);
+    expect(dialog.getByTestId("shop-remove-in-usd").querySelector("[data-network]")).toHaveAttribute("data-network", "ethereum");
     fireEvent.click(dialog.getByRole("button", { name: "Remove listing" }));
     expect(did.confirm).toHaveBeenCalledOnce();
     expect(handed()!.action.args.trade.signature).toBe(trade.signature);
@@ -151,15 +160,15 @@ describe("when an email account takes its listing on Ethereum down from its own 
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2", ...IN_DOLLARS })), reads(inMana), other]);
     const dialog = await confirm();
     expect(await dialog.findByText("$12.50")).toBeInTheDocument();
-    expect(dialog.queryByText(RATE)).toBeNull();
+    expect(dialog.queryByTestId("shop-remove-in-usd")).toBeNull();
     fireEvent.click(dialog.getAllByRole("radio")[1]!);
-    expect(await dialog.findByText(RATE)).toBeInTheDocument();
+    expect(await dialog.findByTestId("shop-remove-in-usd")).toHaveTextContent(RATE);
     // Its row in the list, and the item's card.
     expect(dialog.getAllByText("$12.50")).toHaveLength(2);
     expect(handed()!.action.args.trade.signature).toBe(inDollars.signature);
     fireEvent.click(dialog.getAllByRole("radio")[0]!);
     await waitFor(() => expect(handed()!.action.args.trade.signature).toBe(inMana.signature));
-    expect(dialog.queryByText(RATE)).toBeNull();
+    expect(dialog.queryByTestId("shop-remove-in-usd")).toBeNull();
   });
 
   it.each([
@@ -217,7 +226,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     const other: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-2$/, reply: () => ({ body: { ok: true, data: second } }) };
     mount(wallet, [nfts(parcel(wallet)), book(rowOf(wallet), rowOf(wallet, { id: "order-2", tradeId: "old-2" })), reads(first), other]);
     const dialog = await confirm();
-    expect(dialog.getByText(/^Only the selected listing will be removed/)).toBeInTheDocument();
+    expect(dialog.getByRole("note")).toHaveTextContent("Only the selected listing will be removed. Other listings will stay active.");
     expect(handed()).toBeUndefined();
     expect(dialog.getByRole("button", { name: "Remove listing" })).toBeDisabled();
     fireEvent.click(dialog.getAllByRole("radio")[1]!);
@@ -317,7 +326,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     await screen.findByRole("dialog", { name: "Removing your listing" });
     // The list is read again meanwhile, and shows only the other one.
     listed = rows.slice(1);
-    await act(async () => void (await view.client.invalidateQueries()));
+    await rereadListings(view);
     show({ done: { kind: "unlisted", steps: [] } });
     view.setHost({ provider: () => wallet });
     await screen.findByTestId("shop-remove-done");
@@ -380,7 +389,7 @@ describe("when an email account takes its listing on Ethereum down from its own 
     view.setHost({});
     expect(await screen.findByRole("dialog", { name: "Removing your listing" })).toBeInTheDocument();
     listed = false;
-    await act(async () => void (await view.client.invalidateQueries()));
+    await rereadListings(view);
     expect(screen.getByRole("dialog", { name: "Removing your listing" })).toBeInTheDocument();
     expect(handed()).toBe(sent);
     show({ done: { kind: "unlisted", steps: [] }, txUrl: "https://example.com/tx" });

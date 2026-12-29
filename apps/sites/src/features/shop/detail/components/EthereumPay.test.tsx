@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createCartStore, type CartStore } from "@shop/cart/store";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import type { ManaWei } from "@shop/model/money";
 import { latestOffChainMarketplace, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { landNetwork } from "@shop/land/contracts";
+import { ShopServicesProvider } from "../../checkout/services";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, type EthereumPurchase } from "../../market/ethereum/venue";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {} }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: unknown, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
     hook.seen.push(purchase);
+    hook.buySent = onBuySent;
     return hook.view;
   },
 }));
@@ -53,12 +58,14 @@ const base: Props = {
   env: { chainId: 1 } as Props["env"],
 };
 
-function mount(over: Partial<Props> = {}) {
+function mount(over: Partial<Props> = {}, cart: CartStore = createCartStore({ storage: () => null })) {
   const props = { ...base, onClose: vi.fn(), onBought: vi.fn(), ...over };
   const client = new QueryClient();
   const tree = (next: Partial<Props> = {}) => (
     <QueryClientProvider client={client}>
-      <EthereumPay {...props} {...next} />
+      <ShopServicesProvider value={{ cart }}>
+        <EthereumPay {...props} {...next} />
+      </ShopServicesProvider>
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -86,7 +93,7 @@ describe("the open offers a purchase leaves without their authorization", () => 
     await act(async () => {});
     toReview();
     await act(async () => {});
-    expect(screen.queryAllByText(/the MANA you authorized for your open offers \(180 MANA\)/)).toHaveLength(told ? 1 : 0);
+    expect(screen.queryAllByText(/the MANA you authorized for your open offers/).map((said) => said.textContent)).toEqual(told ? [expect.stringContaining("for your open offers (180 MANA)")] : []);
     expect(readOpenOffers).toHaveBeenCalledTimes(allowanceLeft === null ? 0 : 1);
   });
 
@@ -305,6 +312,21 @@ describe("EthereumPay", () => {
     expect(onBought).toHaveBeenCalledOnce();
     expect(onBoughtLater).not.toHaveBeenCalled();
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+  });
+
+  it.each([
+    ["take the token off the cart it was saved in", ACCOUNT, 0],
+    ["leave another account's cart alone", `0x${"b2".repeat(20)}`, 1],
+  ])("should %s, once the purchase is sent, also with the page left", (_what, inCart, left) => {
+    const cart = createCartStore({ storage: () => null });
+    cart.scopeTo(inCart);
+    cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
+    show();
+    mount({}, cart);
+    expect(cart.getSnapshot().lines).toHaveLength(1);
+    cleanup();
+    hook.buySent();
+    expect(cart.getSnapshot().lines).toHaveLength(left);
   });
 
   it("should stay open while a step has to be sent", () => {
@@ -563,6 +585,46 @@ describe("EthereumPay", () => {
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
       expect(dismiss).toHaveBeenCalledOnce();
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    });
+
+    describe("when the Dismiss ends late, once it had waited for another tab", () => {
+      /** A Dismiss that waits until `release`, as one does while another tab holds the account's lock. */
+      function waiting() {
+        let release!: () => void;
+        const dismiss = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+        return { dismiss, release: () => act(async () => release()) };
+      }
+
+      it("should leave the dialog another account opened since alone", async () => {
+        const { dismiss, release } = waiting();
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+        const { update, onClose } = mount({ listing: null, gone: true, kept });
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        hook.account = `0x${"b2".repeat(20)}`;
+        update();
+        expect(onClose).toHaveBeenCalledOnce();
+        // The page closes it, and the other account opens its own.
+        update({ open: false });
+        show({ review: null, send: { kind: "sending", steps: [{ step: "buy", state: "sent" }] } });
+        update({ open: true });
+        expect(screen.getByTestId("ethereum-send")).toHaveAttribute("data-state", "sending");
+        await release();
+        expect(onClose).toHaveBeenCalledOnce();
+      });
+
+      it("should leave alone the dialog the same account opened again since", async () => {
+        const { dismiss, release } = waiting();
+        show({ review: null, send: { kind: "unconfirmed" }, lost: true, dismiss });
+        const { update, onClose } = mount({ listing: null, gone: true, kept });
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        fireEvent.click(screen.getByRole("button", { name: /close/i }));
+        expect(onClose).toHaveBeenCalledOnce();
+        update({ open: false });
+        update({ open: true });
+        await release();
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+      });
     });
 
     it("should stay open when it can't be put away", async () => {

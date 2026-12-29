@@ -21,6 +21,7 @@ import { AcceptEthereumOffer } from "../components/AcceptEthereumOffer";
 import { AcceptOfferDialog } from "../components/AcceptOfferDialog";
 import { CancelEthereumOffer } from "../components/CancelEthereumOffer";
 import { CancelOfferDialog } from "../components/CancelOfferDialog";
+import { EarlierAcceptance } from "../components/earlierAcceptance";
 import { tokenKind, tokenName } from "../components/tokenDialog";
 import { useAcceptingEnds } from "../components/useAcceptingEnds";
 import { useSendsOnEthereum } from "../../detail/lib/useEthereumPay";
@@ -67,7 +68,7 @@ function BidOffer({ bid, canAccept, resumes, takes, isMine, pays, onAccept, onCa
   const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   // An email account's own offer pays itself: its acceptance would be refused.
-  const offered = canAccept && !(relaysOnly && isMine) && !isBidExpired(bid);
+  const offered = canAccept && !(relaysOnly && isMine) && (resumes || !isBidExpired(bid));
   const unreadable = offered && acceptablePrice(bid) === null;
   const older = offered && !unreadable && !takes;
   const reasonId = useId();
@@ -149,6 +150,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const linkedId = params.get("bid");
   const opened = useRef(false);
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = bids;
+  // No row opens the acceptance on its way again: its offer left the list, or the page was reloaded since.
+  const followed = seller && rows.some((bid) => accepting === offerKey(bid));
   // The bid a link names can be on any page: the next ones are read until it shows, or there are no more.
   useEffect(() => {
     // One whose acceptance is on its way opens whatever stops the others: a report, or its own lock.
@@ -220,6 +223,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </Alert>
           </div>
         ) : null}
+        {account && !followed && !reviewing && !bids.isPending ? <EarlierAcceptance token={token} account={account} className="shop-bids__notice" /> : null}
         <section className="shop-bids__table" aria-labelledby={`${sortId}-title`}>
           <div className="shop-bids__tabs">
             <h2 id={`${sortId}-title`} className="shop-bids__tab">

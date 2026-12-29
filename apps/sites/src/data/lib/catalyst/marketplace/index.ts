@@ -8,6 +8,7 @@ import type { ChainId } from "@shop/model/chain";
 import { formatMana as formatExactMana, parseManaWei } from "@shop/model/money";
 import { SIGNED_OUT } from "@shop/model/settlement";
 import { isSoldOutPrimary } from "@shop/discovery/cardPrice";
+import { isEthereumItem } from "@shop/discovery/lib/pricing";
 import { ruleFor } from "@shop/payment/rule";
 
 import { formatMana } from "./money";
@@ -208,9 +209,10 @@ function safeRarity(r: string | null | undefined): string {
 /**
  * What a card may show, under the Shop's payment rule (library/shop payment/rule, read for a signed-out
  * visitor): an eligible primary wearable or emote shows its credit price, or says the credit price is
- * unavailable when the quote failed (never a MANA fallback); anything MANA only (a resale, an item that
- * mints on Ethereum, a non-wearable) shows its MANA in exact units. A sold-out primary (library/shop
- * discovery/cardPrice `isSoldOutPrimary`) has no mint price; its cheapest resale, if any, is still shown.
+ * unavailable when the quote failed (never a MANA fallback); anything MANA only (a resale, a non-wearable)
+ * shows its MANA in exact units. A sold-out primary (library/shop discovery/cardPrice `isSoldOutPrimary`)
+ * and an item on Ethereum (`isEthereumItem`: nothing sells it new) have no mint price; their cheapest
+ * resale, if any, is still shown.
  */
 export type CardPayment =
   | { kind: "credits"; credits: string }
@@ -243,11 +245,11 @@ export type CardSaleFacts = Pick<
 >;
 
 export function cardPayment(item: CardSaleFacts, credits: string | null): CardPayment {
-  // A catalogue row's own sale is the primary mint. A sold-out mint (the Shop's rule) has no mint price, but
-  // its resales are separate listings and keep theirs, as the Shop's discovery rows do.
-  if (!isSoldOutPrimary(item) && item.isOnSale && weiGtZero(item.price)) {
+  // A catalogue row's own sale is the primary mint. A sold-out mint and an item on Ethereum (the Shop's rules) have no
+  // mint price, but their resales are separate listings and keep theirs, as the Shop's discovery rows do.
+  const chainId = item.chainId ?? (item.network === "ETHEREUM" ? 1 : 137);
+  if (!isSoldOutPrimary(item) && !isEthereumItem({ chainId }) && item.isOnSale && weiGtZero(item.price)) {
     const contract = parseEvmAddress(item.contractAddress);
-    const chainId = item.chainId ?? (item.network === "ETHEREUM" ? 1 : 137);
     const kind = item.category === "wearable" || item.category === "emote" ? item.category : "other";
     let eligible = false;
     try {
@@ -261,8 +263,13 @@ export function cardPayment(item: CardSaleFacts, credits: string | null): CardPa
     const mana = exactMana(item.price);
     return mana ? { kind: "mana", mana } : { kind: "none" };
   }
-  const resale = exactMana(item.minListingPrice);
-  return resale ? { kind: "mana", mana: resale } : { kind: "none" };
+  return resalePayment(item.minListingPrice);
+}
+
+/** What a card shows of an item nothing sells new: its cheapest resale's MANA, or nothing. */
+export function resalePayment(wei: string | null | undefined): CardPayment {
+  const mana = exactMana(wei);
+  return mana ? { kind: "mana", mana } : { kind: "none" };
 }
 
 /** The price line of a Shop card on a website page, or null when the card is not priced. */

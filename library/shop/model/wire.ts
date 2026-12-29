@@ -202,6 +202,7 @@ export function decodePurchaseOffer(value: unknown): PurchaseOffer | null {
     if (typeof c.discountPpm !== "number" || !Number.isSafeInteger(c.discountPpm) || c.discountPpm <= 0 || c.discountPpm >= 1_000_000) return null;
     coupon = { id: c.id, couponAddress: address, discountPpm: c.discountPpm };
   }
+  const nativeGasRequired = obj(v.mana)?.nativeGasRequired;
   return {
     asset,
     kind,
@@ -215,6 +216,7 @@ export function decodePurchaseOffer(value: unknown): PurchaseOffer | null {
     quotedAt,
     ...(coupon ? { coupon } : {}),
     ...(v.splittable === true ? { splittable: true } : {}),
+    ...(typeof nativeGasRequired === "boolean" ? { mana: { nativeGasRequired } } : {}),
   };
 }
 

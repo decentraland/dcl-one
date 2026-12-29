@@ -10,6 +10,7 @@ use std::pin::Pin;
 
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 
 /// A spawned future boxed to one type per output.
 pub type BoxTask<T = ()> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -31,6 +32,23 @@ where
     T: Send + 'static,
 {
     tokio::spawn(Box::pin(future) as BoxTask<T>)
+}
+
+/// Runs `work` in a task of its own, in the current span, and waits for it: a
+/// caller that goes away meanwhile leaves no step undone. `None` when the
+/// runtime stops first.
+pub async fn finish<F, T>(work: F) -> Option<T>
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    match spawn_with(work.in_current_span()).await {
+        Ok(answer) => Some(answer),
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(_) => None,
+        },
+    }
 }
 
 /// `Handle::spawn` for a task with no output, on a chosen runtime.
@@ -55,6 +73,27 @@ mod tests {
     async fn spawn_with_returns_the_output() {
         assert_eq!(spawn_with(async { 7 }).await.unwrap(), 7);
         spawn_on(&Handle::current(), async {}).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn finish_does_its_work_for_a_caller_that_goes_away() {
+        assert_eq!(finish(async { 7 }).await, Some(7));
+        let (go, gone) = tokio::sync::oneshot::channel::<()>();
+        let (done, was_done) = tokio::sync::oneshot::channel();
+        let mut caller = Box::pin(finish(async move {
+            gone.await.unwrap();
+            done.send(()).unwrap();
+        }));
+        assert!(futures::poll!(caller.as_mut()).is_pending());
+        drop(caller);
+        go.send(()).unwrap();
+        was_done.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "work")]
+    async fn finish_passes_a_panic_on() {
+        finish(async { panic!("work") }).await;
     }
 
     #[tokio::test]

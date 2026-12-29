@@ -370,7 +370,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
     return href ? [{ type, href }] : [];
   });
   const items = (stats?.collections ?? []).reduce((n, c) => n + c.items.length, 0);
-  const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError;
+  const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError ? ownersRead.error : null;
   const salePick = saleable.find((c) => c.contractAddress === saleCollection) ?? (saleable.length === 1 ? saleable[0] : undefined);
   // `?discount=<collection>` (the link a discount announcement carries) opens the flow on that collection once it has
   // loaded, behind the same switch as every other way in, then leaves the URL so a refresh does not reopen it.
@@ -575,10 +575,11 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                       />
                     ) : null}
                     <StoreBuyers buyers={trend.buyers} profiles={profiles} onShown={setBuyersShown} buyerUsd={buyerUsd} accountHref={accountHref} />
-                    {/* Hidden when the read fails for any reason other than size: a panel that only says "unavailable" is noise. */}
+                    {/* Hidden when the read fails for good: a panel that only says "failed" is noise. */}
                     {owners || ownersUnavailable ? (
                       <StoreOwners
                         owners={owners}
+                        tooLarge={ownersUnavailable?.tooLarge}
                         sort={ownerSort}
                         onSort={(next) => {
                           setOwnerSort(next);

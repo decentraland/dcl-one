@@ -2,6 +2,7 @@ use super::{DEADLINE_REASON, Event, FINANCIAL, FINANCIAL_WINDOW, FRESH, Settings
 use crate::http::Outbound;
 use anyhow::{Result, ensure};
 use chrono::Utc;
+use futures::{StreamExt, stream};
 use sqlx::{Acquire, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
@@ -652,6 +653,80 @@ pub(super) async fn dispatch(pool: &PgPool, s: &Settings, http: &Outbound) -> Re
     deliver_reserved(pool, s, http, &rows, now).await
 }
 
+// Slack can accept the message before its image fetch fails. Probe only the
+// item URLs built by cards::sale, without a bearer token or redirects.
+async fn preview(http: &Outbound, url: &str) -> Option<String> {
+    use crate::shared::image_type::{IMAGE_SIGNATURE_BYTES, image_type};
+    let path = url.strip_suffix("thumbnail")?;
+    for suffix in ["thumbnail", "image"] {
+        let candidate = format!("{path}{suffix}");
+        let mut reply = http.get(&candidate).max_redirects(0).send().await.ok()?;
+        if reply.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        if reply.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        let mut prefix = Vec::with_capacity(IMAGE_SIGNATURE_BYTES);
+        while prefix.len() < IMAGE_SIGNATURE_BYTES {
+            let chunk = reply.chunk().await.ok()??;
+            prefix.extend(chunk.iter().take(IMAGE_SIGNATURE_BYTES - prefix.len()));
+        }
+        let kind = image_type(&prefix)?;
+        let mime = reply
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)?
+            .to_str()
+            .ok()?;
+        return mime
+            .split(';')
+            .next()?
+            .trim()
+            .eq_ignore_ascii_case(kind)
+            .then_some(candidate);
+    }
+    None
+}
+
+pub(super) async fn check_previews(http: &Outbound, body: &mut serde_json::Value) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let Some(blocks) = body["blocks"].as_array_mut() else {
+        return;
+    };
+    let urls: BTreeSet<_> = blocks
+        .iter()
+        .filter_map(|b| b["accessory"]["image_url"].as_str().map(str::to_owned))
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    // Keep fast siblings even if another asset consumes the shared budget.
+    let mut good = BTreeMap::new();
+    let mut checks = stream::iter(urls)
+        .map(|url| async move {
+            let found = preview(http, &url).await;
+            (url, found)
+        })
+        .buffer_unordered(5);
+    let _ = tokio::time::timeout(Duration::from_millis(1200), async {
+        while let Some((url, found)) = checks.next().await {
+            if let Some(image) = found {
+                good.insert(url, image);
+            }
+        }
+    })
+    .await;
+    for block in blocks {
+        if let Some(url) = block["accessory"]["image_url"].as_str() {
+            if let Some(available) = good.get(url) {
+                block["accessory"]["image_url"] = available.as_str().into();
+            } else if let Some(section) = block.as_object_mut() {
+                section.remove("accessory");
+            }
+        }
+    }
+}
+
 pub(super) async fn deliver_reserved(
     pool: &PgPool,
     s: &Settings,
@@ -687,6 +762,11 @@ pub(super) async fn deliver_reserved(
             now >= reserved_at + RESERVATION_GRACE - 15
                 || rows.iter().any(|e| e.occurred <= now - e.lifetime())
         };
+        if head.sale() && !expired(Utc::now().timestamp() + 2) {
+            check_previews(http, &mut body).await;
+        } else {
+            cards::remove_thumbnails(&mut body);
+        }
         let start = Utc::now().timestamp();
         if expired(start) {
             finish_attempt(

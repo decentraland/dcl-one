@@ -433,9 +433,7 @@ pub(in crate::gatekeeper) async fn admit(
     }
     // Reserve all later payloads before this transaction publishes any session
     // or voice mutation. A full fleet budget refuses only this new admission.
-    let initial:i64=sqlx::query_scalar("SELECT octet_length(payload::text)::bigint+COALESCE(octet_length(session::text),0)::bigint+COALESCE((SELECT sum(octet_length(payload::text)) FROM social.livekit_webhook_effects WHERE event_id=$1),0)::bigint FROM social.livekit_webhook_events WHERE event_id=$1")
-        .bind(&event.id).fetch_one(&mut *tx).await?;
-    let reserved = initial
+    let reserved = stored_bytes(&mut tx, &event.id).await?
         + i64::try_from(if event.participant().is_some() {
             DEFERRED_EFFECT_BYTES
         } else {
@@ -443,18 +441,27 @@ pub(in crate::gatekeeper) async fn admit(
         })
         .map_err(|_| ApiError::internal("Webhook reservation exceeds database range"))?;
     record_room_finish(&mut tx, event).await?;
-    let accepted=sqlx::query("UPDATE social.livekit_webhook_budget SET events=events+1,payload_bytes=payload_bytes+$1 WHERE singleton AND events<$2 AND payload_bytes+$1<=$3")
-        .bind(reserved).bind(EVENT_CAPACITY).bind(PAYLOAD_CAPACITY).execute(&mut *tx).await?.rows_affected();
-    if accepted == 0 {
-        return Err(ApiError::http(503, "Webhook retention capacity reached"));
-    }
     sqlx::query("UPDATE social.livekit_webhook_events SET storage_bytes=$2 WHERE event_id=$1")
         .bind(&event.id)
         .bind(reserved)
         .execute(&mut *tx)
         .await?;
+    // Last, as every admission and completion shares this row.
+    let accepted=sqlx::query("UPDATE social.livekit_webhook_budget SET events=events+1,payload_bytes=payload_bytes+$1 WHERE singleton AND events<$2 AND payload_bytes+$1<=$3")
+        .bind(reserved).bind(EVENT_CAPACITY).bind(PAYLOAD_CAPACITY).execute(&mut *tx).await?.rows_affected();
+    if accepted == 0 {
+        return Err(ApiError::http(503, "Webhook retention capacity reached"));
+    }
     tx.commit().await?;
     Ok(())
+}
+
+/// The JSON text bytes of a receipt's event, session and effects.
+async fn stored_bytes(conn: &mut PgConnection, id: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT octet_length(payload::text)::bigint+COALESCE(octet_length(session::text),0)::bigint+COALESCE((SELECT sum(octet_length(payload::text)) FROM social.livekit_webhook_effects WHERE event_id=$1),0)::bigint FROM social.livekit_webhook_events WHERE event_id=$1")
+        .bind(id)
+        .fetch_one(conn)
+        .await
 }
 
 pub(in crate::gatekeeper) async fn claim(
@@ -489,14 +496,31 @@ async fn claim_on(tx: &mut sqlx::PgConnection, id: &str) -> Result<Option<Receip
     .transpose()
 }
 
+/// Ends a claim. A completed receipt stores nothing more, so a participant's returns what it
+/// did not use of its reservation to the shared budget; others reserve no room for a fact.
 pub(in crate::gatekeeper) async fn release(
     pool: &PgPool,
     receipt: &Receipt,
     complete: bool,
 ) -> Result<(), ApiError> {
+    let id = &receipt.event.id;
     let mut tx = begin(pool).await?;
-    sqlx::query("UPDATE social.livekit_webhook_events SET completed=$3,claim=NULL,claimed_until=NULL,retry_at=clock_timestamp()+make_interval(secs=>LEAST(300,5*(1<<LEAST(GREATEST(attempts-1,0),6)))) WHERE event_id=$1 AND claim=$2 AND claimed_until>clock_timestamp()")
-        .bind(&receipt.event.id).bind(receipt.claim).bind(complete).execute(&mut *tx).await?;
+    let reserved: Option<i64> = sqlx::query_scalar("UPDATE social.livekit_webhook_events SET completed=$3,claim=NULL,claimed_until=NULL,retry_at=clock_timestamp()+make_interval(secs=>LEAST(300,5*(1<<LEAST(GREATEST(attempts-1,0),6)))) WHERE event_id=$1 AND claim=$2 AND claimed_until>clock_timestamp() RETURNING storage_bytes")
+        .bind(id).bind(receipt.claim).bind(complete).fetch_optional(&mut *tx).await?;
+    if let Some(reserved) = reserved
+        && complete
+        && receipt.event.participant().is_some()
+    {
+        // The receipt is locked now, as its effect writers lock it, so this sum sees them all.
+        let kept = reserved.min(stored_bytes(&mut tx, id).await?);
+        sqlx::query("UPDATE social.livekit_webhook_events SET storage_bytes=$2 WHERE event_id=$1")
+            .bind(id)
+            .bind(kept)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE social.livekit_webhook_budget SET payload_bytes=payload_bytes-$1 WHERE singleton")
+            .bind(reserved - kept).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -2841,6 +2865,95 @@ mod tests {
         server.abort();
     }
 
+    /// Somebody who stopped moderating may be let speak after they join; a join of their earlier
+    /// session, delivered late with the token's old role, leaves that alone.
+    #[tokio::test]
+    async fn only_the_join_of_the_current_session_brings_the_stored_role() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let room = community(&pool).await;
+        sqlx::query("UPDATE social.community_voice_chat_users SET is_moderator=false")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let participant = |sid: &str| {
+            serde_json::json!({
+                "identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "sid": sid,
+                "state": "ACTIVE",
+                "metadata": r#"{"role":"moderator"}"#,
+            })
+        };
+        let at = chrono::Utc::now().timestamp_millis();
+        let join = |id: &str, sid: &str| {
+            serde_json::json!({
+                "id": id,
+                "event": "participant_joined",
+                "createdAt": at,
+                "room": {"name": room, "sid": "RM_test"},
+                "participant": participant(sid),
+            })
+        };
+        let shown = participant("PA_current");
+        let listed = serde_json::json!({"participants": [shown]});
+        let updates = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+        let captured = updates.clone();
+        let app = axum::Router::new()
+            .route(
+                "/twirp/livekit.RoomService/ListParticipants",
+                axum::routing::post(move || async move { axum::Json(listed) }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/GetParticipant",
+                axum::routing::post(move || async move { axum::Json(shown) }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/UpdateParticipant",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                    captured.lock().push(body);
+                    axum::Json(serde_json::json!({}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut worker = state(pool.clone());
+        worker.livekit.api_url = url.clone();
+        worker.settings.livekit_live_participants_api_url = Some(url);
+        let worker = Arc::new(worker);
+
+        let current = join("current", "PA_current");
+        assert_eq!(
+            post(worker.clone(), &current).await,
+            axum::http::StatusCode::OK
+        );
+        let told = std::mem::take(&mut *updates.lock());
+        let publish = told
+            .iter()
+            .map(|update| update.pointer("/permission/canPublish"));
+        assert_eq!(
+            Vec::from_iter(publish),
+            [Some(&serde_json::json!(false))],
+            "{told:?}"
+        );
+
+        let late = join("late", "PA_earlier");
+        assert_eq!(
+            post(worker.clone(), &late).await,
+            axum::http::StatusCode::OK
+        );
+        let superseded: bool = sqlx::query_scalar(
+            "SELECT superseded AND completed FROM social.livekit_webhook_events WHERE event_id='late'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(superseded);
+        assert_eq!(*updates.lock(), Vec::<Value>::new());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn departed_short_session_delivers_both_facts_without_replacing_authority() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
@@ -3331,6 +3444,76 @@ mod tests {
             .unwrap(),
             (2, 200)
         );
+    }
+
+    async fn budget(pool: &PgPool) -> (i64, i64) {
+        sqlx::query_as("SELECT events,payload_bytes FROM social.livekit_webhook_budget")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn storage(pool: &PgPool, id: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT storage_bytes FROM social.livekit_webhook_events WHERE event_id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_completed_receipt_keeps_what_it_stored_and_cleanup_returns_the_rest() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let worker = state(pool.clone());
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut reserved = [0; 3];
+        let ids = ["released", "earlier-release", "open"];
+        for (id, reserved) in ids.into_iter().zip(&mut reserved) {
+            let e = event(id, id, &format!("PA_{id}"), true, now, 0);
+            let due = crate::casts::unix_secs() + 300;
+            admit(&worker, &e, due).await.unwrap();
+            *reserved = storage(&pool, id).await;
+        }
+        let [_, earlier, open] = reserved;
+        assert_eq!(budget(&pool).await, (3, reserved.iter().sum()));
+
+        // A failed pass and a claim that has moved on give nothing back.
+        let first = claim(&pool, "released").await.unwrap().unwrap();
+        release(&pool, &first, false).await.unwrap();
+        sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let receipt = claim(&pool, "released").await.unwrap().unwrap();
+        release(&pool, &first, true).await.unwrap();
+        assert_eq!(budget(&pool).await, (3, reserved.iter().sum()));
+
+        let mut tx = begin(&pool).await.unwrap();
+        let fact = serde_json::json!([[1, 2, 3], true]);
+        for (effect, payload) in [("room_event", fact), ("metadata", serde_json::json!({}))] {
+            put_effect(&mut tx, "released", effect, &payload)
+                .await
+                .unwrap();
+        }
+        let kept = stored_bytes(&mut tx, "released").await.unwrap();
+        tx.commit().await.unwrap();
+        release(&pool, &receipt, true).await.unwrap();
+        assert_eq!(storage(&pool, "released").await, kept);
+        assert_eq!(budget(&pool).await, (3, kept + earlier + open));
+
+        // A process of the release before completes without giving back; one row stays open.
+        sqlx::query("UPDATE social.livekit_webhook_events SET completed=true WHERE event_id='earlier-release'")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE social.livekit_webhook_events SET retain_until=0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(compact(&pool, None).await.unwrap(), (2, kept + earlier));
+        assert_eq!(budget(&pool).await, (1, open));
     }
 
     #[tokio::test]
@@ -3836,6 +4019,7 @@ mod tests {
             1
         );
         sqlx::query("UPDATE social.livekit_webhook_events SET retain_until=0,retry_at=now() WHERE event_id='handoff'").execute(&pool).await.unwrap();
+        let reserved = storage(&pool, "handoff").await;
         sqlx::query("UPDATE social.livekit_webhook_budget SET payload_bytes=$1")
             .bind(PAYLOAD_CAPACITY)
             .execute(&pool)
@@ -3862,13 +4046,9 @@ mod tests {
             .await
             .unwrap()
         );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT payload_bytes FROM social.livekit_webhook_budget")
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-            PAYLOAD_CAPACITY
-        );
+        let kept = storage(&pool, "handoff").await;
+        assert!(kept < reserved, "{kept} of {reserved}");
+        assert_eq!(budget(&pool).await.1, PAYLOAD_CAPACITY - (reserved - kept));
     }
 
     fn published_room_event_ids(bus: &InProcessBus) -> Vec<String> {
@@ -4181,6 +4361,87 @@ mod tests {
         );
         assert!(sqlx::query_scalar::<_,bool>("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete'")
             .bind(&leave.id).fetch_one(&pool).await.unwrap());
+    }
+
+    /// The last moderator leaves while another member's role changes.
+    #[tokio::test]
+    async fn a_role_change_during_the_last_moderators_leave_decides_whether_the_call_goes_on() {
+        const MEMBER: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        for promoted in [true, false] {
+            let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+                return;
+            };
+            let state = state(pool.clone());
+            let room = community(&pool).await;
+            let id = crate::rooms::community_id_from_room_name(&room).unwrap();
+            sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status) VALUES($1,$2,false,'connected')")
+                .bind(id).bind(MEMBER).execute(&pool).await.unwrap();
+            let deadline = crate::casts::unix_secs() + 300;
+            let at = chrono::Utc::now().timestamp_millis();
+            let join = event("moderator-join", &room, "PA_moderator", true, at, 0);
+            admit(&state, &join, deadline).await.unwrap();
+            let leave = event("moderator-leave", &room, "PA_moderator", false, at + 1, 1);
+            admit(&state, &leave, deadline).await.unwrap();
+            let receipt = claim(&pool, &leave.id).await.unwrap().unwrap();
+            // Demoting a member who does not moderate writes no seat.
+            assert_eq!(
+                state
+                    .voice_db
+                    .set_community_moderator(id, MEMBER, promoted)
+                    .await
+                    .unwrap(),
+                Some((room.clone(), false))
+            );
+            // Without a LiveKit server the authorized delete fails after its attempt is stored.
+            let applied = crate::gatekeeper::voice::apply_webhook_plan(&state, &receipt).await;
+            assert_eq!(applied.is_ok(), promoted);
+            let superseded: bool = sqlx::query_scalar("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete'")
+                .bind(&leave.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(superseded, promoted);
+            let seats: Vec<(String, bool, String)> = sqlx::query_as(
+                "SELECT address,is_moderator,status FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                seats
+                    .iter()
+                    .map(|(address, moderator, status)| (
+                        address.as_str(),
+                        *moderator,
+                        status.as_str()
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        true,
+                        "disconnected"
+                    ),
+                    (MEMBER, promoted, "connected"),
+                ],
+                "the member who left is not present"
+            );
+            if !promoted {
+                continue;
+            }
+            // The promoted member is now the last moderator: their leave ends the call.
+            let of_member = |id: &str, joined: bool, at: i64| {
+                let mut raw = raw_event(id, &room, "PA_member", joined, at, 1);
+                *raw.pointer_mut("/participant/identity").unwrap() = MEMBER.into();
+                ValidatedEvent::parse(&raw).unwrap()
+            };
+            admit(&state, &of_member("member-join", true, at + 2), deadline)
+                .await
+                .unwrap();
+            let last = of_member("member-leave", false, at + 3);
+            admit(&state, &last, deadline).await.unwrap();
+            let plan: Value = sqlx::query_scalar("SELECT payload FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_plan'")
+                .bind(&last.id).fetch_one(&pool).await.unwrap();
+            assert_eq!(plan.get("delete_rows"), Some(&true.into()), "{plan}");
+        }
     }
 
     #[tokio::test]

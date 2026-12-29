@@ -68,7 +68,15 @@ export function browserPage(
       return session!.runtimeErrors;
     },
     send: (method: string, params?: Record<string, unknown>) => session!.send(method, params),
-    load: () => session!.navigate(server!.resolvedUrls!.local[0]!),
+    /**
+     * Loads the page anew, at `hash` (`#closed`) when given, and waits for it. A reload from inside the page can start
+     * after its command was answered, and then ends the next command.
+     */
+    async load(hash = "") {
+      // From the page itself, a URL that differs only in its hash loads nothing.
+      if (hash) await session!.navigate("about:blank");
+      await session!.navigate(server!.resolvedUrls!.local[0]! + hash);
+    },
     /** Waits until the expression is true in the page, then for two more frames. */
     until: (expression: string) => evaluate(
       `(async()=>{for(let n=0;n<100&&!(${expression});n++)await new Promise(r=>setTimeout(r,50));if(!(${expression}))throw new Error(${JSON.stringify(expression)});` +
@@ -115,7 +123,15 @@ export function browserPage(
         response.setHeader("Content-Type", "text/html");
         response.end(await server!.transformIndexHtml("/", `<!doctype html><div id="root"></div><script type="module" src="${entry}"></script>`));
       });
-      await server.listen();
+      // Vite frees the port it found before it listens on it, so another server can take it.
+      for (let tries = 1; ; tries++) {
+        try {
+          await server.listen();
+          break;
+        } catch (error) {
+          if (tries === 3 || !/already in use/.test(String(error))) throw error;
+        }
+      }
       session = await openSession(await findBrowser());
       await session.send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     },

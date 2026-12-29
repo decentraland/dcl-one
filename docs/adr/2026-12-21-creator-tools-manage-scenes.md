@@ -113,7 +113,7 @@ These stay as they are:
 - **Which nodes.** These sections work only against a node whose gatekeeper accepts
   the creator-tool signer. The Creator Hub names its gatekeeper and scene insights
   services in `COMMS_GATEKEEPER_URL` and `SCENE_INSIGHTS_URL`, set only for the
-  dcl-one network (`config/env/dcl-one.json`). The production and development
+  dcl-one and dcl2 networks (`config/env/dcl-one.json`, `dcl2.json`). The production and development
   configurations (`prd.json`, `dev.json`) leave both empty, so there the place menu
   leaves out Admins, Bans and Live (no gatekeeper) and Server logs (no scene
   insights service), until those nodes run a gatekeeper with this change and the

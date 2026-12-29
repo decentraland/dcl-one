@@ -1192,8 +1192,8 @@ async fn sub_f64_amounts_keep_ledger_and_balance_in_lockstep() {
 }
 
 #[tokio::test]
-async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched() {
-    let Some(db) = OwnDatabase::create("realign").await else {
+async fn a_balance_that_differs_from_its_ledger_is_reported() {
+    let Some(db) = OwnDatabase::create("reconcile").await else {
         return;
     };
     let pool = db.pool.clone();
@@ -1221,44 +1221,6 @@ async fn clamped_origin_is_recorded_as_an_adjustment_row_and_the_walk_is_batched
     assert!(!report.ok);
     assert_eq!(report.ledger_balance_mismatches.len(), 3);
     assert_eq!(report.earned_balance_mismatches.len(), 3);
-
-    let applied = credits
-        .realign_ledger_to_balances_in_batches("test: batched walk", 1)
-        .await
-        .unwrap();
-    for addr in &addrs {
-        assert!(
-            applied.iter().any(|a| &a.address == addr),
-            "batching must not skip {addr}: {applied:?}"
-        );
-        assert_reconciles(&pool, addr, "after batched realignment").await;
-    }
-    let adjustments: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT kind, bucket, amount::text FROM credits.ledger WHERE address = $1 AND tx_ref = $2 ORDER BY id",
-    )
-    .bind(&addrs[0])
-    .bind(super::reconcile::REALIGN_TX_REF)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        adjustments,
-        vec![("consume".into(), "earned".into(), "40".into())],
-        "earned ledger sum 50 vs stored 10 -> a -40 earned adjustment"
-    );
-    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE domain = 'credits' AND action = 'ledger_realign'").fetch_one(&pool).await.unwrap();
-    assert_eq!(audited, 3, "one audit row per adjustment");
-
-    let second = credits
-        .realign_ledger_to_balances("test: rerun")
-        .await
-        .unwrap();
-    assert!(
-        second.is_empty(),
-        "realignment must be idempotent: {second:?}"
-    );
-    let report = credits.reconcile().await.unwrap();
-    assert!(report.ok, "{report:?}");
 
     db.drop().await;
 }
@@ -2888,6 +2850,28 @@ async fn the_authorize_lane_refuses_every_resale_spelling_and_pledges_primaries_
         "50",
         "the pack is untouched"
     );
+
+    // While item 4 is flagged nothing is reserved for it, alone or beside another item.
+    crate::market::moderation::tests::flag(&pool, "matic", COLLECTION, "item", "4").await;
+    let flagged = crate::market::moderation::Refusal::Flagged.to_string();
+    for (status, v) in [
+        single(json!({ "usdPriceCents": 200, "contractAddress": COLLECTION, "itemId": "4" })).await,
+        single(json!({ "usdPriceCents": 200, "tradeId": "0de4" })).await,
+        batch(vec![
+            json!({ "usdPriceCents": 100, "tradeId": "0de4-b" }),
+            json!({ "usdPriceCents": 200, "tradeId": "0de4" }),
+        ])
+        .await,
+    ] {
+        assert_eq!(
+            (status, v["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some(flagged.as_str())),
+            "{v}"
+        );
+    }
+    assert_eq!(authorizations().await, 0, "a refused credit leaves no row");
+    assert_eq!(available(&pool, &wallet.address).await, "50");
+    crate::market::moderation::tests::clear(&pool, COLLECTION).await;
 
     let (status, v) =
         single(json!({ "usdPriceCents": 200, "contractAddress": COLLECTION, "itemId": "4" })).await;
@@ -6714,6 +6698,7 @@ async fn a_blocked_wallet_refuses_a_pledge_but_its_settlement_debit_lands() {
             "5",
             "credit-used:blocked",
             Some("credit-used:blocked"),
+            false,
         )
         .await
         .unwrap();
@@ -7615,9 +7600,12 @@ async fn the_batch_lane_replays_an_operation_and_refuses_other_lines() {
     let (status, first) = batch(one.clone()).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // A flag set since does not take back a credit already given.
+    crate::market::moderation::tests::flag(&pool, "matic", COLLECTION, "item", "200").await;
     let (status, again) = batch(one).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["credit"], first["credit"]);
+    crate::market::moderation::tests::clear(&pool, COLLECTION).await;
     let (status, other) = batch(json!([
         { "usdPriceCents": 200, "contractAddress": COLLECTION, "itemId": "200" },
         { "usdPriceCents": 95, "contractAddress": COLLECTION, "itemId": "95" }
@@ -7661,6 +7649,7 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
             source: None,
             expires_at: future(),
             lines: &[],
+            assets: &[],
         }
     }
     let (ga, gb) = (group(&id_a, &addr), group(&id_b, &addr));
@@ -11960,6 +11949,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
                 source: None,
                 expires_at: future(),
                 lines: &lines,
+                assets: &[],
             },
             &unique("authz-group"),
             None,
@@ -12026,7 +12016,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
 }
 
 /// Waits until `waiting` sessions of the current database wait on a lock.
-async fn until_lock_waiters(pool: &PgPool, waiting: i64) {
+pub(super) async fn until_lock_waiters(pool: &PgPool, waiting: i64) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let now: i64 = sqlx::query_scalar(

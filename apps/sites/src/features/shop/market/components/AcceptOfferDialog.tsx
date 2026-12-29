@@ -1,11 +1,12 @@
 // from: marketplace@3bf3662f:webapp/src/components/ConfirmInputValueModal, webapp/src/modules/bid/sagas.ts (ACCEPT_BID)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Accepting an offer, in the purchase modal over the token's offers: the price and who gets the token, the wallet and the
-// network, and how it ended. The wallet may be asked twice: to let the offer's marketplace move the collection's tokens, and
-// to accept. An email account's in-app wallet asks nobody (`useEmailTrading`): the signed offer is read and matched before the
+// network, and how it ended. When the offer's marketplace can't move the collection's tokens yet, a wallet's owner goes on in
+// two steps, each with its press: Authorize, and then Accept. An email account's in-app wallet asks nobody (`useEmailTrading`): the signed offer is read and matched before the
 // press, that one is what it confirms, and both steps go through the relay. An acceptance that went out, or may have, is never sent again from this page, for any offer on that token.
+// A token on sale is taken off sale first: its listings are read again before each write (`useOwnListing`).
 
-import { Alert, InputWebCreatorTools, ShopContractLink, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, InputWebCreatorTools, ShopAuthorizeSteps, ShopManaMark, ShopManaText } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,50 +14,58 @@ import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { ERROR_COPY, friendlyError, relayLimitText, reportedText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchToken, type Bid } from "@shop/market/lib/api";
-import { LEGACY_BID, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
+import { LEGACY_BID, latestOffChainMarketplace, marketplaceForTrade, marketplaceName, marketplaceVersion } from "@shop/market/lib/contracts";
 import { chainLabel, gasTokenSymbol, type ChainId } from "@shop/model/chain";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { sameAddress } from "@shop/model/address";
 import { formatMana, parseRetypedMana, retypedManaProblem } from "@shop/model/money";
+import { shopPath } from "@shop/route-pages";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../../seller/lib/resaleAuthority";
 import { REPORTED_LINE } from "../../detail/reportedToken";
-import { emailTradingStopped, inAppFailureText, OLDER_LISTINGS_TEXT, useEmailTrading } from "../emailTrading";
+import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../emailTrading";
 import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { ReportedTokenError } from "../lib/reported";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, type AcceptStep } from "../purchase/bids";
+import { BidderShortError, acceptablePrice, acceptBid, acceptPreparedOffer, authorizeAcceptance, isBidTrade, OfferChangedError, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, OfferUnsupportedError, TokenListedError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
-import { listingLabel } from "./AssetTile";
+import { EmailPermissionNote } from "./EmailPermissionNote";
 import { manaNetworkOf, useRelaysOnly, useShopProvider } from "./kit";
-import { forgetSold, OfferReview } from "./offerReview";
+import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
+import { PERMISSION_STAYS, salePermission, StillMoves, staysAuthorized, TokenMovedError } from "./saleAuthorization";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
+import { BlockedBody, DialogLead, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block } from "./tokenDialog";
 import { usePreparedOffer } from "./usePreparedOffer";
+
+/** The two steps a wallet's owner sees when the marketplace's permission is missing, each with a press of its own. */
+type At = "authorize" | "action";
 
 type Phase =
   | { kind: "review" }
-  /** `step`: what the wallet was last asked for, or null while the offer is read again. `sent`: the network has it. */
-  | { kind: "working"; step: AcceptStep | null; sent: boolean }
+  | { kind: "steps"; at: At }
+  /**
+   * `step`: what the wallet was last asked for, or null while the offer is read again. `sent`: the network has it. `at`: the
+   * step it was pressed in, which stays on screen.
+   */
+  | { kind: "working"; step: AcceptStep | null; sent: boolean; at?: At }
   | { kind: "pending"; step: AcceptStep; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. `relayed`: the relay had the step, so no wallet's activity shows it. */
   | { kind: "unknown"; wait?: string; step: AcceptStep; relayed?: boolean }
-  /** `retry`: the same offer can be accepted again. */
-  | { kind: "error"; message: ReactNode; retry: boolean }
+  /** `retry`: the same offer can be accepted again. `at`: from the step it failed in. */
+  | { kind: "error"; message: ReactNode; retry: boolean; at?: At }
   /** The offer isn't the one shown any more, or not open: nothing was asked of the wallet. */
   | { kind: "gone"; title: string; message: string }
   | { kind: "done"; txHash: string };
 
 const EMAIL_ACCEPT_OFF = "Accepting offers from this account isn't available right now.";
-const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
 
 /** Why the offer can't be accepted, as the dialog finds it before anything is pressed. */
 function refusedText(error: Error): string {
@@ -74,14 +83,9 @@ class EmailTradingOffError extends Error {
 /** Another try may do. After the permission went through, it isn't said that nothing was sent. */
 const uncheckedText = (permissionGiven: boolean) => (permissionGiven ? "We couldn't check this offer. Try again in a moment." : "We couldn't check this offer, so nothing was sent. Try again in a moment.");
 
-/** The token isn't the account's any more. */
-class TokenMovedError extends Error {
-  override name = "TokenMovedError";
-}
-
 /**
  * How an email account's acceptance ended when it threw at `step`: its wallet asked nobody, and only the relay sends.
- * `permissionGiven`: the marketplace's permission went through in this attempt, and stays.
+ * `permissionGiven`: the marketplace's permission went through in this dialog, and stays.
  */
 function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
@@ -121,30 +125,30 @@ function emailAcceptFailure(error: unknown, step: AcceptStep, token: TokenRecord
   return failed(inAppFailureText(error, uncheckedText(permissionGiven)));
 }
 
-/** How accepting it ended when it threw at `step`. `permissionGiven`: the wallet gave the marketplace's permission in this attempt. */
+/** How accepting it ended when it threw at `step`. `permissionGiven`: the marketplace was authorized in this dialog, and stays so. */
 function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenRecord, permissionGiven: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step, relayed: error.relayed };
-  if (error instanceof OfferClosedError)
-    return {
-      kind: "gone",
-      title: "Offer no longer available",
-      // Only an offer that ran out once the wallet had answered for the permission ends after the wallet was asked.
-      message: error.permissionAnswered ? "The offer expired before it could be accepted." : "It expired or was withdrawn before you confirmed. No wallet request was sent.",
-    };
-  if (error instanceof OfferConditionsError) return { kind: "gone", title: "Offer can't be accepted", message: "It has conditions the Shop can't meet. No wallet request was sent." };
-  if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };
-  if (reportedText(error) === ERROR_COPY.reported) return { kind: "gone", title: "Offer can't be accepted", message: REPORTED_LINE };
-  const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
+  const gone = (title: string, message: string, unasked = ""): Phase => ({ kind: "gone", title, message: `${message}${permissionGiven ? ` ${staysAuthorized(token)}` : unasked}` });
+  if (error instanceof OfferClosedError) {
+    // Only an offer that ended once the permission was there ends after the wallet was asked.
+    if (permissionGiven) return gone("Offer no longer available", "The offer ended before it could be accepted.");
+    return gone("Offer no longer available", error.permissionAnswered ? "The offer expired before it could be accepted." : "It expired or was withdrawn before you confirmed. No wallet request was sent.");
+  }
+  if (error instanceof OfferConditionsError) return gone("Offer can't be accepted", "It has conditions the Shop can't meet.", " No wallet request was sent.");
+  if (error instanceof OfferMismatchError) return gone("This offer changed", error.message);
+  if (reportedText(error) === ERROR_COPY.reported) return gone("Offer can't be accepted", REPORTED_LINE);
+  const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message: permissionGiven ? <>{message} {staysAuthorized(token)}</> : message });
+  if (error instanceof TokenMovedError) return { kind: "error", retry: false, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{permissionGiven ? ` ${staysAuthorized(token)}` : null}</> };
   // It starts in a moment: a later try may find it in effect.
-  if (error instanceof OfferNotYetEffectiveError) return failed("We couldn't check this offer, so nothing was sent. Try again in a moment.");
-  if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
+  if (error instanceof OfferNotYetEffectiveError) return failed(uncheckedText(permissionGiven));
+  if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Authorizing the Marketplace with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
   if (isTxReverted(error))
     return failed(
       step === "approve" ? (
-        "The network rejected the Marketplace's permission."
+        "The network rejected the authorization."
       ) : (
         <>
           The network rejected it: the offer may have been cancelled, or its MANA spent. Check that <TokenNameText token={token} /> is still in your items before you try again.
@@ -154,45 +158,31 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   return failed(friendlyError(error, uncheckedText(permissionGiven)));
 }
 
-/** The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. */
+/**
+ * The contract that takes the token: the marketplace a signed offer names, or the Bid contract of a legacy one. Each version of
+ * the marketplace is authorized on its own, so an earlier one is told from the one its owner may have authorized already.
+ */
 function offerContract(bid: Bid): { name: string; address: string } | null {
   if (isBidTrade(bid)) {
     const marketplace = bid.tradeContractAddress ? marketplaceForTrade({ contract: bid.tradeContractAddress, chainId: bid.chainId }) : null;
-    return marketplace ? { name: "Decentraland Marketplace", address: marketplace.address } : null;
+    if (!marketplace) return null;
+    const earlier = !sameAddress(marketplace.address, latestOffChainMarketplace(bid.chainId as ChainId).address);
+    return { name: earlier ? marketplaceName({ contract: marketplace.address, chainId: bid.chainId }) : "Decentraland Marketplace", address: marketplace.address };
   }
   const legacy = LEGACY_BID[bid.chainId as ChainId];
   return legacy ? { name: legacy.name, address: legacy.address } : null;
 }
 
 /**
- * What a signed offer asks its owner first when its marketplace can't move the collection's tokens yet: a permission that
+ * What a signed offer asks a wallet's owner first when its marketplace can't move the collection's tokens yet: a permission that
  * covers the whole collection and outlives the sale. `asks`: it is missing, so the wallet will ask for it. Otherwise it may
- * be: the permission couldn't be read.
+ * be: the permission couldn't be read. The offer's own rows link to the marketplace.
  */
-function ApprovalNotice({ bid, contract, version, asks, managed }: { bid: Bid; contract: string; version: string; asks: boolean; managed: boolean }) {
-  const name = `Decentraland Marketplace ${version}`;
-  const explorer = explorerAddressUrl(bid.chainId, contract);
-  if (managed)
-    return (
-      <DialogHint testId="shop-accept-approval">
-        This offer uses <ShopContractLink name={name} href={explorer} /> on {chainLabel(bid.chainId)}.{" "}
-        {asks ? (
-          <>Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-        ) : (
-          <>If you haven&apos;t approved it, accepting first lets it transfer all your items in this collection until you revoke that permission in the Shop settings.</>
-        )}{" "}
-        {OLDER_LISTINGS_TEXT}
-      </DialogHint>
-    );
+function ApprovalNotice({ asks }: { asks: boolean }) {
   return (
-    <DialogHint testId="shop-accept-approval">
-      This offer uses <ShopContractLink name={name} href={explorer} /> on {chainLabel(bid.chainId)}.{" "}
-      {asks ? (
-        <>Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.</>
-      ) : (
-        <>If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.</>
-      )}
-    </DialogHint>
+    <Alert tone="info" role="note" data-testid="shop-accept-approval">
+      {asks ? "Your wallet will first ask you to authorize the Marketplace" : "If the Marketplace isn't authorized yet, your wallet will ask you to authorize it"} to transfer all your items in this collection. It stays authorized until you turn that off in Settings.
+    </Alert>
   );
 }
 
@@ -235,10 +225,18 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   const provider = useShopProvider({ managed });
   const [openedAs] = useState(account);
   const moved = account !== openedAs;
-  const attempts = useReviewAttempts(moved || reported);
-  const reportedNow = useRef(reported);
-  reportedNow.current = reported;
+  const { block: listed, refuseListed } = useOwnListing(token, openedAs);
+  // It may be sold or sent away from somewhere else while a confirmation goes on.
+  const owner = useIsOwner(token);
+  const attempts = useReviewAttempts(moved || !owner || reported || listed !== null);
+  /** What the page knows now that ends a confirmation under way, which its owner didn't. */
+  const stopper = useRef<() => Error | null>(() => null);
+  stopper.current = () => (reported ? new ReportedTokenError() : !owner && !moved ? new TokenMovedError() : listed ? new TokenListedError() : null);
+  /** The permission was given in this dialog: it stays, also while a listing holds the offer back. */
+  const [stays, setStays] = useState(false);
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
+  /** Whether an email account pressed: how it ended keeps its words, whoever is signed in by then. */
+  const [byEmail, setByEmail] = useState(relaysOnly);
   const [typed, setTyped] = useState("");
   const { prepared, again } = usePreparedOffer(managed && !moved, bid, openedAs);
   const preparing = managed && (prepared.kind === "off" || prepared.kind === "reading");
@@ -246,11 +244,11 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   const block: Block | null =
     signerBlock ??
     (reported ? { text: REPORTED_LINE } : null) ??
-    (managed && prepared.kind === "refused"
-      ? { text: refusedText(prepared.error) }
-      : managed && prepared.kind === "unread"
-        ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
-        : null);
+    (managed && prepared.kind === "refused" ? { text: refusedText(prepared.error) } : null) ??
+    (listed && stays ? { ...listed, text: <>{listed.text} <StillMoves token={token} byEmail={managed} /></> } : listed) ??
+    (managed && prepared.kind === "unread"
+      ? { text: "We couldn't check this offer. Try again in a moment.", action: <DialogButton variant="primary" onClick={again}>Try again</DialogButton> }
+      : null);
   // A signed offer is taken by the marketplace it names, which needs the owner's permission over the collection.
   const marketplace = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
   const version = marketplace ? marketplaceVersion({ contract: marketplace, chainId: bid.chainId }) : null;
@@ -282,32 +280,40 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
   // The amount as the review shows it, such as `1,234.5`, may be typed back so.
   const confirmed = parseRetypedMana(typed) === price;
 
-  async function accept() {
+  /** `at`: the step it was pressed in, when the marketplace had to be authorized first. */
+  async function accept(at?: At) {
     if (!provider || block || busy || !confirmed || !openedAs) return;
     // An email account accepts the offer it reviewed, and only once it is prepared, under the sign-in it was read with.
     // Signed in anew since, even as the same account: it is read again, and only a later press goes on.
     const reviewed = managed && prepared.kind === "ready" ? prepared : null;
     if (managed && !reviewed) return;
     if (reviewed && !reviewed.signedIn()) return again();
+    setByEmail(relaysOnly);
     // Another acceptance on this token is on its way from this page, or may have gone out: this one is never sent.
     const hold = reserveOfferAccept(tokenKey(token));
     if (!hold) {
       setPhase({ kind: "unknown", step: "accept" });
       return;
     }
-    let step: AcceptStep = "accept";
-    let permissionGiven = false;
+    let step: AcceptStep = at === "authorize" ? "approve" : "accept";
+    let permissionGiven = at === "action" || stays;
     /** An email account's operation as reviewed on this press (`reviewResale`), every step of which is bound to it. */
     let resale: object | null = null;
-    setPhase({ kind: "working", step: null, sent: false });
+    setPhase({ kind: "working", step: null, sent: false, at });
     try {
       const onStep = (next: AcceptStep) => {
-        // A browser wallet's acceptance follows a permission only once that one went through (`onPermission` says it for an email account).
-        if (!managed && step === "approve" && next === "accept") permissionGiven = true;
         step = next;
-        setPhase({ kind: "working", step: next, sent: false });
+        setPhase({ kind: "working", step: next, sent: false, at });
       };
-      const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true });
+      const onPermission = () => {
+        permissionGiven = true;
+        setStays(true);
+      };
+      const onPermissionMissing = () => {
+        permissionGiven = false;
+        setStays(false);
+      };
+      const onSubmitted = () => setPhase({ kind: "working", step: "accept", sent: true, at });
       let txHash: string;
       if (reviewed) {
         const pressed = liveWhile(attempts.begin(), reviewed.signedIn);
@@ -325,17 +331,28 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
           account: openedAs,
           bind: (intent) => forResale(intent, held),
           checkToken: async () => {
-            const live = await fetchToken(shopClient(), token.contractAddress, token.tokenId);
+            const [live] = await Promise.all([fetchToken(shopClient(), token.contractAddress, token.tokenId), refuseListed()]);
             if (!live || !sameAddress(live.owner, openedAs)) throw new TokenMovedError();
           },
           approvalShown: notice !== null,
           wait,
           onStep,
-          onPermission: () => void (permissionGiven = true),
+          onPermission,
+          onPermissionMissing,
           onSubmitted,
         });
       } else {
-        txHash = await acceptBid({ provider, review: attempts.begin(), bid, token, account: openedAs, approvalShown: notice !== null, wait, onStep, onSubmitted });
+        const offer = { provider, review: attempts.begin(), bid, token, account: openedAs, checkToken: refuseListed, wait, onStep, onPermission, onPermissionMissing };
+        if (at === "authorize") {
+          await authorizeAcceptance(offer);
+          setStays(true);
+          hold.release();
+          qc.setQueryData(approvalKey, true);
+          setPhase({ kind: "steps", at: "action" });
+          return;
+        }
+        // The permission has a step of its own: a missing one is only found here, and nothing is asked.
+        txHash = await acceptBid({ ...offer, approvalShown: false, authorized: at === "action" || stays, onSubmitted });
       }
       // Confirmed: held for the page's life before anything else, which can't undo that.
       hold.sent();
@@ -345,12 +362,14 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // The permission may have been given on the way: the next offer on this collection reads it again.
       void qc.invalidateQueries({ queryKey: approvalKey });
     } catch (thrown) {
-      // The report ended the confirmation, not the owner.
-      const error = thrown instanceof ReviewEndedError && reportedNow.current ? new ReportedTokenError() : thrown;
+      // The report, or the listing, ended the confirmation, not the owner.
+      const error = thrown instanceof ReviewEndedError ? (stopper.current() ?? thrown) : thrown;
       // What the permission covers is said before it is asked for.
       if (error instanceof ApprovalNotShownError) {
         hold.release();
         qc.setQueryData(approvalKey, false);
+        setStays(false);
+        if (!managed) return setPhase({ kind: "steps", at: "authorize" });
         setNeeded(true);
         setPhase({ kind: "review" });
         return;
@@ -365,12 +384,20 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       // that went out, or may have, still says so. One a report ended says that.
       const stopped = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
       const end = resale !== null && stopped ? resaleEnded(resale) : null;
-      const why = end === "off" ? new EmailTradingOffError() : end === "date" ? new OfferClosedError(permissionGiven) : end === "review" ? (reportedNow.current ? new ReportedTokenError() : new ReviewEndedError()) : error;
+      const why = end === "off" ? new EmailTradingOffError() : end === "date" ? new OfferClosedError(permissionGiven) : end === "review" ? (stopper.current() ?? new ReviewEndedError()) : error;
+      // Back at the review, which says that the listing goes first.
+      if (why instanceof TokenListedError) {
+        hold.release();
+        setPhase({ kind: "review" });
+        return;
+      }
       const ended = managed ? emailAcceptFailure(why, step, token, permissionGiven) : acceptFailure(error, step, bid, token, permissionGiven);
       // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
       if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
       else hold.release();
-      setPhase(ended);
+      // Once it was authorized, another try is the sale's step, which reads the permission again: authorizing isn't asked for twice.
+      // Found missing since, it starts at the first step again.
+      setPhase(ended.kind === "error" ? { ...ended, at: at && (permissionGiven ? "action" : "authorize") } : ended);
     }
   }
 
@@ -382,6 +409,8 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       View transaction
     </DialogLinkButton>
   ) : null;
+  // The step on screen, once the marketplace had to be authorized.
+  const at = phase.kind === "working" ? phase.at : phase.kind === "steps" && !block ? phase.at : undefined;
   const working =
     phase.kind !== "working" || phase.step === null
       ? "Checking the offer…"
@@ -390,23 +419,27 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         : phase.step === "approve"
           ? managed
             ? "Letting the Marketplace move items of this collection…"
-            : "Letting the Marketplace move items of this collection. Your wallet asks once…"
+            : `Authorize it in your wallet, then wait for ${network} to confirm it.`
           : managed
             ? "Accepting the offer…"
             : "Confirm the sale in your wallet…";
   // The step whose answer was lost was the relay's: no wallet's activity shows it.
-  const viaRelay = relaysOnly || (phase.kind === "unknown" && !!phase.relayed);
+  const viaRelay = byEmail || (phase.kind === "unknown" && !!phase.relayed);
+  // A wallet's owner pressed Authorize; an email account, whose dialog has no such step, reads of a permission.
+  const asked = byEmail ? "the Marketplace's permission" : "the authorization";
   const title: Record<Phase["kind"], string> = {
     review: "Accept offer",
+    steps: "Accept offer",
     working: "Accept offer",
     pending: "Still confirming",
-    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? "Permission not confirmed" : "Check My items",
+    unknown: !viaRelay ? "Check your wallet" : phase.kind === "unknown" && phase.step === "approve" ? (byEmail ? "Permission not confirmed" : "Authorization not confirmed") : "Check My items",
     error: "Oops! Something went wrong",
     gone: phase.kind === "gone" ? phase.title : "",
     done: "Offer accepted!",
   };
   const status: Partial<Record<Phase["kind"], string>> = {
-    working,
+    // The steps read out their own.
+    working: at ? "" : working,
     pending: `${network} hasn't confirmed it yet.`,
     unknown: "We couldn't tell how it ended.",
     done: `Offer accepted. ${name} is on its way to its new owner.`,
@@ -425,23 +458,27 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       testId="shop-accept"
       busy={busy}
       onClose={onClose}
-      tall={busy}
+      tall={busy && !at}
       phase={phase.kind}
       status={status[phase.kind] ?? ""}
     >
-      {phase.kind === "review" && block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-accept-blocked" /> : null}
+      {(phase.kind === "review" || phase.kind === "steps") && block ? <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-accept-blocked" /> : null}
 
       {phase.kind === "review" && !block ? (
         <DialogBody testId="shop-accept-confirm">
           <DialogLead>Review the offer before accepting. This action can&apos;t be undone.</DialogLead>
-          <TokenAsset token={token} price={token.isOnSale ? listingLabel(token) : null} />
-          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} managed={managed} />
+          <TokenAsset token={token} />
+          <OfferReview token={token} bid={bid} price={price} collectionName={collectionName} contract={contract} />
           {needed ? (
             <Alert tone="warning" role="alert" data-testid="shop-accept-approval-needed">
               The Marketplace needs your permission first. Review it and accept again.
             </Alert>
           ) : null}
-          {notice && marketplace && version ? <ApprovalNotice bid={bid} contract={marketplace} version={version} asks={notice === "asks"} managed={managed} /> : null}
+          {!notice ? null : managed ? (
+            <EmailPermissionNote action="Accepting" testId="shop-accept-approval" />
+          ) : (
+            <ApprovalNotice asks={notice === "asks"} />
+          )}
           <InputWebCreatorTools
             label="Enter the offer amount to confirm"
             inputMode="decimal"
@@ -463,7 +500,24 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         </DialogBody>
       ) : null}
 
-      {phase.kind === "working" ? <ProcessingBody text={working} /> : null}
+      {phase.kind === "working" && !at ? <ProcessingBody text={working} /> : null}
+
+      {at ? (
+        <>
+          <ShopAuthorizeSteps
+            label="The sale's steps"
+            action="Accept"
+            settingsHref={shopPath("settings")}
+            busy={busy ? working : undefined}
+            {...(at === "authorize"
+              ? { at, permission: salePermission(token, contract!) }
+              : { at, title: "Accept the offer", lead: <>Authorized. Confirm to sell {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />.</>, unless: "accept this offer" })}
+          />
+          <Button type="button" size="xl" viewport="responsive" loading={busy} onClick={() => void accept(at)}>
+            {at === "authorize" ? "Authorize" : "Accept offer"}
+          </Button>
+        </>
+      ) : null}
 
       {phase.kind === "pending" ? (
         <PendingBody
@@ -475,7 +529,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
               </>
             ) : (
               <>
-                {network} hasn&apos;t confirmed the Marketplace&apos;s permission yet, so the offer wasn&apos;t accepted. Accept it once it does.
+                {network} hasn&apos;t confirmed {asked} yet, so the offer wasn&apos;t accepted. Accept it once it does.
               </>
             )
           }
@@ -496,12 +550,12 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
               phase.step === "accept" ? (
                 <>We couldn&apos;t tell whether the offer for {named} was accepted. Wait a few minutes and check whether it&apos;s still in My items before you try again.</>
               ) : (
-                <>We couldn&apos;t tell whether the Marketplace&apos;s permission went out, so the offer wasn&apos;t accepted. Wait a few minutes before you try again.</>
+                <>We couldn&apos;t tell whether {asked} went out, so the offer wasn&apos;t accepted. Wait a few minutes before you try again.</>
               )
             ) : phase.step === "accept" ? (
               <>We couldn&apos;t tell whether the offer for {named} was accepted. Check your wallet&apos;s activity, and whether it&apos;s still in My items, before you try again.</>
             ) : (
-              <>We couldn&apos;t tell whether the Marketplace&apos;s permission went out, so the offer wasn&apos;t accepted. Check your wallet&apos;s activity before you try again.</>
+              <>We couldn&apos;t tell whether the authorization went out, so the offer wasn&apos;t accepted. Check your wallet&apos;s activity before you try again.</>
             )
           }
         >
@@ -509,7 +563,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} closeLabel={relaysOnly && !phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline="The offer wasn't accepted." message={phase.message} closeLabel={!phase.retry ? "Close" : undefined} onClose={onClose} onRetry={phase.retry ? () => setPhase(phase.at ? { kind: "steps", at: phase.at } : { kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "gone" ? (
         <TokenDoneBody testId="shop-accept-gone" failed text={phase.message}>
@@ -518,7 +572,7 @@ export function AcceptOfferDialog({ token, bid, reported = false, onClose, wait 
       ) : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-accept-done" text={`You sold ${name} for ${amount} MANA. Any fees and royalties came out of that amount before it reached your ${relaysOnly ? "account" : "wallet"}.`}>
+        <TokenDoneBody testId="shop-accept-done" text={<>You sold {named} for <ShopManaText network={manaNetworkOf(bid.chainId)} amount={amount} />. Any fees and royalties came out of that amount before it reached your {byEmail ? "account" : "wallet"}.</>}>
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
               My items

@@ -5,6 +5,7 @@ use crate::evm::eip712::{
     domain_separator_salted, hash_array_of_structs, hash_dynamic, struct_hash, typed_data_digest,
     word_address, word_u64, word_u256,
 };
+use crate::types::{AssetId, ChainId};
 use alloy_primitives::{Address, B256, address};
 use alloy_sol_types::sol;
 use serde::{Deserialize, Serialize};
@@ -215,6 +216,19 @@ pub struct TradeAssetIn {
     pub extra: Option<String>,
     #[serde(default)]
     pub beneficiary: Option<String>,
+}
+
+impl TradeAssetIn {
+    /// The token or item the row names, `None` for an amount of MANA.
+    pub fn asset(&self, chain_id: ChainId) -> Option<AssetId> {
+        AssetId::of_row(
+            chain_id,
+            self.asset_type,
+            &self.contract_address,
+            self.token_id.as_deref(),
+            self.item_id.as_deref(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

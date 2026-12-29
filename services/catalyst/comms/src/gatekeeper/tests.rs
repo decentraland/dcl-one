@@ -137,7 +137,7 @@ async fn webhook_voice_settings() -> (Settings, tokio::task::JoinHandle<()>) {
 
 /// The private-messages room as a Twirp fixture: GetParticipant answers
 /// `participant` (not found while `None`) or a 500 while `fail` is set, and
-/// every UpdateParticipant body is recorded.
+/// every UpdateParticipant body of a participant who is there is recorded.
 #[derive(Default)]
 struct PrivateRoomFixture {
     participant: parking_lot::Mutex<Option<serde_json::Value>>,
@@ -171,8 +171,12 @@ async fn private_room_settings(
         .route(
             "/twirp/livekit.RoomService/UpdateParticipant",
             axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                if fixture.participant.lock().is_none() {
+                    let missing = serde_json::json!({ "code": "not_found" });
+                    return (StatusCode::NOT_FOUND, Json(missing));
+                }
                 fixture.updates.lock().push(body);
-                Json(serde_json::json!({}))
+                (StatusCode::OK, Json(serde_json::json!({})))
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -180,6 +184,120 @@ async fn private_room_settings(
     settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (settings, task)
+}
+
+/// The join of `wallet` in the voice room of `community`, with the role of its token.
+async fn voice_join(
+    state: &CommsState,
+    community: CommunityId,
+    wallet: &Address,
+    token: &str,
+) -> (super::webhook::ParticipantEvent, serde_json::Value) {
+    let participant = serde_json::json!({
+        "identity": wallet.as_str(),
+        "sid": "PA_a",
+        "metadata": serde_json::json!({"role": token, "isSpeaker": true}).to_string(),
+    });
+    let room = state.voice_db.community_room(community).await.unwrap();
+    let event = super::webhook::ValidatedEvent::parse(&serde_json::json!({
+        "id": Uuid::new_v4().to_string(), "event": "participant_joined", "createdAt": 100,
+        "room": {"name": room, "sid": "RM_a"}, "participant": participant,
+    }))
+    .unwrap();
+    (event.participant().unwrap().clone(), participant)
+}
+
+/// A role change reaches nobody in LiveKit while its participant is not connected, and the token
+/// still has the old role.
+#[tokio::test]
+async fn a_voice_participant_who_joins_with_an_old_role_gets_the_stored_one() {
+    let Some(pool) = scratch().await else { return };
+    let room = Arc::new(PrivateRoomFixture::default());
+    let (settings, _room_task) = private_room_settings(room.clone()).await;
+    let social = Arc::new(crate::interfaces::test_support::StubDirectory::default());
+    let mut state = comms_state(pool.clone(), settings);
+    state.social = social.clone();
+    // The role of the token, whether the seat moderates, the stored roles that the reads find,
+    // and the roles that the participant gets.
+    type Case = (
+        &'static str,
+        bool,
+        &'static [&'static str],
+        &'static [(&'static str, bool)],
+    );
+    let cases: [Case; 8] = [
+        ("owner", true, &["owner"], &[]),
+        ("none", false, &["none"], &[]),
+        ("member", false, &["member"], &[]),
+        ("moderator", false, &["member"], &[("member", false)]),
+        ("owner", false, &["none"], &[("none", false)]),
+        ("member", true, &["moderator"], &[("moderator", true)]),
+        // the seat is older than the role too
+        ("moderator", false, &["owner"], &[("owner", true)]),
+        // the role changes meanwhile
+        (
+            "member",
+            true,
+            &["moderator", "member"],
+            &[("moderator", true), ("member", false)],
+        ),
+    ];
+    for (token, seat, stored, expected) in cases {
+        let (community, me) = (seed_community(&pool).await, wallet());
+        let voice = &state.voice_db;
+        let seated = voice.join_user_to_community_room(community, &me, seat);
+        seated.await.unwrap();
+        let roles = stored.iter().map(|role| role.to_string()).collect();
+        social.community_roles.lock().insert(me.clone(), roles);
+        let (joined, participant) = voice_join(&state, community, &me, token).await;
+        *room.participant.lock() = Some(participant);
+        let refused = super::streaming::cast::refuse_on_join(&state, &joined).await;
+        assert!(!refused.unwrap(), "{token} {stored:?}");
+
+        let updates = std::mem::take(&mut *room.updates.lock());
+        let shown = updates.iter().map(|update| {
+            let metadata = update["metadata"].as_str().unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(metadata).unwrap();
+            let may_speak = update["permission"]["canPublish"].as_bool();
+            let role = metadata["role"].as_str().unwrap().to_owned();
+            (role, metadata["isSpeaker"] == true, may_speak)
+        });
+        // Who stops moderating speaks no longer; a new moderator keeps what the token allows.
+        let expected_updates = expected
+            .iter()
+            .map(|(role, moderates)| (role.to_string(), *moderates, (!moderates).then_some(false)));
+        assert_eq!(
+            Vec::from_iter(shown),
+            Vec::from_iter(expected_updates),
+            "{token} {stored:?}"
+        );
+        let seats = voice.community_users_in_room(community).await.unwrap();
+        let moderates = expected.last().map_or(seat, |(_, moderates)| *moderates);
+        assert_eq!(seats[0].is_moderator, moderates, "{token} {stored:?}");
+    }
+}
+
+/// The webhook is delivered again when LiveKit did not take the stored role, unless the
+/// participant left meanwhile.
+#[tokio::test]
+async fn a_join_with_an_old_role_is_handled_again_only_while_its_participant_is_there() {
+    let Some(pool) = scratch().await else { return };
+    let room = Arc::new(PrivateRoomFixture::default());
+    let (settings, room_task) = private_room_settings(room.clone()).await;
+    let state = comms_state(pool.clone(), settings);
+    let (community, me) = (seed_community(&pool).await, wallet());
+    let seated = state
+        .voice_db
+        .join_user_to_community_room(community, &me, false);
+    seated.await.unwrap();
+    let (joined, participant) = voice_join(&state, community, &me, "moderator").await;
+    let refuse = || super::streaming::cast::refuse_on_join(&state, &joined);
+    assert!(!refuse().await.unwrap(), "left again");
+    *room.participant.lock() = Some(participant);
+    room.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(refuse().await.unwrap_err().code, 500);
+    room_task.abort();
+    assert_eq!(refuse().await.unwrap_err().code, 500, "LiveKit is away");
 }
 
 async fn body_json(resp: axum::response::Response) -> (StatusCode, serde_json::Value) {
@@ -1061,8 +1179,8 @@ async fn community_voice_join_is_refused_when_the_named_wallet_is_platform_banne
     let body = |address: &Address, role: &str, action: &str| -> CommunityVoiceChatBody {
         serde_json::from_value(serde_json::json!({ "community_id": community.to_string(), "user_address": address.as_str(), "user_role": role, "action": action })).unwrap()
     };
-    // A connected moderator keeps the room live: the expiry sweep, which a
-    // sibling test runs over this process's database, deletes any room without one.
+    // A connected moderator keeps the room live: the expiry sweep deletes any
+    // room without one.
     let opened = voice::community_voice_chat_create_or_join(
         State(state.clone()),
         Json(body(&s.moderator, "moderator", "create")),
@@ -2556,7 +2674,10 @@ async fn the_scene_adapter_records_the_connection_only_while_social_writes_go_th
 
 #[tokio::test]
 async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle() {
-    let Some(pool) = scratch().await else { return };
+    // It runs the expiry sweep, which reads every call of its database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let (settings, media) = webhook_voice_settings().await;
     let state = state_with(pool.clone(), settings);
     let (a, b, c) = (wallet(), wallet(), wallet());
@@ -2681,7 +2802,10 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
 
 #[tokio::test]
 async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwise() {
-    let Some(pool) = scratch().await else { return };
+    // The sweep would end the calls of the tests that share the scratch database.
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
     let (settings, media) = webhook_voice_settings().await;
     let mut state = comms_state(pool.clone(), settings);

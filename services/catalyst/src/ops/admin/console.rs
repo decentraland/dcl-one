@@ -46,7 +46,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tracing::Instrument as _;
 
 use super::api::AdminEnvelope;
 use super::auth::AdminSession;
@@ -66,6 +65,7 @@ pub(crate) const MAX_ANSWER_BYTES: usize = 32 << 20;
 pub struct Domains {
     pub credits: Option<crate::shop::credits::SharedState>,
     pub price: Option<crate::price::SharedState>,
+    pub market: Option<crate::shop::market::SharedState>,
     pub comms: Option<crate::comms::gatekeeper::SharedState>,
     pub social_rpc: Option<Arc<crate::social::rpc::State>>,
     pub communities: Option<crate::social::communities::SharedState>,
@@ -185,14 +185,8 @@ pub(crate) async fn finish(state: &SharedState, call: Call<'_>, answer: Response
 /// waits for the task once the page has gone, so a process that stops then can
 /// still cut it short.
 pub(super) async fn finish_in_task(request: axum::extract::Request, next: Next) -> Response {
-    let call = next.run(request).in_current_span();
-    match crate::shared::task::spawn_with(call).await {
-        Ok(answer) => answer,
-        Err(e) => match e.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
-    }
+    let answer = crate::shared::task::finish(next.run(request)).await;
+    answer.unwrap_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
 /// A write the domain's switch refuses: the domain's own 503, enveloped,
@@ -395,6 +389,18 @@ pub(super) fn routes() -> axum::Router<SharedState> {
         .route(
             "/admin/api/price/override-delete",
             post(super::economy::price_override_delete),
+        )
+        .route(
+            "/admin/api/market/asset-flag-list",
+            post(super::economy::asset_flag_list),
+        )
+        .route(
+            "/admin/api/market/asset-flag-set",
+            post(super::economy::asset_flag_set),
+        )
+        .route(
+            "/admin/api/market/asset-flag-clear",
+            post(super::economy::asset_flag_clear),
         )
         .route("/admin/api/social/user-ban", post(super::social::user_ban))
         .route(
@@ -678,6 +684,9 @@ pub const CONSOLE_ROUTES: &[&str] = &[
     "/admin/api/credits/user-block",
     "/admin/api/price/override-set",
     "/admin/api/price/override-delete",
+    "/admin/api/market/asset-flag-list",
+    "/admin/api/market/asset-flag-set",
+    "/admin/api/market/asset-flag-clear",
     "/admin/api/social/user-ban",
     "/admin/api/social/user-unban",
     "/admin/api/social/user-warning",

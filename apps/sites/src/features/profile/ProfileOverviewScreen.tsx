@@ -18,8 +18,8 @@ import type { ProfileBadge } from "@/data/lib/catalyst/social/badges";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import avatarStyles from "./ProfileAvatar.module.css";
-import { CreationCard } from "./collectibles";
-import { useProfileBadges, useWornCollectibles } from "./hooks";
+import { CreationCard, itemCreator } from "./collectibles";
+import { usePlaceOwners, useProfileBadges, useWornCollectibles } from "./hooks";
 
 // The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
 const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
@@ -55,6 +55,7 @@ function WornCollectibles({ profile, own }: { profile: ProfileVM; own: boolean }
   const copy = useProfileCopy();
   const query = useWornCollectibles(urns);
   const items = query.data;
+  const creators = usePlaceOwners(items?.flatMap(({ creator }) => creator ? [creator] : []) ?? []);
   const state: CollectiblesState =
     urns.length === 0
       ? { kind: "empty-note", message: copy.noEquippedItems }
@@ -80,6 +81,7 @@ function WornCollectibles({ profile, own }: { profile: ProfileVM; own: boolean }
                 <CollectiblesItem key={item.id}>
                   <CreationCard
                     item={item}
+                    creator={itemCreator(item.creator, creators.data)}
                     tokenId={own && item.urn ? profile.wornTokenIds[item.urn] : undefined}
                     actions={own ? "view" : true}
                   />
