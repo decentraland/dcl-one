@@ -202,8 +202,13 @@ export async function initRpcMethods(
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignoredFiles);
       const files = await Promise.all(
         filesInDir.map(async $ => {
-          const stats = await fs.stat($);
-          return { path: $, size: stats.size };
+          // the list stays complete: an entry that can not be read, such as a link to a place
+          // outside the project, has size 0
+          const size = await fs.stat($).then(
+            stats => stats.size,
+            () => 0,
+          );
+          return { path: $, size };
         }),
       );
       return { files };

@@ -226,16 +226,23 @@ export const sellsNew = (item: Item, credits: number, supply: number): Stops => 
 
 // The rest are Sepolia's, where the wallet pays for everything.
 export type Period = { days: number; perDay: string };
-/** Signs a new rental listing: each of `periods`, for anyone. */
+/** The end of a rental listing whose date nobody changed: the last second of the day, here, that is 30 days after its form opened. */
+export const rentalEnds = (opened: number): number => {
+  const day = new Date(opened + 30 * DAY * 1000);
+  return Math.trunc(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() / 1000) - 1;
+};
+/** How long ago the form may have opened, which can be on the day before. */
+const FORM_MS = 15 * 60_000;
+/** Signs a new rental listing: each of `periods`, for anyone, until the date that its form comes with. */
 export const rentsOut = (land: Token, periods: Period[]): Stops => (asked) => {
   const { rental } = asked;
   must(!!rental, asked, "to sign a rental listing on the Rentals contract", SEPOLIA);
   must(same(rental!.contract, land.contract) && rental!.tokenId === land.tokenId, asked, "about the LAND on the screen", SEPOLIA);
   const told = rental!.days.map((d, n) => `${d.least}-${d.most} at ${rental!.perDay[n]}`).sort();
-  must(told.join() === periods.map((p) => `${p.days}-${p.days} at ${parseEther(p.perDay)}`).sort().join(), asked, `for ${periods.map((p) => `${p.days} days at ${p.perDay} MANA a day`).join(" and ")}`, SEPOLIA);
+  must(!rental!.uneven && told.join() === periods.map((p) => `${p.days}-${p.days} at ${parseEther(p.perDay)}`).sort().join(), asked, `for ${periods.map((p) => `${p.days} days at ${p.perDay} MANA a day`).join(" and ")}`, SEPOLIA);
   must(BigInt(rental!.to) === 0n, asked, "for anyone to rent", SEPOLIA);
   const days = (rental!.expires - Date.now() / 1000) / DAY;
-  must(days > 0 && days < 731, asked, "with an end date in the next two years", SEPOLIA);
+  must([Date.now(), Date.now() - FORM_MS].some((t) => rental!.expires === rentalEnds(t)), asked, "with the end date that the form comes with, 30 days from now", SEPOLIA);
   return `${ends(asked)}. It would end in ${Math.round(days)} days`;
 };
 /** Rents a LAND from `lessor`, and lets `operator` use it. */
