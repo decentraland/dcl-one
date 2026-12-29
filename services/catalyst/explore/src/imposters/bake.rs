@@ -44,8 +44,7 @@
 //! leaves a marker `bake/wanted/v<version>,<level>,<x>,<y>,<key>,<realm>` (at
 //! most `queue_depth` of them, an archive once and a realm's tile once, under
 //! the latest key asked for), none while a held marker of the realm has a tile
-//! above the missed one (the renderer's own downloads of the tiles below
-//! it miss), and the worker, while its process holds the
+//! above the missed one (the renderer can request missing children), and the worker, while its process holds the
 //! `imposters-bake` lease, takes them oldest first, one at a time, holding
 //! the tile under `bake/inflight/` meanwhile; a marker another holder has
 //! locked is left to it. An API replica stands the worker down. The
