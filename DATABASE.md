@@ -1801,10 +1801,10 @@ Workload (expected, not measured):
   and host, no default port, no trailing slash or `/about`). A
   miss of a tile below that of a `baking` row of the realm queues nothing: that
   bake makes it, and the renderer's own downloads of the tiles below miss. A replica asks for one archive at most
-  once in 30 seconds and runs at most 2 enqueue transactions at once. It asks
-  for nothing for 5 seconds after an enqueue that found the queue full or
-  failed, so a fleet whose queue is full sends about one enqueue per replica
-  every 5 seconds whatever its request rate. An enqueue that finds the archive
+  once in 30 seconds and runs at most 2 enqueue transactions at once per
+  class. A full queue pauses asks of that class for that realm for 5 seconds.
+  An enqueue error pauses the class across all realms on the replica for
+  5 seconds. An enqueue that finds the archive
   resting tells how long, and the replica does not ask for that archive again
   before then (it remembers at most 10,000 archives); one that finds it
   queued or baking changes nothing, unless it waits for a realm that was not

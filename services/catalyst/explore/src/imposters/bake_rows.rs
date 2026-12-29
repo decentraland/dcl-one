@@ -68,8 +68,8 @@ use crate::jobs::{Fence, Jobs, file_maintenance::FileMaintenance};
 
 /// One replica asks for the same archive at most this often.
 const SAME_ARCHIVE_PAUSE: Duration = Duration::from_secs(30);
-/// A replica asks for nothing this long after an enqueue that found the
-/// queue full or failed.
+/// After a full queue pause this realm's class. After a database error
+/// pause the class across realms.
 const IDLE_PAUSE: Duration = Duration::from_secs(5);
 /// Enqueue statements one replica runs at once for each class of row.
 const ENQUEUES_IN_FLIGHT: usize = 2;
@@ -739,6 +739,8 @@ struct Guards {
     /// When this replica asks for each archive again: [`SAME_ARCHIVE_PAUSE`]
     /// after an ask, or the end of the rest the ask found.
     ask_after: HashMap<ImposterKey, Instant>,
+    /// Queue depth belongs to a listed realm, even within one class.
+    full_until: HashMap<String, Instant>,
     paused_until: Option<Instant>,
 }
 
@@ -903,8 +905,8 @@ impl RowBakes {
     /// detached. `rebake` is the tile's class, read from the publications by
     /// the caller: whether an archive of it is published. Dropped when this
     /// replica asked for the archive within [`SAME_ARCHIVE_PAUSE`] or found it
-    /// resting and its rest is not over, an enqueue of its class found the
-    /// queue full or failed within [`IDLE_PAUSE`], or [`ENQUEUES_IN_FLIGHT`]
+    /// resting and its rest is not over, an enqueue of its class found this
+    /// realm full or failed within [`IDLE_PAUSE`], or [`ENQUEUES_IN_FLIGHT`]
     /// transactions of its class are running. An archive already queued,
     /// baking or resting pauses no other, and a rebake none never baked.
     pub fn enqueue(self: &Arc<Self>, realm: String, archive: ImposterKey, rebake: bool) {
@@ -912,7 +914,12 @@ impl RowBakes {
         let class = usize::from(rebake);
         let permit = {
             let mut guards = self.guards[class].lock();
-            if guards.paused_until.is_some_and(|until| until > now) {
+            if guards.paused_until.is_some_and(|until| until > now)
+                || guards
+                    .full_until
+                    .get(&realm)
+                    .is_some_and(|until| *until > now)
+            {
                 return;
             }
             if guards.ask_after.get(&archive).is_some_and(|at| *at > now) {
@@ -958,7 +965,9 @@ impl RowBakes {
                 }
                 Ok(Enqueued::Full) => {
                     guards.ask_after.remove(&archive);
-                    guards.paused_until = Some(Instant::now() + IDLE_PAUSE);
+                    let now = Instant::now();
+                    guards.full_until.retain(|_, until| *until > now);
+                    guards.full_until.insert(realm, now + IDLE_PAUSE);
                 }
                 Err(e) => {
                     tracing::warn!(archive = %archive.rel(), error = %format!("{e:#}"), "bake not enqueued");

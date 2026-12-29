@@ -1421,12 +1421,26 @@ fn asking(rows: Arc<MemoryBakeRows>, depth: usize) -> Arc<RowBakes> {
     RowBakes::new(rows, depth, policy(), None)
 }
 
-/// A replica asks without waiting on the store, once per tile. Only a full
-/// queue or a failed ask pauses it; a tile that is queued, baking or resting
-/// costs the others nothing, and a resting one is not asked for again
-/// before its time.
 #[tokio::test]
-async fn only_a_full_queue_or_a_failed_ask_pauses_a_replica() {
+async fn a_full_realm_leaves_another_realm_free_to_queue() {
+    let rows = MemoryBakeRows::shared();
+    let bakes = asking(rows, 1);
+    bakes.enqueue(REALM.to_string(), archive(1), false);
+    bakes.settled().await;
+    bakes.enqueue(REALM.to_string(), archive(2), false);
+    assert_eq!(bakes.settled().await.queued, vec![tile(1)]);
+
+    // Even the same archive can be requested by another realm.
+    bakes.enqueue("other".to_string(), archive(2), false);
+    let queued = bakes.settled().await.queued;
+    assert_eq!(queued.len(), 2);
+    assert!(queued.contains(&tile(2)));
+}
+
+/// A replica asks without waiting on the store, once per tile. An archive
+/// that is queued, baking or resting costs the others nothing.
+#[tokio::test]
+async fn a_full_queue_pauses_its_realm_and_a_failed_ask_pauses_the_class() {
     let rows = MemoryBakeRows::shared();
     let bakes = asking(rows.clone(), 1);
     let forget = |archive| bakes.guards[0].lock().ask_after.remove(&archive);
@@ -1445,10 +1459,11 @@ async fn only_a_full_queue_or_a_failed_ask_pauses_a_replica() {
     bakes.settled().await;
     assert!(bakes.guards[0].lock().paused_until.is_none());
 
-    // The queue is full: the ask pauses the replica and forgets the tile.
+    // The queue is full. Pause this realm and forget the tile.
     bakes.enqueue(REALM.to_string(), archive(2), false);
     assert!(bakes.settled().await.queued.is_empty());
-    assert!(bakes.guards[0].lock().paused_until.is_some());
+    assert!(bakes.guards[0].lock().full_until.contains_key(REALM));
+    assert!(bakes.guards[0].lock().paused_until.is_none());
     assert!(!bakes.guards[0].lock().ask_after.contains_key(&archive(2)));
     bakes.enqueue(REALM.to_string(), archive(3), false);
     bakes.settled().await;
@@ -1456,7 +1471,7 @@ async fn only_a_full_queue_or_a_failed_ask_pauses_a_replica() {
         !bakes.guards[0].lock().ask_after.contains_key(&archive(3)),
         "paused: not even asked"
     );
-    bakes.guards[0].lock().paused_until = None;
+    bakes.guards[0].lock().full_until.clear();
 
     // Resting: remembered until its time, and the next tile is asked at once.
     assert!(
@@ -1488,6 +1503,8 @@ async fn only_a_full_queue_or_a_failed_ask_pauses_a_replica() {
     bakes.enqueue(REALM.to_string(), archive(1), false);
     drop(bakes.slots[0].acquire_many(2).await.unwrap());
     assert!(bakes.guards[0].lock().paused_until.is_some());
+    bakes.enqueue("other".to_string(), archive(2), false);
+    assert!(!bakes.guards[0].lock().ask_after.contains_key(&archive(2)));
     assert_eq!(bakes.snapshot().await, Snapshot::default());
     assert!(down.row(&archive(1)).is_none());
 }
@@ -1600,7 +1617,7 @@ async fn a_flood_of_rebake_asks_leaves_a_tile_never_baked_its_place() {
     assert_eq!(snapshot.queued.len(), 1, "{snapshot:?}");
     assert_eq!(snapshot.rebakes, snapshot.queued);
     assert!(
-        bakes.guards[1].lock().paused_until.is_some(),
+        bakes.guards[1].lock().full_until.contains_key(REALM),
         "rebakes paused"
     );
     assert!(bakes.guards[0].lock().paused_until.is_none());
