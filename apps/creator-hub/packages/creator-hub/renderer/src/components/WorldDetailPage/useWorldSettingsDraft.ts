@@ -30,12 +30,15 @@ export function useWorldSettingsDraft<D extends object>({
   toDraft,
   changesOf,
   valid,
+  onLeave,
 }: {
   worldName: string;
   saved: WorldSettings;
   toDraft: (settings: WorldSettings) => D;
   changesOf: (draft: D, settings: WorldSettings) => Partial<WorldSettings>;
   valid: (draft: D) => boolean;
+  /** Called at CANCEL and at SAVE, for what the form shows beside its draft. */
+  onLeave?: () => void;
 }) {
   const dispatch = useDispatch();
   const { pushGeneric } = useSnackbar();
@@ -54,8 +57,12 @@ export function useWorldSettingsDraft<D extends object>({
   useDraft({
     dirty: differs(draft, toDraft(saved)),
     valid: valid(draft) && !saving,
-    onCancel: () => setDraft(toDraft(saved)),
+    onCancel: () => {
+      onLeave?.();
+      setDraft(toDraft(saved));
+    },
     onSave: () => {
+      onLeave?.();
       setSaving(true);
       setPristine(draft);
       dispatch(

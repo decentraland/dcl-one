@@ -8,7 +8,7 @@ describe('ShopBuyGuideDialog', () => {
     const guide = screen.getByTestId('buy-guide')
     expect(guide).toHaveTextContent('2 MANA on Ethereum')
     expect(guide).toHaveTextContent('Some ETH on Ethereum, to pay the network fee (gas)')
-    expect(guide).toHaveTextContent("an email account can't pay on Ethereum")
+    expect(guide).toHaveTextContent("an email account can't pay for this item")
     expect(guide).toHaveTextContent('Account › Wallets')
   })
 

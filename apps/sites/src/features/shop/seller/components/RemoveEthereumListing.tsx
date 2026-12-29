@@ -2,7 +2,7 @@
 // signed, sent by the purchase store (market/ethereum) as the action `unlist`. The listing is read and matched to
 // the account's list before the button can be pressed; what the store sends is that one signed trade, whatever a later
 // read says. It is done once the chain says nobody can buy it any more.
-import { GeneralVerified, ShopManaLine } from "@dcl/one-ui";
+import { Alert, GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -142,7 +142,7 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
         {asset}
         {choices}
         {removal?.price.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd"><ShopManaLine network={manaNetworkOf(token.chainId)}>{USD_PRICE_TEXT}</ShopManaLine></DialogHint> : null}
-        <DialogNote>{multiple ? "Only the selected listing will be removed. Other listings will stay active." : <>Remove this listing for {named}?</>}</DialogNote>
+        {multiple ? <Alert tone="info" role="note">Only the selected listing will be removed. Other listings will stay active.</Alert> : <DialogNote>Remove this listing for {named}?</DialogNote>}
         {fee}
         {removal?.order.expiresAt ? <DialogHint testId="shop-remove-expires">If you do nothing, the listing ends by itself on {formatDate(removal.order.expiresAt)}, at no cost.</DialogHint> : null}
         <DialogCtas stack>

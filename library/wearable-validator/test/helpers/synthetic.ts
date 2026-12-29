@@ -124,6 +124,10 @@ export interface SyntheticOptions {
   morphTarget?: boolean;
   /** Add an extra mesh under a node named "cube_collider" with this many triangles. */
   colliderTriangles?: number;
+  /** Add a second scene with a mesh of this many triangles. */
+  otherSceneTriangles?: number;
+  /** Whether the file names its first scene as the one to show (default true). */
+  defaultScene?: boolean;
   /** Quaternion [x, y, z, w] applied to the mesh's root node (Z-up-export heuristic tests). */
   rootRotation?: [number, number, number, number];
 }
@@ -146,6 +150,7 @@ export async function syntheticGlb(options: SyntheticOptions = {}): Promise<Uint
   const doc = new Document();
   const buffer = doc.createBuffer();
   const scene = doc.createScene("Scene");
+  if (options.defaultScene !== false) doc.getRoot().setDefaultScene(scene);
 
   const scale = options.scale ?? 1;
   const positions = cubePositions(scale, options.triangles ?? 12);
@@ -223,6 +228,12 @@ export async function syntheticGlb(options: SyntheticOptions = {}): Promise<Uint
     const colPos = doc.createAccessor("collider_pos").setType("VEC3").setArray(cubePositions(1, options.colliderTriangles)).setBuffer(buffer);
     const colMesh = doc.createMesh("collider").addPrimitive(doc.createPrimitive().setMode(4).setAttribute("POSITION", colPos));
     scene.addChild(doc.createNode("cube_collider").setMesh(colMesh));
+  }
+
+  if (options.otherSceneTriangles) {
+    const otherPos = doc.createAccessor("other_pos").setType("VEC3").setArray(cubePositions(1, options.otherSceneTriangles)).setBuffer(buffer);
+    const otherMesh = doc.createMesh("other").addPrimitive(doc.createPrimitive().setMode(4).setAttribute("POSITION", otherPos));
+    doc.createScene("Other").addChild(doc.createNode("other_node").setMesh(otherMesh));
   }
 
   const boneNames = options.bones ?? AVATAR_BONE_NAMES;

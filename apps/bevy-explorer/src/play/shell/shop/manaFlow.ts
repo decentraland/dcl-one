@@ -9,6 +9,7 @@ import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { ShopClient } from '@shop/api/shop'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
 import { presentPayment } from '@shop/payment/present'
+import { belowRelayMinimum } from '@shop/payment/rule'
 import type { CartStore } from '@shop/cart/store'
 import type { ChainReader } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
 import { reviewCart, type ResolvedLine } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
@@ -187,6 +188,9 @@ export interface ManaQuoted {
   /** Every sale's MANA together, in wei. */
   price: bigint
   balance: bigint
+  /** Whether the relay takes every sale: not one below its minimum, whose price here only sizes a Credits and MANA split. */
+  relayed: boolean
+  /** The balance covers it and the relay takes it. */
   pays: boolean
 }
 
@@ -322,7 +326,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
    * chain phase 1 doesn't buy on). A cart is paid in MANA whole or not at all, so one item MANA can't buy leaves MANA
    * out for all of it. Each group is one sale (the Collection Store's mints together, a Marketplace's trades together),
    * built here from the lines as they read now and pinned: paying it later takes exactly that sale, or asks for a new
-   * confirmation. A balance short of the total still offers it.
+   * confirmation. A balance short of the total still offers it. A price below the relay's minimum is answered with
+   * `relayed` false: MANA alone can't pay it here, but its price still sizes a Credits and MANA split.
    */
   const quoteMana = async (
     cartLines: CartLine[],
@@ -367,7 +372,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     // Only at venues whose execution evidence is verified: anywhere else a lost answer could never end.
     if (sales.some((s) => !verifiedVenue(s.group.key.chainId, s.terms.venue))) return null
     const price = sales.reduce((sum, s) => sum + s.price, 0n)
-    return { priced, sales, price, balance: manaBalance, pays: manaBalance >= price }
+    const taken = !priced.some(({ offer }) => belowRelayMinimum(offer))
+    return { priced, sales, price, balance: manaBalance, relayed: taken, pays: taken && manaBalance >= price }
   }
 
   /**

@@ -132,7 +132,9 @@ Success example (both trees; values fake):
 **Data dependency**: `content.deployments`, `content.active_pointers`, `content.content_files`, synced
 from peers by the sync worker for the types in `SYNC_ENTITY_TYPES`; with `READ_THROUGH_ENABLED` a
 miss is filled from `SYNC_SOURCE` (`services/catalyst/content/src/read_through.rs:466-506`). A node
-that does not sync a type answers `[]` for it (upstream full nodes hold every type).
+that does not sync a type answers `[]` for it (upstream full nodes hold every type). A request for
+one pointer of an account, its profile, its outfits or its store, is a 503 with `Retry-After` when its
+fill failed, has not ended or found no free slot. Any other request leaves out what could not be filled.
 
 ---
 
@@ -201,8 +203,9 @@ Order and duplicates: upstream cache-first then DB order; a pointer answered fro
 pointer of the same entity answered from the DB can return that entity twice
 (`logic/active-entities/component.ts:323-351`). dcl-one returns each entity once. No item.
 
-**Data dependency**: as section 1. Read-through applies to the unmasked path only
-(`active_entities.rs:48-62`); the masked path reads the DB directly (`active_entities.rs:72-93`).
+**Data dependency**: as section 1, its 503 included. With `READ_THROUGH_ENABLED` the masked path
+reads whole entities, filled as in section 1, and masks them; without it, it reads only the columns
+it answers (`active_entities.rs` `lookup_masked`).
 
 ---
 
