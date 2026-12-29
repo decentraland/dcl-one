@@ -108,7 +108,8 @@ export function PackGrid({ packs, loading, onSelect }: { packs: CreditPack[]; lo
   const group = useId();
   const [picked, setPicked] = useState<string | null>(null);
   // Packs that were here from the start have nothing to fade from.
-  const [waited] = useState(loading);
+  const [waited, setWaited] = useState(loading);
+  if (loading && !waited) setWaited(true);
   const recommended = recommendedPackId(packs);
   return (
     <div

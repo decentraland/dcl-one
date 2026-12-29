@@ -77,4 +77,12 @@ describe("the packs' skeletons", () => {
     expect(await boxes(WAIT)).toEqual([]);
     expect(await opacity(PACK)).toBe(1);
   }, 30_000);
+
+  it("show again when the packs load again", async () => {
+    await open(1440, { hash: "#ready" });
+    await page.evaluate("window.reload()");
+    await wait(500);
+    expect(await boxes(".shop-credits__skeleton")).toHaveLength(4);
+    expect(await opacity(WAIT)).toBe(1);
+  }, 30_000);
 });
