@@ -7,6 +7,7 @@ import { useHref, useLinkClickHandler } from "react-router";
 import { Alert, Button, CurrencyTips, Radio, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { pdpText } from "@shop/detail/lib/copy";
+import { shortAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, formatMana, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -368,7 +369,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
               data-testid="account-mismatch"
               actions={wallet.onSwitchAccount ? <Button variant="secondary" size="sm" onClick={wallet.onSwitchAccount}>{t("itemDetail.switchAccount")}</Button> : undefined}
             >
-              {t("itemDetail.accountMismatch", { wallet: wallet.walletAccount ?? "", account: wallet.account ?? "" })}
+              {t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
             </Alert>
           ) : null}
         </>

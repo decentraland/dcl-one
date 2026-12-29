@@ -507,6 +507,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   setExpiresAt(day);
                 },
                 expiresAtError: invalidDate,
+                failed: !!failure,
                 status: (
                   <>
                     {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId), { cause: (failure.error as { cause: unknown }).cause }) } : failure} /> : null}

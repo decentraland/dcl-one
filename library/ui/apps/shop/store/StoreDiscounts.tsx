@@ -106,6 +106,7 @@ export function StoreEndConfirm({
     }
   }
   return (
+    <>
     <div className={styles.discountActions}>
       <Button size="sm" disabled={ending} onClick={() => void confirm()} data-testid="creator-sale-end-confirm">
         {ending ? t('creatorSale.ending') : t('creatorSale.confirmEnd')}
@@ -113,12 +114,13 @@ export function StoreEndConfirm({
       <Button size="sm" variant="text" disabled={ending} onClick={onKeep}>
         {t('creatorSale.keepSale')}
       </Button>
-      {failure ? (
-        <Alert tone="error" data-testid="creator-sale-end-error">
-          {failure}
-        </Alert>
-      ) : null}
     </div>
+    {failure ? (
+      <Alert tone="error" className={styles.discountFailure} data-testid="creator-sale-end-error">
+        {failure}
+      </Alert>
+    ) : null}
+    </>
   )
 }
 

@@ -424,6 +424,8 @@ describe('StoreEndConfirm', () => {
       fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
       expect(await screen.findByTestId('creator-sale-end-error')).toHaveTextContent('Couldn’t end the discount. Please try again.')
       expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
+      // A line of its own in the discount, not squeezed beside the buttons.
+      expect(screen.getByTestId('creator-sale-end-confirm').parentElement).not.toContainElement(screen.getByTestId('creator-sale-end-error'))
     })
   })
 
