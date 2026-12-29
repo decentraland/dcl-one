@@ -91,7 +91,8 @@ fn fragment(
     // check bounds
     let outside_amt = scene_outside_amount(world_position);
 
-    if outside_amt > scene_bounds.distance {
+    // 5 cm of tolerance as in bound_material.wgsl, so a wall on the scene's edge is kept whole
+    if outside_amt > max(scene_bounds.distance, 0.05) {
         discard;
     }
 
