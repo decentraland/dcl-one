@@ -20,7 +20,7 @@ import { readBannedNames } from "./reads";
 import NameBuyModal, { type NameBuyModalProps } from "./NameBuyModal";
 import NamesLiveAvatar from "./NamesLiveAvatar";
 import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, sanitizeNameInput, validateName } from "./names";
-import { NAME_TAKEN_TEXT, nameClaimLine } from "./claimLine";
+import { NAME_UNCHECKED_TEXT, nameClaimLine } from "./claimLine";
 import { useOfferSource } from "../detail/offers";
 import { interimNameOffer, NameAlreadyRegisteredError, nameLabel, seamNameOffer, type NameOfferSource } from "./offer";
 import { takeNameResume } from "./resume";
@@ -214,7 +214,7 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
         onClaim={claim}
         claimLabel={claimLabel}
         {...line}
-        reserve={NAME_TAKEN_TEXT}
+        reserve={NAME_UNCHECKED_TEXT}
         announcement={
           status.kind === "available" ? (
             <>
