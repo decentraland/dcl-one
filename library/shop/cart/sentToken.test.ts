@@ -188,34 +188,41 @@ describe("removeSentToken", () => {
   });
 
   // On a clock that stands still, the decline that was saved and the retry that wasn't happen at the same moment.
-  it.each([
+  describe.each([
     ["later", 1],
     ["at the same moment", 0],
-  ])("keeps a line this page has sent when the browser could no longer save it, retried %s", (_, tick) => {
-    const storage = browser();
-    let full = false;
-    let clock = 0;
-    const cart = createCartStore({
-      storage: () => ({
-        ...storage,
-        setItem: (k, v) => {
-          if (full) throw new Error("full");
-          storage.setItem(k, v);
-        },
-      }),
-      now: () => (clock += tick),
+  ])("when the browser can no longer save the cart, and the purchase it saved as declined is retried %s", (_, tick) => {
+    type Cart = ReturnType<typeof createCartStore>;
+    it.each<[string, (cart: Cart, token: string) => unknown]>([
+      ["in the same checkout", () => {}],
+      ["in a new checkout", (cart, token) => startCheckout(cart, token)],
+      ["in the second new checkout", (cart, token) => (startCheckout(cart, token), startCheckout(cart, token))],
+      ["in a new checkout, the declined one closed", (cart, token) => (cart.replaceCheckout(null), startCheckout(cart, token))],
+    ])("%s, keeps its line once this page has sent it", (_, restart) => {
+      const storage = browser();
+      let full = false;
+      let clock = 0;
+      const unlessFull = <A extends unknown[]>(write: (...args: A) => void) => (...args: A) => {
+        if (full) throw new Error("full");
+        write(...args);
+      };
+      const cart = createCartStore({
+        storage: () => ({ getItem: storage.getItem, setItem: unlessFull(storage.setItem), removeItem: unlessFull(storage.removeItem) }),
+        now: () => (clock += tick),
+      });
+      cart.scopeTo(BOOK.buyer);
+      const token = cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" }, seen: resale }).id;
+      const keyId = startCheckout(cart, token);
+      cart.dispatch(keyId, { type: "authorize" });
+      cart.dispatch(keyId, DECLINED);
+      full = true;
+      restart(cart, token);
+      cart.dispatch(keyId, { type: "authorize" });
+      cart.dispatch(keyId, { type: "submit" });
+      expect(tab(storage).getSnapshot().checkout!.groups[0]!.status).toBe("failed");
+      removeSentToken(cart, BOOK.buyer, TOKEN);
+      expect(cart.getSnapshot().lines.map((l) => l.id)).toEqual([token]);
     });
-    cart.scopeTo(BOOK.buyer);
-    const token = cart.add({ asset: resale.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Jacket" }, seen: resale }).id;
-    const keyId = startCheckout(cart, token);
-    cart.dispatch(keyId, { type: "authorize" });
-    cart.dispatch(keyId, DECLINED);
-    full = true;
-    cart.dispatch(keyId, { type: "authorize" });
-    cart.dispatch(keyId, { type: "submit" });
-    expect(tab(storage).getSnapshot().checkout!.groups[0]!.status).toBe("failed");
-    removeSentToken(cart, BOOK.buyer, TOKEN);
-    expect(cart.getSnapshot().lines.map((l) => l.id)).toEqual([token]);
   });
 
   it("keeps a line this page is authorizing when the browser keeps no storage", () => {
