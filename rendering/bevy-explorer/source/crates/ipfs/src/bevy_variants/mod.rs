@@ -133,7 +133,7 @@ const RECENT_FALLBACKS: usize = 20;
 
 /// What a supported variant's bytes are handed to the loaders as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decoded {
+pub(crate) enum BevyVariantPayloadKind {
     /// A BC KTX2 texture (BC1, BC5 or BC7, as its header says), which the image loaders unwrap
     /// to the DDS they decode.
     BcTexture,
@@ -155,7 +155,7 @@ pub enum Decoded {
 /// A variant class this client takes: its `kind`/`format` (from the path's prefix letter), the
 /// content files it may replace, what the GPU must support and what the bytes decode as.
 #[derive(Debug)]
-pub struct SupportedFormat {
+pub(crate) struct SupportedFormat {
     pub kind: &'static str,
     pub format: &'static str,
     /// Lower-case extensions of the files the variant may stand in for.
@@ -165,7 +165,7 @@ pub struct SupportedFormat {
     pub without_extension: bool,
     /// The GPU must decode BC textures.
     pub needs_bc: bool,
-    pub decoded: Decoded,
+    pub payload_kind: BevyVariantPayloadKind,
 }
 
 impl SupportedFormat {
@@ -179,14 +179,14 @@ impl SupportedFormat {
 
 /// The variant classes this client takes. A variant is loaded only through a row here; the
 /// manifest's order of preference decides between rows.
-pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
+pub(crate) const SUPPORTED_FORMATS: &[SupportedFormat] = &[
     SupportedFormat {
         kind: "texture",
         format: "ktx2-bc",
         extensions: &TEXTURE_EXTENSIONS,
         without_extension: true,
         needs_bc: true,
-        decoded: Decoded::BcTexture,
+        payload_kind: BevyVariantPayloadKind::BcTexture,
     },
     SupportedFormat {
         kind: "model",
@@ -194,7 +194,7 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         extensions: &MODEL_EXTENSIONS,
         without_extension: false,
         needs_bc: true,
-        decoded: Decoded::BcGlb,
+        payload_kind: BevyVariantPayloadKind::BcGlb,
     },
     // web only: the browser decodes the Brotli copy; native has no decoder on its http client
     #[cfg(target_arch = "wasm32")]
@@ -204,7 +204,7 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         extensions: &MODEL_EXTENSIONS,
         without_extension: false,
         needs_bc: false,
-        decoded: Decoded::BrotliGlb,
+        payload_kind: BevyVariantPayloadKind::BrotliGlb,
     },
     // web only: the web audio host plays every clip as one channel (it averages left and right),
     // so a one-channel copy carries the channel content that host plays, decodes half the
@@ -216,19 +216,19 @@ pub const SUPPORTED_FORMATS: &[SupportedFormat] = &[
         extensions: AUDIO_EXTENSIONS,
         without_extension: false,
         needs_bc: false,
-        decoded: Decoded::MonoAudio,
+        payload_kind: BevyVariantPayloadKind::MonoAudio,
     },
 ];
 
 /// The row for a manifest variant's `kind`/`format`, if this client takes it.
-pub fn supported_format(variant: &Variant) -> Option<&'static SupportedFormat> {
+pub(crate) fn supported_format(variant: &BevyVariantFile) -> Option<&'static SupportedFormat> {
     SUPPORTED_FORMATS
         .iter()
         .find(|row| row.kind == variant.kind && row.format == variant.format)
 }
 
 /// The formats this client takes and the schema's it does not, in the debug panel's words.
-pub fn taken_formats() -> String {
+pub(crate) fn taken_formats() -> String {
     let taken: Vec<_> = SUPPORTED_FORMATS.iter().map(|row| row.format).collect();
     let not_taken: Vec<_> = SCHEMA_FORMATS
         .iter()
@@ -238,13 +238,17 @@ pub fn taken_formats() -> String {
     // the formats grouped by what they are handed to the loaders as, in table order
     let mut groups: Vec<(Vec<&str>, &str)> = Vec::new();
     for row in SUPPORTED_FORMATS {
-        let how = match row.decoded {
-            Decoded::BcTexture => "BC1/BC5/BC7, unwrapped to DDS by the image loaders",
+        let how = match row.payload_kind {
+            BevyVariantPayloadKind::BcTexture => {
+                "BC1/BC5/BC7, unwrapped to DDS by the image loaders"
+            }
             #[cfg(target_arch = "wasm32")]
-            Decoded::BrotliGlb => "Brotli, decoded by the browser",
-            Decoded::BcGlb => "embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader",
+            BevyVariantPayloadKind::BrotliGlb => "Brotli, decoded by the browser",
+            BevyVariantPayloadKind::BcGlb => {
+                "embedded BC1/BC5/BC7, unwrapped to DDS by the glTF loader"
+            }
             #[cfg(target_arch = "wasm32")]
-            Decoded::MonoAudio => "one channel, for the web audio host",
+            BevyVariantPayloadKind::MonoAudio => "one channel, for the web audio host",
         };
         match groups.iter_mut().find(|(_, group_how)| *group_how == how) {
             Some((formats, _)) => formats.push(row.format),
@@ -294,17 +298,17 @@ const FAR_LOD_SUFFIX: &str = "_1.glb";
 /// names. The path also identifies it (failed variants, caches): abgen keeps a path's bytes
 /// fixed for the life of its generation.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Variant {
+pub(crate) struct BevyVariantFile {
     /// Relative to the base: `bevy/{prefix}/{name}`.
     pub path: String,
     pub kind: String,
     pub format: String,
 }
 
-impl Variant {
+impl BevyVariantFile {
     /// The variant at `path`, when it is `bevy/{prefix}/{name}` with plain segments and its
     /// prefix letter is a class the schema names; anything else is dropped.
-    pub fn from_path(path: &str) -> Option<Variant> {
+    pub fn from_path(path: &str) -> Option<BevyVariantFile> {
         if !is_variant_path(path) {
             return None;
         }
@@ -316,7 +320,7 @@ impl Variant {
             b'a' => ("audio", "ogg-mono"),
             _ => return None,
         };
-        Some(Variant {
+        Some(BevyVariantFile {
             path: path.to_owned(),
             kind: kind.to_owned(),
             format: format.to_owned(),
@@ -391,12 +395,12 @@ pub(crate) fn flagged_base(
 }
 
 #[derive(Debug)]
-pub struct Manifest {
+pub(crate) struct Manifest {
     /// The generation each variant class was built from (`texture` → `t2`, …), for the debug
     /// panel; the client does not act on it.
     pub lanes: BTreeMap<String, String>,
     /// Variants by original content CID, in the manifest's order of preference.
-    pub files: HashMap<String, Vec<Variant>>,
+    pub files: HashMap<String, Vec<BevyVariantFile>>,
 }
 
 #[derive(Deserialize)]
@@ -414,7 +418,7 @@ struct ManifestJson {
 /// kept for the debug panel. It is fetched at the entity's own url, so it names no entity. Paths
 /// that are not `bevy/{prefix}/{name}` with plain segments (a path becomes part of a url) or
 /// whose prefix letter names no class are dropped, and so is an original left with none.
-pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
+pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     let json: ManifestJson = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let files = json
         .files
@@ -422,7 +426,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
         .map(|(original, paths)| {
             let variants: Vec<_> = paths
                 .iter()
-                .filter_map(|path| Variant::from_path(path))
+                .filter_map(|path| BevyVariantFile::from_path(path))
                 .collect();
             (original, variants)
         })
@@ -468,7 +472,7 @@ fn extension(file_path: &str) -> Option<String> {
 /// Whether a file of this type could be replaced by any supported format; others never wait on
 /// a manifest. A url a scene names (a far LOD's among them) never could: a manifest maps the
 /// scene's content files, by hash.
-pub fn could_have_variant(file_path: &str) -> bool {
+pub(crate) fn could_have_variant(file_path: &str) -> bool {
     !is_http_url(file_path)
         && SUPPORTED_FORMATS
             .iter()
@@ -477,18 +481,18 @@ pub fn could_have_variant(file_path: &str) -> bool {
 
 /// Whether this client can load `variant` at `file_path`: a supported format, for a file type
 /// it may replace, on a GPU that has what it needs (`bc`: BC texture support).
-pub fn supports(variant: &Variant, file_path: &str, bc: bool) -> bool {
+pub(crate) fn supports(variant: &BevyVariantFile, file_path: &str, bc: bool) -> bool {
     supported_format(variant)
         .is_some_and(|row| (bc || !row.needs_bc) && row.accepts_path(file_path))
 }
 
 /// The first variant this client supports that has not failed this session.
-pub fn select_variant<'a>(
-    variants: &'a [Variant],
+pub(crate) fn select_variant<'a>(
+    variants: &'a [BevyVariantFile],
     file_path: &str,
     bc: bool,
     is_bad: impl Fn(&str) -> bool,
-) -> Option<&'a Variant> {
+) -> Option<&'a BevyVariantFile> {
     variants
         .iter()
         .find(|variant| supports(variant, file_path, bc) && !is_bad(&variant.path))
@@ -537,7 +541,7 @@ pub enum FarLodSource {
 }
 
 #[derive(Clone, Debug)]
-pub enum ManifestState {
+pub(crate) enum ManifestState {
     Pending,
     Ineligible(&'static str),
     /// 404: abgen has no manifest for the entity (yet).
@@ -842,7 +846,7 @@ impl RequestedManifest {
 }
 
 #[derive(Default)]
-pub struct BevyVariants {
+pub(crate) struct BevyVariants {
     config: BevyVariantsConfig,
     /// By entity.
     manifests: Mutex<HashMap<String, RequestedManifest>>,
@@ -924,7 +928,7 @@ impl BevyVariants {
         self.session.lock_ignore_poison().bad.contains(variant)
     }
 
-    fn fail(&self, scene: &str, file: &str, variant: Option<&Variant>, reason: String) {
+    fn fail(&self, scene: &str, file: &str, variant: Option<&BevyVariantFile>, reason: String) {
         let mut session = self.session.lock_ignore_poison();
         if let Some(variant) = variant {
             session.bad.insert(variant.path.clone());
@@ -1399,19 +1403,21 @@ impl IpfsIo {
         }
         let variant = select_variant(options, file, bc, |path| variants.is_bad(path))?.clone();
 
-        let decoded = supported_format(&variant)?.decoded;
+        let payload_kind = supported_format(&variant)?.payload_kind;
 
         // the manifest names no hash for a variant, so its bytes are cached under a digest of
         // the url they came from, never under a content hash
         // a `glb-br` variant is fetched as its Brotli copy, asked for by name, which the
         // browser decodes; a `glb` variant's Brotli copy exists only when it is smaller, so its
         // own path is fetched and the server sends the copy to a client that accepts `br`
-        let url = match decoded {
-            Decoded::BcTexture | Decoded::BcGlb => format!("{base}/{}", variant.path),
+        let url = match payload_kind {
+            BevyVariantPayloadKind::BcTexture | BevyVariantPayloadKind::BcGlb => {
+                format!("{base}/{}", variant.path)
+            }
             #[cfg(target_arch = "wasm32")]
-            Decoded::BrotliGlb => format!("{base}/{}.br", variant.path),
+            BevyVariantPayloadKind::BrotliGlb => format!("{base}/{}.br", variant.path),
             #[cfg(target_arch = "wasm32")]
-            Decoded::MonoAudio => format!("{base}/{}", variant.path),
+            BevyVariantPayloadKind::MonoAudio => format!("{base}/{}", variant.path),
         };
         let key = CacheKey::Url(content_hash::url_cache_name(&url));
         let served = ServedVariant {
@@ -1468,11 +1474,11 @@ impl IpfsIo {
 
         // checks that need no decoding; a copy that fails them is dropped from the cache too,
         // so a later session does not read it again
-        let rejected = match decoded {
+        let rejected = match payload_kind {
             // the loaders unwrap the KTX2 (`ktx2::bc_ktx2_dds`), inside the asset load; here
             // only its header is read, so a file that is not a BC KTX2 at all falls back
             // before it reaches them
-            Decoded::BcTexture => ktx2::bc_format(&fetched)
+            BevyVariantPayloadKind::BcTexture => ktx2::bc_format(&fetched)
                 .err()
                 .map(|reason| format!("invalid KTX2: {reason}")),
             // the browser hands over the decoded bytes, which are the original `.glb` byte for
@@ -1480,7 +1486,7 @@ impl IpfsIo {
             // copy falls back here, and one that passes is the original, so a glTF loader
             // failure on it is the original's own and needs no reload
             #[cfg(target_arch = "wasm32")]
-            Decoded::BrotliGlb => {
+            BevyVariantPayloadKind::BrotliGlb => {
                 (!content_hash::matches_content_hash(&original, &fetched)).then(|| {
                     format!(
                         "{} bytes from the Brotli copy are not the original `{original}`",
@@ -1492,14 +1498,14 @@ impl IpfsIo {
             // unwraps BC to DDS inside the asset load; here only the GLB magic is read. An image
             // that does not unwrap fails the `Gltf` load, which reloads the original
             // (`fall_back_from_failed_variants::<Gltf>`)
-            Decoded::BcGlb => (!fetched.starts_with(b"glTF"))
+            BevyVariantPayloadKind::BcGlb => (!fetched.starts_with(b"glTF"))
                 .then(|| "invalid glb variant: not a binary glTF".to_owned()),
             // the audio loader decodes the Vorbis stream inside the asset load; here only the
             // Ogg capture pattern is read. A stream that does not decode fails the
             // `AudioSource` load, which reloads the original
             // (`fall_back_from_failed_variants::<AudioSource>`)
             #[cfg(target_arch = "wasm32")]
-            Decoded::MonoAudio => (!is_ogg(&fetched))
+            BevyVariantPayloadKind::MonoAudio => (!is_ogg(&fetched))
                 .then(|| "invalid ogg-mono variant: not an Ogg stream".to_owned()),
         };
         if let Some(reason) = rejected {
@@ -1510,7 +1516,7 @@ impl IpfsIo {
         let bytes = Arc::try_unwrap(fetched.0).unwrap_or_else(|shared| shared.as_ref().clone());
         variants.served(path, served, from_cache);
         #[cfg(target_arch = "wasm32")]
-        let optimized = decoded != Decoded::BrotliGlb;
+        let optimized = payload_kind != BevyVariantPayloadKind::BrotliGlb;
         #[cfg(not(target_arch = "wasm32"))]
         let optimized = true;
         Some(VariantRead {
