@@ -35,6 +35,9 @@ vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn()
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
 vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
+// ETH/USD as the fee row shows it: none unless a test sets it (no feed is read).
+const ethUsd = vi.hoisted(() => ({ rate: null as { rate: bigint; decimals: number } | null }));
+vi.mock("../../market/ethereum/usd", async (original) => ({ ...(await original<typeof import("../../market/ethereum/usd")>()), useEthUsd: () => ethUsd.rate }));
 beforeEach(() => {
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });

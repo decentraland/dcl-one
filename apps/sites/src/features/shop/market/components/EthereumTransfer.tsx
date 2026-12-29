@@ -296,7 +296,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
         ) : null}
         {/* Not for an Estate whose parcels aren't read yet: there is no fee to check until its transfer can be reviewed. */}
         {fundsReady || (isEstate && !fingerprint) ? null : (
-          <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} />
+          <ShopEthereumFundsCheck feeOnly funds={view.funds} onBuyEth={funding.onBuyEth} onItsWay={funding.onItsWay} address={account ?? undefined} onRetry={() => void view.refresh()} ethUsd={view.usd.eth} />
         )}
         {/* Short of ETH, its row says the fee already. */}
         {review && fundsReady ? <FeeRow label={twoSteps ? "Network fee for both" : "Network fee"} value={`about ${formatEth(review.fee.likely, "up")} ETH · up to ${formatEth(review.fee.max, "up")} ETH`} testId="shop-transfer-fee" /> : null}

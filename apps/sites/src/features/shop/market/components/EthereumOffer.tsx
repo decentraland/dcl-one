@@ -312,7 +312,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                 onExpiresAt: setExpiresAt,
                 expiresAtError: invalidDate,
                 expiryNote: EXPIRY_NOTE,
-                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh() },
+                ethereum: amount === null || openWei === null ? undefined : covered && enoughMana ? { kind: "covered" } : { kind: "pays", funds: settled ? funds : "checking", address: account ?? undefined, onBuyMana: funding.onBuyMana, onBuyEth: funding.onBuyEth, onItsWay: funding.onItsWay, onRetry: () => void view.refresh(), ethUsd: view.usd.eth },
                 status: (
                   <>
                     {stage.kind === "form" && stage.error ? <Alert tone="error">{stage.error}</Alert> : null}

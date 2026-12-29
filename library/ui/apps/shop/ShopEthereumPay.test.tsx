@@ -30,6 +30,15 @@ describe('ShopEthereumChecks', () => {
     expect(onContinue).toHaveBeenCalledOnce()
   })
 
+  it('should show the network fee in USD too once ETH/USD is known, and in ETH alone before', () => {
+    const { rerender } = render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (up to 0.0038) · you have 0.021 Ready')
+    rerender(<ShopEthereumChecks subject="This item" funds={funds()} ethUsd={USD.eth} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09, up to 0.0038) · you have 0.021 Ready')
+    // Only the fee: the MANA row shows no USD.
+    expect(row('MANA on Ethereum')).not.toHaveTextContent('$')
+  })
+
   it('should name a rent for what it is', () => {
     render(<ShopEthereumChecks purpose="rent" subject="This LAND" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
     expect(screen.getByRole('dialog', { name: 'Rent on Ethereum' })).toBeInTheDocument()

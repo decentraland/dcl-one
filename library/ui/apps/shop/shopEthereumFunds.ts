@@ -123,28 +123,34 @@ function manaCheck({ needed, balance }: ShopEthereumFunds['mana']): ShopEthereum
   return { state: balance >= needed ? 'ready' : 'short', detail: `${need} needed · you have ${held}` }
 }
 
-function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean): ShopEthereumCheck {
+function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: ShopUsdRate | null): ShopEthereumCheck {
   if (eth === null) return { state: 'unknown', detail: "We couldn't work out the network fee" }
   if (eth.balance === null) return { state: 'unknown', detail: "We couldn't check your ETH balance" }
+  // The likely fee in USD, only from a rate read for it; without one the row shows the ETH alone.
+  const usd = formatUsdAbout(eth.likelyFee, ethUsd)
   if (walletFee) {
     // A connected wallet picks the most it pays itself: only the fee it is likely to cost is known to be needed.
     const shown = formatEthFee({ likely: eth.likelyFee, max: eth.likelyFee }, eth.balance)
-    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH · you have ${shown.held}` }
+    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH${usd ? ` (${usd})` : ''} · you have ${shown.held}` }
   }
   const shown = formatEthFee({ likely: eth.likelyFee, max: eth.maxFee }, eth.balance)
   return {
     // A node takes a transaction only when the balance covers its most, so that is the figure checked.
     state: eth.balance >= eth.maxFee ? 'ready' : 'short',
-    detail: `About ${shown.likely} ETH (up to ${shown.max}) · you have ${shown.held}`
+    detail: `About ${shown.likely} ETH (${usd ? `${usd}, ` : ''}up to ${shown.max}) · you have ${shown.held}`
   }
 }
 
 /**
  * The two rows of the checks dialog, and whether the purchase can go on. `walletFee`: a connected wallet sends it and
- * picks the most it pays, so its ETH is checked against the likely fee alone, and only that fee is shown.
+ * picks the most it pays, so its ETH is checked against the likely fee alone, and only that fee is shown. `ethUsd`: the
+ * ETH/USD rate the likely fee is also shown in; without it the fee shows in ETH alone.
  */
-export function shopEthereumChecks(funds: ShopEthereumFunds, { walletFee = false }: { walletFee?: boolean } = {}): ShopEthereumCheckRows {
+export function shopEthereumChecks(
+  funds: ShopEthereumFunds,
+  { walletFee = false, ethUsd = null }: { walletFee?: boolean; ethUsd?: ShopUsdRate | null } = {}
+): ShopEthereumCheckRows {
   const mana = manaCheck(funds.mana)
-  const eth = ethCheck(funds.eth, walletFee)
+  const eth = ethCheck(funds.eth, walletFee, ethUsd)
   return { mana, eth, ready: mana.state === 'ready' && eth.state === 'ready' }
 }

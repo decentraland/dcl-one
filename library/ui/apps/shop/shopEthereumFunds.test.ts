@@ -191,6 +191,28 @@ describe('shopEthereumChecks', () => {
     expect(checks.mana.detail).toBe('120.01 needed · you have < 0.01')
   })
 
+  describe('when ETH/USD is known', () => {
+    const ethUsd = { rate: 340_012_345_678n, decimals: 8 }
+
+    it('should show the likely fee in USD too, rounded up to the cent, before the most', () => {
+      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈ $4.09, up to 0.0038) · you have 0.021' })
+      const short = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }), { ethUsd })
+      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈ $4.09, up to 0.0038) · you have 0.002' })
+    })
+
+    it("should show it beside a wallet's likely fee", () => {
+      const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.0004) } }), { walletFee: true, ethUsd })
+      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈ $4.09) · you have 0.0004' })
+    })
+
+    it('should show the ETH alone without a rate, and say nothing in USD of what it could not read', () => {
+      expect(shopEthereumChecks(funds(), { ethUsd: null }).eth.detail).toBe('About 0.0012 ETH (up to 0.0038) · you have 0.021')
+      expect(shopEthereumChecks(funds(), { walletFee: true, ethUsd: null }).eth.detail).toBe('About 0.0012 ETH · you have 0.021')
+      expect(shopEthereumChecks(funds({ eth: null }), { ethUsd }).eth.detail).toBe("We couldn't work out the network fee")
+      expect(shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: null } }), { ethUsd }).eth.detail).toBe("We couldn't check your ETH balance")
+    })
+  })
+
   describe('when a connected wallet sends it', () => {
     const wallet = { walletFee: true }
 

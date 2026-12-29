@@ -98,6 +98,7 @@ function OwnOffers({ account, env }: { account: string; env?: EthereumPurchaseEn
           onBuyEth={funding.onBuyEth}
           onItsWay={funding.onItsWay}
           onRetry={() => void refresh()}
+          ethUsd={view.usd.eth}
           onConfirm={() => void view.confirm()}
           busy={view.busy}
           onClose={close}

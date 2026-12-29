@@ -58,7 +58,7 @@ const show = (over: Partial<EthereumPurchaseView> = {}) => {
   hook.view = {
     funds: FUNDS,
     review: REVIEW,
-    usd: undefined,
+    usd: {},
     send: null,
     done: null,
     tryAgain: null,

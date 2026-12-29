@@ -311,6 +311,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
       onItsWay={funding.onItsWay}
       onContinue={() => setReviewing(true)}
       onRetry={view.refresh}
+      ethUsd={view.usd.eth}
       onClose={onClose}
     />
   );

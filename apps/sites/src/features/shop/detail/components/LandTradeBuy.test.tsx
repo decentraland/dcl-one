@@ -39,6 +39,9 @@ vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn()
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
 vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
+// ETH/USD as the fee row shows it: none unless a test sets it (no feed is read).
+const ethUsd = vi.hoisted(() => ({ rate: null as { rate: bigint; decimals: number } | null }));
+vi.mock("../../market/ethereum/usd", async (original) => ({ ...(await original<typeof import("../../market/ethereum/usd")>()), useEthUsd: () => ethUsd.rate }));
 beforeEach(() => {
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
@@ -886,6 +889,15 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     asksNothing();
     expect(readEthereumFee).toHaveBeenCalledWith(expect.objectContaining({ kind: "trade", trade: expect.objectContaining({ id: "trade-1", chainId: 1 }), manaQuote: null }), BOOK.buyer.toLowerCase(), 1, expect.any(Function));
+  });
+
+  it("shows that fee in USD too once ETH/USD is known", async () => {
+    ethUsd.rate = { rate: 340_012_345_678n, decimals: 8 };
+    onTestFinished(() => void (ethUsd.rate = null));
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 14n));
+    const dialog = openOnEthereum();
+    await within(dialog).findByTestId("wallet-fee-short");
+    expect(dialog).toHaveTextContent("About 0.002 ETH (≈ $6.81) · you have 0.0001");
   });
 
   it("lets Buy go once the ETH covers that fee, below the most a node could take", async () => {

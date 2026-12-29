@@ -8,7 +8,7 @@ import { CopyFeedback } from '../../components/CopyFeedback/CopyFeedback'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralEthereum, GeneralWarning } from '../../foundations/icons/general'
 import { ShopManaMark } from './ShopManaMark'
-import { shopEthereumChecks, type ShopEthereumCheck, type ShopEthereumFunds } from './shopEthereumFunds'
+import { shopEthereumChecks, type ShopEthereumCheck, type ShopEthereumFunds, type ShopUsdRate } from './shopEthereumFunds'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -29,6 +29,8 @@ export type ShopEthereumFundsCheckProps = {
   onRetry(): void
   /** A connected wallet sends it, and picks the most it pays: the ETH row checks and shows the likely fee alone. */
   walletFee?: boolean
+  /** ETH/USD, fresh: the ETH row also shows the likely fee in USD. Without it, or null, the fee shows in ETH alone. */
+  ethUsd?: ShopUsdRate | null
 }
 
 type RowProps = {
@@ -110,8 +112,8 @@ function CheckRow({ icon, label, check, buy, onRetry, focusOwner }: RowProps) {
 }
 
 /** The rows, and where to send what is short. */
-export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBuyEth, onItsWay, address, onRetry, walletFee = false }: ShopEthereumFundsCheckProps) {
-  const checks = funds === 'checking' ? null : shopEthereumChecks(funds, { walletFee })
+export function ShopEthereumFundsCheck({ funds, feeOnly = false, onBuyMana, onBuyEth, onItsWay, address, onRetry, walletFee = false, ethUsd = null }: ShopEthereumFundsCheckProps) {
+  const checks = funds === 'checking' ? null : shopEthereumChecks(funds, { walletFee, ethUsd })
   const focusOwner = useRef<string | null>(null)
   const names = (mana: boolean, eth: boolean) => [mana ? 'MANA' : null, eth ? 'ETH' : null].filter(Boolean).join(' and ')
   const short = { mana: !feeOnly && checks?.mana.state === 'short', eth: checks?.eth.state === 'short' }

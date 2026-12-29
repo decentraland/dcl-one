@@ -79,6 +79,7 @@ export function CancelEthereumOffer({ bid, item, onClose, env }: { bid: Bid; ite
       onBuyEth={funding.onBuyEth}
       onItsWay={funding.onItsWay}
       onRetry={() => void view.refresh()}
+      ethUsd={view.usd.eth}
       onConfirm={() => void view.confirm()}
       busy={view.busy}
       onClose={close}
