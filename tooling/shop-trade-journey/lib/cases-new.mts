@@ -2,8 +2,9 @@
 import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
-import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
+import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, manaPermission, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, variants, waits, WHO_PAID } from "./case.mts";
 import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { cardsPaused, ITEM_BY_CARD } from "./cases-card.mts";
 import { WITH_BOTH, WITH_CREDITS } from "./cases-credits.mts";
 import { noGas } from "./given.mts";
 import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
@@ -309,6 +310,7 @@ const SHORT = variants("UC-04", "Not enough Credits, and no MANA to pay with", [
   {
     v: "a", title: "cards are paused", roles: { a: "a new account, with no Credits and no MANA" }, newcomer: true,
     steps: (c) => [
+      cardsPaused(c),
       {
         name: "A presses Buy now with nothing to pay with", part: "when",
         actor: "A",
@@ -334,10 +336,7 @@ const SHORT = variants("UC-04", "Not enough Credits, and no MANA to pay with", [
       },
     ],
   },
-  waits("b", "buys a pack with a test card, and the purchase goes on by itself", STRIPE, "A has no MANA and too few Credits", "A buys a pack of Credits at the card page and comes back", "The purchase finishes by itself"),
-  waits("c", "cancels at the card page", STRIPE, "A has no MANA and too few Credits", "A cancels at the card page", "A is back in the dialog, and nothing was charged"),
-  waits("d", "the price goes up meanwhile", STRIPE, "A has no MANA and too few Credits", "A buys a pack, and the price goes up", "The Credits arrive, and the item waits for a new Buy"),
-  byEmail("e", "an email account buys the pack and the item", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack of Credits at the card page and comes back", "The purchase finishes by itself"]),
+  ...ITEM_BY_CARD,
 ]);
 
 const noBuy = async (x: Person) => {

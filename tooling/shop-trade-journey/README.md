@@ -235,6 +235,9 @@ stopped before sending, or that it wasn't reached.
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
   some from the site's mock card first, at no charge. That and the new accounts of some cases are all that a run without
   gas leaves behind.
+- The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
+  (`lib/card.mts`). They charge nobody, and a window opens no card page of another mode. When Stripe asks for a person, the
+  use case is blocked: nothing here gets around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
@@ -242,7 +245,8 @@ stopped before sending, or that it wasn't reached.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
-They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most. Those that buy a pack
+of Credits for the email account go one by one.
 
 ### Accounts that sign in by email
 

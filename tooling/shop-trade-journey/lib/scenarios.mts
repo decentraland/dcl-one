@@ -62,6 +62,8 @@ export type Scenario = {
   email?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
+  /** What no other use case that names it can use at the same time. */
+  shares?: string;
   /** What it waits for. Its steps go as far as they can without it. */
   blocked?: string;
   /** What it leaves out or stands in for, on its report. */

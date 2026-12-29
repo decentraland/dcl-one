@@ -32,7 +32,7 @@ import { capAmoy } from "./lib/fees.mts";
 import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
-import { dearNow, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
+import { dearNow, lines, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -333,6 +333,7 @@ async function main(): Promise<boolean> {
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
   const atItsTurn = turns<BatchRow>(INDEXED_MS);
+  const inLine = lines();
   let full: string | null = null;
   const dear = (on: Place) => dearNow(on, setup.at[on.name].chain);
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
@@ -348,7 +349,7 @@ async function main(): Promise<boolean> {
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
     const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
     // One that sends may have used up what the next one waits for, or freed it.
-    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await run()));
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);

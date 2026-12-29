@@ -245,15 +245,20 @@ describe("a stand-in for the relay", () => {
 
 describe("Credits that only the run's window sees", () => {
   const PRICE = 10n ** 18n;
+  let has = 0;
   const window = (holds = true) => {
-    const { page, ask } = fakePage((url) => (url.pathname.endsWith("/credits") ? { usd: { balanceCents: 0 }, more: 1 } : "the site's own"));
+    const { page, ask } = fakePage((url) => (url.pathname.endsWith("/credits") ? { usd: { balanceCents: has }, more: 1 } : "the site's own"));
     return { x: { name: "A", address: x.address, page, wallet: { holds, credits: [] } } as unknown as Person, ask };
   };
   it("are what that account has, and nobody else", async () => {
     const { x: a, ask } = window();
     await seesCredits(a, 3);
-    assert.deepEqual(await ask(`/shop-api/v1/users/${x.address.toLowerCase()}/credits`), { usd: { balanceCents: 30 }, more: 1 });
-    assert.deepEqual(await ask(`/shop-api/v1/users/0x0b/credits`), { usd: { balanceCents: 0 }, more: 1 });
+    const own = `/shop-api/v1/users/${x.address.toLowerCase()}/credits`;
+    has = 700;
+    assert.deepEqual(await ask(own), { usd: { balanceCents: 30 }, more: 1 });
+    assert.deepEqual(await ask(`/shop-api/v1/users/0x0b/credits`), { usd: { balanceCents: 700 }, more: 1 });
+    has = 1200;
+    assert.deepEqual(await ask(own), { usd: { balanceCents: 530 }, more: 1 }, "and what it gets later");
   });
   it("are given for the whole price of each item, or for the part that they pay", async () => {
     const { x: a, ask } = window();
