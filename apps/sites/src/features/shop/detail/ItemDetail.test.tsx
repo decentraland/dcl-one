@@ -965,6 +965,43 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(screen.queryByTestId("cta-make-offer")).toBeNull();
     });
 
+    // The item's listing read can answer a copy when nobody sells it new: the page still opens no purchase of it.
+    it.each<[string, () => ReturnType<typeof fixtureHost> | undefined, SessionKind]>([
+      ["an email account", () => undefined, "web2"],
+      ["nobody recorded, with no wallet here", () => fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => null, provider: () => null, onSignIn: vi.fn() }), "web3"],
+      ["nobody recorded, with a wallet here on its account", () => fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => null, provider: () => ({ request: async ({ method }: { method: string }) => (method === "eth_accounts" ? [BOOK.buyer] : "0x1"), on: () => {}, removeListener: () => {} }) as never, onSignIn: vi.fn() }), "web3"],
+    ])("should only show the copies on Ethereum when the item's own listing is one of them, to %s that holds MANA on Polygon", async (_, host, session) => {
+      onTestFinished(marketplaceOn());
+      const copy = { ...RESALE_WEARABLE, ...ETHEREUM, tokenId: "42", tradeId: "resale-0" };
+      const offer: OfferSource = async (queries, asked) => {
+        const quoted = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, "42"), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, asked);
+        return Object.fromEntries(queries.map((q) => [q.key, quoted]));
+      };
+      render(
+        <ShopManaHeldContext.Provider value={true}>
+          <ShopHarness
+            path="/shop/item/:contractAddress/:itemId"
+            entry={`/shop/item/${COLLECTION}/${ITEM_ID}`}
+            session={session}
+            host={host()}
+            offers={offer}
+            overrides={{
+              "/v3/catalog/shop": () => ({ data: [{ ...catalogFixtures.PRIMARY_WEARABLE, ...ETHEREUM, available: 0 }], total: 1 }),
+              "/v3/catalog/unified": () => ({ data: [copy], total: 1 }),
+              "/v3/catalog/item-listings": () => ({ data: [{ source: "trade", seller: catalogFixtures.RESELLER, tokenId: "42", listingId: "0", issuedId: "42", manaWei: "1000000000000000000", expiresAt: null }], total: 1, soleSeller: null, singleCopy: true }),
+            }}
+          >
+            <ItemDetailRoute />
+          </ShopHarness>
+        </ShopManaHeldContext.Provider>,
+      );
+      fireEvent.click(await within(await screen.findByTestId("detail-not-for-sale")).findByTestId("buy-resale"));
+      expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+      for (const id of ["cta-buy", "bar-buy", "cta-buy-now", "cta-add-to-cart"]) expect(screen.queryByTestId(id)).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
     const EARLIER_ME = ME.toUpperCase().replace("0X", "0x");
     it.each([
@@ -1504,6 +1541,21 @@ describe("the token route (one existing copy)", () => {
         expect(signIn).toHaveBeenCalledOnce();
         expect(within(panel).getByRole("alert")).toHaveTextContent(/^Sign in again to continue\.$/);
         expect(view.container).not.toHaveTextContent(/wallet/i);
+      });
+
+      it.each(["failed", "routeMissing"] as const)("asks it to try the price again, not to sign in, while the price can't be read (%s), then to sign in once it is", async (outcome) => {
+        let out = true;
+        const unread = fixtureOfferSource(outcome);
+        const offers: OfferSource = (...ask) => (out ? unread(...ask) : ON_ETHEREUM[0]![1](...ask));
+        visit(ETHEREUM, offers, { host: ended(vi.fn()), remoteFlags: { "dapps-shop-ethereum-by-email": true } });
+        const outage = await screen.findByTestId("payment-outage");
+        await act(async () => {});
+        expect(screen.queryByTestId("cta-sign-in")).toBeNull();
+        expect(screen.queryByText("Sign in again to continue.")).toBeNull();
+        out = false;
+        fireEvent.click(within(outage).getByRole("button"));
+        expect(await screen.findByTestId("cta-sign-in")).toBeInTheDocument();
+        expect(screen.queryByTestId("payment-outage")).toBeNull();
       });
 
       it.each(ON_ETHEREUM)("shows the price of %s alone while they don't: signing in wouldn't let it buy", async (_, offers) => {

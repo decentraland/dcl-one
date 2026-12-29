@@ -558,13 +558,14 @@ export default function ItemDetail() {
     [current.tradeId, current.acquisition, legacyOrder],
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
-  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified && !reported;
+  // On an Ethereum item's page an email account, or one nobody knows how it signed in, looks through the copies on sale and
+  // buys none: each copy's own page decides. By the row's own network, whatever the listing read answered.
+  const browsesOnly = !isTokenRoute && mayBeEmail && isEthereum(current.chainId);
+  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || (marketplace && !browsesOnly))) && !unidentified && !reported;
   // A token on sale on Ethereum is on sale for an email account that can't send there too: the page shows its price, and
   // no Buy (PaymentPanel); one nobody knows how it signed in is asked to sign in again.
   const priceOnly = mayBeEmail && isTokenRoute && marketplacePublic && soldOnEthereum && !buysOnEthereum && !!current.onSale && !unidentified && !reported;
   const priced = forSale || priceOnly;
-  // It would buy it here once it signs in again: an email account whose signer is gone, or one nobody knows how it signed in.
-  const signsInFirst = priceOnly && (wallet.signInUnknown || (sendsLater && onPage?.chainId === landChainId()));
   const queries: OfferQuery[] = useMemo(
     () => (asset && priced ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
     [asset, priced, listingRef],
@@ -734,6 +735,11 @@ export default function ItemDetail() {
   const ethereumPrice = orderQuote?.method === "mana" ? orderQuote.amount : null;
   // The order's own price is what is paid; the page shows the node's quote for it. One that can't be read sells nothing.
   const ethereumPays = legacyOrder ? parseManaWei(legacyOrder.price) : ethereumPrice;
+  // It would buy it here once it signs in again: an email account whose signer is gone, with the price and the listing its
+  // purchase needs already read; or one nobody knows how it signed in.
+  const signsInFirst =
+    priceOnly &&
+    (wallet.signInUnknown || (sendsLater && onPage?.chainId === landChainId() && ethereumPrice !== null && ethereumPays !== null && (!!legacyOrder || !!listingRef.tradeId)));
   // An offer its owner already accepted, and may still go through: it is followed on the offers' page, whatever stops the others.
   const accepting = useAcceptingOffer(tokenKey({ chainId: current.chainId, contractAddress, tokenId: routeTokenId ?? "" }));
   const isName = isTokenRoute && current.category === "ens";
@@ -926,7 +932,7 @@ export default function ItemDetail() {
 
   const onBuy = (method: PaymentMethod) => {
     // One at a time: a purchase another sign-in sent from here is followed to its end first (lib/reviewer.ts).
-    if (!cartInput || walletReview) return;
+    if (!cartInput || walletReview || browsesOnly) return;
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
       setBuyingOrder({ openedBy: reviewer, order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
