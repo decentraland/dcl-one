@@ -1101,6 +1101,18 @@ describe("Transfer", () => {
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
+  it("a wallet that locks before the transfer is told to unlock it, and is asked for nothing", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path, who: "web3", wallet, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(FRIEND);
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([]) : answer(request));
+    await confirm(review);
+    expect(await screen.findByText(/Your wallet did not allow this request\. Unlock it, reconnect this site and try again\./)).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("names whose profile the address is, and tells an unclaimed name by the end of the address", async () => {
     const wallet = fakeWallet();
     chain();

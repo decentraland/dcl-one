@@ -387,6 +387,7 @@ export class EthereumPurchaseStore {
       if (!mine()) return;
       this.set(UNREAD_LEFT);
       if (await this.fromRecords(mine, Infinity)) {
+        this.lostShown();
         if (mine()) this.set({ busy: false });
         return;
       }
@@ -440,6 +441,16 @@ export class EthereumPurchaseStore {
     if (out.length === 0) return false;
     const all = await this.resolved();
     return recordsOf(all, this.key).some((r) => r.step === "buy" && out.includes(r.hash) && (r.outcome === "success" || r.outcome === "reverted"));
+  }
+
+  /**
+   * Once the records said how a lost step ended: one that reverted was said, and stops being why a later refusal goes to
+   * the records, which leaves that refusal its own reason. One that went through stays, so a purchase read again is still
+   * complete.
+   */
+  private lostShown(): void {
+    const reverted = new Set(recordsOf(this.deps.records.show(this.deps.account), this.key).filter((r) => r.outcome === "reverted").map((r) => r.hash));
+    this.lostOut = this.lostOut.filter((hash) => !reverted.has(hash));
   }
 
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
@@ -884,7 +895,7 @@ export class EthereumPurchaseStore {
    * NAME it registered is now taken), so its records say how the purchase ended first.
    */
   private async refusedUnlessLanded(mine: () => boolean, cause: ShopEthereumRefusal | null): Promise<void> {
-    if (await this.lostLanded()) return this.leaveToRecords(mine, () => this.refused(cause));
+    if (await this.lostLanded()) return this.leaveToRecords(mine, () => this.refused(cause), () => this.lostShown());
     return this.refused(cause);
   }
 
@@ -977,10 +988,14 @@ export class EthereumPurchaseStore {
     await this.complete(plan, another);
   }
 
-  /** Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, else `otherwise`. */
-  private async leaveToRecords(mine: () => boolean, otherwise: () => void | Promise<void>): Promise<void> {
+  /**
+   * Nothing more is sent from this run, so its dialog can close: the records say where the purchase stands, else
+   * `otherwise`. `shown`: what to do once they said it.
+   */
+  private async leaveToRecords(mine: () => boolean, otherwise: () => void | Promise<void>, shown?: () => void): Promise<void> {
     this.set({ mustStayOpen: false });
     if (!(await this.fromRecords(mine))) return otherwise();
+    shown?.();
     if (mine()) this.set({ busy: false });
   }
 

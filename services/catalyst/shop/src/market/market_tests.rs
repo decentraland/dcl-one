@@ -4126,12 +4126,15 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
         Some(1),
         "{body}"
     );
-    let (status, read) = get(
+    let (status, mut read) = get(
         market_router(state.clone()),
         &format!("/v1/trades/{created}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{read}");
+    // Only the read says what the index makes of it.
+    let stands = read["data"].as_object_mut().unwrap().remove("status");
+    assert!(stands.is_some_and(|s| s.is_string()), "{read}");
     assert_eq!(body["data"], read["data"]);
     let (status, body) = call(
         market_router(state.clone()),
@@ -18462,6 +18465,28 @@ async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thu
     own.drop().await;
 }
 
+async fn assert_item_book_scope(pool: &PgPool, app: Router, network: &str, paths: [&str; 2]) {
+    for (other, expected) in [
+        (true, StatusCode::OK),
+        (false, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '7 days'
+                     WHERE indexer = 'trade_events' AND (network <> $1) = $2",
+        )
+        .bind(network)
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+        for path in paths {
+            let (code, body) = get(app.clone(), path).await;
+            assert_eq!(code, expected, "{network}, other={other}: {path} {body}");
+        }
+        super::trade_events::tests::publish_cursors(pool).await;
+    }
+}
+
 #[tokio::test]
 async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     use super::chain_walk::ChainNet;
@@ -18569,6 +18594,13 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     let scope = format!("network=ETHEREUM&contractAddress={contract}&itemId=42");
     let list = format!("/v3/catalog/item-listings?{scope}&sortBy=issueNumber");
     let buy = format!("/v3/catalog/token-resale?{scope}&tokenId=48127");
+    assert_item_book_scope(
+        pool,
+        market_router(state.clone()),
+        "ethereum",
+        [&list, &buy],
+    )
+    .await;
     let (status, page) = get(market_router(state.clone()), &list).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 2, "{page}");
@@ -18589,6 +18621,8 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     )
     .await;
     assert_eq!(zero["total"], 0);
+    assert_eq!(zero.get("singleCopy"), Some(&serde_json::Value::Null));
+    assert_eq!(zero.get("soleSeller"), Some(&serde_json::Value::Null));
     let (_, wrong) = get(
         market_router(state.clone()),
         &buy.replace("itemId=42", "itemId=0"),
@@ -18901,7 +18935,9 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     let (status, trade) = get(app.clone(), &buy).await;
     assert_eq!(status, StatusCode::OK, "{trade}");
+    assert_item_book_scope(pool, app.clone(), "matic", [&list, &buy]).await;
     assert_eq!(trade["tradeId"], keys[1040].3);
+    assert_eq!(trade["priceCredits"], serde_json::Value::Null);
     assert_eq!(trade["tokenId"], "1040");
     assert_eq!(trade["chainId"], 137);
     assert_eq!(trade["itemId"], "0");
@@ -18929,6 +18965,8 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
             let (status, body) = get(app.clone(), &uri).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["total"], keys.len(), "{body}");
+            assert_eq!(body["soleSeller"], WALLET_A);
+            assert_eq!(body["singleCopy"], false);
             let rows = body["data"].as_array().unwrap();
             assert_eq!(rows.len(), 5.min(keys.len().saturating_sub(skip)));
             for (row, (price, issue, classic, id)) in rows.iter().zip(keys.iter().skip(skip)) {
@@ -18979,6 +19017,29 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     ] {
         assert_eq!(get(app.clone(), &bad).await.0, StatusCode::BAD_REQUEST);
     }
+    // A different seller on the last page changes the action even on page one.
+    for update in [
+        "UPDATE shop.nft SET owner=$1 WHERE token_id = 1039",
+        "UPDATE shop.legacy_order SET seller=$1 WHERE token_id = 1039",
+    ] {
+        sqlx::query(update)
+            .bind(WALLET_B)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    republish_nft(pool).await;
+    let (_, first) = get(app.clone(), &format!("{list}&sortBy=issueNumber")).await;
+    assert_eq!(first["total"], 1043);
+    assert_eq!(first["soleSeller"], serde_json::Value::Null);
+    assert!(
+        first["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["seller"] == WALLET_A)
+    );
+
     sqlx::query("UPDATE shop.nft SET owner=$1 WHERE token_id = 1040")
         .bind(WALLET_B)
         .execute(pool)
@@ -18987,6 +19048,19 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     assert!(get(app.clone(), &buy).await.1.is_null());
     assert_eq!(get(app.clone(), &list).await.1["total"], 1041);
+
+    // Keep only token 2, which has both a trade and a classic order.
+    sqlx::query("DELETE FROM shop.nft WHERE contract_address=$1 AND token_id <> 2")
+        .bind(&contract)
+        .execute(pool)
+        .await
+        .unwrap();
+    republish_nft(pool).await;
+    let (_, both) = get(app.clone(), &list).await;
+    assert_eq!(both["total"], 2, "{both}");
+    assert_eq!(both["soleSeller"], WALLET_A);
+    assert_eq!(both["singleCopy"], true);
+
     sqlx::query("DELETE FROM shop.legacy_order_cursor WHERE network='matic'")
         .execute(pool)
         .await
