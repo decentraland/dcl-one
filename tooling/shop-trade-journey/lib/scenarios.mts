@@ -7,7 +7,7 @@ import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
 import { creditsOf, mockCardProblem, readCreditsProblem } from "./credits.mts";
 import type { Asks, OnFailure, Stops, StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
-import { inbox, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
+import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
 import { placeOf, type Place } from "./places.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
@@ -291,6 +291,9 @@ export const notified = (c: Context, x: Person, what: string, expected: () => Ex
 export const sold = (token: () => Token) => (): Expected => ({ type: "item_sold", about: (n) => linksTo(n, token()) });
 
 export const accepted = (token: () => Token) => (): Expected => ({ type: "bid_accepted", about: (n) => linksTo(n, token()) });
+
+/** On Ethereum the site also tells whoever gets a LAND or an Estate, however it came. */
+export const landReceived = (c: Context, x: Person, land: () => Token): Step => notified(c, x, "it received the land", () => landArrived(land(), SEPOLIA_ESTATES));
 
 /** After every scenario: neither A nor B was told of anything the scenario didn't expect. */
 export const nothingElse = (c: Context): Step => ({

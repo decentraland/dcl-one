@@ -36,8 +36,12 @@ describe("the use cases in a run that sends", () => {
     assert.deepEqual(accepting, [
       ["UC-18a", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
       ["UC-18b", ["B is notified: the token sold", "A is notified: the offer was accepted"]],
-      ["UC-27a", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
+      ["UC-27a", ["A is notified: the token sold", "B is notified: the offer was accepted", "B is notified: it received the land"]],
     ]);
+  });
+  it("wait for the notice of every LAND that arrives", () => {
+    const told = sending.flatMap((s) => onPaper(s, true).filter((x) => x.name.endsWith("it received the land")).map((x) => `${s.id} ${x.actor}`));
+    assert.deepEqual(told, ["UC-25a B", "UC-25b B", "UC-25c B", "UC-27a B", "UC-30a A", "UC-31a B"]);
   });
   it("turn on the permission to rent a LAND out again, which an earlier batch may have put back to off", () => {
     const names = (sends: boolean) => onPaper(CASES.find((s) => s.id === "UC-30b")!, sends).map((x) => x.name);

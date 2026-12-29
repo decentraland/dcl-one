@@ -12,7 +12,7 @@ import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
 import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { accepted, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { accepted, landReceived, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, shortOfEth, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
@@ -88,6 +88,7 @@ const buysFromA = (c: Context, holding: typeof ownsLand, pages: Pages, before: S
       asks: [...asks, (asked) => accepts("listing", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)] as Asks,
       run: (s) => buyLand(c, c.b, land, c.price, s),
     }),
+    landReceived(c, c.b, () => land),
     ...more(() => land).filter((x) => x.part === "then"),
   ];
 };
@@ -469,6 +470,7 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
           run: (s) => acceptOffer(c.a.page, c.sites, land, c.price, s),
         }),
         notified(c, c.b, "the offer was accepted", accepted(() => land)),
+        landReceived(c, c.b, () => land),
       ];
     },
   },
@@ -733,6 +735,7 @@ const AFTER_RENT = variants("UC-30", "Claim it back, or rent it again", [
             return `ownerOf ${named(land)} is A`;
           },
         },
+        landReceived(c, c.a, () => land),
       ];
     },
   },
@@ -782,6 +785,7 @@ const MANAGE = variants("UC-31", "Manage and transfer a LAND", [
           },
         },
         ...ownedAfter(c, () => land, { from: c.a, to: c.b }),
+        landReceived(c, c.b, () => land),
       ];
     },
   },
