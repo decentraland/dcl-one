@@ -512,6 +512,19 @@ describe('the open blueprints', () => {
     expect(editor.documents.getState().active).toBe(id);
   });
 
+  it('should close every tab with the scene, also when the viewport no longer answers', async () => {
+    const editor = await openEditor();
+    const { id } = await addGates(editor);
+    await editor.documents.open(id);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    editor.showStage.mockRejectedValueOnce(new Error('The 3D engine did not answer'));
+    await editor.documents.dispose();
+    expect(logged).toHaveBeenCalledOnce();
+    expect(editor.documents.getState()).toMatchObject({ active: null, tabs: [] });
+    expect(countStaged(editor)).toBe(0);
+    logged.mockRestore();
+  });
+
   it('should stay unsaved, with its edits, when the file can’t be written', async () => {
     const editor = await openEditor();
     const { id } = await addGates(editor);

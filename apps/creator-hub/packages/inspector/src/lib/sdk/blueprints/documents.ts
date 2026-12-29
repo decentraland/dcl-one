@@ -560,7 +560,8 @@ export function createDocuments(options: Options) {
       isDisposed = true;
       stop();
       await enqueue(async () => {
-        await activate(null);
+        // The viewport can be gone already, and what is open has to be closed all the same.
+        await activate(null).catch(reportError);
         // The drafts stay: this is not the creator closing them.
         for (const { document } of entries.values()) await document.close();
         entries.clear();
