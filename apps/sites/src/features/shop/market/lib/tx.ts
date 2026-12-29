@@ -122,8 +122,12 @@ export class WalletUnreadError extends RefusedBeforeWallet {
   }
 }
 
-/** The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know it. */
+/**
+ * The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know
+ * it, and a refusal's code, so whoever pressed is told to unlock it.
+ */
 class NoWalletAccountError extends Error {
+  readonly code = 4100;
   constructor() {
     super("Connect your wallet to continue.");
   }
@@ -189,7 +193,7 @@ export const endedText = (kind: "pending" | "approval-pending", end: "reverted" 
 
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
   if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears, allows: e.allows };
-  if (declined(e)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was bought." };
+  if (declined(e)) return { kind: "error", message: "The request was cancelled. Nothing was bought." };
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };

@@ -166,6 +166,8 @@ export function DialogShell(props: {
    * dialogs that announce through it.
    */
   status?: string;
+  /** An info box that whichever screen shows says over its buttons, after its own words. */
+  notice?: ReactNode;
   /** Where the focus goes as it closes, when that isn't what had it as it opened. */
   returnFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
@@ -242,7 +244,7 @@ export function DialogShell(props: {
             {painted ? props.status : ""}
           </p>
         ) : null}
-        {props.children}
+        <Notice.Provider value={props.notice}>{props.children}</Notice.Provider>
       </div>
     </Modal>
   );
@@ -559,6 +561,9 @@ export function DialogNote({ testId, children }: { testId?: string; children: Re
   );
 }
 
+/** The shell's `notice`, which each screen's buttons draw over them. */
+const Notice = createContext<ReactNode>(null);
+
 /** The phone layout of the stylesheet's `(max-width: 767px)` rules, which stacked buttons follow. */
 const PHONE = "(max-width: 767px)";
 
@@ -570,12 +575,16 @@ const PHONE = "(max-width: 767px)";
  */
 export function DialogCtas({ stack = false, children }: { stack?: boolean; children: ReactNode }) {
   const phone = useMediaQuery(PHONE, false, stack);
+  const notice = useContext(Notice);
   // Each button keeps its key in either order, so a resize moves it with its state and focus.
   const buttons = Children.toArray(children);
   return (
-    <div className={styles.ctas} data-stack={stack || undefined}>
-      {phone ? buttons.reverse() : buttons}
-    </div>
+    <>
+      {notice}
+      <div className={styles.ctas} data-stack={stack || undefined}>
+        {phone ? buttons.reverse() : buttons}
+      </div>
+    </>
   );
 }
 

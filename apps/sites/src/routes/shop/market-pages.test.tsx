@@ -8,6 +8,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
+import { sameAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
 import { formatDate } from "@/features/shop/market/components/kit";
@@ -90,7 +91,8 @@ function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; bal
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" || fn === "globalMinters" ? (overrides.approved ?? true) : 0n) },
       [MANA_POLYGON]: {
         abi: [...ERC20_ABI, ...COLLECTION_V2_ABI.filter((f) => f.name === "getNonce")],
-        answer: (fn) => (fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
+        // Who made the offers can pay them; the rest is the signed-in account's.
+        answer: (fn, [owner]) => (fn !== "getNonce" && [BOOK.reseller, BOOK.creator].some((bidder) => sameAddress(bidder, String(owner))) ? 10n ** 24n : fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
       },
     },
   });
@@ -839,7 +841,7 @@ describe("My items", () => {
       who: "web3",
       routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "no pass yet", source: "nft-indexer" } }) }, importable(0)],
     });
-    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables on this node right now: the NFT index is still catching up");
+    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables right now: our index is still catching up");
     expect(screen.queryByTestId("owned-empty")).toBeNull();
     // No count over an outage: "0 Items" would read as an empty backpack.
     expect(screen.getByTestId("browse-count")).not.toHaveTextContent("0 Items");
@@ -1099,6 +1101,18 @@ describe("Transfer", () => {
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
+  it("a wallet that locks before the transfer is told to unlock it, and is asked for nothing", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path, who: "web3", wallet, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(FRIEND);
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([]) : answer(request));
+    await confirm(review);
+    expect(await screen.findByText(/Your wallet did not allow this request\. Unlock it, reconnect this site and try again\./)).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("names whose profile the address is, and tells an unclaimed name by the end of the address", async () => {
     const wallet = fakeWallet();
     chain();
@@ -1156,11 +1170,11 @@ describe("Transfer", () => {
     expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
   });
 
-  it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it needs a web3 wallet, with no form", async () => {
+  it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it isn't available, with no form", async () => {
     const wallet = fakeWallet();
     const name = nftRow({ tokenId: "105312", name: "nacho", category: "ens", owner: wallet.address });
     mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([name])] });
-    expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("Transferring nacho.dcl.eth needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("Transferring nacho.dcl.eth isn't available from this account.");
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 });
@@ -1351,7 +1365,7 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     // The wallet is asked for each of the two on its own press.
     expect(dialog).toHaveAccessibleName("Complete your offer");
-    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
+    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. No MANA is charged now.");
     expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
     const upTo = within(dialog).getByText(/^Up to/);
     expect(upTo).toHaveTextContent(/Up to 2\.5 MANA\. You can change it anytime/);
@@ -1518,6 +1532,8 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     allowed = 0n;
     fireEvent.click(sign);
     expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    // On a phone the sentence over the form goes, so that Send offer stays whole under the reason (send-offer.browser.build.test.ts).
+    expect(screen.getByText(/^Set your offer amount and expiration date for/).className).toMatch(/tried/);
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
@@ -2264,7 +2280,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const before = reads;
         const request = vi.spyOn(navigator.locks, "request").mockImplementation((async (_name: string, _options: LockOptions, run: LockGrantedCallback<unknown>) => run(null)) as never);
         fireEvent.click(send());
-        expect(await screen.findByText(/Another of your offers is still being sent, so this one wasn't sent/)).toHaveTextContent("waiting for you in your wallet");
+        expect(await screen.findByText(/Another of your offers is still being sent, so this one wasn't sent/)).toHaveTextContent("still waiting for you to confirm it");
         expect(reads).toBe(before);
         m.untouched();
         request.mockRestore();
@@ -2310,7 +2326,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       });
 
       it("says that an email account's sign-in ended, and not that it changed, when that is why its wallet refuses", async () => {
-        const ENDED = "Your wallet sign-in has ended. Sign in again.";
+        const ENDED = "Your sign-in has ended. Sign in again.";
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
         act(() => m.setHost({ walletKind: "managed" }));
         const request = m.wallet.request.bind(m.wallet);
@@ -2321,7 +2337,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText(ENDED)).toHaveRole("alert");
+        expect((await screen.findByText(ENDED)).closest("[role=alert]")).toHaveAttribute("data-tone", "error");
         m.untouched();
       });
 
@@ -2336,7 +2352,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
+        expect(await screen.findByText("You didn't sign the offer, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
         // Reported as the user's own decline, not as an unknown failure.
@@ -2415,7 +2431,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["Authorize", "MetaTransaction", /declined|cancelled|rejected/i, 0],
-        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. The authorization stays.", 1],
+        ["Sign offer", "Trade", "You didn't sign the offer, so it wasn't sent. The authorization stays.", 1],
       ] as const)("stays on its step when the wallet declines %s, and goes on with the next press", async (step, primaryType, says, out) => {
         const m = await start();
         const request = m.wallet.request.bind(m.wallet);
@@ -3058,7 +3074,7 @@ describe("Accept a bid", () => {
     const price = formatMana(bidPrice(legacy)!, { group: true });
     fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The request was cancelled.");
     cleanup();
     open();
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));

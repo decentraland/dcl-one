@@ -1,6 +1,7 @@
 export { ShopFooter } from './ShopFooter'
 export { default as ShopChrome, ShopNavigation } from './ShopChrome'
 export type { ShopNavSet, ShopNavTab, ShopSection } from './ShopChrome'
+export { heightInChrome } from './heightInChrome'
 export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './ShopManaAction'
 export { ShopManaMark } from './ShopManaMark'
 export { ShopManaLine, ShopManaText } from './ShopManaText'
@@ -179,7 +180,6 @@ export {
 } from './ShopItemActivity'
 export { ShopBidList, ShopBidItem, type ShopBidListProps, type ShopBidItemProps } from './ShopBids'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
-export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
 export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
 export { ShopAuthorizeSteps, type ShopAuthorizeStepsProps, type ShopPermission } from './ShopAuthorizeSteps'
@@ -190,6 +190,7 @@ export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoti
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
 export {
   ShopEthereumSend,
+  shopEthereumWaits,
   type ShopEthereumCompleteSteps,
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,

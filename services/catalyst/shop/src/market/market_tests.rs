@@ -382,6 +382,16 @@ impl FakeGraph {
                     };
                     if desc { ord.reverse() } else { ord }
                 });
+                // Model a row that expired after the graph chose its page but
+                // before the reader checked it, even across a 30-second window.
+                for row in &mut rows {
+                    if let Some(expiry) = row
+                        .as_object_mut()
+                        .and_then(|r| r.remove("expiresAtAfterFilter"))
+                    {
+                        row["expiresAt"] = expiry;
+                    }
+                }
                 rows.into_iter().skip(skip).take(first).collect()
             }
         };
@@ -1272,6 +1282,33 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         (Some(3), Some("primary"), Some("male"))
     );
     assert!(listing["coupon"].is_null() && listing["compareAtCredits"].is_null());
+    // Each feed's row tells a smart wearable from another.
+    for (item_type, smart) in [("smart_wearable_v1", true), ("wearable_v2", false)] {
+        sqlx::query(
+            "UPDATE shop.items SET item_type = $1 WHERE contract_address = $2 AND item_id = 1",
+        )
+        .bind(item_type)
+        .bind(&c1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for feed in [
+            "/v3/catalog/shop?",
+            "/v3/catalog/unified?",
+            "/v3/catalog/unified?groupBy=item&",
+        ] {
+            let filter = if smart { "&isSmart=true" } else { "" };
+            let uri = format!("{feed}contractAddress={c1}&itemId=1&source=native{filter}");
+            let (status, body) = get(app(), &uri).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let row = &body["data"][0];
+            assert_eq!(
+                (row["itemId"].as_str(), row["isSmart"].as_bool()),
+                (Some("1"), Some(smart)),
+                "{uri}: {body}"
+            );
+        }
+    }
     // `creator` takes a comma-separated list, any of which matches, in any case (the Shop's creators filter).
     let stranger = "0x00000000000000000000000000000000000000aa";
     for feed in ["/v3/catalog/shop?", "/v3/catalog/unified?groupBy=item&"] {
@@ -2919,20 +2956,53 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
-    // The wire counts joined grants even though each distinct pick appears once.
+    // The total is the picks a viewer can page through, whatever the grants.
     grant(&pool, &shared, "view", &wallet_a).await;
     grant(&pool, &shared, "view", "*").await;
-    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+    for viewer in [Some(wallet_b.as_str()), None] {
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
             .await
             .unwrap();
-        assert_eq!((picks.len(), total), (2, expected));
+        assert_eq!((picks.len(), total), (2, 2));
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
             .await
             .unwrap();
         assert!(picks.is_empty());
         assert_eq!(total, 0);
     }
+
+    // A list counts and previews each item once: whatever its grants, and picked by its owner and the caller.
+    grant(&pool, &shared, "edit", &format!("0x{:e>40}", &t[..20])).await;
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        std::slice::from_ref(&shared),
+        &[],
+    )
+    .await
+    .unwrap();
+    for viewer in [Some(wallet_a.as_str()), Some(wallet_b.as_str()), None] {
+        let list = lists::get_list(&pool, &shared, viewer, Some(lists::Permission::View), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(list.items_count, Some(2), "{viewer:?}");
+        let mut preview = list.preview_of_item_ids.unwrap();
+        preview.sort();
+        let mut both = vec![item_x.clone(), item_y.clone()];
+        both.sort();
+        assert_eq!(preview, both, "{viewer:?}");
+    }
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        &[],
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap();
 
     // The routes: signed picks and lists.
     let signer = sf::address();
@@ -4096,12 +4166,15 @@ async fn a_signed_item_order_is_stored_once_and_only_behind_the_write_switch() {
         Some(1),
         "{body}"
     );
-    let (status, read) = get(
+    let (status, mut read) = get(
         market_router(state.clone()),
         &format!("/v1/trades/{created}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{read}");
+    // Only the read says what the index makes of it.
+    let stands = read["data"].as_object_mut().unwrap().remove("status");
+    assert!(stands.is_some_and(|s| s.is_string()), "{read}");
     assert_eq!(body["data"], read["data"]);
     let (status, body) = call(
         market_router(state.clone()),
@@ -18432,6 +18505,28 @@ async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thu
     own.drop().await;
 }
 
+async fn assert_item_book_scope(pool: &PgPool, app: Router, network: &str, paths: [&str; 2]) {
+    for (other, expected) in [
+        (true, StatusCode::OK),
+        (false, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '7 days'
+                     WHERE indexer = 'trade_events' AND (network <> $1) = $2",
+        )
+        .bind(network)
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+        for path in paths {
+            let (code, body) = get(app.clone(), path).await;
+            assert_eq!(code, expected, "{network}, other={other}: {path} {body}");
+        }
+        super::trade_events::tests::publish_cursors(pool).await;
+    }
+}
+
 #[tokio::test]
 async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     use super::chain_walk::ChainNet;
@@ -18531,6 +18626,13 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     let scope = format!("network=ETHEREUM&contractAddress={contract}&itemId=42");
     let list = format!("/v3/catalog/item-listings?{scope}&sortBy=issueNumber");
     let buy = format!("/v3/catalog/token-resale?{scope}&tokenId=8");
+    assert_item_book_scope(
+        pool,
+        market_router(state.clone()),
+        "ethereum",
+        [&list, &buy],
+    )
+    .await;
     let (status, page) = get(market_router(state.clone()), &list).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 2, "{page}");
@@ -18549,6 +18651,8 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     )
     .await;
     assert_eq!(zero["total"], 0);
+    assert_eq!(zero.get("singleCopy"), Some(&serde_json::Value::Null));
+    assert_eq!(zero.get("soleSeller"), Some(&serde_json::Value::Null));
     let (_, wrong) = get(
         market_router(state.clone()),
         &buy.replace("itemId=42", "itemId=0"),
@@ -18839,7 +18943,9 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     let (status, trade) = get(app.clone(), &buy).await;
     assert_eq!(status, StatusCode::OK, "{trade}");
+    assert_item_book_scope(pool, app.clone(), "matic", [&list, &buy]).await;
     assert_eq!(trade["tradeId"], keys[1040].3);
+    assert_eq!(trade["priceCredits"], serde_json::Value::Null);
     assert_eq!(trade["tokenId"], "1040");
     assert_eq!(trade["chainId"], 137);
     assert_eq!(trade["itemId"], "0");
@@ -18867,6 +18973,8 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
             let (status, body) = get(app.clone(), &uri).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["total"], keys.len(), "{body}");
+            assert_eq!(body["soleSeller"], WALLET_A);
+            assert_eq!(body["singleCopy"], false);
             let rows = body["data"].as_array().unwrap();
             assert_eq!(rows.len(), 5.min(keys.len().saturating_sub(skip)));
             for (row, (price, issue, classic, id)) in rows.iter().zip(keys.iter().skip(skip)) {
@@ -18917,6 +19025,29 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     ] {
         assert_eq!(get(app.clone(), &bad).await.0, StatusCode::BAD_REQUEST);
     }
+    // A different seller on the last page changes the action even on page one.
+    for update in [
+        "UPDATE shop.nft SET owner=$1 WHERE token_id = 1039",
+        "UPDATE shop.legacy_order SET seller=$1 WHERE token_id = 1039",
+    ] {
+        sqlx::query(update)
+            .bind(WALLET_B)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    republish_nft(pool).await;
+    let (_, first) = get(app.clone(), &format!("{list}&sortBy=issueNumber")).await;
+    assert_eq!(first["total"], 1043);
+    assert_eq!(first["soleSeller"], serde_json::Value::Null);
+    assert!(
+        first["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["seller"] == WALLET_A)
+    );
+
     sqlx::query("UPDATE shop.nft SET owner=$1 WHERE token_id = 1040")
         .bind(WALLET_B)
         .execute(pool)
@@ -18925,6 +19056,19 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     assert!(get(app.clone(), &buy).await.1.is_null());
     assert_eq!(get(app.clone(), &list).await.1["total"], 1041);
+
+    // Keep only token 2, which has both a trade and a classic order.
+    sqlx::query("DELETE FROM shop.nft WHERE contract_address=$1 AND token_id <> 2")
+        .bind(&contract)
+        .execute(pool)
+        .await
+        .unwrap();
+    republish_nft(pool).await;
+    let (_, both) = get(app.clone(), &list).await;
+    assert_eq!(both["total"], 2, "{both}");
+    assert_eq!(both["soleSeller"], WALLET_A);
+    assert_eq!(both["singleCopy"], true);
+
     sqlx::query("DELETE FROM shop.legacy_order_cursor WHERE network='matic'")
         .execute(pool)
         .await

@@ -431,10 +431,6 @@
     "primitives": 0,
     "tokens": 7
   },
-  "apps/sites/src/features/shop/discovery/components/browselayout.css": {
-    "primitives": 0,
-    "tokens": 1
-  },
   "apps/sites/src/features/shop/discovery/components/rail.css": {
     "primitives": 0,
     "tokens": 3
@@ -465,7 +461,7 @@
   },
   "apps/sites/src/features/shop/market/market.css": {
     "primitives": 0,
-    "tokens": 35
+    "tokens": 33
   },
   "apps/sites/src/features/shop/names/NameArt.module.css": {
     "primitives": 1,

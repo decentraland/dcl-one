@@ -38,6 +38,7 @@ import { useSceneMcpDiscovery } from '/@/hooks/useSceneMcpDiscovery';
 import { useSceneOpBridge } from '/@/hooks/useSceneOpBridge';
 import { useDebugLogForwarding } from '/@/hooks/useDebugLogForwarding';
 import { useConsoleSession } from '/@/hooks/useConsoleSession';
+import { useSceneConsole } from '/@/hooks/useSceneConsole';
 import { useMobileDebugForwarding } from '/@/hooks/useMobileDebugForwarding';
 import { usePreviewCleanup } from '/@/hooks/usePreviewCleanup';
 import { ConnectionStatus } from '/@/lib/connection';
@@ -262,6 +263,7 @@ export function EditorPage() {
   // The console can be popped out into its own window (#1272); while it is, the inspector's
   // inline console tab shows a placeholder instead of the logs.
   const { detachedOpen: consoleDetached } = useConsoleSession(showDebugPanel, isPreviewRunning);
+  const { editorRuns, onSceneConsole, resetSceneConsole } = useSceneConsole();
   useDebugLogForwarding(
     iframeRef,
     isPreviewRunning,
@@ -269,6 +271,7 @@ export function EditorPage() {
     project?.path,
     consoleDetached,
     inspectorReadyNonce,
+    editorRuns,
   );
   useMobileDebugForwarding(iframeRef, isPreviewRunning, project?.path, inspectorReadyNonce);
   useBevyBuildForwarding(iframeRef, useBevy ? project?.path : undefined);
@@ -352,15 +355,17 @@ export function EditorPage() {
         const rpc = initRpc(iframe, project, {
           writeFile: updateScene,
           onSceneEdited: markSceneEdited,
+          onSceneConsole,
           onReady: ({ scene }) => {
             void scene.setFeatureFlags(featureFlags).catch(console.error);
+            resetSceneConsole();
             setInspectorReadyNonce(nonce => nonce + 1);
           },
         });
         iframeRef.current = rpc;
       }
     },
-    [project, updateScene, featureFlags, markSceneEdited],
+    [project, updateScene, featureFlags, markSceneEdited, onSceneConsole, resetSceneConsole],
   );
 
   const handleRefresh = useCallback(() => {
@@ -800,7 +805,10 @@ export function EditorPage() {
     userId,
     // Dev/QA only: never honor the dev-CDN toggle in a production release.
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
-    experimentalTools: settings.experimentalTerrain ? ['dcl.terrain'] : [],
+    experimentalTools: [
+      ...(settings.experimentalTerrain ? ['dcl.terrain'] : []),
+      ...(settings.experimentalBlocks ? ['dcl.blocks'] : []),
+    ],
   });
 
   // Drag the divider on the AI panel's left edge to resize it. A transparent overlay covers

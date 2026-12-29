@@ -305,6 +305,21 @@ export type NameRegistrationResult =
   | { status: "registered"; originTxHash: string; destinationTxHash: string | null }
   | { status: "unconfirmed" | "pending"; originTxHash: string };
 
+/** The credit names another Credits manager than the Shop's on its chain. Nothing was asked of the wallet. */
+export class CreditsManagerMismatchError extends Error {
+  override name = "CreditsManagerMismatchError";
+  constructor() {
+    super("This credit names a Credits manager the Shop does not know, so nothing was sent. Refresh the page and review it again.");
+  }
+}
+
+/** The Shop's Credits manager on `chainId`, when `manager` is that contract; any other address is refused. */
+function knownCreditsManager(chainId: ChainId, manager: string) {
+  const known = requireContracts(chainId).creditsManager;
+  if (!known || known.address.toLowerCase() !== manager.toLowerCase()) throw new CreditsManagerMismatchError();
+  return known;
+}
+
 /** Submits the useCredits call; the default is the buyer's own wallet on Polygon (the buyer pays gas). */
 export type UseCreditsSubmitter = (req: { chainId: ChainId; manager: string; buyer: string; args: NameUseCreditsArgs; review: ReviewToken }) => Promise<string>;
 
@@ -322,8 +337,7 @@ export function relayedUseCreditsSubmitter(
   opts: { reader?: ShopChainReader; relayerUrl?: string; fetchImpl?: typeof fetch } = {},
 ): UseCreditsSubmitter {
   return async ({ chainId, manager, buyer, args, review }) => {
-    const known = requireContracts(chainId).creditsManager;
-    if (!known || known.address.toLowerCase() !== manager.toLowerCase()) throw new Error("This credit names a Credits manager the Shop does not know.");
+    const known = knownCreditsManager(chainId, manager);
     try {
       const { txHash } = await relayMetaTransaction({
         provider,
@@ -404,6 +418,8 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
     const route = await fetchNameCreditRoute(input.name, { chainId, provider: input.route ?? "across", creditId: salt, client });
     // The credit is signed only with its route: it comes back with it, and must be the one authorized above.
     const credit = routeCredit(authorized.credit, route);
+    // Whoever submits it, the wallet approves MANA to, and calls, only the Shop's own manager on this chain.
+    knownCreditsManager(chainId, credit.contract);
     if (!payingWithMana && BigInt(authorized.maxCreditedValue) < NAME_PRICE_WEI) throw new Error("Credit under-sized for the name price");
     if (payingWithMana) {
       const gap = NAME_PRICE_WEI - BigInt(authorized.credit.availableAmount);

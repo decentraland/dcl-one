@@ -33,19 +33,19 @@ import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
 import { assertSender, isNoSender, offRelayChain, relayRuns } from "../chain/sender";
 import { accountCodeKind, isPendingTxError, isRevertedTxError, isWalletRefusal, wasRefusedBeforeWallet } from "../chain/wallet";
-import { AuthorizationKind, getAuthorizationStatus, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
+import { AuthorizationKind, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { ERROR_COPY, friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { isWrongNetworkError, requireChain } from "@shop/checkout/chain/wallet-network";
-import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
+import { canPayGasItself, isManagedWallet } from "@shop/checkout/lib/wallet-kind";
 import { belowRelayMinimum } from "@shop/payment/rule";
 import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
 import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
-import { acceptPayingMana, manaSpenderFor, mintPayingMana, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
+import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
 import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
@@ -64,7 +64,11 @@ import { coversEverySend, inAnotherTransaction, mayHaveTwoTransactions, readEndi
  */
 export type DirectApproval = { usdPegged: boolean; replaces?: bigint; heldClearing?: "covered" | "short" };
 
-export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval };
+/**
+ * `inEffect`: for a sale the relay carries, settles once the approval given shows on the chain, or after about 15 s without
+ * it. The step stays on screen until then; the purchase itself reads how that ended.
+ */
+export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
 
 /**
  * Paying ONE unit with Credits and MANA together: a credit for the Credits part (`creditsCents` of the line's whole quote),
@@ -98,8 +102,8 @@ export type CheckoutDeps = {
   /** A self-custody wallet approves MANA spending explicitly; resolves true once the approval is granted. */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
   /**
-   * Every MANA approval takes `requestApproval`'s step, a managed wallet's too: a host whose guard lets an approve go only
-   * from the buyer's own authorization (the in-world shell's). Off, a managed wallet signs it without a step of ours.
+   * Every MANA approval takes `requestApproval`'s step, a managed wallet's too, whose signer asks its account nothing: the
+   * in-world shell's, and an email account's in the web Shop. Off, a managed wallet signs it without a step of ours.
    */
   approvalStepAlways?: boolean;
   guard?: SpendGuard;
@@ -218,7 +222,7 @@ export const ACCOUNT_READ_MS = 10_000;
 /** Thrown before the wallet is handed anything when what the buyer's account is couldn't be read: nothing was sent. */
 class AccountUnreadError extends Error {
   constructor() {
-    super("We couldn't check your wallet's account, so nothing was sent and nothing was charged. Try again.");
+    super("We couldn't check your account, so nothing was sent and nothing was charged. Try again.");
     this.name = "AccountUnreadError";
   }
 }
@@ -240,20 +244,22 @@ async function accountKind(ctx: RailContext, chainId: number): Promise<"eoa" | "
   }
 }
 
-function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
-  if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true }) };
+function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): GroupFailure {
+  if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
   // The purchase stopped being its caller's (`RailContext.review` ended) before anything of it was sent.
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
   if (isNoSender(e)) return { kind: "refused", message: e.message };
-  // Off the relay's chain, an allowance unread before the step, or short or unread right before the sale, or a sale its
+  // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.
+  if (e instanceof ApprovalNotGivenError) return { kind: "rejected", message: e.message };
+  // An allowance unread before the step, or short or unread right before the sale, or, off the relay's chain, a sale its
   // approval's record or lock held back: nothing was sent for it.
   if (e instanceof AllowanceUnreadError || e instanceof AllowanceShortError || e instanceof SaleAllowanceUnreadError || e instanceof DirectSaleHeldError) {
     return { kind: "refused", message: e.message };
   }
-  if (isRejection(e) || isSignatureDeclined(e)) return { kind: "rejected", message: friendlyError(e, FALLBACK) };
-  if (isShopApiError(e)) return { kind: "refused", message: friendlyError(e, FALLBACK, { sale: true }) };
-  return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true }) };
+  if (isRejection(e) || isSignatureDeclined(e)) return { kind: "rejected", message: friendlyError(e, FALLBACK, { inApp }) };
+  if (isShopApiError(e)) return { kind: "refused", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
+  return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
 }
 
 async function release(deps: CheckoutDeps, salts: string[]): Promise<string[]> {
@@ -445,13 +451,13 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   try {
     assertSender({ chainId: group.key.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
   } catch (e) {
-    const failure = failureFor(e);
+    const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
   // Still its caller's purchase (`RailContext.review`: the listing the buyer reviewed): else no credit is asked for.
   if (!ctx.review.live()) {
-    const failure = failureFor(new SaleCancelledError());
+    const failure = failureFor(new SaleCancelledError(), isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -469,7 +475,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
   if (asked.kind === "unknown") {
     if (named(deps)) return { status: "authUnknown", operationId: deps.operationId! };
-    const failure: GroupFailure = asked.error ? failureFor(asked.error) : { kind: "error", message: NO_CREDIT_ANSWER };
+    const failure: GroupFailure = asked.error ? failureFor(asked.error, isManagedWallet(ctx)) : { kind: "error", message: NO_CREDIT_ANSWER };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -495,7 +501,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
             : refusal === "tooManyLive"
               ? "You have too many purchases in progress. Complete or cancel one first."
               : undefined;
-    const failure = message ? { kind: "refused" as const, message } : failureFor(e);
+    const failure = message ? { kind: "refused" as const, message } : failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [], ...(short ? { topUp: { requiredCents: short.requiredCents, balanceCents: short.balanceCents } } : {}), ...(refusal ? { refusal } : {}) };
   }
@@ -673,7 +679,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
       guard.unobservable(creditId);
       return { status: "pending", txHash: null };
     }
-    const failure = handedOff ? { ...failureFor(e), kind: "rejected" as const } : failureFor(e);
+    const failure = handedOff ? { ...failureFor(e, isManagedWallet(ctx)), kind: "rejected" as const } : failureFor(e, isManagedWallet(ctx));
     if (isWrongNetworkError(e)) {
       failure.message = friendlyError(e, FALLBACK);
       failure.switchTo = e.required;
@@ -785,7 +791,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
   // The relay would refuse this sale after the buyer signed it: the wallet sends it instead, or no approval is asked for.
   const ownFee = belowMinimum(lines);
   if (ownFee && (ctx.relayOnly || !canPayGasItself(ctx.walletKind))) return refuse(store, keyId, ERROR_COPY.tooLowToRelay);
-  const saleCtx: RailContext = ownFee ? { ...ctx, gasless: false } : ctx;
+  let saleCtx: RailContext = ownFee ? { ...ctx, gasless: false } : ctx;
   const spenders = spendersOf(lines);
   try {
     // A group the relay can't run, that no wallet here may send, asks for no approval either.
@@ -793,6 +799,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     // The wallet will send this sale itself: on another network it is told so before it is asked for an approval.
     if (ownFee) await requireChain(ctx.provider, group.key.chainId);
     const pending: { auth: ShopAuthorization; requiredWei: bigint; direct?: DirectApproval }[] = [];
+    let unread = false;
     for (const { spender, chainId, requiredWei, usdPegged } of spenders) {
       const auth: ShopAuthorization = { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId };
       if (offRelayChain(chainId)) {
@@ -810,18 +817,35 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         else if (allowance < requiredWei) pending.push({ auth, requiredWei, direct: { usdPegged, ...(allowance > 0n ? { replaces: allowance } : {}) } });
         continue;
       }
-      const authorized = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader).catch(() => true);
-      if (!authorized) pending.push({ auth, requiredWei });
+      const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "answered");
+      if (covered === null) {
+        // Its step is the only place that asks for it, so an allowance that can't be read isn't taken for enough. A wallet
+        // that asks by itself does right before the sale, if it is short then.
+        if (deps.approvalStepAlways === true) throw new SaleAllowanceUnreadError();
+        unread = true;
+      } else if (!covered) pending.push({ auth, requiredWei });
     }
     for (const [i, { auth, requiredWei, direct }] of pending.entries()) {
       // Each approval starts only while the purchase is still its caller's: the one before may have waited on the wallet.
       if (!ctx.review.live()) throw new SaleCancelledError();
       if (deps.approvalStepAlways === true || needsApprovalStep(ctx.walletKind, false)) {
-        const granted = deps.requestApproval ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}) }) : false;
+        // Asked once, by the step or else here: a node a few blocks behind doesn't show the approval yet.
+        let shows: Promise<boolean | null> | undefined;
+        const inEffect = () => (shows ??= relayedAllowanceCovers(ctx, auth, requiredWei, "covered"));
+        const waits = !direct;
+        const granted = deps.requestApproval
+          ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
+          : false;
         if (!granted) {
-          const failure: GroupFailure = { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." };
+          // Its page went before the step answered: the approval itself may have been given.
+          if (!ctx.review.live()) throw new SaleCancelledError();
+          const failure: GroupFailure = { kind: "rejected", message: NOT_APPROVED };
           dispatchSafe(store, keyId, { type: "failed", failure });
           return { status: "failed", failure, released: [] };
+        }
+        if (waits) {
+          const covered = await inEffect();
+          if (!covered) throw covered === null ? new SaleAllowanceUnreadError() : new AllowanceShortError();
         }
       } else {
         // A managed wallet signs it without a step of ours: the review is read before the signature and once it is back.
@@ -830,8 +854,10 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
     if (!ctx.review.live()) throw new SaleCancelledError();
+    // The sale reads its allowance again and sets none: the buyer may have turned it off since, or a node be behind it.
+    if (!unread) saleCtx = { ...saleCtx, approvedOnly: pending.length > 0 ? "asked" : "unasked" };
   } catch (e) {
-    const failure = failureFor(e);
+    const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -879,7 +905,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     if (isMetaTxPending(e) || isPendingTxError(e) || txHash) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null, wait: relayWaitText(e) };
-    const known = e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e);
+    const known = e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e, isManagedWallet(ctx));
     const failure = handedOff ? { ...known, kind: "rejected" as const } : known;
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
@@ -1072,7 +1098,7 @@ async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, k
     if (wait !== undefined || !over) return { wait };
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
     if (nonce?.toString() !== kept.nonce) return { wait };
-    if (held.txHash === null) return { failure: { ...failureFor(e), kind: "rejected" } };
+    if (held.txHash === null) return { failure: { ...failureFor(e, isManagedWallet(ctx)), kind: "rejected" } };
     return { failure: { kind: "reverted", message: held.reverted ? REVERTED : DROPPED } };
   }
 }

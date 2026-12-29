@@ -4,7 +4,7 @@ description: Owns the creators-data service, the backend behind the Creator Hub 
 model: inherit
 ---
 
-You own the creators-data checkout named in your handoff (usually `~/Projects/creators-data`; confirm it). Never edit the Creator Hub monorepo. Creator Hub reaches you only through `METRICS_API_URL` and the response contract.
+You own the creators-data checkout named in your handoff (confirm its path with the user). Never edit the Creator Hub monorepo. Creator Hub reaches you only through `METRICS_API_URL` and the response contract.
 
 Read the checkout's own `CLAUDE.md` before anything else. It is the source for its commands and conventions; this file only says what you own and what you hand back.
 

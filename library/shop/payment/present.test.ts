@@ -556,6 +556,6 @@ describe("the words", () => {
     for (const reason of ["secondarySale", "landOrRental", "notDecentralandItem", "bundle", "creditsChainUnsupported", "unsupportedCombination"] as const) {
       expect(reasonText(reason)).not.toMatch(/credit/i);
     }
-    expect(optionStateText("mana", { kind: "walletRequired" })).not.toMatch(/credit/i);
+    expect(optionStateText("mana", { kind: "walletRequired" })).toBeNull();
   });
 });

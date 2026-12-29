@@ -475,7 +475,7 @@ export interface RendererAnimation {
 }
 
 // ---------------------------------------------------------------------------
-// Tool surface: the generic viewport pieces editor tools (terrain, level editing)
+// Tool surface: the generic viewport pieces editor tools (terrain, blocks)
 // build on. Tool-agnostic by design: the renderer reports pointer rays and draws
 // what it is handed; the tool computes its own hits against its own data.
 // Everything is plain data so an out-of-process renderer can implement it.
@@ -536,9 +536,10 @@ export type ToolPreviewMesh = {
   }>;
   /**
    * `lit`: a rough PBR surface lit by the scene, as a glTF model with the same material
-   * would be; `colors` are then linear. Default `flat`: an unlit-looking preview colour.
+   * would be; `colors` are then linear. `unlit`: exactly `color`, which is linear, whatever the
+   * light, as for lines. Default `flat`: an unlit-looking preview colour.
    */
-  shading?: 'flat' | 'lit';
+  shading?: 'flat' | 'lit' | 'unlit';
 };
 
 export interface RendererToolSurface {
@@ -579,6 +580,11 @@ export interface RendererToolSurface {
    * does nothing else (no camera move, no editor shortcut).
    */
   onKey?(cb: (event: ToolKeyEvent) => boolean | void): Unsubscribe;
+  /**
+   * Show a CSS cursor over the viewport, such as `grab`; null gives the viewport its own back.
+   * Absent: the viewport keeps its own cursor.
+   */
+  setCursor?(cursor: string | null): void;
   /** Draw (or with null, remove) an editor-only overlay under an id the tool owns. */
   setOverlay(id: string, shapes: ToolOverlayShape[] | null): void;
   /** Draw (or with null, remove) an editor-only mesh under an id the tool owns. */

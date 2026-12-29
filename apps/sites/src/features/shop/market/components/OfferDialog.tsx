@@ -343,7 +343,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         }
         // How much stays isn't said: an earlier authorization may have got in with more than this offer needs.
         const stays = authorized !== null || (phases.includes("approving") && phases.at(-1) === "signing");
-        if (declined(e) && stays) throw new Error("You declined the offer in your wallet, so it wasn't sent. The authorization stays.", { cause: e });
+        if (declined(e) && stays) throw new Error("You didn't sign the offer, so it wasn't sent. The authorization stays.", { cause: e });
         if (part === "authorize") {
           // Whatever stopped this press, the one sent before is over only when its record is.
           const out = isTxPending(e) ? e : account && approvalPending(chainId, account, marketplace) ? pending : null;
@@ -507,12 +507,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                   setExpiresAt(day);
                 },
                 expiresAtError: invalidDate,
+                failed: !!failure,
                 status: (
                   <>
-                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId)) } : failure} /> : null}
+                    {failure ? <WriteStatus state={failure === permit.state && isTxPending((failure.error as { cause?: unknown } | null)?.cause) ? { kind: "failed", error: new Error(stillConfirming(chainId), { cause: (failure.error as { cause: unknown }).cause }) } : failure} /> : null}
                     {balance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void balance.refetch()}>
                             Try again
@@ -523,7 +525,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : terms.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void terms.refetch()}>
                             Try again
@@ -534,7 +537,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : allowance.isError ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={() => void allowance.refetch()}>
                             Try again
@@ -545,7 +549,8 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                       </Alert>
                     ) : estate.retry ? (
                       <Alert
-                        tone="error"
+                        tone="warning"
+                        role="alert"
                         control={
                           <Button size="sm" variant="secondary" onClick={estate.retry}>
                             Try again

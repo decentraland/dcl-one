@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ShopEthereumChecks } from './ShopEthereumChecks'
+import { ShopEthereumFundsCheck } from './ShopEthereumFundsCheck'
 import { ShopEthereumReview } from './ShopEthereumReview'
 import { ShopEthereumSend } from './ShopEthereumSend'
 import type { ShopEthereumFunds } from './shopEthereumFunds'
@@ -25,9 +26,30 @@ describe('ShopEthereumChecks', () => {
     render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={onContinue} onRetry={noop} onClose={noop} />)
     expect(screen.getByTestId('ethereum-checks')).toHaveTextContent('This item is sold on Ethereum.')
     expect(row('MANA on Ethereum')).toHaveTextContent('120 needed · you have 150 Ready')
-    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (up to 0.0038) · you have 0.021 Ready')
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH Up to 0.0038 ETH · you have 0.021 Ready')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(onContinue).toHaveBeenCalledOnce()
+  })
+
+  it('should show the network fee in USD too once ETH/USD is known, and in ETH alone before', () => {
+    const { rerender } = render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH Up to 0.0038 ETH · you have 0.021 Ready')
+    rerender(<ShopEthereumChecks subject="This item" funds={funds()} ethUsd={USD.eth} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09) Up to 0.0038 ETH · you have 0.021 Ready')
+    // Only the fee: the MANA row shows no USD.
+    expect(row('MANA on Ethereum')).not.toHaveTextContent('$')
+  })
+
+  it("should draw an email account's fee on two lines with or without the rate, and a wallet's on one", () => {
+    const { rerender } = render(<ShopEthereumChecks subject="This item" funds={funds()} onContinue={noop} onRetry={noop} onClose={noop} />)
+    // The same two lines before the rate arrives and after: the row keeps its height.
+    expect(row('ETH for the network fee').querySelectorAll('br')).toHaveLength(1)
+    rerender(<ShopEthereumChecks subject="This item" funds={funds()} ethUsd={USD.eth} onContinue={noop} onRetry={noop} onClose={noop} />)
+    expect(row('ETH for the network fee').querySelectorAll('br')).toHaveLength(1)
+    expect(row('MANA on Ethereum').querySelectorAll('br')).toHaveLength(0)
+    rerender(<ShopEthereumFundsCheck funds={{ mana: { needed: 0n, balance: 0n }, eth: funds().eth }} feeOnly walletFee ethUsd={USD.eth} onRetry={noop} />)
+    expect(row('ETH for the network fee')).toHaveTextContent('About 0.0012 ETH (≈ $4.09) · you have 0.021')
+    expect(row('ETH for the network fee').querySelectorAll('br')).toHaveLength(0)
   })
 
   it('should name a rent for what it is', () => {
@@ -283,7 +305,7 @@ describe('ShopEthereumReview', () => {
     expect(box).not.toHaveTextContent('After this purchase')
     expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace spend the 120 MANA.')
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
-    expect(box).toHaveTextContent('confirming here sends both from your email account.')
+    expect(box).toHaveTextContent('Confirming here sends both from your email account.')
     expect(box).not.toHaveTextContent('≈')
   })
 
@@ -319,11 +341,17 @@ describe('ShopEthereumReview', () => {
     expect(box).toHaveTextContent('Network feeabout 0.0012 ETH≈ $4.09up to 0.0038')
   })
 
+  it('should work the fee in USD out from the ETH figure as it reads, rounded up, not from the fee before rounding', () => {
+    // 0.00201 ETH reads 0.0021: its USD is 0.0021's ($7.15), not 0.00201's ($6.84).
+    render(review({ usd: USD, fee: { likely: micro(2010), max: micro(3800) } }))
+    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Network feeabout 0.0021 ETH≈ $7.15up to 0.0038')
+  })
+
   it('should send one step when the MANA is already allowed', () => {
     const onConfirm = vi.fn()
     render(review({ steps: ['buy'], item: { name: 'Cap', kind: 'Wearable' }, onConfirm }))
     expect(screen.queryByRole('list')).toBeNull()
-    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('confirming here sends it from your email account.')
+    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Confirming here sends it from your email account.')
     fireEvent.click(screen.getByRole('button', { name: 'Buy' }))
     expect(onConfirm).toHaveBeenCalledOnce()
   })
@@ -488,6 +516,19 @@ describe('ShopEthereumSend', () => {
     expect(send).toHaveTextContent('If you cancel, the approval stays: a new try skips it.')
   })
 
+  it('should work a new fee in USD out from its about figure as it reads, rounded up', () => {
+    // 0.001601 ETH reads 0.0017: its USD is 0.0017's ($5.79), not 0.001601's ($5.45).
+    render(
+      <ShopEthereumSend
+        state={{ kind: 'fee-moved', steps: [{ step: 'buy', state: 'waiting' }], confirmedMax: micro(3000), fee: { likely: micro(1601), max: micro(5100) }, ethBalance: micro(21000) }}
+        usd={USD}
+        onConfirmFee={noop}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByText('Network fee now').nextElementSibling).toHaveTextContent('about 0.0017 ETH≈ $5.79')
+  })
+
   it('should show what each step cost when the buy was turned down after the approval', () => {
     render(
       <ShopEthereumSend
@@ -592,6 +633,8 @@ describe('ShopEthereumSend', () => {
     // At four decimals both read "up to 0.0011".
     expect(screen.getByText('You confirmed').nextElementSibling).toHaveTextContent('up to 0.00101 ETH')
     expect(screen.getByText('Network fee now').nextElementSibling).toHaveTextContent('about 0.001 ETHup to 0.00104 · you have 0.021')
+    // What the account has stays whole when the note breaks.
+    expect(screen.getByText('Network fee now').nextElementSibling?.textContent).toContain('0.00104 · you\u00a0have\u00a00.021')
   })
 
   it('should warn when the ETH no longer covers the new fee, and offer Buy ETH', () => {
@@ -721,7 +764,7 @@ describe('ShopEthereumSend', () => {
       <ShopEthereumSend state={complete} txUrl="https://etherscan.io/tx/0x4" onMyItems={onMyItems} onClose={onClose} />
     )
     const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
-    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! You can find it in the My Items tab.')
+    expect(screen.getByRole('status')).toHaveTextContent('Your purchase was successful! It shows in My Items in a few minutes.')
     // The item as the cart draws it (the NAME purchase ends the same way): its picture with its rarity, its name, what
     // it is and its price, above the line.
     const card = screen.getByTestId('ethereum-complete-item')
@@ -1019,6 +1062,14 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it('should show the Check again of one that may still go through busy while that read is under way', () => {
+    const { rerender } = render(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).not.toHaveAttribute('aria-busy', 'true')
+    rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={noop} busy onClose={noop} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent('It can still go through')
+  })
+
   it("should say in the failed screen's one warning box, above the link, what a new try reads first, leaving the fee's note a line", () => {
     const state = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
     const { rerender } = render(
@@ -1062,6 +1113,28 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     // Waiting for nobody: a new try is offered, and nothing is said about another transaction.
     rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} onClose={noop} />)
     expect(screen.queryByText(WAIT)).toBeNull()
+    // Read again with no other send known: Check again alone says nothing about another transaction.
+    rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onCheckAgain={noop} onClose={noop} />)
+    expect(screen.queryByText(WAIT)).toBeNull()
+    expect(screen.queryByText(/Another transaction from your account/)).toBeNull()
+  })
+
+  it('should say that an earlier transfer to someone else may still go through, not that it is on its way, when that is what a failed try or a new fee waits for', () => {
+    const EARLIER =
+      "An earlier transfer to someone else may still go through, so a new try can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."
+    const reverted = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(100) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0xe" waits="earlier-transfer" onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByText(EARLIER).closest('[data-tone="warning"]')).not.toBeNull()
+    expect(screen.queryByText(/on its way|once it ends/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    const moved = { kind: 'fee-moved', steps: [{ step: 'transfer', state: 'waiting' }], confirmedMax: micro(3800), fee: { likely: micro(1600), max: micro(5100) }, ethBalance: micro(21000) } as const
+    rerender(<ShopEthereumSend purpose="transfer" state={moved} txUrl="https://etherscan.io/tx/0xd" waits="earlier-transfer" onConfirmFee={noop} onCheckAgain={noop} onClose={noop} />)
+    expect(
+      screen.getByText(
+        "An earlier transfer to someone else may still go through, so your transfer can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/on its way|once it ends/)).toBeNull()
   })
 
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {

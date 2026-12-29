@@ -16,6 +16,7 @@ import { useSelectedEntity } from '../../../hooks/sdk/useSelectedEntity';
 import { useOutsideClick } from '../../../hooks/useOutsideClick';
 import { useSnapToggle } from '../../../hooks/editor/useSnap';
 import { useGizmoAlignment } from '../../../hooks/editor/useGizmoAlignment';
+import { useToolGizmo } from '../../../hooks/editor/useToolGizmo';
 import { useScenePreview } from '../../../hooks/useScenePreview';
 import { ROOT } from '../../../lib/sdk/tree';
 import { GizmoType } from '../../../lib/utils/gizmo';
@@ -55,7 +56,8 @@ export const BevyGizmos = withSdk(({ sdk }) => {
   // With nothing selected the tool still changes: it is remembered and applied to
   // the next entity the user selects.
   const [preferredGizmo, setPreferredGizmo] = useState(() => sdk.operations.getPreferredGizmo());
-  const activeGizmo = entity ? selection?.gizmo : preferredGizmo;
+  const { isToolBusy, remember, start } = useToolGizmo();
+  const activeGizmo = isToolBusy ? null : entity ? selection?.gizmo : preferredGizmo;
   useEffect(() => {
     if (!entity || selection?.gizmo === undefined) return;
     sdk.operations.setPreferredGizmo(selection.gizmo);
@@ -65,14 +67,17 @@ export const BevyGizmos = withSdk(({ sdk }) => {
   const chooseGizmo = useCallback(
     (gizmo: GizmoType) => {
       const next = gizmo !== GizmoType.FREE && activeGizmo === gizmo ? GizmoType.FREE : gizmo;
-      if (entity) {
+      if (isToolBusy) {
+        start(gizmo);
+        setPreferredGizmo(gizmo);
+      } else if (entity) {
         setSelection({ gizmo: next });
       } else {
-        sdk.operations.setPreferredGizmo(next);
+        remember(next);
         setPreferredGizmo(next);
       }
     },
-    [activeGizmo, entity, setSelection, sdk],
+    [activeGizmo, entity, isToolBusy, remember, setSelection, start],
   );
   const handleFreeGizmo = useCallback(() => chooseGizmo(GizmoType.FREE), [chooseGizmo]);
   const handlePositionGizmo = useCallback(() => chooseGizmo(GizmoType.POSITION), [chooseGizmo]);

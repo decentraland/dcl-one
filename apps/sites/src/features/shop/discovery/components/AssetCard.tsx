@@ -204,7 +204,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     else shopCartDrawer.open();
   };
 
-  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout.
+  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout. The one exception is an
+  // item on Ethereum, which only its owners sell: it shows what its cheapest copy costs, in MANA.
   const priceNode =
     price.kind === "credits" ? (
       showSale && price.compareAt ? (
@@ -311,7 +312,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
                 <Icon name={genderIco} />
               </span>
             ) : null}
-            {item.emoteLoop !== undefined ? (
+            {item.emoteLoop != null ? (
               <span
                 className={styles.chip}
                 data-variant="icon"

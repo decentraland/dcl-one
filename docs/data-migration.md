@@ -1117,6 +1117,7 @@ target, not missing development work.
 | Profiles, saved avatar appearance and Genesis scenes | Catalyst downloads records, signing proofs and files from production Catalyst peers. See [step 3](#3-copy-genesis-content-before-dependent-database-imports). World scenes use `worlds-content-server` instead. |
 | Avatar profile pictures | Content sync downloads those a profile stores as files; `catalyst content repair-profile-snapshots` recovers missing active-profile renders. Pictures served by the separate `profile-images` service are not in content: copy them or let the [profile image worker](adr/2026-12-01-profile-image-worker.md) draw them again, then compare active profiles. |
 | Asset bundles and registry | No importer. With `ASSET_BUNDLES_DIR` set, requesting an entity's manifest from the target's `/ab-cdn` stores its bundles. Compare every active entity with the source registry before stopping to read from it. |
+| Bevy variants, distant views and satellite tiles | No importer, and `/ab-cdn` does not serve Bevy variants. Copy the converter's bucket. See [converted client files](#converted-client-files). |
 | LAND/NFT ownership, sale catalogues and third-party wearable providers | Chain indexers and catalogue mirrors rebuild them. Offers, rentals and favorites use the database imports. See [step 6](#6-rebuild-chain-data-and-generated-caches). |
 | Current MANA prices | The price feed fetches current quotes; this does not copy old quotes. |
 | `dcl-lists`: `/pois` and `/banned-names` | The lists mirror downloads the values published by `dcl-lists.decentraland.org` and stores them in the target DB. |
@@ -1215,6 +1216,44 @@ objects, and compare target URLs and checksums with the source. Configuring
 a mount does not promote existing bundle caches to durable publications. Test required
 independent reads with target fallback/generation disabled. Do not infer an
 additional historical archive or registry history from a missing SQL importer.
+
+#### Converted client files
+
+The converter publishes Unity bundles, Bevy variants and distant views to one
+bucket, which can also hold the satellite tiles. Clients read it directly. No
+importer covers it. If the target keeps reading the source's bucket, closing the
+source account breaks the target.
+
+1. Create a bucket and a public address in the target's account. Allow anonymous
+   reads of objects only, never listing or writing. A missing file must answer 404,
+   not 403: clients read 404 as "not converted". If the storage answers 403,
+   translate it at the CDN. Browsers on other origins must be able to read it.
+2. List the source bucket with sizes and checksums. A converter that publishes for
+   several deployments can use one folder for each: compare them all, because a file
+   converted for the source may be missing from the folder the target reads.
+3. Copy inside the storage service, headers included (`Cache-Control`,
+   `Content-Encoding`). Copy manifests after the files they name. Keep the target's
+   file when both exist and the target's is newer.
+4. List the target again and compare every key, size and checksum. A file uploaded in
+   parts can change its storage checksum when copied: compare its bytes. The only
+   accepted differences are the newer target files kept in step 3; list them. Read
+   each active entity's Bevy manifest and check that every file it names exists.
+5. Make the **target's** converter write to the new bucket. Leave the source's
+   unchanged until the freeze. Copy again what was written to the old bucket in
+   between. Then change every setting that names the old address together:
+   `ABGEN_RESULT_CDN`, `ABGEN_UPSTREAM_AB_CDN` if it names the old bucket,
+   `SATELLITE_MAPS_UPSTREAM_URL` and the Explorer's `PUBLIC_ABGEN_CDN`.
+6. Move the clients that ignore `PUBLIC_ABGEN_CDN`: native clients, and `/play` on a
+   subdomain of `decentraland.*`. They read `abgen-cdn.<base domain>`. Point that name
+   at the new bucket's public address, not at the gateway, whose `/ab-cdn` refuses Bevy
+   variants. If the target does not own that name, start native clients with
+   `--abgen-cdn`. When the name still serves a live source, move it with the rest of
+   the DNS, in the freeze.
+7. Publish one scene and one item, and check that their files reach the new bucket. Do
+   it on the rehearsal clone. On the target, only after its writes open.
+
+An active entity without a Bevy manifest at the source is not a failed copy: the
+Explorer loads the original files. Count those entities separately.
 
 #### Requirements not established by the checked sources
 
