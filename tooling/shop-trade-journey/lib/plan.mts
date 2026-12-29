@@ -18,7 +18,6 @@ const GAS = {
   "relayed: pay with Credits": [520_000, 620_000, false], "relayed: pay for two with Credits": [740_000, 860_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [80_000, 120_000, false],
   "take a LAND's listing or offer": [350_000, 500_000, false], "transfer a LAND": [130_000, 220_000, false],
-  "list the old way": [130_000, 200_000, false], "offer the old way": [190_000, 260_000, false], "take an old offer": [200_000, 300_000, false],
   "rent": [350_000, 500_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
 type Gas = keyof typeof GAS;
@@ -33,18 +32,17 @@ export type Price = { gwei: number; how: "usual" | "high" };
 
 /** What each contract can be allowed: the Collection Store and Marketplace V3 to take MANA, the marketplace to move the
  * collection's items or the LANDs, and Rentals to take MANA and to hold LANDs. */
-type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates" | "sellsWearables" | "sellsNames" | "olderMarket" | "olderBids";
+type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates";
 /** Those that are for tokens, and not for MANA. */
-const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates", "sellsWearables", "sellsNames", "olderMarket"];
+const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates"];
 const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
-  holdsEstates: "the Rentals contract hold its Estates", sellsWearables: "the marketplace sell its wearables there", sellsNames: "the marketplace sell its NAMEs",
-  olderMarket: "the older marketplace sell its items", olderBids: "the older bids contract take its MANA",
+  holdsEstates: "the Rentals contract hold its Estates",
 };
 /** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
- * `estates`, `wearables`, `names`: how many Estates, wearables on Sepolia and NAMEs it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
-export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; wearables?: number; names?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
+ * `estates`: how many Estates it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
+export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
 export type Allows = boolean | "partly";
 /** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
 const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { does: string; gas: Gas }[] => {
@@ -69,16 +67,8 @@ class Cant extends Error {}
 /** The same for one that a run wouldn't even start, as it waits for something. */
 class Waits extends Cant {}
 
-/** What a wallet has of each kind, as it is called, and what lets the marketplace sell it. */
-type Pool = "tokens" | "estates" | "wearables" | "names";
-const POOLS: Record<Pool, { called: string; sells: Allowed }> = {
-  tokens: { called: "a token", sells: "items" }, estates: { called: "an Estate", sells: "items" }, wearables: { called: "a wearable", sells: "sellsWearables" }, names: { called: "a NAME", sells: "sellsNames" },
-};
-
 class Pages {
   readonly entry: Entry;
-  /** What the use case is about. */
-  pool: Pool = "tokens";
   readonly #at: Record<Who, Wallet>;
   readonly #price: Price;
   #open: { by: Who; what: string }[] = [];
@@ -119,13 +109,8 @@ class Pages {
     // An exact amount is used up by the payment that follows.
     this.#at[x].allows[what] = !exactly;
   }
-  /** How a permission is left by what was already counted. */
-  setsTo(x: Who, what: Allowed, on: boolean) {
-    this.#at[x].allows[what] = on;
-  }
   /** Every permission it has besides those three is turned off first. */
   noOthers(x: Who) {
-    for (const what of ["olderMarket", "olderBids"] as const) this.given(x, what, false);
     for (let n = 1; n <= (this.#at[x].others ?? 0); n++) this.send("setup", x, `Turns off another permission it has (${n})`, "disallow");
     this.#at[x].others = 0;
   }
@@ -142,14 +127,11 @@ class Pages {
     else this.relayed(x, does, "relayed: disallow", "Nothing: it turns a permission off.");
     this.#at[x].allows[what] = false;
   }
-  get sells(): Allowed {
-    return POOLS[this.pool].sells;
-  }
-  has(x: Who, what: Pool = this.pool) {
-    const { called } = POOLS[what];
+  has(x: Who, what: "tokens" | "estates" = "tokens") {
+    const called = what === "tokens" ? "a token" : "an Estate";
     if ((this.#at[x][what] ?? 0) > 0) return;
     if ((this.#at[other(x)][what] ?? 0) < 1) throw new Cant(`${x} needs ${called}, and neither wallet has one left`);
-    this.send("setup", other(x), `Gives ${x} ${called}, since it has none left`, this.entry.on === "Amoy" || what === "wearables" || what === "names" ? "transfer" : "transfer a LAND");
+    this.send("setup", other(x), `Gives ${x} ${called}, since it has none left`, this.entry.on === "Amoy" ? "transfer" : "transfer a LAND");
     this.gives(other(x), what);
   }
   /** A has a LAND whose rental is over. */
@@ -162,7 +144,7 @@ class Pages {
     this.#at.A.ended!--;
     this.#at.A.tokens++;
   }
-  gives(x: Who, what: Pool = this.pool) {
+  gives(x: Who, what: "tokens" | "estates" = "tokens") {
     this.#at[x][what] = (this.#at[x][what] ?? 0) - 1;
     this.#at[other(x)][what] = (this.#at[other(x)][what] ?? 0) + 1;
   }
@@ -294,34 +276,13 @@ const firstNew = (count: number, or: boolean) => (p: Pages) => {
 };
 const listedBy = (x: Who, then: (p: Pages) => void = () => {}, price?: string) => (p: Pages) => {
   p.has(x);
-  p.given(x, p.sells, true);
+  p.given(x, "items", true);
   p.lists(x, price);
   then(p);
 };
 const offeredBy = (x: Who, then: (p: Pages) => void = () => {}) => (p: Pages) => {
   p.offers(x);
   then(p);
-};
-/** One about something else than a run's items or a LAND. */
-const about = (pool: Pool, then: (p: Pages) => void) => (p: Pages) => {
-  p.pool = pool;
-  then(p);
-};
-const buysOne = listedBy("A", (p) => {
-  p.given("B", "market", false);
-  p.allows("B", "market", { relay: false, exactly: "1 MANA" });
-  p.send("use case", "B", "Buys it from A for 1 MANA", "take a listing or an offer");
-  p.sold("A");
-});
-const repricesOne = (p: Pages) => {
-  p.cancels("A");
-  p.lists("A", "1.5");
-  p.cancels("A");
-};
-const sendsOne = (p: Pages) => {
-  p.has("A");
-  p.send("use case", "A", "Transfers it to B", "transfer");
-  p.gives("A");
 };
 
 /** What each use case sends, in the order that it does. */
@@ -390,12 +351,6 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   }),
   "UC-15a": listedBy("A", (p) => p.cancels("A")),
   "UC-15b": listedBy("A", (p) => p.cancels("A", { relay: false })),
-  "UC-15d": (p) => {
-    p.has("A");
-    p.given("A", "olderMarket", true);
-    p.send("setup", "A", "Puts a token on sale on the older marketplace for 1 MANA", "list the old way");
-    p.send("use case", "A", "Takes that listing down", "cancel");
-  },
   "UC-16a": (p) => {
     p.has("B");
     p.given("A", "market", false);
@@ -420,15 +375,6 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "B", "Accepts A's offer of 1 MANA", "take a listing or an offer");
     p.sold("B");
   }),
-  "UC-18e": (p) => {
-    p.has("A");
-    // To that amount whatever it was, and the offer that is accepted uses it up.
-    p.send("setup", "B", "Lets the older bids contract take 1 MANA", "allow MANA");
-    p.setsTo("B", "olderBids", false);
-    p.send("setup", "B", "Offers 1 MANA for A's token on the older bids contract", "offer the old way");
-    p.send("use case", "A", "Accepts that offer", "take an old offer");
-    p.sold("A");
-  },
   "UC-19a": offeredBy("B", listedBy("A", undefined, "2")),
   "UC-19b": offeredBy("B", (p) => {
     p.given("A", "items", true);
@@ -524,24 +470,6 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "A", "Transfers a LAND to B", "transfer a LAND");
     p.gives("A");
   },
-  "UC-33a": about("names", buysOne),
-  "UC-33c": about("names", sendsOne),
-  "UC-33e": about("names", listedBy("A", repricesOne)),
-  "UC-43b": about("wearables", buysOne),
-  "UC-43c": about("wearables", (p) => {
-    p.has("A");
-    p.given("A", p.sells, false);
-    p.allows("A", p.sells, { relay: false });
-    p.lists("A");
-    repricesOne(p);
-  }),
-  "UC-43d": about("wearables", offeredBy("B", (p) => {
-    p.given("A", p.sells, false);
-    p.allows("A", p.sells, { relay: false });
-    p.send("use case", "A", "Accepts B's offer of 1 MANA for its wearable", "take a listing or an offer");
-    p.sold("A");
-  })),
-  "UC-43e": about("wearables", sendsOne),
   "UC-44d": (p) => {
     p.has("A", "estates");
     p.given("A", "holdsEstates", false);
@@ -558,10 +486,6 @@ export const SENDS: Record<string, (p: Pages) => void> = {
 
 /** Those that start from an Estate: only for them does a plan read who has one. */
 export const WITH_ESTATES: readonly string[] = ["UC-25b", "UC-44d", "UC-44e"];
-/** The same for the wearables on Sepolia. */
-export const WITH_WEARABLES: readonly string[] = ["UC-43b", "UC-43c", "UC-43d", "UC-43e"];
-/** The same for the NAMEs. */
-export const WITH_NAMES: readonly string[] = ["UC-33a", "UC-33c", "UC-33e"];
 
 /** What a kind of call costs, in POL or ETH. */
 export const costOf = (gas: Gas, { gwei, how }: Price) => (GAS[gas][how === "usual" ? 0 : 1] * gwei) / 1e9;

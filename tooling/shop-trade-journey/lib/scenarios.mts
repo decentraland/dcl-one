@@ -4,12 +4,11 @@ import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type 
 import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
-import { cents, centsDown, centsOf, creditsOf, creditsOff, HELD_MS, startsFrom } from "./credits.mts";
+import { cents, centsDown, creditsOf, creditsOff } from "./credits.mts";
 import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
 import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
 import { placeOf, type Place } from "./places.mts";
-import { allKnown } from "./direct.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
 import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCart, priceIn, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Priced, type Token } from "./shop.mts";
@@ -228,8 +227,8 @@ export type Sides = { from: Person; to: Person };
 /** Who sells and who buys, when nothing else is said. */
 const sides = (c: Context): Sides => ({ from: c.a, to: c.b });
 /** The sale in `sent`'s receipts: the buyer paid exactly the price, and the seller received its share of it. */
-export async function checkSale(c: Context, s: StepTools, token: Token, sent: () => Hex[], { from, to, via }: Sides & { via?: string } = sides(c)): Promise<string> {
-  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.chain, sent()), token, from.address, to.address, placeOf(c.chain.chain.id).mana, via), CHAIN_MS);
+export async function checkSale(c: Context, s: StepTools, token: Token, sent: () => Hex[], { from, to } = sides(c)): Promise<string> {
+  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.chain, sent()), token, from.address, to.address, placeOf(c.chain.chain.id).mana), CHAIN_MS);
   const price = parseEther(c.price);
   if (sale.paid !== price) throw new Error(`${to.name} paid ${mana(sale.paid)}, not ${c.price}`);
   // The Marketplace's fee and the creator's royalty come out of the price.
@@ -382,7 +381,6 @@ export const permissionsOff = (c: Context, x: Person): Step => ({
   actor: x.name,
   onFailure: "aside",
   async run(s) {
-    await allKnown(c);
     const { told, stuck } = await turnOff(c, s, x);
     if (stuck.length) throw new Error(`the page went on showing ${stuck.length} of them as on, until a reload: ${stuck.join("; ")}. The chain holds none`);
     return told;
@@ -492,8 +490,7 @@ const resale = (first: boolean): Scenario => ({
   },
 });
 
-/** `x` has Credits to spend: the site's mock card gives it some, at no charge, when it has few. A run that spends some starts
- * once none are on hold, or an older purchase that ends meanwhile would count as its own. */
+/** `x` has Credits to spend: the site's mock card gives it some, at no charge, when it has few. */
 export const hasCredits = (c: Context, x: Person, got: (credits: number) => void = () => {}): Step => ({
   name: `${x.name} has test Credits`, part: "given",
   actor: x.name,
@@ -505,7 +502,6 @@ export const hasCredits = (c: Context, x: Person, got: (credits: number) => void
       s.note(`The mock card gave ${x.name} ${c.topup} Credits`);
       credits = await balance();
     }
-    if (c.gas) credits = (await s.wait(`no Credits of ${x.name}'s to be on hold`, () => startsFrom(() => centsOf(x.key, x.address, c.sites), balance), HELD_MS)).had;
     got(credits);
     await x.page.goto(itemUrl(c.sites, c.item));
     await x.page.getByTestId("navbar-credits").first().waitFor({ timeout: PAGE_MS });

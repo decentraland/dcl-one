@@ -269,8 +269,8 @@ The run types the code that is mailed to the account, which it reads from an inb
 It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
 or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
 and again in each case that is about signing in, one at a time. It holds no coins or tokens, and only the
-Credits that the use cases by card bought for it. What another use case needs it to hold is staged, whatever it has. These
-cases send nothing with `--spend-gas` either: they are left out of it.
+Credits that the use cases by card bought for it, so what it holds is staged, whatever it has. These cases send nothing with
+`--spend-gas` either: they are left out of it.
 
 ### Sending
 
@@ -303,6 +303,8 @@ A use case that sends goes on where it stops without `--spend-gas`:
 - The use cases about a LAND or an Estate take a free one of A's or B's, and say that they wait for one when there is none. Before that
   they give the Shop five minutes to see what the batch last sent, since it may have freed one. All those about a LAND in one batch need
   three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
+- Those that sell or transfer a wearable or a NAME of their own on Ethereum (UC-43b to UC-43e, UC-33a, UC-33c and UC-33e) run only without
+  `--spend-gas`, up to their first signature or transaction. They say that they wait for one when neither A nor B has any.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
 it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
@@ -414,11 +416,7 @@ A step pictures the forms as they open and as they are filled, and any other scr
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says
 what it was asked. The time spent on pictures doesn't count in the step's.
 
-Never run two that send at once with the same wallets. A cancellation on the older contracts names a token and no
-listing, so another run's could be cancelled. While nobody knows what became of something that was sent, no cleaning sends
-anything else: it fails, and says what may be left. The batch then sends nothing else on that testnet, and
-fails, also when that was its last use case; the other testnet goes on. A top-up from the treasury that has no receipt stops it
-the same way, even if it is mined later. One that never went out only fails its use case.
+Never run two that send at once with the same wallets.
 
 The first sign-in of a wallet offers to create a profile. The run skips it, since that asks to accept terms.
 
@@ -436,7 +434,8 @@ there with viem. It names its account only to a page that asked to connect. Only
   meta-transaction domains carry it), or names no chain at all;
 - a transaction for a chain other than the current one, or to a contract outside Amoy's trade contracts
   (MANA, the marketplaces, the bid contract, the collection store) and the token's collection, or on Sepolia outside MANA,
-  the marketplaces, the Rentals contract, the NAME sales and the LAND, Estate and NAME registries; in the
+  the marketplaces, the Rentals contract, the NAME sales, the LAND, Estate and NAME registries and
+  the one collection of wearables that the use cases trade on Sepolia; in the
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;

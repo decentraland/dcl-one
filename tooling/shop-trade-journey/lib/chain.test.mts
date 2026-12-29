@@ -38,14 +38,6 @@ describe("saleIn", () => {
   const token = { contract: COLLECTION, tokenId: "7" };
   it("adds up all the buyer paid and what reached the seller", () =>
     assert.deepEqual(saleIn([receipt(mana(B, A, 975n), mana(B, FEES, 25n), nft(COLLECTION, A, B, 7n))], token, A, B, AMOY_MANA), { hash: HASH, paid: 1000n, received: 975n }));
-  it("follows a token by way of the contract that it is known to go through, and by no other way", () => {
-    const by = (via: string | undefined, ...path: Hex[]) => saleIn([receipt(mana(B, A, 1000n), ...path.slice(1).map((to, n) => nft(COLLECTION, path[n]!, to, 7n)))], token, A, B, AMOY_MANA, via)?.received;
-    assert.deepEqual([by(OTHER, A, OTHER, B), by(undefined, A, B)], [1000n, 1000n]);
-    const wrong: [string | undefined, ...Hex[]][] = [[OTHER, A, OTHER], [OTHER, A, FEES, B], [OTHER, A, B], [undefined, A, OTHER, B], [undefined, B, A], [undefined, A, B, FEES], [OTHER, A, OTHER, B, FEES], [undefined, A, B, A]];
-    for (const [via, ...path] of wrong) assert.equal(by(via, ...path), undefined, path.join());
-    // Out of order, and with a step missing between them.
-    for (const [one, two] of [[nft(COLLECTION, OTHER, B, 7n), nft(COLLECTION, A, OTHER, 7n)], [nft(COLLECTION, A, FEES, 7n), nft(COLLECTION, OTHER, B, 7n)]] as const) assert.equal(saleIn([receipt(one, two)], token, A, B, AMOY_MANA, OTHER), undefined);
-  });
   it("is nothing for another token, or one that went the other way", () =>
     assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 8n)), receipt(nft(COLLECTION, B, A, 7n))], token, A, B, AMOY_MANA), undefined));
   it("counts no other contract's amounts as MANA", () =>

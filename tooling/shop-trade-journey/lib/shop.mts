@@ -2,7 +2,6 @@
 // token up for sale, change its price or take it down, and make, accept or cancel an offer. The dialogs ask for an
 // authorization first when the wallet has not given it yet.
 import type { Locator, Page } from "playwright-core";
-import { isAddress } from "viem";
 import type { StepTools } from "./evidence.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
 
@@ -362,47 +361,6 @@ export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/
 function fieldOf(x: unknown, name: string): unknown {
   if (typeof x !== "object" || x === null || !(name in x)) throw new Error(`the site's answer has no “${name}”`);
   return (x as Record<string, unknown>)[name];
-}
-const listOf = (x: unknown, name: string): unknown[] => {
-  const list = fieldOf(x, name);
-  if (!Array.isArray(list)) throw new Error(`the site's answer has no list of “${name}”`);
-  return list;
-};
-function addressOf(x: unknown, name: string): string {
-  const said = fieldOf(x, name);
-  if (typeof said !== "string" || !isAddress(said, { strict: false })) throw new Error(`the site's answer has a “${name}” that is no address`);
-  return said.toLowerCase();
-}
-/** That what the site answers is about this token, and no other. */
-function isAbout(x: unknown, t: Token): void {
-  if (addressOf(x, "contractAddress") !== t.contract.toLowerCase() || fieldOf(x, "tokenId") !== t.tokenId) throw new Error("the site answers about another token");
-}
-/** The price in wei of an open order or offer. */
-function openPrice(x: unknown): string {
-  const [price, status] = [fieldOf(x, "price"), fieldOf(x, "status")];
-  if (status !== "open" || typeof price !== "string" || !/^\d+$/.test(price)) throw new Error(`the site shows as open one that is “${String(status)}”, at “${String(price)}”`);
-  return price;
-}
-/** At how much a token is on sale, in wei, or null when the Shop says that it isn't. Undefined while it doesn't answer or doesn't know
- * the token. It throws at an answer that says neither. */
-export async function saleOf(sites: string, t: Token): Promise<string | null | undefined> {
-  const said = await shopApi<unknown>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`);
-  const row = said === undefined ? undefined : listOf(said, "data")[0];
-  if (row === undefined) return undefined;
-  isAbout(fieldOf(row, "nft"), t);
-  const order = fieldOf(row, "order");
-  return order === null ? null : openPrice(order);
-}
-/** How much `bidder` offers for a token, in wei, one for each open offer. The same way. */
-export async function bidsOf(sites: string, t: Token, bidder: string): Promise<string[] | undefined> {
-  const said = await shopApi<unknown>(sites, `bids?contractAddress=${t.contract}&tokenId=${t.tokenId}&status=open&limit=100`);
-  if (said === undefined) return undefined;
-  // Each is looked at whole before any is left out: one that can't be read could be the bidder's.
-  const offers = listOf(fieldOf(said, "data"), "results").map((o) => {
-    isAbout(o, t);
-    return { by: addressOf(o, "bidder"), wei: openPrice(o) };
-  });
-  return offers.filter((o) => o.by === bidder.toLowerCase()).map((o) => o.wei);
 }
 /** The last block whose LAND and Estate owners the site shows: null when it says that it shows none yet, and undefined while it
  * doesn't answer. */

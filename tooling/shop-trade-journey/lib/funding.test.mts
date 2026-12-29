@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it } from "node:test";
 import { parseEther, type Hex } from "viem";
 import { polygonAmoy, sepolia } from "viem/chains";
-import { planTopUps, targetFunds, topUp, treasuryShortfall, Unconfirmed, type ChainClient } from "./funding.mts";
-import { turns } from "./mode.mts";
+import { planTopUps, targetFunds, topUp, treasuryShortfall, type ChainClient } from "./funding.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 
 const A = `0x${"a".repeat(40)}` as Hex;
@@ -58,54 +57,5 @@ describe("topUp", () => {
     const chain = { chain: sepolia, getChainId: async () => polygonAmoy.id } as unknown as ChainClient;
     await assert.rejects(topUp(chain, `0x${"1".repeat(64)}`, [], (hash) => sent.push(hash)), /the RPC is on chain 80002, not Sepolia/);
     assert.deepEqual(sent, []);
-  });
-  /** Two use cases of a batch, one after the other, whose windows send nothing: each one's start needs the same top-up. `ends`: what
-   * becomes of the first transfer. It gives how each ended, how many transfers the node got, and what the batch was told. */
-  async function twice(t: TestContext, ends: "mined" | "times out" | "lost" | "refused as known" | "reverts" | "can't be prepared") {
-    const got: Hex[] = [];
-    const told: string[] = [];
-    const sent: Hex[] = [];
-    let late = false;
-    t.mock.method(globalThis, "fetch", async (_: string, { body }: { body: string }) => {
-      const { id, method, params } = JSON.parse(body) as { id: number; method: string; params: Hex[] };
-      const says = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
-      const fails = (message: string, code = 3) => Response.json({ jsonrpc: "2.0", id, error: { code, message } });
-      if (method === "eth_fillTransaction") return fails("the method does not exist", -32601);
-      if (method === "eth_chainId") return says("0x13882");
-      if (method === "eth_getTransactionCount") return says("0x0");
-      if (method === "eth_estimateGas") return ends === "can't be prepared" ? fails("execution reverted") : says("0x5208");
-      if (method !== "eth_sendRawTransaction") return fails(`not expected: ${method}`);
-      got.push(params[0]!);
-      if (ends === "lost") return new Response("gone", { status: 400 });
-      return ends === "refused as known" ? fails("already known") : says(`0x${"9".repeat(64)}`);
-    });
-    const chain = {
-      chain: polygonAmoy, getChainId: async () => polygonAmoy.id, getTransactionCount: async () => 0, getBalance: async () => parseEther("9"), readContract: async () => parseEther("9"),
-      getBlock: async () => ({ baseFeePerGas: 1n }), estimateMaxPriorityFeePerGas: async () => 1n,
-      waitForTransactionReceipt: async () => (ends === "times out" && !late ? Promise.reject(new Error("Timed out")) : { status: ends === "reverts" ? "reverted" : "success" }),
-    } as unknown as ChainClient;
-    const at = turns<string>(0, (on, why) => void told.push(`${on}: ${why.replace(/0x\w+/, "0x")}`));
-    let unconfirmed: string | null = null;
-    const goes = () => at("Amoy", {
-      waits: async () => null, stops: async () => null, stuck: async () => unconfirmed, ended: () => "blocked", sent: () => 0,
-      run: () => topUp(chain, `0x${"1".repeat(64)}`, [{ to: A, name: "A", gas: 0n, mana: 1n }], (hash) => sent.push(hash), "https://rpc.example.com").then(() => "passed", (e: Error) => {
-        if (e instanceof Unconfirmed) unconfirmed = e.message;
-        return "failed";
-      }),
-    });
-    const first = await goes();
-    // The first one is mined at last.
-    late = true;
-    const second = await goes();
-    t.mock.restoreAll();
-    return { ended: [first, second], got: got.length, kept: sent.length, stopped: told.length };
-  }
-  it("is never sent again by the next use case once one has no receipt, even if it is mined later", async (t) => {
-    for (const ends of ["times out", "lost", "refused as known"] as const) assert.deepEqual(await twice(t, ends), { ended: ["failed", "blocked"], got: 1, kept: 1, stopped: 1 }, ends);
-  });
-  it("goes on after one that is known to have ended, or that never went out", async (t) => {
-    assert.deepEqual(await twice(t, "mined"), { ended: ["passed", "passed"], got: 2, kept: 2, stopped: 0 });
-    assert.deepEqual(await twice(t, "reverts"), { ended: ["failed", "failed"], got: 2, kept: 2, stopped: 0 });
-    assert.deepEqual(await twice(t, "can't be prepared"), { ended: ["failed", "failed"], got: 0, kept: 0, stopped: 0 });
   });
 });

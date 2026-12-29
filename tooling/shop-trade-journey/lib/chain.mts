@@ -32,14 +32,11 @@ export const mintsIn = (receipts: TransactionReceipt[], collection: string, to: 
 export const mintsAfter = async (chain: ChainClient, collection: string, to: Hex, block: bigint): Promise<Minted[]> =>
   minted(await chain.getContractEvents({ address: collection as Hex, abi: erc721Abi, eventName: "Transfer", args: { from: zeroAddress, to }, fromBlock: block + 1n }), collection, to);
 
-/** The sale of `token` among `receipts`: all the MANA the buyer paid in it, and what the seller got. The token goes from one to
- * the other and nowhere else, or by way of `via`, a contract that takes it first. */
-export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string, mana: Hex, via?: string): Sale | undefined {
+/** The sale of `token` among `receipts`: all the MANA the buyer paid in it, and what the seller got. */
+export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string, mana: Hex): Sale | undefined {
   for (const receipt of receipts) {
     const moved = parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, token.contract)) });
-    const went = moved.filter((l) => String(l.args.tokenId) === token.tokenId);
-    const stops = [seller, ...(via ? [via] : []), buyer];
-    if (went.length !== stops.length - 1 || !went.every((l, n) => same(l.args.from, stops[n]!) && same(l.args.to, stops[n + 1]!))) continue;
+    if (!moved.some((l) => same(l.args.from, seller) && same(l.args.to, buyer) && String(l.args.tokenId) === token.tokenId)) continue;
     const amounts = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, mana)) });
     const sum = (side: "from" | "to", who: string) => amounts.filter((l) => same(l.args[side], who)).reduce((total, l) => total + l.args.value, 0n);
     return { hash: receipt.transactionHash, paid: sum("from", buyer), received: sum("to", seller) };

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it } from "node:test";
 import type { Page } from "playwright-core";
 import type { StepTools } from "./evidence.mts";
-import { bidsOf, figure, priceIn, followPurchase, saleOf } from "./shop.mts";
+import { figure, priceIn, followPurchase } from "./shop.mts";
 
 /** Something a page shows. `off`: how a button says that it can't be pressed. */
 type Shown = { id: string; words?: string; off?: "disabled" | "aria-disabled"; pressed?: () => void };
@@ -55,43 +55,5 @@ describe("a figure that the Shop shows", () => {
   it("is a price only when there is one, over zero", () => {
     assert.deepEqual(["Buy with Credits 6 6 Credits", "0.87"].map(priceIn), [6, 0.87]);
     for (const none of ["—", "", "0 Credits"]) assert.throws(() => priceIn(none), /shows no price/);
-  });
-});
-
-describe("what the Shop says of a token's listing and offers", () => {
-  const [ITEMS, B] = ["cc", "bb"].map((x) => `0x${x.repeat(20)}`) as [string, string];
-  const token = { contract: ITEMS, tokenId: "7" };
-  const nft = { contractAddress: ITEMS, tokenId: "7" };
-  const open = { price: "5", status: "open" };
-  const says = (t: TestContext, body: unknown, status = 200) => void t.mock.method(globalThis, "fetch", async () => Response.json(body, { status }));
-  const sale = () => saleOf("https://testnet.example.com", token);
-  const bids = () => bidsOf("https://testnet.example.com", token, B.toUpperCase().replace("0X", "0x"));
-  it("is a price, or that there is none", async (t) => {
-    says(t, { data: [{ nft, order: open }] });
-    assert.equal(await sale(), "5");
-    says(t, { data: [{ nft, order: null }] });
-    assert.equal(await sale(), null);
-    says(t, { data: { results: [{ ...nft, ...open, bidder: B }, { ...nft, ...open, bidder: ITEMS }] } });
-    assert.deepEqual(await bids(), ["5"]);
-    says(t, { data: { results: [{ ...nft, ...open, bidder: ITEMS }] } });
-    assert.deepEqual(await bids(), []);
-    says(t, { data: { results: [] } });
-    assert.deepEqual(await bids(), []);
-  });
-  it("is nothing while it doesn't answer, or doesn't know the token", async (t) => {
-    says(t, {}, 503);
-    assert.deepEqual([await sale(), await bids()], [undefined, undefined]);
-    says(t, { data: [] });
-    assert.equal(await sale(), undefined);
-  });
-  it("is never that there is none at an answer that doesn't say it", async (t) => {
-    for (const bad of [{}, { data: null }, { data: [{}] }, { data: [{ nft }] }, { data: [{ nft, order: {} }] }, { data: [{ nft, order: { price: "5" } }] }, { data: [{ nft, order: { ...open, status: "sold" } }] }, { data: [{ nft, order: { ...open, price: 5 } }] }, { data: [{ nft: { ...nft, tokenId: "8" }, order: null }] }, { data: [{ nft: { ...nft, contractAddress: [ITEMS] }, order: null }] }]) {
-      says(t, bad);
-      await assert.rejects(sale(), /the site/, JSON.stringify(bad));
-    }
-    for (const bad of [{}, { data: {} }, { data: { results: {} } }, { data: { results: [{}] } }, ...[{ price: "5", status: undefined }, { bidder: null }, { bidder: [B] }, { bidder: "nobody" }, { tokenId: "8" }, { contractAddress: B }, { contractAddress: [ITEMS] }, { bidder: ITEMS, status: "sold" }].map((other) => ({ data: { results: [{ ...nft, ...open, bidder: B, ...other }] } }))]) {
-      says(t, bad);
-      await assert.rejects(bids(), /the site/, JSON.stringify(bad));
-    }
   });
 });

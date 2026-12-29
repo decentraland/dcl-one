@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, parseEther, zeroHash, type Hex } from "viem";
 import { askedToSend, askedToSign, CALLS, type Asked } from "./asked.mts";
-import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, AMOY_MANA, AMOY_OLD_BIDS, AMOY_OLD_MARKET } from "./contracts.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, AMOY_MANA } from "./contracts.mts";
 import { cancelCall } from "./direct.mts";
 import { expecting, type Stops } from "./evidence.mts";
-import { accepts, acceptsTheOldWay, cancels, cancelsTheOldWay, either, inAnyOrder, letsSpendMana, MARKETPLACE, onlyThe, opensSales, payment, publishes, sellsNew, STORE } from "./stops.mts";
+import { accepts, cancels, either, inAnyOrder, letsSpendMana, MARKETPLACE, onlyThe, opensSales, payment, publishes, sellsNew, STORE } from "./stops.mts";
 
 const asked = (what: string): Asked => ({ what });
 const only = (what: string): Stops => (a) => {
@@ -112,28 +112,6 @@ describe("what a creator's wallet is asked", () => {
     for (const uses of [0, 101]) assert.throws(() => stops(lists({ more: { uses } })), /no more than 100 times/);
     for (const more of [{ effective: Math.floor(Date.now() / 1000) + 3600 }, { allowedRoot: `0x${"ab".repeat(32)}` }]) assert.throws(() => stops(lists({ more })), /for anyone to take, from now on/);
     assert.throws(() => stops(lists({ at: AMOY_CREDITS_MANAGER })), /on Marketplace V3/);
-  });
-});
-
-describe("what goes to the older contracts", () => {
-  const [A, B, ITEMS] = ["aa", "bb", "cc"].map((x) => `0x${x.repeat(20)}` as Hex) as [Hex, Hex, Hex];
-  const token = { contract: ITEMS, tokenId: "7" };
-  const by = { from: A, chain: 80002 };
-  const sent = (to: string, data: Hex) => askedToSend({ to, data }, by);
-  it("is the listing of that token, taken down on that marketplace", () => {
-    const cancel = (to: string, id = 7n) => sent(to, encodeFunctionData({ abi: CALLS, functionName: "cancelOrder", args: [ITEMS, id] }));
-    assert.match(cancelsTheOldWay(token)(cancel(AMOY_OLD_MARKET)), /take down the listing of token #7 on the older marketplace/);
-    assert.throws(() => cancelsTheOldWay(token)(cancel(AMOY_OLD_MARKET, 8n)), /of the token on the screen/);
-    assert.throws(() => cancelsTheOldWay(token)(cancel(MARKETPLACE)), /on the older marketplace/);
-  });
-  it("is that token, sent to that contract for that offer", () => {
-    const [bid, another] = ["11", "22"].map((x) => `0x${x.repeat(32)}` as Hex) as [Hex, Hex];
-    const sends = (to: string, data: Hex) => sent(ITEMS, encodeFunctionData({ abi: CALLS, functionName: "safeTransferFrom", args: [A, to as Hex, 7n, data] }));
-    const stops = acceptsTheOldWay(token, A, bid);
-    assert.match(stops(sends(AMOY_OLD_BIDS, bid)), /transfer token #7/);
-    assert.throws(() => stops(sends(AMOY_OLD_BIDS, another)), /for the offer on the screen/);
-    assert.throws(() => stops(sends(B, bid)), /from its owner to that contract/);
-    assert.throws(() => stops(sent(ITEMS, encodeFunctionData({ abi: CALLS, functionName: "safeTransferFrom", args: [A, AMOY_OLD_BIDS as Hex, 7n] }))), /for the offer on the screen/);
   });
 });
 

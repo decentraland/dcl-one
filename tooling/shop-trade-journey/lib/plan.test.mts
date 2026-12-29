@@ -5,12 +5,12 @@ import { CASES } from "./cases.mts";
 import { capAmoy, MAX_GWEI } from "./fees.mts";
 import { forecastText, leavesOut, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
 import { whyStop } from "./mode.mts";
-import { SEPOLIA_ESTATES, SEPOLIA_MASKS, SEPOLIA_RENTALS } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { costBy, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, WITH_NAMES, WITH_WEARABLES, type Price, type Start, type Wallet } from "./plan.mts";
+import { costBy, planOf, relayCalls, SENDS, shortOf, WITH_ESTATES, type Price, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 
-const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, estates: 1, wearables: 1, names: 1, ended: 1, allows: {}, ...more });
+const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, estates: 1, ended: 1, allows: {}, ...more });
 const both = (a: Partial<Wallet> = {}, b: Partial<Wallet> = {}): Start => ({ Amoy: { A: wallet(a), B: wallet(b) }, Sepolia: { A: wallet(a), B: wallet(b) } });
 const TARGET = { Amoy: { gas: parseEther("0.15"), mana: parseEther("3") }, Sepolia: { gas: parseEther("0.05"), mana: parseEther("3") } };
 const casesOf = (ids: string) => ids.split(" ").map((id) => CASES.find((s) => s.id === id)!);
@@ -109,27 +109,8 @@ describe("the plan", () => {
     assert.equal(sent("UC-44e UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 0);
     assert.equal(sent("UC-25b UC-44d", estates(1, 0)).filter((t) => t.includes("setup")).length, 1);
   });
-  it("follows a NAME and a wearable on Sepolia apart from each other and from the LANDs", () => {
-    const names = (a: number, b: number) => both({ tokens: 0, wearables: 0, names: a }, { tokens: 0, wearables: 0, names: b });
-    for (const id of WITH_NAMES) assert.deepEqual([sent(id, names(0, 1))[0], sent(id, names(0, 0))], [`${id} setup: B, transfer`, []], id);
-    assert.deepEqual(sent("UC-33e", names(1, 0)), ["UC-33e setup: A, allow items", "UC-33e use case: A, cancel", "UC-33e use case: A, cancel", "end, Sepolia cleanup: A, disallow"]);
-    const masks = (a: number, b: number, allows: Wallet["allows"] = {}) => both({ tokens: 0, wearables: a, allows }, { tokens: 0, wearables: b });
-    for (const id of WITH_WEARABLES) {
-      const own = sent(id, masks(1, 0));
-      assert.equal(sent(id, masks(0, 1))[0], `${id} setup: B, transfer`, id);
-      assert.deepEqual([own.some((x) => x.includes("setup: B, transfer")), sent(id, masks(0, 0)), !!plan(id, masks(0, 0))[0]!.cant], [false, [], true], id);
-    }
-    assert.deepEqual(sent("UC-43c", masks(1, 0)), ["UC-43c use case: A, allow items", "UC-43c use case: A, cancel", "UC-43c use case: A, cancel", "end, Sepolia cleanup: A, disallow"]);
-    // The marketplace selling its LANDs is another permission.
-    assert.deepEqual(sent("UC-43c", masks(1, 0, { items: true })), sent("UC-43c", masks(1, 0)));
-    assert.equal(sent("UC-43c", masks(1, 0, { sellsWearables: true }))[0], "UC-43c setup: A, disallow");
-    // One that was sold is the other's to give back.
-    assert.ok(sent("UC-43b UC-43e", masks(1, 0)).includes("UC-43e setup: B, transfer"));
-  });
-  it("reads who has an Estate or a wearable for all that starts from one, and for nothing else", () => {
-    const unread = both({ estates: undefined, wearables: undefined, names: undefined }, { estates: undefined, wearables: undefined, names: undefined });
-    for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/a wearable/.test(plan(id, unread)[0]!.cant ?? ""), WITH_WEARABLES.includes(id), id);
-    for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/a NAME/.test(plan(id, unread)[0]!.cant ?? ""), WITH_NAMES.includes(id), id);
+  it("reads who has an Estate for all that starts from one, and for nothing else", () => {
+    const unread = both({ estates: undefined }, { estates: undefined });
     for (const { id } of CASES.filter((s) => s.sends)) assert.equal(/an Estate/.test(plan(id, unread)[0]!.cant ?? ""), WITH_ESTATES.includes(id), id);
   });
   it("turns the Rentals contract off for Estates first, and leaves it as it was, whatever it is for LANDs", () => {
@@ -163,15 +144,6 @@ describe("the plan", () => {
   it("turns off a permission before a smaller one, on Sepolia", () => {
     const market = (on: boolean) => sent("UC-25c", both({ allows: { items: true } }, { allows: { market: on } })).filter((t) => t.includes("B, disallow")).length;
     assert.deepEqual([market(true), market(false)], [2, 1]);
-  });
-  it("sets the older contracts' permissions from what they were, and leaves them so", () => {
-    const allows = (ids: string, start?: Start) => sent(ids, start).filter((t) => /allow/.test(t)).map((t) => t.replace(/^.*?(setup|cleanup)/, "$1"));
-    const listed = both({ allows: { olderMarket: true } });
-    assert.deepEqual([allows("UC-15d"), allows("UC-15d", listed)], [["setup: A, allow items", "cleanup: A, disallow"], []]);
-    // The offer that is accepted uses up what it was for.
-    assert.deepEqual(allows("UC-18e"), ["setup: B, allow MANA"]);
-    for (const was of [true, "partly"] as const) assert.deepEqual(allows("UC-18e", both({}, { allows: { olderBids: was } })), ["setup: B, allow MANA", "cleanup: B, allow MANA"]);
-    assert.deepEqual(allows("UC-15d UC-18e UC-15d", both({}, { allows: { olderBids: true } })), ["setup: A, allow items", "setup: B, allow MANA", "cleanup: A, disallow", "cleanup: B, allow MANA"]);
   });
   it("turns off every other permission, and puts them back", () => {
     const allows = { store: true, market: true, items: true };
@@ -269,11 +241,9 @@ it("a plan goes by each testnet's own limit", async (t) => {
   assert.deepEqual([(await readNow(asked, SEPOLIA, [])).start.Sepolia.A.ended, (await readNow(asked, AMOY, [])).start.Amoy.A.ended], [1, 0]);
 });
 
-it("a plan asks the Shop for Estates or wearables only when a use case starts from one", async (t) => {
+it("a plan asks the Shop for Estates only when a use case starts from one", async (t) => {
   let estates = 0;
-  let masks = 0;
   t.mock.method(globalThis, "fetch", async (url: string | URL) => {
-    if (String(url).toLowerCase().includes(SEPOLIA_MASKS)) masks++;
     if (!String(url).toLowerCase().includes(SEPOLIA_ESTATES)) return Response.json({ data: String(url).includes("rentals-listings") ? { results: [] } : [] });
     estates++;
     return new Response(null, { status: 503 });
@@ -284,9 +254,6 @@ it("a plan asks the Shop for Estates or wearables only when a use case starts fr
   const who = `0x${"aa".repeat(20)}` as const;
   const asked = { origin: "https://testnet.example.com", item: { contract: who, itemId: "0" }, wallets: { A: who, B: who, "the treasury": who, "the relay": null }, at: { Sepolia: { chain, target: TARGET.Sepolia, maxGas: 1, maxBatchGas: 1 } } } as unknown as Asked;
   const { A } = (await readNow(asked, SEPOLIA, casesOf("UC-31a"))).start.Sepolia;
-  assert.deepEqual([masks, "wearables" in A], [0, false]);
-  assert.equal((await readNow(asked, SEPOLIA, casesOf("UC-43e"))).start.Sepolia.A.wearables, 0);
-  assert.ok(masks > 0);
   assert.deepEqual([estates, "estates" in A, A.allows.holds, A.allows.holdsEstates, A.others], [0, false, false, true, 0]);
   await assert.rejects(readNow(asked, SEPOLIA, casesOf("UC-31a UC-44e")), /the Shop doesn't say/);
   assert.ok(estates > 0);

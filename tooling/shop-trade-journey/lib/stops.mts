@@ -2,7 +2,7 @@
 // the screen promised, and throws when it is another one, or for another price, token or contract.
 import { parseEther, type Hex } from "viem";
 import { assets, callIn, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
-import { AMOY_OLD_BIDS, AMOY_OLD_MARKET, AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
 import { CREDIT as CENTS, cents } from "./credits.mts";
 import type { Maybe, Stops } from "./evidence.mts";
 import { cancelCall } from "./direct.mts";
@@ -147,21 +147,6 @@ export const onlyThe = (made: () => { signer: Hex; trade: SignedTrade } | undefi
   const { signer, trade } = wanted;
   if ((asked.call!.args[0] as unknown[]).length !== 1 || !same(asked.contract, trade.contract) || asSigned(asked.call) !== asSigned(callIn(cancelCall(signer, trade)))) throw new Error(`the wallet was asked ${asked.what}, and it isn't about the one that was signed in this run`);
   return said;
-};
-
-/** A listing on the older marketplace comes down with a call of the wallet's own. */
-export const cancelsTheOldWay = (token: Token): Stops => (asked) => {
-  must(called(asked, "cancelOrder", AMOY_OLD_MARKET) && paidBy(asked, true), asked, `to take down a listing on the older marketplace, ${how(true)}`);
-  must(same(asked.call!.args[0], token.contract) && String(asked.call!.args[1]) === token.tokenId, asked, "of the token on the screen");
-  return ends(asked);
-};
-/** An offer on the older contract is taken by sending it the token, with the offer's id. */
-export const acceptsTheOldWay = (token: Token, from: string, bid: string): Stops => (asked) => {
-  must(asked.call?.name === "safeTransferFrom" && same(asked.contract, token.contract) && paidBy(asked, true), asked, `to send the token to the older bids contract, ${how(true)}`);
-  const [sender, receiver, id, data] = asked.call!.args;
-  must(same(sender, from) && same(receiver, AMOY_OLD_BIDS) && String(id) === token.tokenId, asked, "from its owner to that contract");
-  must(same(data, bid), asked, "for the offer on the screen, and no other");
-  return ends(asked);
 };
 export const transfers = (token: Token, from: string, to: string, gas = false, at: Place = AMOY): Stops => (asked) => {
   must(["transferFrom", "safeTransferFrom"].includes(asked.call?.name ?? "") && same(asked.contract, token.contract) && paidBy(asked, gas), asked, `to transfer the token, ${how(gas)}`, at);

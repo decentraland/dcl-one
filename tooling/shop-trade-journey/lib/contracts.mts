@@ -18,8 +18,6 @@ export const AMOY_TRADE_CONTRACTS = [
   "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d", // BidV2
   "0xe36abc9ec616c83caaa386541380829106149d68", // CollectionStore
 ];
-/** From before the marketplace of signed trades: its listings and its offers are on the chain itself. */
-export const [AMOY_OLD_MARKET, AMOY_OLD_BIDS] = [AMOY_TRADE_CONTRACTS[4]!, AMOY_TRADE_CONTRACTS[5]!];
 /** Publishes creators' collections, and takes the fee in MANA. */
 export const AMOY_COLLECTION_MANAGER = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849" as const;
 /** What a publication names: they decide the collection's address, and who can approve it. */
@@ -29,11 +27,11 @@ export const AMOY_COLLECTION_FACTORY = "0x802de0c509add2ee29de24de7225daaff4741c
 // Sepolia, where LAND, Estates and NAMEs are: the `sepolia` list of the same file, as the Shop names them in
 // library/shop/land/contracts.ts and library/shop/market/lib/contracts.ts.
 export const SEPOLIA_MANA = "0xfa04d2e2ba9aec166c93dfeeba7427b2303befa9" as const;
+/** The masks: the wearables there that the use cases sell and transfer. */
+export const SEPOLIA_MASKS = "0x11a970e744ff69db8f461c2d0fc91d4293914301" as const;
 export const SEPOLIA_LAND = "0x42f4ba48791e2de32f5fbf553441c2672864bb33" as const;
 export const SEPOLIA_ESTATES = "0x369a7fbe718c870c79f99fb423882e8dd8b20486" as const;
 export const SEPOLIA_NAMES = "0x7518456ae93eb98f3e64571b689c626616bb7f30" as const;
-/** The masks: the wearables there that the use cases sell and transfer. */
-export const SEPOLIA_MASKS = "0x11a970e744ff69db8f461c2d0fc91d4293914301" as const;
 /** Registers new NAMEs, and takes the fee in MANA. */
 export const SEPOLIA_NAME_SALES = "0xd2046364317c21fa8d121d84185c39e6e910cf89" as const;
 export const SEPOLIA_RENTALS = "0xe70db6319e9cee3f604909bdade58d1f5c1cf702" as const;

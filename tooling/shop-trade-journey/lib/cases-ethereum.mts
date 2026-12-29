@@ -823,16 +823,16 @@ const MANAGE = variants("UC-31", "Manage and transfer a LAND", [
 ]);
 const LANDS = [...SELL_LAND, ...LAND_OFFERS, ...RENT_OUT, ...RENT, ...AFTER_RENT, ...MANAGE];
 
-/** A wearable or a NAME: on Ethereum both have the page of any item's copy. */
-type Good = { pages: Pages & { of: string }; holds: typeof ownsLand; owned: Pick<Scenario, "pending" | "mayBeFreed"> };
+/** A wearable or a NAME: on Ethereum both have the page of any item's copy. Those that start with one of the wallets' own go up to the
+ * first signature or transaction, and a run that sends leaves them out. */
+type Good = { pages: Pages & { of: string }; holds: typeof ownsLand; owned: Pick<Scenario, "pending"> };
 /** `why`: what is said when neither wallet has a free one. */
 const good = (of: string, called: string, why: string): Good => ({
   pages: { ...COPIES, at: SEPOLIA, of },
   holds: (c, x, got) => holds(c, x, got, { contract: of, called }),
   owned: {
-    mayBeFreed: true,
-    async pending(sites, { gas, a, b }) {
-      for (const owner of [a, b]) if (await (gas ? freeToken : idleToken)(sites, of, owner)) return null;
+    async pending(sites, { a, b }) {
+      for (const owner of [a, b]) if (await idleToken(sites, of, owner)) return null;
       return why;
     },
   },
@@ -1119,15 +1119,15 @@ const NAMES = [
   ]),
   ...variants("UC-33", "Buy, sell and transfer a used NAME", [
     {
-      v: "a", title: "sell it, and buy it", roles: { a: "sells the NAME", b: "buys it" }, staged: STAGED_LISTING, sends: "both",
-      mayBeFreed: true, pending: async (sites, run) => (await OWN_NAME.owned.pending!(sites, run)) ?? namesOff(sites),
+      v: "a", title: "sell it, and buy it", roles: { a: "sells the NAME", b: "buys it" }, staged: STAGED_LISTING,
+      pending: async (sites, run) => (await OWN_NAME.owned.pending!(sites, run)) ?? namesOff(sites),
       steps: (c) => buysOne(c, OWN_NAME),
     },
     byEmail("b", "an email account buys one", `${INBOX}, the Shop selling used NAMEs to one, and that account's own MANA and ETH on Sepolia`, ["A signs in with the code from the email", "A buys a NAME that is on sale, from its own address", "A owns it on chain, and the NAME answers for A"], "buys the NAME with an email account"),
-    { v: "c", title: "transfer it", roles: { a: "owns the NAME" }, sends: "both", ...OWN_NAME.owned, steps: (c) => sendsOne(c, OWN_NAME) },
+    { v: "c", title: "transfer it", roles: { a: "owns the NAME" }, ...OWN_NAME.owned, steps: (c) => sendsOne(c, OWN_NAME) },
     byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
     {
-      v: "e", title: "change its price, and take it down", roles: { a: "owns the NAME" }, staged: STAGED_LISTING, sends: "both", ...OWN_NAME.owned,
+      v: "e", title: "change its price, and take it down", roles: { a: "owns the NAME" }, staged: STAGED_LISTING, ...OWN_NAME.owned,
       steps(c) {
         let name!: Token;
         return [OWN_NAME.holds(c, c.a, (t) => (name = t)), ...onSale(c, c.a, () => name, c.price, undefined, OWN_NAME.pages), ...repricesOne(c, () => name)];
@@ -1193,10 +1193,10 @@ const firstOf = async (c: Context, query: string, what: string): Promise<Token> 
 };
 const WEARABLES = variants("UC-43", "A wearable on Ethereum", [
   { v: "a", title: "make an offer on one", roles: { b: "makes the offer" }, note: "Goes up to the signature: the wearable is someone else's.", steps: (c) => [offersOn(c, c.b, "B makes an offer on a wearable of someone else's", () => firstOf(c, "category=wearable", "wearable on Ethereum"), { ...ON_LAND, offer: (_c, x, t, price, s) => makeOffer(x.page, c.sites, t, price, s) })] },
-  { v: "b", title: "buy one that is on sale", roles: { b: "buys it" }, staged: STAGED_LISTING, sends: "both", ...MASK.owned, steps: (c) => buysOne(c, MASK) },
-  { v: "c", title: "put it on sale, change its price and take it down", roles: { a: "sells it" }, sends: "both", ...MASK.owned, steps: (c) => sellsOne(c, MASK) },
+  { v: "b", title: "buy one that is on sale", roles: { b: "buys it" }, staged: STAGED_LISTING, ...MASK.owned, steps: (c) => buysOne(c, MASK) },
+  { v: "c", title: "put it on sale, change its price and take it down", roles: { a: "sells it" }, ...MASK.owned, steps: (c) => sellsOne(c, MASK) },
   {
-    v: "d", title: "accept an offer on it", roles: { a: "sells it", b: "makes the offer" }, staged: STAGED_OFFER, sends: "both", ...MASK.owned,
+    v: "d", title: "accept an offer on it", roles: { a: "sells it", b: "makes the offer" }, staged: STAGED_OFFER, ...MASK.owned,
     steps(c) {
       let mask!: Token;
       return [
@@ -1213,7 +1213,7 @@ const WEARABLES = variants("UC-43", "A wearable on Ethereum", [
       ];
     },
   },
-  { v: "e", title: "transfer it", roles: { a: "sends it" }, sends: "both", ...MASK.owned, steps: (c) => sendsOne(c, MASK) },
+  { v: "e", title: "transfer it", roles: { a: "sends it" }, ...MASK.owned, steps: (c) => sendsOne(c, MASK) },
   byEmail("f", "an email account buys one", `${INBOX}; ${WEARABLE}`, ["A signs in with the code from the email", "A buys it from its own address", "A owns it on chain"]),
   byEmail("g", "an email account puts it on sale, takes it down, and accepts an offer on it", `${INBOX}; ${WEARABLE}`, ["A signs in with the code from the email", "A puts it on sale, and takes it down", "B makes an offer, and A accepts it", "B owns it on chain"], "sells it"),
   byEmail("h", "an email account makes an offer on one, and cancels it", `${INBOX}, and that account's own ETH and MANA on Sepolia`, ["A signs in with the code from the email", "A makes an offer from its own address, and cancels it", "It is no longer open"], "makes the offer"),

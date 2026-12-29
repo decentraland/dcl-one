@@ -7,7 +7,7 @@ import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import { LATE_MS } from "./direct.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { eachOf, EMOTES, hasCredits, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
+import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
 import { idleTokens, type Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -31,7 +31,7 @@ describe("the use cases in a run that sends", () => {
   });
   it("start, whatever they wait for in one that doesn't", () => {
     const waiting = sending.filter((s) => startsBlocked(s));
-    assert.deepEqual(waiting.map((s) => s.id), ["UC-01b", "UC-02d", "UC-11e", "UC-12f", "UC-15d", "UC-18b", "UC-18e", "UC-19c", "UC-21c"]);
+    assert.deepEqual(waiting.map((s) => s.id), ["UC-01b", "UC-02d", "UC-11e", "UC-12f", "UC-18b", "UC-19c", "UC-21c"]);
     assert.ok(waiting.every((s) => !startsBlocked(s, true)));
   });
   it("stage no listing and no offer", () => {
@@ -43,7 +43,6 @@ describe("the use cases in a run that sends", () => {
       ["UC-18a", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
       ["UC-18b", ["B is notified: the token sold", "A is notified: the offer was accepted"]],
       ["UC-27a", ["A is notified: the token sold", "B is notified: the offer was accepted", "B is notified: it received the land"]],
-      ["UC-43d", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
     ]);
   });
   it("wait for the notice of every LAND that arrives", () => {
@@ -55,7 +54,7 @@ describe("the use cases in a run that sends", () => {
     const on = "A lets the Rentals contract use its LAND";
     assert.deepEqual([names(true).indexOf(on), names(false).indexOf(on)], [1, -1]);
   });
-  it("wait when neither A nor B has a free LAND, Estate, wearable or NAME, for what starts with one", async (t) => {
+  it("wait when neither A nor B has a free LAND or Estate, for what starts with one", async (t) => {
     const [a, b] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
     let lands: { owner: string; tokenId: string; order?: object }[] = [];
     let offers: string[] = [];
@@ -69,17 +68,17 @@ describe("the use cases in a run that sends", () => {
       return Response.json({ data: lands.filter((l) => l.owner === q.get("owner")).map(({ order, ...nft }) => ({ nft, order })) });
     });
     const asks = (id: string, gas = true) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", { gas, a, b });
-    const starts = sending.filter((s) => s.on === SEPOLIA && s.id !== "UC-25b" && onPaper(s, true).some((x) => /^A holds (a LAND|an Estate|a wearable|a NAME) that isn't on sale$/.test(x.name))).map((s) => s.id);
-    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a", ...NAMED, ...WORN, "UC-44d", "UC-44e"]);
+    const starts = sending.filter((s) => s.on === SEPOLIA && s.id !== "UC-25b" && onPaper(s, true).some((x) => /^A holds (a LAND|an Estate) that isn't on sale$/.test(x.name))).map((s) => s.id);
+    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a", "UC-44d", "UC-44e"]);
     assert.deepEqual(CASES.filter((s) => s.mayBeFreed).map((s) => s.id), starts);
-    // Without one of theirs, a run that sends nothing has no wearable or NAME either.
-    for (const id of [...NAMED, ...WORN]) assert.deepEqual([await asks(id), await asks(id, false)].map((why) => (WORN.includes(id) ? /a wearable of our own/ : /a NAME of our own/).test(why ?? "")), [true, true], id);
-    for (const id of starts.filter((x) => ![...NAMED, ...WORN].includes(x))) assert.deepEqual([(await asks(id))!.startsWith(`${id.startsWith("UC-44") ? "an Estate" : "a LAND"} of A's or B's`), await asks(id, false)], [true, null], id);
+    // A wearable or a NAME is never someone else's.
+    for (const id of [...NAMED, ...WORN]) assert.match((await asks(id, false)) ?? "", WORN.includes(id) ? /a wearable of our own/ : /a NAME of our own/, id);
+    for (const id of starts) assert.deepEqual([(await asks(id))!.startsWith(`${id.startsWith("UC-44") ? "an Estate" : "a LAND"} of A's or B's`), await asks(id, false)], [true, null], id);
     for (const owner of [a, b]) {
       [lands, offers] = [[{ owner, tokenId: "1" }], []];
-      assert.deepEqual([await asks("UC-31a"), await asks("UC-43e"), await asks("UC-43e", false)], [null, null, null]);
+      assert.deepEqual([await asks("UC-31a"), await asks("UC-43e", false)], [null, null]);
       offers = ["1"];
-      assert.deepEqual([!!(await asks("UC-31a")), !!(await asks("UC-43e")), await asks("UC-43e", false)], [true, true, null]);
+      assert.deepEqual([!!(await asks("UC-31a")), await asks("UC-43e", false)], [true, null]);
       [lands, offers] = [[{ owner, tokenId: "1", order: {} }], []];
       assert.ok(await asks("UC-31a"));
     }
@@ -97,8 +96,8 @@ describe("the use cases in a run that sends", () => {
     t.mock.method(globalThis, "fetch", async () => Response.json({ data: { results: [{ tokenId: "1", startedAt: Date.now() - 2 * 86_400_000, rentedDays: 1 }] } }));
     for (const id of ["UC-30a", "UC-30b"]) assert.equal(await waits(id), null);
   });
-  it("are all the ones with something to send, except Credits with MANA, which only runs without gas, what a card pays for, an offer on someone else's item, and an account by email, which has no funds", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-03a", "UC-04b", "UC-07f", "UC-16c", "UC-43a", "UC-44a"]);
+  it("are all the ones with something to send, except Credits with MANA, which only runs without gas, what a card pays for, an offer on someone else's item, a wearable or a NAME of their own on Ethereum, and an account by email, which has no funds", () => {
+    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-03a", "UC-04b", "UC-07f", "UC-16c", "UC-33a", "UC-33c", "UC-33e", "UC-43a", "UC-43b", "UC-43c", "UC-43d", "UC-43e", "UC-44a"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);
@@ -133,36 +132,6 @@ describe("what a purchase of several items minted", () => {
     assert.throws(() => eachOf(minted(first!, first!), [first!, second!]), /minted items 1, 1, and it was of 1, 2/);
     assert.throws(() => eachOf(minted(first!), [first!, second!]), /minted items 1,/);
     assert.throws(() => eachOf(minted(first!, { ...second!, contract: "0xbb" }), [first!, second!]), /minted items/);
-  });
-});
-
-describe("hasCredits", () => {
-  const key = `0x${"11".repeat(32)}` as const;
-  /** What it starts from, on a site where an older purchase holds 6 of 100 Credits and is spent at the second look. */
-  async function starts(t: TestContext, gas: boolean) {
-    let looks = 0;
-    t.mock.method(globalThis, "fetch", async (url: string) => {
-      const held = looks < 1;
-      if (!url.includes("/users/")) return Response.json({ available: held ? "100" : "94" });
-      looks++;
-      return Response.json({ usd: { balanceCents: 940, ...(held ? { held: { cents: 60 } } : {}) } });
-    });
-    const wait = async (_: string, probe: () => Promise<unknown>) => {
-      for (let n = 0; n < 5; n++) {
-        const got = await probe();
-        if (got !== undefined) return got;
-      }
-      throw new Error("timed out");
-    };
-    const page = { goto: async () => {}, getByTestId: () => ({ first: () => ({ waitFor: async () => {} }) }) };
-    let had = NaN;
-    await hasCredits({ gas, sites: "https://testnet.example.com", topup: "50", item: { contract: "0xaa", itemId: "1" } } as never, { name: "A", key, address: "0xaa", page } as never, (n) => (had = n)).run({ wait, note: () => {} } as never);
-    return had;
-  }
-  it("starts a run that spends once an older purchase holds none, and no other run waits for that", async (t) => {
-    assert.equal(await starts(t, true), 94);
-    t.mock.restoreAll();
-    assert.equal(await starts(t, false), 100);
   });
 });
 

@@ -18,10 +18,10 @@ import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced } from "./lib/evidence.mts";
-import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, Unconfirmed, type ChainClient, type Funds } from "./lib/funding.mts";
+import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
 import { inboxFrom } from "./lib/inbox.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow, putBack, stuckAt } from "./lib/direct.mts";
+import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
@@ -50,7 +50,6 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   /** The account that signs in by email, and where its codes are mailed; null with no inbox. It signs in once for all the runs. */
   email: { mail: Mail; account(): Promise<EmailAccount> } | null;
   runs: string;
-  /** Why nothing else is sent on a testnet: what the treasury paid there has no receipt. */ unconfirmed: Partial<Record<Place["name"], string>>;
 } & Pick<Mode, "gas" | "holds">;
 const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
@@ -97,10 +96,7 @@ function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] 
           if (short) throw new Error(`the treasury is short of ${short} on ${on.name}`);
           return `A holds ${amount(fa, on)}; B holds ${amount(fb, on)}; the treasury covers the rest`;
         }
-        await topUp(chain, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), rpc).catch((e: unknown) => {
-          if (e instanceof Unconfirmed) o.unconfirmed[on.name] = `${e.message}. This batch sends nothing else there`;
-          throw e;
-        });
+        await topUp(chain, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), rpc);
         await Promise.all([a, b].map((x) => x.page?.reload()));
         const [na, nb] = await funds();
         return `A holds ${amount(na, on)}; B holds ${amount(nb, on)}`;
@@ -209,8 +205,10 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     } catch (e) {
       // A step has already said why, in the log and in the report.
       if (run.steps.every((s) => s.ok)) console.error(`  ${maskAddresses(plainError(e))}`);
-      // With a transfer of the treasury's on its way, nothing else is sent there, and its case hasn't started.
-      if (!o.unconfirmed[on.name]) await evidence.cleanUp(steps.filter((x) => x.always && !run.steps.some((s) => s.name === x.name)));
+      for (const step of steps.filter((x) => x.always && !run.steps.some((s) => s.name === x.name))) {
+        evidence.goTo(step.name);
+        await evidence.step(step.name, step.actor, step.run, step.onFailure);
+      }
     } finally {
       // A window that closes takes the relay's answers with it.
       if (o.gas) await Promise.all(people.map((x) => allSent(x, LATE_MS)));
@@ -301,7 +299,6 @@ async function main(): Promise<boolean> {
     },
     gas,
     holds,
-    unconfirmed: {},
     runs: env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)),
     site,
   };
@@ -333,15 +330,10 @@ async function main(): Promise<boolean> {
   const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
     const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup) })];
     const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
-    // What the treasury sent counts once on its testnet.
-    return () => ({ chain, sent: [...(sent[p.name].get(wallet.address) ?? []), ...(name === "A" && setup.unconfirmed[p.name] ? [null] : [])], back });
+    return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
-  let unsettled = false;
-  const atItsTurn = turns<BatchRow>(INDEXED_MS, (on, why) => {
-    unsettled = true;
-    console.error(`The batch failed on ${on}: ${maskAddresses(why)}`);
-  });
+  const atItsTurn = turns<BatchRow>(INDEXED_MS);
   const inLine = lines();
   let full: string | null = null;
   const dear = (on: Place) => dearNow(on, setup.at[on.name].chain);
@@ -357,10 +349,8 @@ async function main(): Promise<boolean> {
     };
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
     const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
-    const sentThere = () => [...sent[on.name].values()].flat();
-    const ended = (why: string): BatchRow => ({ of: useCaseOf(scenario, gas), pending: maskAddresses(why) });
     // One that sends may have used up what the next one waits for, or freed it.
-    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, stuck: async () => setup.unconfirmed[on.name] ?? (await stuckAt(chain, sentThere())), ended, run, sent: () => sentThere().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await inLine(scenario.shares, run)));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
@@ -379,7 +369,7 @@ async function main(): Promise<boolean> {
   }));
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.
-  return !permissionsLeft && !unsettled && rows.some((r) => r && !("pending" in r)) && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
+  return !permissionsLeft && rows.some((r) => r && !("pending" in r)) && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
 }
 
 // One run must not end the others, nor leave what it signed open: what nobody waited for is said, and fails the batch.

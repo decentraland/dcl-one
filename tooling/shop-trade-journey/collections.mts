@@ -19,7 +19,7 @@ import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
 import { addsItem, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
-import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, Unconfirmed, type ChainClient } from "./lib/funding.mts";
+import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
 import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { modeOf, tooDear } from "./lib/mode.mts";
@@ -44,7 +44,7 @@ const RELAY_POL = 0.6;
 const CREATOR = "Creator";
 const MODEL = new URL("../creators-e2e/fixtures/files/hat.glb", import.meta.url);
 
-type Setup = { site: Site; amoy: ChainClient; rpc?: string; keys: { treasury: Hex; creator: Hex }; email: string; maxPol: number; gas: boolean; runs: string; /** Why nothing else is sent: what the treasury paid has no receipt. */ unconfirmed?: string };
+type Setup = { site: Site; amoy: ChainClient; rpc?: string; keys: { treasury: Hex; creator: Hex }; email: string; maxPol: number; gas: boolean; runs: string };
 type Next = { name: string; part: Part; actor?: string; run: (s: StepTools) => Promise<string>; /** In order; without gas, the first of them ends the run. */ asks?: Stops[]; maybe?: Stops };
 
 async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
@@ -200,10 +200,7 @@ const funds = (o: Setup, address: Hex, needs: bigint): Next => ({
   name: "The creator can pay the fee", part: "given", actor: "Treasury",
   async run(s) {
     const plan = planTopUps([{ to: address, name: "The creator", funds: await fundsOf(o.amoy, address), needs }], { gas: 0n, mana: 0n });
-    if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc).catch((e: unknown) => {
-      if (e instanceof Unconfirmed) o.unconfirmed = e.message;
-      throw e;
-    });
+    if (plan.length) await topUp(o.amoy, o.keys.treasury, plan, (hash) => s.sent(hash, "the treasury"), o.rpc);
     return `It holds ${formatEther((await fundsOf(o.amoy, address)).mana)} MANA`;
   },
 });
@@ -248,7 +245,6 @@ async function main(): Promise<boolean> {
     const dear = tooDear(await gweiNow(AMOY.chain.id, o.amoy), maxGwei);
     if (dear) throw new Error(dear);
     runs.push(await makes(o, wanted));
-    if (o.unconfirmed) throw new Error(`${o.unconfirmed}. This run sends nothing else`);
   }
   return runs.every((r) => ["passed", "held", "blocked"].includes(outcome(r)));
 }

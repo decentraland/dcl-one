@@ -1,10 +1,10 @@
 // Tops the scenario's wallets up from the treasury, on the run's testnet, before a run: a wallet under half its target gets
 // what it lacks to reach it, so most runs send nothing.
-import { createPublicClient, createWalletClient, encodeFunctionData, erc20Abi, formatEther, http, keccak256, parseEther, type Hex } from "viem";
+import { createPublicClient, createWalletClient, erc20Abi, formatEther, http, parseEther, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { feesFor } from "./fees.mts";
 import { placeOf, type Place } from "./places.mts";
-import { plainError, type Tx } from "./report.mts";
+import type { Tx } from "./report.mts";
 import { DEFAULT_RPC } from "./wallet.mts";
 
 /** `gas`: what the chain's gas is paid in, POL on Amoy and ETH on Sepolia. */
@@ -68,10 +68,7 @@ export async function fundsOf(chain: ChainClient, address: Hex): Promise<Funds> 
   return { gas, mana };
 }
 
-/** A transfer of the treasury's was handed to the node, and no receipt says what became of it. The same plan sent again could pay twice. */
-export class Unconfirmed extends Error {}
-/** Sends `plan` from the treasury, one transaction at a time, and returns once each is mined. `onSent` gets each hash as it goes out.
- * It throws `Unconfirmed` for one with no receipt, and another error for one that never went out or that reverted. */
+/** Sends `plan` from the treasury, one transaction at a time, and returns the hashes once each is mined. */
 export async function topUp(chain: ChainClient, key: Hex, plan: TopUp[], onSent: (hash: Hex) => void, rpc?: string): Promise<void> {
   const { chain: at, name, coin, mana } = placeOf(chain.chain.id);
   const chainId = await chain.getChainId();
@@ -83,21 +80,14 @@ export async function topUp(chain: ChainClient, key: Hex, plan: TopUp[], onSent:
   // One still waiting isn't in anyone's balance yet: this plan would send it twice.
   const [latest, pending] = await Promise.all([chain.getTransactionCount({ address: account.address }), chain.getTransactionCount({ address: account.address, blockTag: "pending" })]);
   if (pending > latest) throw new Error(`the treasury has a transaction still waiting on ${name}: run again once it is mined`);
-  const send = async (tx: { to: Hex; value?: bigint; data?: Hex }) => {
-    // All that comes before the node gets it can fail with nothing sent.
-    const ready = await treasury.prepareTransactionRequest({ ...tx, ...(await feesFor(at.id, chain)) });
-    const serializedTransaction = await treasury.signTransaction(ready);
-    const hash = keccak256(serializedTransaction);
+  const mined = async (hash: Hex) => {
     onSent(hash);
-    // Whatever goes wrong from here on, the node may have it: even a refusal can be of a second try at the same one.
-    const receipt = await treasury.sendRawTransaction({ serializedTransaction }).then(() => chain.waitForTransactionReceipt({ hash, timeout: 120_000 })).catch((e: unknown) => {
-      throw new Unconfirmed(`the treasury's transaction ${hash} has no receipt: ${plainError(e)}`);
-    });
+    const receipt = await chain.waitForTransactionReceipt({ hash, timeout: 120_000 });
     if (receipt.status !== "success") throw new Error(`the top-up ${hash} reverted`);
   };
   for (const t of plan) {
-    if (t.gas > 0n) await send({ to: t.to, value: t.gas });
-    if (t.mana > 0n) await send({ to: mana, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [t.to, t.mana] }) });
+    if (t.gas > 0n) await mined(await treasury.sendTransaction({ to: t.to, value: t.gas, ...(await feesFor(at.id, chain)) }));
+    if (t.mana > 0n) await mined(await treasury.writeContract({ address: mana, abi: erc20Abi, functionName: "transfer", args: [t.to, t.mana], ...(await feesFor(at.id, chain)) }));
   }
 }
 
