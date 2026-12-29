@@ -142,7 +142,7 @@ mode (`/remote_playback edges`, from the recording's `playback`), so `shared` an
 side by side, whether one run switches mode or `--before` holds the other mode's run. The first
 second of the ghost (and after a gap or a hard reset) is measured apart from the steady frames,
 and the steady frames split into smooth motion, the windows around take-offs, landings,
-starts, stops, turns and impulses, and the other moving frames (a curve, a slow change of speed). A value past its bar is marked ✗ at the network levels the bar
+starts, stops, turns and impulses, and the other moving frames (a curve, a slow change of speed, a jump's flight). A value past its bar is marked ✗ at the network levels the bar
 holds at. `--help` defines each row.
 
 | Metric | What it measures | Bar |
