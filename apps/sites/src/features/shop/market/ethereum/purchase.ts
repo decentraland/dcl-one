@@ -237,6 +237,8 @@ export class EthereumPurchaseStore {
   private started = false;
   /** The read that is being made for the review, for whoever asks meanwhile. */
   private reading: Promise<boolean> | null = null;
+  /** The steps a try the network lost still had out when it was last read again: one may land later and be why a step is refused. */
+  private lostOut: Hex[] = [];
   private ended = false;
   private turn = 0;
 
@@ -374,12 +376,11 @@ export class EthereumPurchaseStore {
     // opened again meanwhile: the other send it waits for, where the token went, and what the try left. Any other screen
     // starts from none of it.
     const keeps = this.view.send?.kind === "failed" || this.view.send?.kind === "fee-moved";
-    // A try the network lost, read again: what it had out may have landed since.
-    const out = this.view.send?.kind === "unconfirmed" ? this.stepsOut() : [];
+    if (this.view.send?.kind === "unconfirmed") this.lostOut = this.stepsOut();
     this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), ...(keeps ? {} : UNREAD_LEFT) });
     const result = await this.latestPlan();
-    // A refusal may be the lost step's own doing (the NAME it registered is now taken): its records say how it ended first.
-    if (result.kind === "ended" && out.length > 0 && (await this.landed(out)) && (await this.fromRecords(mine, Infinity))) {
+    // A refusal may be a lost step's own doing (the NAME it registered is now taken): its records say how it ended first.
+    if (result.kind === "ended" && (await this.lostLanded()) && (await this.fromRecords(mine, Infinity))) {
       if (mine()) this.set({ busy: false });
       return;
     }
@@ -422,8 +423,10 @@ export class EthereumPurchaseStore {
       .map((r) => r.hash);
   }
 
-  /** Whether one of those steps was mined since, read from the chain into the records. */
-  private async landed(out: readonly Hex[]): Promise<boolean> {
+  /** Whether a step a lost try had out was mined since, read from the chain into the records. */
+  private async lostLanded(): Promise<boolean> {
+    const out = this.lostOut;
+    if (out.length === 0) return false;
     const all = await this.resolved();
     return recordsOf(all, this.key).some((r) => out.includes(r.hash) && (r.outcome === "success" || r.outcome === "reverted"));
   }
@@ -865,6 +868,15 @@ export class EthereumPurchaseStore {
     this.fail("rejected", halfway.stillHeld === false ? "moved" : wentTo !== null && cause === "another-pending" ? null : cause);
   }
 
+  /**
+   * A step refused after a lost try was read again: a step that try had out may have landed since and be the reason (the
+   * NAME it registered is now taken), so its records say how the purchase ended first.
+   */
+  private async refusedUnlessLanded(mine: () => boolean, cause: ShopEthereumRefusal | null): Promise<void> {
+    if (await this.lostLanded()) return this.leaveToRecords(mine, () => this.refused(cause));
+    return this.refused(cause);
+  }
+
   /** Whether `hash` is a step of this purchase, from this tab or another. */
   private isOwnStep(hash: Hex): boolean {
     return this.deps.records.show(this.deps.account).some((r) => r.hash === hash && r.purchase === this.key);
@@ -915,7 +927,7 @@ export class EthereumPurchaseStore {
       const tx = await this.stepTransaction(intent, plan, step);
       if (tx.kind === "behind") return this.behind(tx);
       if (tx.kind === "moved") return this.moved(intent, tx.plan);
-      if (tx.kind === "failed") return this.refused(tx.cause);
+      if (tx.kind === "failed") return this.refusedUnlessLanded(mine, tx.cause);
       let hash: Hex;
       try {
         hash = (await wallet.request({ method: "eth_sendTransaction", params: [sendRequestParams(tx.request)] })) as Hex;
@@ -926,12 +938,12 @@ export class EthereumPurchaseStore {
           // Read again, this step's gas too: what was refused may be what it takes now, or the tip it has to offer.
           const again = await this.stepTransaction(intent, plan, step, true);
           if (again.kind === "behind") return this.behind(again);
-          if (again.kind === "failed") return this.refused(again.cause);
+          if (again.kind === "failed") return this.refusedUnlessLanded(mine, again.cause);
           return this.moved(intent, again.kind === "moved" ? again.plan : null);
         }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
         if (e instanceof SendRefusedError && e.reason === "behind") return this.behind({ hash: e.another, earlierTransfer: e.earlierTransfer });
-        return this.refused(e instanceof SendRefusedError ? e.cause : null);
+        return this.refusedUnlessLanded(mine, e instanceof SendRefusedError ? e.cause : null);
       }
       // So that a reload shows the price that was confirmed, whatever it would be quoted at then.
       if (step === "buy") void this.locked((records) => notePrice(records, this.deps.account, hash, plan.review.price));
