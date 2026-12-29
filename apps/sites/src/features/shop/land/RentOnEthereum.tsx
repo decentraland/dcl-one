@@ -352,7 +352,7 @@ function Rent({ asset, empty, held, reported = false, client, onClose, now = () 
               ))}
             </fieldset>
             <Alert tone="info" role="note">
-              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {!held && approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free." : "Listing is free."} Removing the listing before its date has a network fee.
+              Renters pay for all the days at once, in <ShopManaText network={network} /> on Ethereum. {held || approval.data ? "Listing is free. " : approval.data === false ? "You first authorize the Rentals contract to transfer your LAND, which has a network fee. Listing it is free. " : ""}Removing the listing before its date has a network fee.
             </Alert>
             <DialogCtas>
               <DialogButton variant="secondary" onClick={close}>

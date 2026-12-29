@@ -4,7 +4,7 @@ import { ShopApproveOffers, ShopOffersUnauthorized } from './ShopApproveOffers'
 import { ShopCancelOffer } from './ShopCancelOffer'
 import { ShopEthereumNotice } from './ShopEthereumNotice'
 import { ShopEthereumReview } from './ShopEthereumReview'
-import { ShopEthereumSend, type ShopEthereumSendState } from './ShopEthereumSend'
+import { ShopEthereumSend, type ShopEthereumRefusal, type ShopEthereumSendState } from './ShopEthereumSend'
 import type { ShopEthereumFunds } from './shopEthereumFunds'
 
 const MANA = 10n ** 18n
@@ -684,5 +684,63 @@ describe('a rental listing or a LAND that somebody rented first', () => {
     render(<ShopEthereumSend purpose={step} state={{ kind: 'failed', reason: 'rejected', cause: 'rented', steps: [{ step, state: 'waiting' }] }} onClose={noop} />)
     expect(screen.getByRole('status')).toHaveTextContent('Someone rented it, so nothing was sent. Nothing was charged.')
     expect(screen.getByText(waiting)).toBeInTheDocument()
+  })
+})
+
+describe('ShopEthereumSend for a rent', () => {
+  const failed = (cause: ShopEthereumRefusal, approved: boolean) =>
+    render(
+      <ShopEthereumSend
+        purpose="rent"
+        state={{ kind: 'failed', reason: 'rejected', cause, steps: [{ step: 'approve', state: approved ? 'confirmed' : 'waiting' }, { step: 'rent', state: 'waiting' }] }}
+        onClose={noop}
+      />
+    )
+
+  it.each([
+    ['sold', 'Someone else rented it first.'],
+    ['listing-ended', "This listing isn't valid any more, so it can't be rented."],
+    ['already-rented', "You're already renting this LAND."],
+    ['estate-empty', 'This Estate has no parcels, so there is no land to rent.'],
+    ['estate-changed', "This Estate's parcels changed since you reviewed it."],
+    ['too-large', 'This Estate has too many parcels to rent with this account.'],
+    ['reserved', "This listing is for another account, so you can't rent it."]
+  ] as const)("should say in a rent's words why it stopped (%s), and that the rental wasn't sent", (cause, text) => {
+    failed(cause, false)
+    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent.`)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/bought|transferred|authorization stays/)
+  })
+
+  it.each([
+    ['sold', 'Someone else rented it first.'],
+    ['too-large', 'This Estate has too many parcels to rent with this account.']
+  ] as const)('should say that the MANA authorization stays once it went through (%s), with no footnote saying it again', (cause, text) => {
+    failed(cause, true)
+    expect(screen.getByRole('status')).toHaveTextContent(`${text} The rental wasn't sent, and your MANA authorization stays.`)
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent(/approval stays|new try skips/)
+  })
+
+  const EARLIER = "This is the rental you sent earlier. What you chose now wasn't sent."
+
+  it.each([
+    ['on its way', { kind: 'sending', steps: [{ step: 'rent', state: 'sent' }] }],
+    ['not confirmed yet', { kind: 'unconfirmed' }]
+  ] as const)('should say a rental %s was sent earlier, not just chosen, when it is one', (_, state) => {
+    const { rerender } = render(<ShopEthereumSend purpose="rent" state={state} earlier onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent(EARLIER)
+    rerender(<ShopEthereumSend purpose="rent" state={state} onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent('sent earlier')
+  })
+
+  it('should say that trying again rents what was just chosen, once the earlier rental can be replaced', () => {
+    render(<ShopEthereumSend purpose="rent" state={{ kind: 'unconfirmed' }} earlier onTryAgain={noop} onClose={noop} />)
+    const said = screen.getByTestId('ethereum-send')
+    expect(said).toHaveTextContent('This is the rental you sent earlier. To rent what you chose now, try again.')
+    expect(said).not.toHaveTextContent("wasn't sent")
+  })
+
+  it('should say it of a rental only', () => {
+    render(<ShopEthereumSend purpose="purchase" state={{ kind: 'sending', steps: [{ step: 'buy', state: 'sent' }] }} earlier onClose={noop} />)
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent('sent earlier')
   })
 })

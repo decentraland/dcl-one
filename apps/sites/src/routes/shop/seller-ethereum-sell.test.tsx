@@ -338,7 +338,7 @@ describe("when an email account sells its token on Ethereum", () => {
 
   it.each<[string, string | RegExp]>([
     ["no", "The Shop didn't accept the listing. Nothing was listed."],
-    ["the trade must expire within 730 days", /^Choose a date up to \w{3} \d{1,2}, \d{4}\. Nothing was listed\.$/],
+    ["the trade must expire within 730 days", /^That date is too far ahead\. Choose an earlier one, or check the date and time on this device\. Nothing was listed\.$/],
   ])("should say the Shop refused it, and let it be tried again: %s", async (message, said) => {
     answer = () => ({ status: 400, body: { ok: false, message } });
     mount();

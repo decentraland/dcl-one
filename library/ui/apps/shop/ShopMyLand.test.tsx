@@ -48,28 +48,13 @@ describe('ShopLandTabs', () => {
 })
 
 describe('ShopOwnedLands', () => {
-  it('should offer the next ones while there are more, and wait while they load', () => {
-    const onLoadMore = vi.fn()
-    const view = render(
-      <ShopOwnedLands hasMore loadingMore={false} onLoadMore={onLoadMore}>
+  it('should lay the cards out in a grid', () => {
+    render(
+      <ShopOwnedLands>
         <p>card</p>
       </ShopOwnedLands>
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
-    expect(onLoadMore).toHaveBeenCalledTimes(1)
-    view.rerender(
-      <ShopOwnedLands hasMore loadingMore onLoadMore={onLoadMore}>
-        <p>card</p>
-      </ShopOwnedLands>
-    )
-    expect(screen.getByRole('button', { name: 'Loading…' })).toBeDisabled()
-    expect(screen.getByTestId('grid')).toHaveAttribute('aria-busy', 'true')
-    view.rerender(
-      <ShopOwnedLands hasMore={false} loadingMore={false} onLoadMore={onLoadMore}>
-        <p>card</p>
-      </ShopOwnedLands>
-    )
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByTestId('grid')).toHaveTextContent('card')
   })
 
   it('should send an account with none to the LAND for sale', () => {

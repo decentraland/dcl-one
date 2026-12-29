@@ -1719,6 +1719,11 @@ async fn entity_reads_over_seeded_rows() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // The audit read answers a listed entity as an unknown one.
+    let (status, body) =
+        get_json(node.router(), &format!("/content/audit/scene/{}", scene.id)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({"error": "No deployment found"}));
 
     unseed(&pool, tag).await;
 }
@@ -2096,7 +2101,8 @@ async fn history_reads_over_seeded_rows() {
         .expect("the seeded failure is listed");
     assert_eq!(failed["failureTimestamp"], base);
     assert_eq!(failed["retryCount"], 0);
-    assert_eq!(failed["errorDescription"], "boom");
+    // The description is the kind of failure, not the text the row records.
+    assert_eq!(failed["errorDescription"], "Deployment error");
     assert_eq!(failed["reason"], "Deployment error");
     assert_eq!(failed["snapshotHash"], "test-history-snapshot");
     assert!(failed["nextRetryAt"].as_i64().unwrap() > 0);
@@ -2121,6 +2127,7 @@ async fn history_reads_over_seeded_rows() {
         .find(|f| f["entityId"] == format!("test-{tag}-unsnapshotted"))
         .expect("the seeded failure is listed");
     assert_eq!(failed["reason"], "Deployment error");
+    assert_eq!(failed["errorDescription"], "No entity");
     assert!(failed.get("snapshotHash").is_none(), "{failed}");
     let (status, body) = get_json(
         node.router(),
@@ -2131,6 +2138,53 @@ async fn history_reads_over_seeded_rows() {
     assert!(body.as_array().unwrap().len() <= 1);
 
     unseed(&pool, tag).await;
+}
+
+/// Without `offset` or `limit` the list stops at a page's size, and the rest is
+/// read in pages.
+#[tokio::test]
+async fn the_unpaged_failed_deployments_list_is_one_page_long() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(2).await);
+    sqlx::query(
+        "INSERT INTO content.failed_deployments
+            (entity_id, entity_type, failure_time, reason, auth_chain, error_description, snapshot_hash)
+         SELECT 'test-unpaged-' || n, 'scene', to_timestamp(1600000000 + n), 'Deployment error',
+                '[]'::json, 'HTTP request failed: peer.example refused', ''
+         FROM generate_series(1, 1003) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let node =
+        TestNode::with_pool_settings("unpaged-failed", pool, crate::Settings::for_tests()).await;
+
+    let (status, body) = get_json(node.router(), "/content/failed-deployments").await;
+    assert_eq!(status, StatusCode::OK);
+    let unpaged = body.as_array().unwrap();
+    assert_eq!(unpaged.len(), 1000);
+    assert!(
+        unpaged
+            .iter()
+            .all(|f| f["errorDescription"] == "Deployment error"),
+        "every description is a kind"
+    );
+
+    let (status, body) = get_json(node.router(), "/content/failed-deployments?offset=1000").await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["entityId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "test-unpaged-1001",
+            "test-unpaged-1002",
+            "test-unpaged-1003"
+        ]
+    );
 }
 
 /// A page past the first lists the same rows and files as the whole list does

@@ -47,6 +47,7 @@ use crate::shared::limits::{RateLimitDecision, RateLimiter};
 
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
+    AssetId, ChainId,
 };
 
 pub const TRADE_TYPE_BID: &str = "bid";
@@ -1426,7 +1427,21 @@ pub async fn create_trade(
         }
     };
     // The bid_received notification is best effort: it never fails the bid.
-    let bid_asset = if trade.trade_type == TRADE_TYPE_BID {
+    // A bid on a flagged asset is not shown, so nobody is told of it.
+    let wanted = trade.received.iter().filter_map(|a| {
+        AssetId::of_row(
+            ChainId(chain),
+            i64::from(a.asset_type),
+            &a.contract_address,
+            a.token_id.as_deref(),
+            a.item_id.as_deref(),
+        )
+    });
+    let bid_asset = if trade.trade_type == TRADE_TYPE_BID
+        && super::moderation::refuse_on_pool(pool, wanted)
+            .await
+            .is_ok()
+    {
         super::trade_events::bid_asset(pool, &settings.land_image_base_url, network, trade)
             .await
             .unwrap_or_else(|e| {

@@ -18,12 +18,12 @@ export const StoreCurrencyContext = createContext<StoreCurrency>('mana')
 
 /**
  * The MANA mark and figure, as every MANA amount on the page writes it. The store's totals add up both networks, and take
- * Ethereum's mark; an amount on one network takes that one's.
+ * Ethereum's mark, which names no network on hover; an amount on one network takes that one's.
  */
-export function StoreMana({ wei, size = 14, network = 'ethereum' }: { wei: bigint; size?: number; network?: 'ethereum' | 'polygon' }) {
+export function StoreMana({ wei, size = 14, network }: { wei: bigint; size?: number; network?: 'ethereum' | 'polygon' }) {
   return (
     <>
-      <ShopManaMark network={network} size={size} />
+      <ShopManaMark network={network} size={size} tip={network !== undefined} />
       {mana(wei)}
     </>
   )

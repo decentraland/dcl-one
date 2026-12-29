@@ -2851,6 +2851,28 @@ async fn the_authorize_lane_refuses_every_resale_spelling_and_pledges_primaries_
         "the pack is untouched"
     );
 
+    // While item 4 is flagged nothing is reserved for it, alone or beside another item.
+    crate::market::moderation::tests::flag(&pool, "matic", COLLECTION, "item", "4").await;
+    let flagged = crate::market::moderation::Refusal::Flagged.to_string();
+    for (status, v) in [
+        single(json!({ "usdPriceCents": 200, "contractAddress": COLLECTION, "itemId": "4" })).await,
+        single(json!({ "usdPriceCents": 200, "tradeId": "0de4" })).await,
+        batch(vec![
+            json!({ "usdPriceCents": 100, "tradeId": "0de4-b" }),
+            json!({ "usdPriceCents": 200, "tradeId": "0de4" }),
+        ])
+        .await,
+    ] {
+        assert_eq!(
+            (status, v["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some(flagged.as_str())),
+            "{v}"
+        );
+    }
+    assert_eq!(authorizations().await, 0, "a refused credit leaves no row");
+    assert_eq!(available(&pool, &wallet.address).await, "50");
+    crate::market::moderation::tests::clear(&pool, COLLECTION).await;
+
     let (status, v) =
         single(json!({ "usdPriceCents": 200, "contractAddress": COLLECTION, "itemId": "4" })).await;
     assert_eq!(status, StatusCode::OK, "a store mint pledges: {v}");
@@ -7440,6 +7462,44 @@ async fn the_split_vector_reserves_its_part_and_signs_the_same_credit_at_any_siz
             10,
             "and what is reserved"
         );
+        let share = |id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT purchase_wei::text FROM credits.authorizations WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            share(v["credit"]["id"].as_str().unwrap().to_string()).await,
+            "30",
+            "a Credits part is all its purchase's"
+        );
+
+        // The whole price: the purchase's share is the value without the headroom.
+        let (status, whole) = call_signed(
+            &lane,
+            &wallet,
+            "/credits/credits/authorize",
+            WEB3,
+            json!({ "usdPriceCents": 30, "tradeId": "5b1a" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{buffer} bps, {headroom}%: {whole}");
+        let value =
+            alloy_primitives::U256::from_str_radix(whole["credit"]["amount"].as_str().unwrap(), 10)
+                .unwrap();
+        assert_eq!(
+            share(whole["credit"]["id"].as_str().unwrap().to_string()).await,
+            (value * alloy_primitives::U256::from(100u64))
+                .div_ceil(alloy_primitives::U256::from(headroom))
+                .to_string(),
+            "{buffer} bps, {headroom}%: {whole}"
+        );
     }
 
     db.drop().await;
@@ -7578,9 +7638,12 @@ async fn the_batch_lane_replays_an_operation_and_refuses_other_lines() {
     let (status, first) = batch(one.clone()).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // A flag set since does not take back a credit already given.
+    crate::market::moderation::tests::flag(&pool, "matic", COLLECTION, "item", "200").await;
     let (status, again) = batch(one).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["credit"], first["credit"]);
+    crate::market::moderation::tests::clear(&pool, COLLECTION).await;
     let (status, other) = batch(json!([
         { "usdPriceCents": 200, "contractAddress": COLLECTION, "itemId": "200" },
         { "usdPriceCents": 95, "contractAddress": COLLECTION, "itemId": "95" }
@@ -7619,11 +7682,13 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
             quoted_cents: 200,
             charged_cents: 200,
             amount_wei: "1",
+            purchase_wei: None,
             oracle_rate: "1",
             oracle_decimals: 8,
             source: None,
             expires_at: future(),
             lines: &[],
+            assets: &[],
         }
     }
     let (ga, gb) = (group(&id_a, &addr), group(&id_b, &addr));
@@ -11918,11 +11983,13 @@ async fn a_grouped_purchase_is_reported_per_line() {
                 quoted_cents: 500,
                 charged_cents: 500,
                 amount_wei: "1",
+                purchase_wei: None,
                 oracle_rate: "1",
                 oracle_decimals: 8,
                 source: None,
                 expires_at: future(),
                 lines: &lines,
+                assets: &[],
             },
             &unique("authz-group"),
             None,

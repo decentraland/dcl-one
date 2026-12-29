@@ -10,7 +10,8 @@
 import { createPortal } from "react-dom";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import type { CartLineDisplay } from "@shop/model/purchase";
+import { groupInFlight } from "@shop/cart/machine";
+import type { CartLineDisplay, GroupProgress } from "@shop/model/purchase";
 import { DialogAsset, DialogAssetList, DialogShell, ErrorBody, NoFundsBody, ProcessingBody, useLeaveHold } from "./CheckoutDialog";
 
 const TEXT = {
@@ -24,11 +25,22 @@ const TEXT = {
 /** A cart line as the dialog lists it: what it shows, its whole-credit price per unit and how many units. */
 export type CheckoutLine = { id: string; display: CartLineDisplay; priceCredits: number; quantity: number };
 
+/** The payment under way, of all the checkout has: "2/3". */
+export type PaymentCount = { number: number; total: number };
+
+/** Which payment of the checkout is under way, those already confirmed counted first; null with a single one. */
+export function paymentUnderWay(payments: readonly GroupProgress[]): PaymentCount | null {
+  if (payments.length < 2) return null;
+  const left = payments.filter((p) => p.status !== "confirmed");
+  const at = left.findIndex((p) => p.status === "authorizing" || groupInFlight(p));
+  return { number: Math.min(payments.length, payments.length - left.length + Math.max(0, at) + 1), total: payments.length };
+}
+
 export type CartCheckoutPhase =
   /** The Credits fall short by `shortfall` whole credits. */
   | { kind: "nofunds"; shortfall: number }
   /** Preparing (the Credits reserved, the purchase signed) or completing (sent, being confirmed). */
-  | { kind: "processing"; stage: "preparing" | "completing" }
+  | { kind: "processing"; stage: "preparing" | "completing"; payment: PaymentCount | null }
   | { kind: "error"; message: string | null };
 
 export default function CartCheckoutModal(props: {
@@ -56,8 +68,9 @@ export default function CartCheckoutModal(props: {
   const title = phase.kind === "error" ? TEXT.titleError : phase.kind === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const units = props.lines.reduce((n, l) => n + l.quantity, 0);
   const processingText = phase.kind === "processing" ? (phase.stage === "preparing" ? TEXT.preparing : TEXT.completing) : "";
+  const payment = phase.kind === "processing" ? phase.payment : null;
   return createPortal(
-    <DialogShell title={title} balance={{ credits: props.balance }} testId="cart-checkout" busy={busy} onClose={close} tall={busy} wide={phase.kind === "nofunds"} phase={phase.kind} status={processingText}>
+    <DialogShell title={title} balance={{ credits: props.balance }} testId="cart-checkout" busy={busy} onClose={close} tall={busy} wide={phase.kind === "nofunds"} phase={phase.kind} status={payment ? `${processingText} Payment ${payment.number} of ${payment.total}` : processingText}>
       {phase.kind === "nofunds" ? (
         <NoFundsBody
           testId="cart-checkout"
@@ -82,7 +95,7 @@ export default function CartCheckoutModal(props: {
         />
       ) : null}
       {phase.kind === "processing" ? (
-        <ProcessingBody text={processingText} />
+        <ProcessingBody text={processingText} count={payment ? `${payment.number}/${payment.total}` : undefined} />
       ) : null}
       {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={props.onRetry} /> : null}
     </DialogShell>,
