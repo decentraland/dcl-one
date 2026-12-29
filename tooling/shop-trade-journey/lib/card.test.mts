@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chargesNobody, noReceipts, ordersPacks } from "./card.mts";
+import { chargesNobody, formOf, noReceipts, ordersPacks } from "./card.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
 
@@ -53,5 +53,15 @@ describe("a card page", () => {
     assert.equal(await doneWith("https://js.stripe.com/v3", { navigates: false }), "falls back");
     assert.equal(await doneWith("https://js.stripe.com/v3/frame.html", { top: false }), "falls back");
     assert.equal(await doneWith("https://shop.example/shop-api/v1/credit-authorizations"), "isn't looked at");
+  });
+
+  it("has its form in the one frame of Stripe's that shows a button to pay", async () => {
+    const frame = (url: string, shows: () => Promise<boolean>) => ({ url: () => url, getByTestId: (id: string) => ({ isVisible: () => (assert.equal(id, "payment-form-submit-button"), shows()) }) });
+    const [yes, no, gone] = [async () => true, async () => false, async (): Promise<boolean> => { throw new Error("the frame was detached"); }];
+    const form = frame("https://js.stripe.com/v3/form.html", yes);
+    const others = [frame("", yes), frame(TEST, yes), frame("https://js.stripe.com.example/v3/form.html", yes), frame("https://js.stripe.com/v3/metrics.html", no), frame("https://js.stripe.com/v3/old.html", gone)];
+    const of = (frames: object[]) => formOf({ frames: () => frames } as never);
+    assert.equal(await of([...others, form]), form);
+    assert.equal(await of(others), undefined);
   });
 });

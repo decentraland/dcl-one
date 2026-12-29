@@ -1,10 +1,10 @@
 // The page where Stripe takes a card for a pack of Credits. The site has Stripe in its test mode, where nothing is charged,
 // and no window of these runs opens another card page.
+import type { Frame, Locator } from "playwright-core";
 import { guarded } from "./browser.mts";
 import { journeyEnv, taggedInbox } from "./env.mts";
 import { untraced, Waiting, type StepTools } from "./evidence.mts";
 import { PAGE_MS, type Person } from "./scenarios.mts";
-import { appears } from "./shop.mts";
 
 /** The cards that Stripe publishes for its test mode. They are nobody's, and pay for nothing outside it. */
 const CARDS = { pays: "4242424242424242", declined: "4000000000000002" } as const;
@@ -39,23 +39,35 @@ const CHARGES = "the site's card page isn't one of Stripe's test mode, so this r
 const isATest = (x: Person): void => {
   if (!chargesNobody(new URL(x.page.url()))) throw new Error(CHARGES);
 };
-const number = (x: Person) => x.page.locator("#cardNumber");
-/** Waits for Stripe's page, with its form. */
+/** Stripe draws the whole form in a frame of its own site, beside others that only work for it. */
+export async function formOf(page: Pick<Person["page"], "frames">): Promise<Frame | undefined> {
+  for (const frame of page.frames()) {
+    if (new URL(frame.url() || "about:blank").hostname !== "js.stripe.com") continue;
+    // A frame may go while it is asked.
+    if (await frame.getByTestId("payment-form-submit-button").isVisible().catch(() => false)) return frame;
+  }
+  return undefined;
+}
+const field = (form: Frame, name: string): Locator => form.locator(`input[name="${name}"]`);
+const formNow = async (x: Person): Promise<Frame> => {
+  const form = await formOf(x.page);
+  if (!form) throw new Error("Stripe's page has no form to pay with");
+  return form;
+};
+/** Waits for Stripe's page, with its form open for a card. */
 export async function atCardPage(x: Person, s: StepTools): Promise<void> {
   const { page } = x;
   await page.waitForURL((url) => url.hostname === STRIPE, { timeout: PAGE_MS }).catch((e) => {
     throw charging.has(page) ? new Error(CHARGES) : e;
   });
   isATest(x);
-  // With other ways to pay beside it, the card's form is in the page and hidden until its row is chosen.
-  const byCard = page.getByText("Card", { exact: true }).filter({ visible: true }).first();
-  await appears(page, s, number(x).filter({ visible: true }).or(byCard).first());
-  if (!(await number(x).isVisible())) {
-    // Something see-through covers the row and takes the press, as it takes a person's.
-    const row = (await byCard.boundingBox())!;
-    await page.mouse.click(row.x + row.width / 2, row.y + row.height / 2);
-  }
-  await number(x).waitFor({ timeout: PAGE_MS });
+  const form = await s.wait("Stripe's form", () => formOf(page), PAGE_MS);
+  const number = field(form, "number");
+  // With other ways to pay beside it, the card's fields show once its row is chosen.
+  const byCard = form.getByRole("button", { name: /^card/i }).first();
+  await number.or(byCard).filter({ visible: true }).first().waitFor({ timeout: PAGE_MS });
+  if (!(await number.isVisible())) await byCard.click({ timeout: PAGE_MS });
+  await number.waitFor({ timeout: PAGE_MS });
   await s.shot("Stripe's page, in its test mode");
 }
 
@@ -72,28 +84,30 @@ async function asksForPerson(x: Person): Promise<boolean> {
 export async function paysByCard(x: Person, s: StepTools, card: keyof typeof CARDS): Promise<void> {
   const { page } = x;
   isATest(x);
-  const email = page.locator("#email");
+  const form = await formNow(x);
+  const email = field(form, "email");
   if (await email.isVisible()) {
     // Before it is typed: that page may not let the run's own style in.
     await email.evaluate((e) => Object.assign((e as unknown as { style: object }).style, { color: "transparent", background: "#8a8494" }));
     await email.fill(taggedInbox(inbox(), "buyer"));
   }
-  for (const [field, value] of [["#cardNumber", CARDS[card]], ["#cardExpiry", "1240"], ["#cardCvc", "123"], ["#billingName", "E2E test"], ["#billingPostalCode", "10001"]] as const) {
-    if (await page.locator(field).isVisible()) await page.locator(field).fill(value);
+  for (const [name, value] of [["number", CARDS[card]], ["expiry", "1240"], ["cvc", "123"], ["name", "E2E test"], ["postalCode", "10001"]] as const) {
+    if (await field(form, name).isVisible()) await field(form, name).fill(value);
   }
   // It would keep the card for later, and ask for a phone.
-  const keeps = page.locator("#enableStripePass");
+  const keeps = field(form, "linkOptIn");
   if (await keeps.isChecked().catch(() => false)) await keeps.uncheck({ force: true });
   await s.shot("the test card, before paying");
-  await page.getByTestId("hosted-payment-submit-button").click({ timeout: PAGE_MS });
+  await form.getByTestId("payment-form-submit-button").click({ timeout: PAGE_MS });
   await s.wait(card === "pays" ? "Stripe to take the card" : "Stripe to decline the card", async () => {
     if (await asksForPerson(x)) throw new Waiting("a person at Stripe's page: it asks for one before it takes a card, and these runs don't get around that");
     if (new URL(page.url()).hostname !== STRIPE) {
       if (card === "declined") throw new Error("Stripe took a card that it should decline");
       return true;
     }
-    const declined = page.getByText(/card (was|has been) declined/i).first();
-    if (!(await declined.isVisible())) return undefined;
+    const declined = form.getByText(/card (was|has been) declined/i).first();
+    // The frame goes when Stripe takes the card.
+    if (!(await declined.isVisible().catch(() => false))) return undefined;
     if (card === "pays") throw new Error("Stripe declined the card that pays");
     await s.shot("the card is declined");
     return true;
