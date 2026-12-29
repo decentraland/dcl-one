@@ -428,10 +428,16 @@ impl Fx {
             assert_eq!(rows(&got.0), rows(&expected.0), "{what}: the rows");
         }
         if let Gate::Serve { live } = gate {
-            let all = items::read_item_winners(&mut *tx, rate, feed.now, feed.since)
-                .await
-                .unwrap()
-                .rows();
+            let all = items::read_item_winners(
+                &mut *tx,
+                rate,
+                feed.now,
+                feed.since,
+                items::OffersOf::All,
+            )
+            .await
+            .unwrap()
+            .rows();
             let stored =
                 items::read_item_winners_offers(&mut *tx, rate, feed.now, feed.since, live)
                     .await

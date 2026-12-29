@@ -5,9 +5,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { LISTS, list, MANA } from "@/features/shop/market/fixtures";
-import { DEFAULT_LIST_ID, fetchListPicks, getList } from "@shop/market/lib/favorites";
-import { fetchCatalogByIds } from "@shop/market/lib/catalog";
+import { DEFAULT_LIST_ID, getList } from "@shop/market/lib/favorites";
 import { rarityMedia } from "@shop/discovery/lib/rarity";
+import { listItemsQuery } from "@/features/shop/market/pages/FavoriteList";
 import { createFavoritesStore } from "@/features/shop/market/store/favorites";
 import { fakeShop, fakeWallet, type FakeReply, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
@@ -617,10 +617,7 @@ describe("One list: a private list is never rendered to another account", () => 
     const other = "0x00000000000000000000000000000000000000c1";
     m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
     const read = await m.client.fetchQuery({ queryKey: ["favorite-list", "list-private", other], queryFn: () => getList(m.shop.client, "list-private", other) });
-    await m.client.fetchQuery({
-      queryKey: ["favorite-list-items", "list-private", other],
-      queryFn: async () => fetchCatalogByIds((await fetchListPicks(m.shop.client, read, other, { first: 100 })).results.map((p) => p.itemId), m.shop.client),
-    });
+    await m.client.fetchInfiniteQuery(listItemsQuery(read, other));
     // The same page, client and router, with another account's session.
     m.rerender(
       <QueryClientProvider client={m.client}>
@@ -789,6 +786,151 @@ describe("One list: a private list is never rendered to another account", () => 
     await act(() => page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] }));
     await waitFor(() => expect(page.card("Item 7")).toBeDefined());
     expect(page.alerts()).toEqual([]);
+  });
+
+  describe("a list of more items than one read brings", () => {
+    /** The owner's list of `count` items, newest first; `reads` are the offsets asked for. */
+    function longList(count: number, { listed = () => true, answer }: { listed?: (n: number) => boolean; answer?: (offset: number) => FakeReply | Promise<FakeReply> | undefined } = {}) {
+      const wallet = fakeWallet();
+      const reads: number[] = [];
+      const removed = new Set<string>();
+      const ids = Array.from({ length: count }, (_, n) => `${BOOK.collection}-${n + 100}`);
+      const m = mountShop({
+        path: "/shop/my-favorites/list-private",
+        who: "web3",
+        wallet,
+        routes: [
+          { method: "GET", path: /^\/v1\/lists\/list-private$/, reply: () => ({ body: { ok: true, data: { ...privateList, userAddress: wallet.address } } }) },
+          {
+            method: "GET",
+            path: /^\/v1\/lists\/[^/]+\/picks$/,
+            reply: ({ url }) => {
+              const offset = Number(url.searchParams.get("offset") ?? 0);
+              reads.push(offset);
+              const left = ids.filter((id) => !removed.has(id));
+              const page = left.slice(offset, offset + Number(url.searchParams.get("limit")));
+              return answer?.(offset) ?? { body: { ok: true, data: { results: page.map((itemId) => ({ itemId, createdAt: 1 })), total: left.length } } };
+            },
+          },
+          {
+            method: "GET",
+            path: /^\/v3\/catalog\/items$/,
+            reply: ({ url }) => {
+              const rows = url.searchParams.getAll("id").map((id) => id.split("-")[1]!).filter((n) => listed(Number(n) - 100)).map((n) => catalogRow(n));
+              return { body: { data: rows, total: rows.length } };
+            },
+          },
+          { method: "POST", path: /^\/v1\/picks\//, reply: ({ url }) => (removed.add(url.pathname.split("/").pop()!), { body: { ok: true, data: { pickedByUser: false } } }) },
+        ],
+      });
+      m.client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false, staleTime: 60_000 } });
+      const cards = () => screen.queryAllByTestId("shop-item-card");
+      return { m, reads, cards, more: () => screen.queryByTestId("load-more") };
+    }
+
+    it("Load more brings the rest, once each, and goes", async () => {
+      const { reads, cards, more } = longList(103);
+      await waitFor(() => expect(cards()).toHaveLength(100));
+      fireEvent.click(more()!);
+      await waitFor(() => expect(cards()).toHaveLength(103));
+      expect(new Set(cards().map((card) => card.textContent)).size).toBe(103);
+      expect(reads).toEqual([0, 100]);
+      expect(more()).toBeNull();
+    });
+
+    it("a list that fits one read offers no more", async () => {
+      const { cards, more } = longList(2);
+      await waitFor(() => expect(cards()).toHaveLength(2));
+      expect(more()).toBeNull();
+    });
+
+    it("an item on a later page can be removed, and the pages are read again without a gap", async () => {
+      const { reads, cards, more } = longList(103);
+      await waitFor(() => expect(cards()).toHaveLength(100));
+      fireEvent.click(more()!);
+      await waitFor(() => expect(cards()).toHaveLength(103));
+      reads.length = 0;
+      const last = cards()[102]!;
+      expect(last).toHaveTextContent("Item 202");
+      fireEvent.click(within(last).getByText("Remove from list", { selector: "button *, button" }));
+      await waitFor(() => expect(reads).toEqual([0, 100]));
+      await waitFor(() => expect(cards()).toHaveLength(102));
+      expect(more()).toBeNull();
+    });
+
+    it("a next page that fails keeps the items and offers to try it again, with no word about a refresh", async () => {
+      let down = true;
+      const { reads, cards, more } = longList(103, { answer: (offset) => (down && offset > 0 ? { status: 503, body: { ok: false, error: "The service is unavailable." } } : undefined) });
+      await waitFor(() => expect(cards()).toHaveLength(100));
+      fireEvent.click(more()!);
+      await waitFor(() => expect(more()).toHaveTextContent("Try again"));
+      expect(cards()).toHaveLength(100);
+      expect(screen.queryByTestId("shop-list-refresh-failed")).toBeNull();
+      down = false;
+      fireEvent.click(more()!);
+      await waitFor(() => expect(cards()).toHaveLength(103));
+      expect(reads).toEqual([0, 100, 100]);
+    });
+
+    describe("read again", () => {
+      const down: FakeReply = { status: 503, body: { ok: false, error: "The service is unavailable." } };
+      const notice = () => screen.queryByTestId("shop-list-refresh-failed");
+      let reply: (reply: FakeReply) => void;
+      let held: boolean;
+      let page: ReturnType<typeof longList>;
+
+      beforeEach(async () => {
+        held = false;
+        page = longList(103, { answer: (offset) => (offset > 0 ? down : held ? new Promise((resolve) => (reply = resolve)) : undefined) });
+        await waitFor(() => expect(page.cards()).toHaveLength(100));
+        held = true;
+      });
+
+      /** Starts a refresh, which waits for `reply`. */
+      const refresh = async (start: () => void) => {
+        const before = page.reads.length;
+        start();
+        await waitFor(() => expect(page.reads).toHaveLength(before + 1));
+        await act(async () => {});
+      };
+      const invalidate = () => void page.m.client.invalidateQueries({ queryKey: ["favorite-list-items"] });
+
+      it("after a next page failed, it says nothing about the refresh until that fails too", async () => {
+        fireEvent.click(page.more()!);
+        await waitFor(() => expect(page.more()).toHaveTextContent("Try again"));
+        await refresh(invalidate);
+        expect(notice()).toBeNull();
+        await act(async () => reply(down));
+        await waitFor(() => expect(notice()).toBeInTheDocument());
+      });
+
+      it("a refresh that failed keeps its notice while it is tried again, until that works", async () => {
+        await refresh(invalidate);
+        await act(async () => reply(down));
+        await waitFor(() => expect(notice()).toBeInTheDocument());
+        await refresh(() => fireEvent.click(within(notice()!).getByRole("button", { name: "Try again" })));
+        expect(notice()).toBeInTheDocument();
+        await act(async () => reply({ body: { ok: true, data: { results: [], total: 0 } } }));
+        await waitFor(() => expect(notice()).toBeNull());
+      });
+    });
+
+    it("a next page that is refused hides the whole list", async () => {
+      const { cards, more } = longList(103, { answer: (offset) => (offset > 0 ? { status: 403, body: { ok: false, error: "Forbidden." } } : undefined) });
+      await waitFor(() => expect(cards()).toHaveLength(100));
+      fireEvent.click(more()!);
+      expect(await screen.findByTestId("shop-list-unavailable")).toBeInTheDocument();
+      expect(cards()).toHaveLength(0);
+      expect(more()).toBeNull();
+    });
+
+    it("a first page of items the Shop no longer lists is not an empty list", async () => {
+      const { cards, more } = longList(103, { listed: (n) => n >= 100 });
+      await waitFor(() => expect(more()).toBeInTheDocument());
+      expect(screen.queryByTestId("shop-empty")).toBeNull();
+      fireEvent.click(more()!);
+      await waitFor(() => expect(cards()).toHaveLength(3));
+    });
   });
 
   it("a second press while the removal runs sends nothing: one unpick, its button busy until it settles", async () => {

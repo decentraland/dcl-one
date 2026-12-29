@@ -993,6 +993,8 @@ export interface Emote {
 export interface EmotesMessage {
   kind: 'emotes'
   emotes: Emote[]
+  /** The owned emotes could not be read, so `emotes` has the base ones only. */
+  failed?: boolean
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -1873,7 +1875,8 @@ export interface GetCommunityInvitesCountRequest {
 /** How many invites and requests received wait on the user (scene → page). */
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
-  count: number
+  /** Unset when one of its reads failed: the page keeps the counts it has, and adds `received` to them. */
+  count?: number
   /** The join requests each private community the user owns or moderates received, by community
    *  id, for its My Communities row; a community whose read failed is left out. */
   received?: Record<string, number>
@@ -1888,6 +1891,8 @@ export interface CommunityInvitesMessage {
   /** Communities the user asked to join, each with its `pendingRequestId`. */
   requestsSent: Community[]
   failed: Array<'invites' | 'requestsReceived' | 'requestsSent'>
+  /** Some of the invites or of the requests received could not be read now, so the lists do not give the counter. */
+  partial?: boolean
 }
 
 /** The card's Members tab sections an owner or moderator sees beside Members: banned members,
@@ -2063,6 +2068,8 @@ export interface CreateCommunityPostRequest {
   kind: 'createCommunityPost'
   id: string
   content: string
+  /** The same for each try of one announcement: this node's social API stores one post for it. */
+  idempotencyKey?: string
 }
 
 /** How an announcement's post went (scene → page): the composer clears on `ok`, and a failure is toasted. */
@@ -2070,6 +2077,8 @@ export interface CommunityPostCreatedMessage {
   kind: 'communityPostCreated'
   id: string
   ok: boolean
+  /** The request's own, so an answer that comes late is not taken for the announcement sent after it. */
+  idempotencyKey?: string
 }
 
 /** Delete an announcement: the owner any, an author their own (page → scene → signed DELETE
@@ -2856,6 +2865,8 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** The saved outfits could not be read, so `metadata` is empty but not known to be. */
+  failed?: boolean
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
   /** The selected outfit is intact because deleting it would also clear the second row. */
@@ -3324,13 +3335,12 @@ export interface EventData {
 }
 
 /** A list of events (page → scene → events service, signed so each event carries `attending`).
- *  With `from` and `to` it is the events starting in that range; with `list` it is that list. */
+ *  With `to` it is the events whose next start is before it; with `list` it is that list. */
 export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
-  from?: string
+  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. A daily or weekly event comes with each of its dates before it; any other with its next ten. */
   to?: string
   list?: 'live' | 'highlight'
   /** Only the events held at these parcels. */
