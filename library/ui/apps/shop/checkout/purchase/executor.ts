@@ -63,7 +63,11 @@ import { coversEverySend, mayHaveTwoTransactions, readEnding, RESEND_MS, sentAga
  */
 export type DirectApproval = { usdPegged: boolean; replaces?: bigint; heldClearing?: "covered" | "short" };
 
-export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval };
+/**
+ * `inEffect`: with `CheckoutDeps.approvalStepAlways`, settles once the approval given shows on the chain, or after about
+ * 15 s without it. The step stays on screen until then; the purchase itself reads how that ended.
+ */
+export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
 
 /**
  * Paying ONE unit with Credits and MANA together: a credit for the Credits part (`creditsCents` of the line's whole quote),
@@ -820,11 +824,21 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
       // Each approval starts only while the purchase is still its caller's: the one before may have waited on the wallet.
       if (!ctx.review.live()) throw new SaleCancelledError();
       if (deps.approvalStepAlways === true || needsApprovalStep(ctx.walletKind, false)) {
-        const granted = deps.requestApproval ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}) }) : false;
+        // Asked once, by the step or else here: a node a few blocks behind doesn't show the approval yet.
+        let shows: Promise<boolean | null> | undefined;
+        const inEffect = () => (shows ??= relayedAllowanceCovers(ctx, auth, requiredWei, "covered"));
+        const waits = deps.approvalStepAlways === true && !direct;
+        const granted = deps.requestApproval
+          ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
+          : false;
         if (!granted) {
           const failure: GroupFailure = { kind: "rejected", message: NOT_APPROVED };
           dispatchSafe(store, keyId, { type: "failed", failure });
           return { status: "failed", failure, released: [] };
+        }
+        if (waits) {
+          const covered = await inEffect();
+          if (!covered) throw covered === null ? new SaleAllowanceUnreadError() : new AllowanceShortError();
         }
       } else {
         // A managed wallet signs it without a step of ours: the review is read before the signature and once it is back.

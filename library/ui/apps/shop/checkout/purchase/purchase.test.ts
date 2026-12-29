@@ -2,7 +2,7 @@
 import { decodeFunctionData, maxUint256, type Hex } from "viem";
 import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { CREDITS_MANAGER_ABI, MARKETPLACE_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
 
 import { partitionCart, type CartGroup } from "@shop/cart/partition";
@@ -1937,30 +1937,34 @@ describe("when the relay's minimum is above a MANA line's price", () => {
 describe("a MANA group whose approval takes the buyer's own step", () => {
   const PRICE = 10n ** 20n;
   const ALLOWANCE = `137:${BOOK.buyer}:${BOOK.marketplace.contract}`;
-  /** A group (an email account's by default), its allowance as `answer` gives it on each read (from 1); "unread" fails that read. */
-  async function group(answer: (read: number) => bigint | "unread", session: Session = web2()) {
+  /** A group (an email account's by default), its allowance as `answer` gives it on each read (from 1); "unread" fails that read, "hangs" never ends it. */
+  async function group(answer: (read: number) => bigint | "unread" | "hangs", session: Session = web2()) {
     const h = await harness({ method: "mana", session });
     let reads = 0;
+    const waits: number[] = [];
+    const sleep = h.deps.ctx.wait!.sleep!;
+    h.deps.ctx.wait = { ...h.deps.ctx.wait, sleep: (ms) => (waits.push(ms), sleep(ms)) };
     h.deps.ctx.reader = {
       ...h.chain,
       call: async (chainId, to, data, signal) => {
         if (data.startsWith("0xdd62ed3e")) {
           const allowance = answer(++reads);
           if (allowance === "unread") throw new Error("the RPC is down");
+          if (allowance === "hangs") return new Promise(() => {});
           h.chain.allowances.set(ALLOWANCE, allowance);
         }
         return h.chain.call(chainId, to, data, signal);
       },
     };
-    const requestApproval = vi.fn(async () => true);
-    return { ...h, requestApproval, run: () => runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved) };
+    const requestApproval = vi.fn<(request: ApprovalRequest) => Promise<boolean>>(async () => true);
+    return { ...h, waits, reads: () => reads, requestApproval, run: () => runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved) };
   }
   const signed = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
 
   it.each([
     ["no read answers", (read: number) => (read <= 5 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
     ["it reads enough, then short", (read: number) => (read === 1 ? PRICE : 0n), "rejected", "MANA spending was not approved, so nothing was bought."],
-    ["it reads enough, then no read answers", (read: number) => (read === 1 ? PRICE : read <= 6 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+    ["it reads enough, then no read answers", (read: number) => (read === 1 ? PRICE : read <= 9 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
   ] as const)("signs nothing without that step when %s: nothing is bought, and the next try asks", async (_when, answer, kind, message) => {
     const h = await group(answer);
     expect(await h.run()).toMatchObject({ status: "failed", failure: { kind, message } });
@@ -1996,18 +2000,76 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     expect(h.relay.posts.map(relayedApproval).map((a) => a?.amount ?? null)).toEqual([maxUint256, null]);
   });
 
-  it("waits after the step for a node behind the approval, and approves nothing again", async () => {
-    const h = await group((read) => (read < 5 ? 0n : PRICE));
+  it.each([
+    ["the step waits for it", true],
+    ["the step doesn't", false],
+  ] as const)("goes on when the approval appears on the third read after it, and approves nothing again (%s)", async (_who, stepWaits) => {
+    // The first read is the plan's.
+    const h = await group((read) => (read < 4 ? 0n : PRICE));
+    let seenByStep: number | null = null;
+    h.requestApproval.mockImplementation(async ({ inEffect }) => {
+      if (stepWaits) {
+        await inEffect!();
+        seenByStep = h.reads();
+      }
+      return true;
+    });
+    expect(await h.run()).toMatchObject({ status: "confirmed" });
+    expect(seenByStep).toBe(stepWaits ? 4 : null);
+    expect(h.waits.slice(0, 2)).toEqual([500, 1_000]);
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+  });
+
+  it("waits again right before the sale when another node, behind the approval, answers then", async () => {
+    // The plan's read, the step's, two of a node behind, and one of a node that has it.
+    const h = await group((read) => (read === 2 || read >= 5 ? PRICE : 0n));
     expect(await h.run()).toMatchObject({ status: "confirmed" });
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
     expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
   });
 
-  it("buys nothing and approves nothing when it still reads short after the step, as when it was turned off meanwhile", async () => {
-    const h = await group(() => 0n);
+  it.each([
+    ["it still reads short", (): bigint | "unread" => 0n, "The approval hasn't taken effect yet, so nothing was bought."],
+    ["it read short once and no read answers since", (read: number): bigint | "unread" => (read <= 2 ? 0n : "unread"), "The approval hasn't taken effect yet, so nothing was bought."],
+    ["no read answers", (read: number): bigint | "unread" => (read === 1 ? 0n : "unread"), "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+  ] as const)("buys nothing and approves nothing when %s 15 seconds after the step", async (_when, answer, message) => {
+    const h = await group(answer);
+    h.requestApproval.mockImplementation(async ({ inEffect }) => {
+      await inEffect!();
+      return true;
+    });
+    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "refused", message } });
+    expect(h.waits.reduce((sum, ms) => sum + ms, 0)).toBe(15_000);
+    expect(h.requestApproval).toHaveBeenCalledTimes(1);
+    expect([h.wallet.requests, h.relay.posts]).toEqual([[], []]);
+  });
+
+  it.each([
+    ["goes on with the next read when one hangs", (read: number): bigint | "hangs" => (read === 1 ? 0n : read === 2 ? "hangs" : PRICE), 5_000, { status: "confirmed" }],
+    ["stops when every read hangs", (read: number): bigint | "hangs" => (read === 1 ? 0n : "hangs"), 20_000, { status: "failed", failure: { kind: "refused", message: "We couldn't check your MANA allowance, so the purchase wasn't submitted." } }],
+  ] as const)("%s after the step", async (_what, answer, withinMs, result) => {
+    const h = await group(answer);
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    h.deps.ctx.wait = { sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
+    let ended: unknown = null;
+    void h.run().then((r) => (ended = r));
+    await vi.advanceTimersByTimeAsync(withinMs);
+    expect(ended).toMatchObject(result);
+  });
+
+  it("buys nothing and approves nothing when it was turned off once the step saw it", async () => {
+    const h = await group((read) => (read === 2 ? PRICE : 0n));
     expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: "The approval hasn't taken effect yet, so nothing was bought." } });
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
     expect([h.wallet.requests, h.relay.posts]).toEqual([[], []]);
+  });
+
+  it("gives the step nothing to wait for with a web3 wallet asked by itself, which is asked again if its allowance reads short", async () => {
+    const h = await group(() => 0n, web3());
+    await runGroup({ ...h.deps, requestApproval: h.requestApproval }, h.group, h.resolved);
+    expect(h.requestApproval.mock.calls.map(([request]) => request.inEffect)).toEqual([undefined]);
   });
 
   it("reads it no more once the purchase isn't its caller's", async () => {

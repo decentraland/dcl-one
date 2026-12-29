@@ -16,6 +16,7 @@ import { gaslessEnabled } from "../chain/config";
 import { defaultSleep } from "../chain/rpc";
 import { assertSender, offRelayChain, relayRuns } from "../chain/sender";
 import { requireContracts } from "../chain/contracts";
+import { boundedReader } from "../chain/manaEvidence";
 import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget, type SignedCall } from "../chain/metatx";
 import { isRevertedTxError, isWalletRefusal, revertedTxHash, sendAndConfirm, TxPendingError, wasRefusedBeforeWallet } from "../chain/wallet";
 import type { TxReceipt } from "../chain/rpc";
@@ -82,7 +83,7 @@ export function manaSpenderFor(rail: "mana" | "combined", target: PurchaseTarget
 const DIRECT_LOCK_TRIES = 5;
 const DIRECT_LOCK_GAP_MS = 50;
 
-/** How many times, about a second apart, a sale that approves nothing itself reads its allowance before it takes it for short. */
+/** How many times, about a second apart, a sale off the relay's chain reads its allowance before it takes it for short. */
 const DIRECT_ALLOWANCE_READS = 5;
 const DIRECT_ALLOWANCE_GAP_MS = 1_000;
 
@@ -114,18 +115,30 @@ async function directAllowanceReady(ctx: RailContext, auth: ShopAuthorization, r
   throw answered ? new AllowanceShortError() : new SaleAllowanceUnreadError();
 }
 
+/** The waits between the reads of a relayed sale's allowance. */
+const RELAYED_ALLOWANCE_GAPS_MS = { answered: [1_000, 1_000, 1_000, 1_000], covered: [500, 1_000, 1_500, 2_000, 2_500, 3_500, 4_000] };
+/** How long those reads go on: comfortably more than the few blocks a node may be behind the approval. */
+const RELAYED_ALLOWANCE_WAIT_MS = 15_000;
+/** How long each may take: the buyer's step stays busy meanwhile, so one that hangs can't hold it. */
+const RELAYED_ALLOWANCE_READ_MS = 4_000;
+
 /**
- * Whether a relayed sale's allowance covers it, for a buyer whose approvals take a step of their own. It is only read, up to
- * `DIRECT_ALLOWANCE_READS` times: until a read answers or, with `until` "covered", until one covers it, as a node may be
- * behind the step's approval. Null when no read answered. The review is read before each (`SaleCancelledError`).
+ * Whether a relayed sale's allowance covers it, for a buyer whose approvals take a step of their own. It is only read, again
+ * after each of `RELAYED_ALLOWANCE_GAPS_MS` within `RELAYED_ALLOWANCE_WAIT_MS`: until a read answers or, with `until`
+ * "covered", until one covers it. Null when no read answered. The review is read before each (`SaleCancelledError`).
  */
 export async function relayedAllowanceCovers(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined, until: "answered" | "covered"): Promise<boolean | null> {
   const sleep = ctx.wait?.sleep ?? ((ms: number) => defaultSleep(ms));
+  const now = ctx.wait?.now ?? Date.now;
+  const end = now() + RELAYED_ALLOWANCE_WAIT_MS;
+  const reader = boundedReader(ctx.reader, RELAYED_ALLOWANCE_READ_MS);
   let answer: boolean | null = null;
-  for (let read = 0; read < DIRECT_ALLOWANCE_READS; read++) {
-    if (read > 0) await sleep(DIRECT_ALLOWANCE_GAP_MS);
+  for (const gap of [0, ...RELAYED_ALLOWANCE_GAPS_MS[until]]) {
+    const left = end - now();
+    if (left <= 0) break;
+    if (gap > 0) await sleep(Math.min(gap, left));
     if (!ctx.review.live()) throw new SaleCancelledError();
-    const covered = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader).catch(() => null);
+    const covered = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, reader).catch(() => null);
     if (covered || (covered === false && until === "answered")) return covered;
     answer = covered ?? answer;
   }

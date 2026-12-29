@@ -2411,6 +2411,39 @@ describe('the in-world purchase with MANA', () => {
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
     })
 
+    it('keeps Authorize MANA waiting until the approval shows on the chain, then buys', async () => {
+      const w = world()
+      const call = w.chain.call.bind(w.chain)
+      let next = (): void => {}
+      let behind = false
+      // A node behind the approval, once it was relayed.
+      w.chain.call = async (chainId, to, data) => (data.startsWith('0xdd62ed3e') && behind ? `0x${'0'.repeat(64)}` : call(chainId, to, data))
+      const p = page(w, {
+        kind: 'managed',
+        services: {
+          rail: () => ({
+            relayerUrl: 'https://node.test/transactions-api/v1',
+            fetchImpl: w.relay.fetchImpl,
+            gasless: true,
+            wait: { timeoutMs: 30, pollMs: 10, now: () => w.clock.now, sleep: () => (behind ? new Promise<void>((resolve) => (next = resolve)) : Promise.resolve()) }
+          })
+        }
+      })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      behind = true
+      auth.handlers.onAuthorize?.()
+      await vi.waitFor(() => expect(relayedTo(w)).toEqual([MANA]))
+      next()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(p.shown.at(-1)?.view).toMatchObject({ step: 'authorize', state: 'waiting' })
+      expect(relayedTo(w)).toEqual([MANA])
+      behind = false
+      next()
+      await p.until('success')
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+    })
+
     it('sends nothing for an in-app wallet that cancels Authorize MANA', async () => {
       const w = world()
       const p = page(w, { kind: 'managed' })
