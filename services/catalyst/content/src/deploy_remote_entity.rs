@@ -734,6 +734,13 @@ async fn download_entity<'a>(
     // A cached entity is checked for corruption before comparing views.
     let cached = storage.has_read_views() && storage.exist(entity_id).await?;
     if !cached {
+        // The queue admits more entities than there are download slots. Release
+        // this one before the entity's own files compete for the same slots.
+        let _permit = source
+            .content_semaphore
+            .acquire()
+            .await
+            .map_err(|_| SyncError::Stopped)?;
         download_file(
             client,
             storage.as_ref(),
@@ -1533,12 +1540,13 @@ mod tests {
             crate::sync::test_sync_client(reqwest::Client::new()),
             Vec::new(),
         );
+        let downloads = Arc::new(Semaphore::new(1));
         let attempt = deploy_entity_streaming(
             ContentSource {
                 client: &client,
                 storage,
                 servers: DownloadPeers::fixed(&servers),
-                content_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
+                content_semaphore: downloads.clone(),
             },
             &deployer,
             RemoteDeployment {
@@ -1554,10 +1562,13 @@ mod tests {
         let observe = async {
             asked.notified().await;
             let during = crate::sync_deployer::is_buffered(&id);
+            let free = downloads.available_permits();
             release.add_permits(1);
-            during
+            (during, free)
         };
-        let (result, held_during_download) = tokio::join!(attempt, observe);
+        let (result, (held_during_download, free)) = tokio::join!(attempt, observe);
+        assert_eq!(free, 0, "the entity request holds the only download slot");
+        assert_eq!(downloads.available_permits(), 1, "released after a miss");
         assert!(held_during_download, "held while its file downloads");
         assert!(result.is_err());
         assert!(
@@ -1639,12 +1650,13 @@ mod tests {
             crate::sync_test_support::signed_chain(&id).await,
             vec![url],
         );
-        deploy_entity_streaming(
+        // A single slot must suffice for the entity and all its renders.
+        let deployment = deploy_entity_streaming(
             ContentSource {
                 client: &client,
                 storage: storage.clone(),
                 servers: DownloadPeers::fixed(&servers),
-                content_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+                content_semaphore: Arc::new(Semaphore::new(1)),
             },
             &deployer,
             RemoteDeployment {
@@ -1656,9 +1668,11 @@ mod tests {
                 retry_state: None,
                 discard_overtaken: false,
             },
-        )
-        .await
-        .unwrap();
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(30), deployment)
+            .await
+            .expect("the entity must release its slot before fetching its files")
+            .unwrap();
         deployer.flush().await.unwrap();
 
         assert!(storage.exist(&body_hash).await.unwrap());
