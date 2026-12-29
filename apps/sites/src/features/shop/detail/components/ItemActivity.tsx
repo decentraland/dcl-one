@@ -50,7 +50,7 @@ export function expiresText(expiresAt: number | null | undefined, now: number = 
 }
 
 type ListingKey = readonly [contract: string, item: string, network: CatalogNetwork];
-type Selection = { scope: string; sort: ShopListingSort; page: number; total: number; soleSeller: string | null };
+type Selection = { scope: string; sort: ShopListingSort; page: number; total: number; soleSeller: string | null; singleCopy: boolean | null };
 
 /** The action and the tab share this read. Carry only the summary across pages of the same item. */
 export function useItemListings(key: ListingKey | null, excluded?: string | null) {
@@ -67,21 +67,23 @@ export function useItemListings(key: ListingKey | null, excluded?: string | null
   const data = q.isFetching || q.error ? undefined : q.data;
   const total = data?.total ?? current?.total ?? 0;
   const soleSeller = data ? data.soleSeller : (current?.soleSeller ?? null);
+  const singleCopy = data ? data.singleCopy : (current?.singleCopy ?? null);
   const last = Math.max(0, Math.ceil(total / ACTIVITY_PAGE) - 1);
   // A purchase between requests can remove the last page.
   useEffect(() => {
-    if (data && page > last) setSelection({ scope, sort, page: last, total, soleSeller });
-  }, [scope, page, last, data, sort, total, soleSeller]);
+    if (data && page > last) setSelection({ scope, sort, page: last, total, soleSeller, singleCopy });
+  }, [scope, page, last, data, sort, total, soleSeller, singleCopy]);
   return {
     page: Math.min(page, last),
     sort,
     total,
     soleSeller,
+    singleCopy,
     rows: data?.data ?? [],
     loaded: !!data && page <= last,
     failed: q.error ? { onRetry: q.refetch } : null,
-    onPage: (next: number) => setSelection({ scope, sort, page: next, total, soleSeller }),
-    onSort: (next: ShopListingSort) => setSelection({ scope, sort: next, page: 0, total, soleSeller }),
+    onPage: (next: number) => setSelection({ scope, sort, page: next, total, soleSeller, singleCopy }),
+    onSort: (next: ShopListingSort) => setSelection({ scope, sort: next, page: 0, total, soleSeller, singleCopy }),
   };
 }
 

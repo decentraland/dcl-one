@@ -35,10 +35,10 @@ setShopClient(
   catalogClient("ok", {
     "/v3/catalog/item-listings": (url: URL) => {
       const id = url.searchParams.get("itemId");
-      if (id === "9") return { data: [], total: 0, soleSeller: null };
-      if (id === "8") return { data: [{ ...listing(0), manaWei: null }], total: 1, soleSeller: SELLER };
+      if (id === "9") return { data: [], total: 0, singleCopy: null, soleSeller: null };
+      if (id === "8") return { data: [{ ...listing(0), manaWei: null }], total: 1, singleCopy: true, soleSeller: SELLER };
       const offset = Number(url.searchParams.get("skip"));
-      return { data: Array.from({ length: Math.min(5, 9 - offset) }, (_, i) => listing(offset + i)), total: 9, soleSeller: SELLER };
+      return { data: Array.from({ length: Math.min(5, 9 - offset) }, (_, i) => listing(offset + i)), total: 9, singleCopy: false, soleSeller: SELLER };
     },
     "/v1/owners": (url: URL) => {
       // Item 9 has no listing and no owner: the empty tabs.

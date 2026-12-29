@@ -21,7 +21,7 @@ import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "@/f
 import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
 import { fakeChain, type FakeRoute, fakeWallet, type FakeWallet, listingRow, openListings, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
-import { mountShop } from "./market-test-harness";
+import { mountShop, permissionNote } from "./market-test-harness";
 
 vi.mock("@/data/lib/creators/chain/collectionFactories", () => ({ isDecentralandCollection: async () => true, trustedRpc: () => async () => "0x" }));
 
@@ -219,7 +219,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(await review());
       const gone = await screen.findByTestId("shop-accept-gone");
       expect(gone).toHaveTextContent("The buyer can't pay this offer right now. Nothing was sent.");
-      expect(gone).not.toHaveTextContent(STAYS);
+      expect(permissionNote()).toBeNull();
       expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
       nothing(wallet);
     });
@@ -233,7 +233,8 @@ describe("when an email account accepts an offer on its wearable", () => {
       const { wallet } = await open();
       press(await review());
       const gone = await screen.findByTestId("shop-accept-gone");
-      expect(gone).toHaveTextContent(`The buyer can't pay this offer right now, so it wasn't accepted. ${STAYS}`);
+      expect(gone).toHaveTextContent("The buyer can't pay this offer right now, so it wasn't accepted.");
+      expect(permissionNote()).toBe(STAYS);
       expect(gone).not.toHaveTextContent("Nothing was sent");
       expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
     });
@@ -322,7 +323,8 @@ describe("when an email account accepts an offer on its wearable", () => {
     const offer = await signedOffer();
     const { wallet } = await open({ reads: [offer, offer, await signedOffer()] });
     press(await review());
-    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent(`It isn't the offer you reviewed anymore, so it wasn't accepted. ${STAYS}`);
+    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It isn't the offer you reviewed anymore, so it wasn't accepted.");
+    expect(permissionNote()).toBe(STAYS);
     expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
   });
 
@@ -382,15 +384,16 @@ describe("when an email account accepts an offer on its wearable", () => {
     const FAILS = "The offer can't go through now: it may have been cancelled, or its MANA spent.";
     it.each([
       ["is too low", "sale_price_too_low", false, `The offer wasn't accepted. ${LOW} Nothing was sent and you still have your item.`],
-      ["is too low, after the permission", "sale_price_too_low", true, `The offer wasn't accepted. ${LOW} You still have your item. ${STAYS}`],
+      ["is too low, after the permission", "sale_price_too_low", true, `The offer wasn't accepted. ${LOW} You still have your item.`],
       ["would fail", "invalid_transaction", false, `The offer wasn't accepted. ${FAILS} Nothing was sent.`],
-      ["would fail, after the permission", "invalid_transaction", true, `The offer wasn't accepted. ${FAILS} You still have your item. ${STAYS}`],
+      ["would fail, after the permission", "invalid_transaction", true, `The offer wasn't accepted. ${FAILS} You still have your item.`],
     ])("should say what was sent and what stays when the offer %s", async (_, code, asks, text) => {
       approved = !asks;
       answer = (fn) => (fn === "accept" ? refused(code) : sent());
       const { wallet } = await open();
       press(await review());
       expect((await screen.findByRole("alert")).textContent).toBe(text);
+      expect(permissionNote()).toBe(asks ? STAYS : null);
       // Too low stays too low: no other try, and nothing left to cancel.
       const low = code === "sale_price_too_low";
       expect(screen.queryAllByRole("button", { name: "Try again" })).toHaveLength(low ? 0 : 1);
@@ -400,12 +403,13 @@ describe("when an email account accepts an offer on its wearable", () => {
 
     it.each([
       ["before the permission", 1, false, "We couldn't check this offer, so nothing was sent. Try again in a moment."],
-      ["after the permission", 2, true, `We couldn't check this offer. Try again in a moment. ${STAYS}`],
+      ["after the permission", 2, true, "We couldn't check this offer. Try again in a moment."],
     ])("should say what was sent when the offer can't be read %s", async (_, readable, asks, text) => {
       approved = !asks;
       await open({ reads: [await signedOffer()], readable });
       press(await review());
       expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${text}`);
+      expect(permissionNote()).toBe(asks ? STAYS : null);
     });
 
     it("should name the permission, not My items, when it can't tell whether that went out", async () => {
@@ -430,6 +434,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       await waitFor(() => expect(relayedCalls()).toEqual(["setApprovalForAll"]));
       await act(() => vi.advanceTimersByTimeAsync(200_000));
       expect(await screen.findByTestId("shop-accept-pending")).toHaveTextContent("Polygon hasn't confirmed the Marketplace's permission yet, so the offer wasn't accepted. Accept it once it does.");
+      expect(permissionNote()).toBeNull();
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });
 
@@ -442,10 +447,13 @@ describe("when an email account accepts an offer on its wearable", () => {
       };
       await open();
       press(await review());
-      expect(await screen.findByRole("alert")).toHaveTextContent(STAYS);
+      await screen.findByRole("alert");
+      expect(permissionNote()).toBe(STAYS);
       answer = () => refused("relay_disabled", 503);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await screen.findByTestId("shop-accept-approval");
+      // Back at the review, the sale can still go on: only what it asks for is said.
+      expect(permissionNote()).toBeNull();
       const again = await retype();
       // One it gave is read again for a few seconds before it counts as missing.
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
@@ -453,7 +461,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       await act(() => vi.advanceTimersByTimeAsync(5_000));
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("no network fee isn't available right now.");
-      expect(alert).not.toHaveTextContent("stays on");
+      expect(permissionNote()).toBeNull();
       expect(relayedCalls()).toEqual(["setApprovalForAll", "accept", "setApprovalForAll"]);
     });
 
@@ -471,6 +479,21 @@ describe("when an email account accepts an offer on its wearable", () => {
       asWallet();
       expect(screen.getByTestId("shop-accept-unknown")).toHaveTextContent(text);
       expect(screen.getByRole("dialog", { name: new RegExp(`^${title}`) })).toBeInTheDocument();
+    });
+
+    it("should say that the permission it just gave stays on when it can't tell how the acceptance went, in the same words by then", async () => {
+      approved = false;
+      answer = (fn) => {
+        if (fn === "accept") throw new TypeError("Failed to fetch");
+        return sent();
+      };
+      const { asWallet } = await open();
+      press(await review());
+      await screen.findByTestId("shop-accept-unknown");
+      expect(permissionNote()).toBe(STAYS);
+      expect(screen.getByRole("link", { name: /^Shop settings/ })).toHaveAttribute("href", "/shop/settings");
+      asWallet();
+      expect(permissionNote()).toBe(STAYS);
     });
 
     it.each([
@@ -511,7 +534,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(await review());
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(why);
-      expect(alert).toHaveTextContent(STAYS);
+      expect(permissionNote()).toBe(STAYS);
       expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
     });
 
@@ -578,7 +601,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(confirm);
       const blocked = await screen.findByTestId("shop-accept-blocked");
       expect(blocked).toHaveTextContent(LISTED);
-      expect(blocked).not.toHaveTextContent(STAYS);
+      expect(permissionNote()).toBeNull();
       nothing(wallet);
     });
 
@@ -586,7 +609,8 @@ describe("when an email account accepts an offer on its wearable", () => {
       approved = false;
       const { wallet } = await open({ orders: openListings(() => (relayed.length > 0 ? [row(fakeWallet().address)] : [])) });
       press(await review());
-      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(`${LISTED} ${STAYS}`);
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      expect(permissionNote()).toBe(STAYS);
       expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
     });
 

@@ -75,9 +75,11 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   const { subCategory, rarities } = filterState;
   const { defaultStatus, deals, category, status, isUnified, resold, unsold, smart, priceKeys, priceMin, priceMax, min, max, bodyShape, network, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace, ethereumResales });
   const [minKey, maxKey] = priceKeys;
+  // What the range is in isn't known until it is known who sees them: none is typed until then, and none is dropped.
+  const unitUnknown = ethereumResaleAccess === "pending";
   // A range typed in MANA says nothing of a grid in Credits, nor the other way round.
   const inMana = (grid: { category: string; network: string; deals: boolean }) => ethereumResales && networkFor(grid.category, grid.network, contracts) === "ethereum" && !grid.deals;
-  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? NO_RANGE : {}) });
+  const setPriced = (patch: Partial<ItemsFilterState>) => setFilters({ ...patch, ...(!unitUnknown && inMana({ category, network: filterState.network, deals, ...patch }) !== resold ? NO_RANGE : {}) });
   const pickNetwork = (v: string) => setPriced({ network: v });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
@@ -190,7 +192,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
             status={status}
             onStatus={pickStatus}
             hideStatus={!!lockStatus}
-            hidePrice={status === "not_for_sale"}
+            hidePrice={status === "not_for_sale" || (resold && unitUnknown)}
             priceUnit={resold ? "mana" : "credits"}
             hideNames={hideNames}
             smart={smart}

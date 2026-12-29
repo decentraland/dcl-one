@@ -18578,6 +18578,7 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     )
     .await;
     assert_eq!(zero["total"], 0);
+    assert_eq!(zero.get("singleCopy"), Some(&serde_json::Value::Null));
     assert_eq!(zero.get("soleSeller"), Some(&serde_json::Value::Null));
     let (_, wrong) = get(
         market_router(state.clone()),
@@ -18900,6 +18901,7 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body["total"], keys.len(), "{body}");
             assert_eq!(body["soleSeller"], WALLET_A);
+            assert_eq!(body["singleCopy"], false);
             let rows = body["data"].as_array().unwrap();
             assert_eq!(rows.len(), 5.min(keys.len().saturating_sub(skip)));
             for (row, (price, issue, classic, id)) in rows.iter().zip(keys.iter().skip(skip)) {
@@ -18981,6 +18983,19 @@ async fn item_listings_order_each_page_of_both_sources_and_scope_the_buy_read() 
     republish_nft(pool).await;
     assert!(get(app.clone(), &buy).await.1.is_null());
     assert_eq!(get(app.clone(), &list).await.1["total"], 1041);
+
+    // Keep only token 2, which has both a trade and a classic order.
+    sqlx::query("DELETE FROM shop.nft WHERE contract_address=$1 AND token_id <> 2")
+        .bind(&contract)
+        .execute(pool)
+        .await
+        .unwrap();
+    republish_nft(pool).await;
+    let (_, both) = get(app.clone(), &list).await;
+    assert_eq!(both["total"], 2, "{both}");
+    assert_eq!(both["soleSeller"], WALLET_A);
+    assert_eq!(both["singleCopy"], true);
+
     sqlx::query("DELETE FROM shop.legacy_order_cursor WHERE network='matic'")
         .execute(pool)
         .await

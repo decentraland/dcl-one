@@ -10486,6 +10486,10 @@
         {
           "name": "NOTICE",
           "kind": "regular"
+        },
+        {
+          "name": "TwemojiCountryFlags.woff2",
+          "kind": "regular"
         }
       ]
     },
@@ -13871,6 +13875,14 @@
           "kind": "directory"
         },
         {
+          "name": "batched.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "batched.ts",
+          "kind": "regular"
+        },
+        {
           "name": "boundary.test.ts",
           "kind": "regular"
         },
@@ -14119,7 +14131,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "272db034f43135a35a7c0b0df14b7dbbc4634b2e10a26dc3537568f7125372df"
+      "sha256": "55c8e17df1f279b49c14f3848ab50fcc85a1196c490843c2baa785af4af8ca56"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -14127,7 +14139,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "24bdfe7e67eba66aef1e9ad5328d61ac8635daab2c1e573ffca8e5ea67eac5e4"
+      "sha256": "fb8ca9f7f361a6aab0b15a2ab7e56847c6ae6290c508fa91438894ee205f3e59"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -14515,27 +14527,27 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
-      "sha256": "b93b02acd3c19d2a20d21e75a7bdcfdb22bbce7f1d46be9e392a97490b0b584b"
+      "sha256": "f63f589139df793c918722f189879658c682c286d26dc0436fd16e15fb82c980"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootFullscreen.test.ts",
-      "sha256": "e43db5320713a528e28eca3ee6d036f7605f1c15dbe33ef8d468855755296e3d"
+      "sha256": "6b14977894cc49190af2ac6259369f15eb22996d8fc7c534c3160d254424c12c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
-      "sha256": "6772c3a5539d395f5113e6eac83095e4e34fcb3b12bdd65e79435649b27ff8e7"
+      "sha256": "13cbcedd2866061a8c85e5640815a593b8d7c4b6d8a7102e6fbdce66e6f254e2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootStartupFailure.test.ts",
-      "sha256": "2d64ad69f932e8d3a0f6afeffc673727272a1ad0fe890eeb578379e349867f5a"
+      "sha256": "46678bbc2cf1c8673058cb3198a391a930feaca855f7171c9c27f554da4cdd5c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
-      "sha256": "2095ccce21290a5b05a0254733a24dd0584c38e4266dd4c5135918f9328c1d38"
+      "sha256": "95d4351833a7989ced237b393daf2443034e6e936eb10a81efde31ac01d55620"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "b16d26264b805f36607a4641c2759256cb55325e527e7278cf196e8146934a2a"
+      "sha256": "242ce935452c472e27a25eeb24e41ad33f497e9a5cec18b3f120a00bc8d2c89a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
@@ -14767,7 +14779,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
-      "sha256": "b198dec71647e7639b54046da0c9543ed76369bfd38edf3cc0c94b557c580211"
+      "sha256": "4c71976c82995f7093272aff0451ac4690f59a20ff05bb768523880bad97a2f6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
@@ -15281,7 +15293,7 @@
     },
     {
       "path": "library/explorer-core/features/error/fatalError.ts",
-      "sha256": "db9206301ce8a0306052cfbbe2830363d3af3c58bee3c92ae52938f66ef93b7d"
+      "sha256": "e59d535264856a42c76a29f3283f00abad484829946aa3f9e552c35eefe8eaa4"
     },
     {
       "path": "library/explorer-core/features/events/eventsApi.ts",
@@ -15989,7 +16001,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "11df9e7bfe58c6175c1c3f9318d771164128799c34c38728f767fa6c53f79d3b"
+      "sha256": "fa6b50b50bf625e6674bd7c355d8918f1b7c8e5318b0d6568ef60dc1108a4923"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18125,7 +18137,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/CrashModal.tsx",
-      "sha256": "9926ad0538785e785ce8af28502e345a87b5a510c7e460b0aefdebaee3391bfd"
+      "sha256": "6a33b340ef445e941a751c53426e5063a4dcec2541d0425f40fdc4b07a2f04dc"
     },
     {
       "path": "library/ui/apps/hud/features/error/ErrorBoundary.tsx",
@@ -18961,7 +18973,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "5af86ac2be1c1df7389e98909bdf4224da9e1c6f02f352f047e7b5f8a7846cb2"
+      "sha256": "4cdd1ed726941684491e691b125ed035755d82521a112e23e562726bb3e37573"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19289,7 +19301,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "6ca780d0fd83ee2012eafb61d150f36269a3bcefa86fa71c6994c0d75282f523"
+      "sha256": "f342f97e5d5bc3121360d0a2557e365e7a36e30931fbeebd9d6353054fc77262"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19341,7 +19353,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
-      "sha256": "8c87939f8ae8b555fe1a503a1d1961fe54f5659347b4f44141642b006ef1ff71"
+      "sha256": "7a3b408c5216e42956381a4ea2fd569d56c372a04f687931db78d57e45996375"
     },
     {
       "path": "library/ui/apps/hud/test/browser/place-card-share.tsx",
@@ -19437,7 +19449,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/error.test.tsx",
-      "sha256": "b0fa53ae546c421b7c4319e8ab5b9db966ec8cd1c1483b4dd351e0416a9d97be"
+      "sha256": "fa580e2f5f2c5600180444294247a47481fe62d918b5ee93256b0c0064a2fe09"
     },
     {
       "path": "library/ui/apps/hud/test/exitApplication.test.ts",
@@ -19729,7 +19741,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx",
-      "sha256": "dcb3eb6a8ae075562217424046b317a6ec57a2b681f76ede8eccc4ec53ef7d2c"
+      "sha256": "48643a9ee55f5d2c61afa4cb19c637a7a5266e8992ebf2b9ae0427b96e1e5e84"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventFixtures.ts",
@@ -20445,11 +20457,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopContractLink.module.css",
-      "sha256": "8ff93680be8d046f907a52eb73da2d009eeb64d1918a2a87c303c2fa7032cb56"
+      "sha256": "625db4a9fa638d8c725e78170f930e2409198c9dcf52183cfb9132e4540dd0dc"
     },
     {
       "path": "library/ui/apps/shop/ShopContractLink.tsx",
-      "sha256": "57567c9f7994c65221aebe23687e2f43186ca94ffb5fdef536470118583486d7"
+      "sha256": "7d448a31a99be3ce6718c95862f08718102109dbd79d516f34447d482d72585e"
     },
     {
       "path": "library/ui/apps/shop/ShopCreditMark.tsx",
@@ -22484,6 +22496,10 @@
       "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
     },
     {
+      "path": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "sha256": "9f04f14429bb6a9f415c7a4dd902a918d7e81a4f7526c415496fdb063954e3b8"
+    },
+    {
       "path": "library/ui/assets/general-alert.svg",
       "sha256": "bc515195adcf33202efd517a061ecdaf64706ae981dce2dc0fe4ef53d6990851"
     },
@@ -22789,7 +22805,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "ba19dd2ef562844f7f5e3af4b9515fdc5b3b37b5b8191a8ca378c6e5f0de43ec"
+      "sha256": "5661e4a05882266e23355e5b87b065532be46e1ece719937b1d58599786dfba8"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
@@ -23097,7 +23113,7 @@
     },
     {
       "path": "library/ui/components/MenuPanel/MenuPanel.module.css",
-      "sha256": "0e25bd2d9a825a4ee367d0eb1ee5dae17e5450d1bcdc26a5833bc6be8a11e0a0"
+      "sha256": "000c375bedb9d0eecb6f7d86949cd39eb13fd3b5dde7547530af21071db9ae61"
     },
     {
       "path": "library/ui/components/MenuPanel/MenuPanel.tsx",
@@ -23377,7 +23393,7 @@
     },
     {
       "path": "library/ui/components/RailButton/RailButton.module.css",
-      "sha256": "9204621f001a8ca2fa7cf7acde8d4fccef867e7ada2c413ed842e21fcd6eaa76"
+      "sha256": "8a7e09e26d8a1edfa344d3aab3ff848983d1dec4d5b789fa4d0aa0bfdeccf4d6"
     },
     {
       "path": "library/ui/components/RailButton/RailButton.tsx",
@@ -23601,7 +23617,7 @@
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
-      "sha256": "e2c8f3c1c90597a72ec159daac0a6c52ab3febd93fbd7a108115cb388b94b451"
+      "sha256": "328a80f7b183b8dcae4a7a5a2175b758e9ae86453d24f7ebfa99e977ad95bad1"
     },
     {
       "path": "library/ui/components/Toast/Toast.tsx",
@@ -23817,7 +23833,7 @@
     },
     {
       "path": "library/web-core/flow-map/explorer.ts",
-      "sha256": "daa2307fabb7b54a9a3104321aecd81dbb05b998629ebfbd24137f2531eadd9c"
+      "sha256": "94b6da40559d7fa0e57d3fef530976d3768b53742ccb10c7bbac9e02137ac07b"
     },
     {
       "path": "library/web-core/flow-map/index.ts",
@@ -112047,6 +112063,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
       "kind": "test:asset"
     },
     {

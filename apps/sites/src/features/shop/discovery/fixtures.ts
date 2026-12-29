@@ -262,11 +262,12 @@ export function defaultAnswers(): Record<string, (url: URL) => unknown> {
     "/v3/catalog/item-listings": (url) => {
       const row = RESALE_WEARABLE;
       if (url.searchParams.get("itemId") !== ITEM_ID || url.searchParams.get("excludeTradeTokenId") === row.tokenId || url.searchParams.get("network") !== "MATIC") {
-        return { data: [], total: 0, soleSeller: null };
+        return { data: [], total: 0, singleCopy: null, soleSeller: null };
       }
       return {
         data: [{ source: "trade", listingId: row.tradeId, tokenId: row.tokenId, issuedId: row.issuedId, seller: row.seller, manaWei: "1000000000000000000", expiresAt: null }],
         total: 1,
+        singleCopy: true,
         soleSeller: row.seller,
       };
     },

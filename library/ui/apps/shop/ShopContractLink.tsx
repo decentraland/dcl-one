@@ -19,10 +19,15 @@ export function ShopContractLink({ name, href, testId }: ShopContractLinkProps) 
       </span>
     )
   }
+  // By character, not by code unit, which would cut an emoji in two.
+  const last = Array.from(name).at(-1) ?? ''
   return (
     <a className={`${styles.contract} ${styles.linked}`} href={href} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`} data-testid={testId}>
-      {name}
-      <GeneralExternalLink size={14} aria-hidden="true" focusable="false" />
+      {name.slice(0, name.length - last.length)}
+      <span className={styles.end}>
+        {last}
+        <GeneralExternalLink size={14} aria-hidden="true" focusable="false" />
+      </span>
     </a>
   )
 }

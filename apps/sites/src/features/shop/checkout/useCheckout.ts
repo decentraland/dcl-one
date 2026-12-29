@@ -620,6 +620,7 @@ export function useCheckout(
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
             if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait });
             await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });
+            await request.inEffect?.();
           },
           resolve: (granted) => {
             setApproval(null);

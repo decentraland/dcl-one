@@ -209,7 +209,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     let ordersUp = false;
     const listed = vi.fn(() => {
       if (!ordersUp) throw new Error("listings down");
-      return { data: [], total: 0, soleSeller: null };
+      return { data: [], total: 0, singleCopy: null, soleSeller: null };
     });
     const overrides: CatalogAnswers = { "/v3/catalog/item-listings": listed };
     itemPage({ offers: { kind: "storeMint" }, overrides });
@@ -827,7 +827,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     onTestFinished(marketplaceOn());
     const row = { ...catalogFixtures.PRIMARY_WEARABLE, available: 0 };
     const withResales = (resales: unknown[]) => ({
-      "/v3/catalog/item-listings": resales.length ? catalogFixtures.defaultAnswers()["/v3/catalog/item-listings"] : { data: [], total: 0, soleSeller: null },
+      "/v3/catalog/item-listings": resales.length ? catalogFixtures.defaultAnswers()["/v3/catalog/item-listings"] : { data: [], total: 0, singleCopy: null, soleSeller: null },
       "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
       "/v3/catalog/unified": () => ({ data: [row, ...resales], total: 1 + resales.length }),
     });
@@ -845,7 +845,10 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** Each read of the combined order book. */
     const listed = vi.fn();
     beforeEach(() => listed.mockClear());
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly string[] = []) => {
+    /** The copies on resale can't be read while it's on. */
+    let down = false;
+    afterEach(() => void (down = false));
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = []) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
@@ -855,15 +858,25 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         overrides: {
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
           "/v3/catalog/unified": () => ({ data: rows, total: rows.length }),
-          "/v3/catalog/item-listings": async () => {
+          "/v3/catalog/item-listings": async (url: URL) => {
             listed();
+            if (down) throw new Error("The copies can't be read.");
             await read;
             if (copies === "unread") throw new Error("The copies can't be read.");
-            const all = [...(copies ? sellers : []), ...orders];
-            const data = all.slice(0, 5).map((seller, i) => ({
-              source: i < sellers.length ? "trade" : "classic", listingId: String(i), tokenId: String(42 + i), seller, issuedId: String(i), manaWei: "1000000000000000000", expiresAt: null,
+            const all = [
+              ...(copies ? sellers.map((seller, i) => ({ source: "trade", seller, tokenId: String(42 + i) })) : []),
+              ...orders.map((o, i) => ({ source: "classic", seller: typeof o === "string" ? o : o.owner, tokenId: typeof o === "string" ? String(90 + i) : o.tokenId })),
+            ];
+            const skip = Number(url.searchParams.get("skip"));
+            const data = all.slice(skip, skip + 5).map((r, i) => ({
+              ...r, listingId: String(skip + i), issuedId: r.tokenId, manaWei: "1000000000000000000", expiresAt: null,
             }));
-            return { data, total: all.length, soleSeller: all.every((seller) => seller.toLowerCase() === all[0]?.toLowerCase()) ? all[0] ?? null : null };
+            return {
+              data,
+              total: all.length,
+              soleSeller: all.every((r) => r.seller.toLowerCase() === all[0]?.seller.toLowerCase()) ? all[0]?.seller ?? null : null,
+              singleCopy: new Set(all.map((r) => r.tokenId)).size === 1,
+            };
           },
         },
       });
@@ -937,6 +950,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       ["one, on Ethereum", ETHEREUM, [ME], [], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one in the earlier order book", ETHEREUM, [], [EARLIER_ME], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one in each", ETHEREUM, [ME], [EARLIER_ME], "primary", "The only copies on sale are yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
+      ["the same one in both", ETHEREUM, [ME], [{ owner: EARLIER_ME, tokenId: "42" }], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one, on Polygon", MATIC, [ME], [], "text", "The only copy on sale is yours.", "This item isn't listed for sale right now. Get notified when it becomes available."],
     ] as const)("should turn Buy resale off, and say why, while every copy on sale is the visitor's own: %s", async (_, chain, sellers, orders, variant, reason, text) => {
       show(chain, true, "web3", undefined, sellers, orders);
@@ -985,6 +999,26 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(!!screen.queryByTestId("resales-loading")).toBe(chain === ETHEREUM);
       await act(async () => answer());
       expect(await screen.findByTestId("buy-resale")).not.toHaveAttribute("aria-disabled");
+    });
+
+    it.each([
+      ["Ethereum", ETHEREUM],
+      ["Polygon", MATIC],
+    ] as const)("keeps Buy resale available while another page fails and retries on %s", async (_, chain) => {
+      show(chain, true, "web3", undefined, [ME, ME, ME, ME, ME], [OTHER]);
+      const button = await screen.findByTestId("buy-resale");
+      expect(button).not.toHaveAttribute("aria-disabled");
+      const panel = within(await screen.findByRole("tabpanel", { name: /Listings/ }));
+      down = true;
+      fireEvent.click(await panel.findByRole("button", { name: "Next page" }));
+      const retry = await panel.findByRole("button", { name: "Try again" });
+      expect(screen.getByTestId("buy-resale")).toBe(button);
+      down = false;
+      fireEvent.click(retry);
+      expect(screen.queryByTestId("resales-loading")).toBeNull();
+      await panel.findByText("Showing 6-6 of 6");
+      expect(screen.getByTestId("buy-resale")).toBe(button);
+      expect(button).not.toHaveAttribute("aria-disabled");
     });
 
     it("does not claim to know the seller or the available copies when the combined book fails", async () => {
@@ -1042,7 +1076,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         session: "web3",
         overrides: {
           "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: ITEM_ID, ...ETHEREUM }, order: null }], total: 1 } : { data: [], total: 0 }),
-          "/v3/catalog/item-listings": { data: [{ ...copy, listingId: "copy", source: "trade", expiresAt: null }], total: 1, soleSeller: seller },
+          "/v3/catalog/item-listings": { data: [{ ...copy, listingId: "copy", source: "trade", expiresAt: null }], total: 1, singleCopy: true, soleSeller: seller },
         },
       });
       const buy = await screen.findByTestId("buy-resale");
@@ -1082,7 +1116,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
         "/v3/catalog/unified": () => ({ data: rows, total: rows.length }),
         "/v3/catalog/item-listings": (url: URL) => {
           asked.add(url.searchParams.get("network"));
-          return { data: [], total: 0, soleSeller: null };
+          return { data: [], total: 0, singleCopy: null, soleSeller: null };
         },
       };
       return { asked, overrides };

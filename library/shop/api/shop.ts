@@ -54,6 +54,8 @@ type Q = QueryParams;
 export type ItemListingPage = {
   total: number;
   soleSeller: string | null;
+  /** One known token across the whole book, null for an empty or indeterminate book. */
+  singleCopy: boolean | null;
   data: {
     source: "classic" | "trade";
     listingId: string;

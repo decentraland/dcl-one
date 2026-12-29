@@ -23,7 +23,7 @@ function page(issues: number[], total: number) {
       listingId: String(issue), tokenId: String(300 - issue), issuedId: String(issue), source: "trade", seller: RESELLER,
       manaWei: "1000000000000000000", expiresAt: null,
     })),
-    total, soleSeller: RESELLER,
+    total, singleCopy: total ? total === 1 : null, soleSeller: RESELLER,
   };
 }
 

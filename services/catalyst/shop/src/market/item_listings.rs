@@ -169,12 +169,13 @@ fn page_sql(
                   t.seller, t.mana_wei::numeric, NULL::bigint, t.usd_wei
            FROM ({trades}) t {exclude}
          )
-         SELECT counted.total, counted.sole_seller, page.*, page.token::text AS token_id,
+         SELECT counted.total, counted.sole_seller, counted.single_copy, page.*, page.token::text AS token_id,
                 page.issue::text AS issued_id, page.mana::text AS mana_wei
          FROM (
              SELECT count(*) AS total,
                     CASE WHEN count(seller) = count(*) AND min(seller) = max(seller)
-                         THEN min(seller) END AS sole_seller
+                         THEN min(seller) END AS sole_seller,
+                    CASE WHEN count(token) = count(*) THEN min(token) = max(token) END AS single_copy
              FROM eligible
          ) counted
          LEFT JOIN LATERAL (
@@ -192,6 +193,7 @@ struct ListingPage {
     data: Vec<Listing>,
     total: i64,
     sole_seller: Option<String>,
+    single_copy: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -242,6 +244,7 @@ pub(crate) async fn get_item_listings(
         .await
         .map_err(readers::index_api_error)?;
     let sole_seller = rows.first().and_then(|row| row.get("sole_seller"));
+    let single_copy = rows.first().and_then(|row| row.get("single_copy"));
     let (rows, total) = counted_page(rows);
     let data = rows
         .iter()
@@ -259,6 +262,7 @@ pub(crate) async fn get_item_listings(
         data,
         total,
         sole_seller,
+        single_copy,
     })
     .into_response())
 }

@@ -870,8 +870,8 @@ export default function ItemDetail() {
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
-  // switch, from an email account's own address; selling, editing and taking a listing down are a web3 wallet's, and an
-  // email account's where it may trade (`emailTrades`).
+  // switch, from an email account's own address; selling and editing are a web3 wallet's, and an email account's where it
+  // may trade (`emailTrades`).
   const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
   const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canReprice = !reported && (marketplaceWeb3 || emailTrades);
@@ -945,9 +945,10 @@ export default function ItemDetail() {
   // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
-  const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
+  const isEthereumItem = !isTokenRoute && network === "ethereum";
+  const resaleLeads = offersResale && isEthereumItem;
   // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
-  const awaitsResales = readsResales && !isTokenRoute && network === "ethereum";
+  const awaitsResales = readsResales && isEthereumItem;
   // LAND and a NAME are one of a kind, not a copy of an item.
   const isCopy = isTokenRoute && !isLand && current.category !== "ens";
   // Only an item, and so its copies, has one.
@@ -955,7 +956,7 @@ export default function ItemDetail() {
   const notForSaleHint = (
     isCopy
       ? ["itemDetail.copyNotForSale"]
-      : network === "ethereum" && !isTokenRoute
+      : isEthereumItem
         ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
         : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
   )
@@ -980,7 +981,7 @@ export default function ItemDetail() {
   const hasLinks = notifies || (!!buyResale && !resaleLeads);
   // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
   const saysOfButtons = [
-    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: listings.total }) : null,
+    onlyOwnResales && listings.singleCopy != null ? pdpText("itemDetail.ownResales", { count: listings.singleCopy ? 1 : listings.total }) : null,
     makeOffer && picksCopy ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
   ].filter(Boolean);
   const buttonsNote =

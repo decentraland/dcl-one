@@ -932,8 +932,8 @@ describe("Buy now's dialog", () => {
     await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
   });
 
-  it("MANA ticked alone pays in MANA: the line's method follows the ticks and no Credit is authorized", async () => {
-    const { demo } = renderBuy({ session: "web3" }, { tweak: holdMana(10n ** 21n) });
+  it.each(["web3", "web2"] as const)("MANA ticked alone pays in MANA: the line's method follows the ticks and no Credit is authorized (%s)", async (session) => {
+    const { demo } = renderBuy({ session }, { tweak: holdMana(10n ** 21n) });
     const dialog = await settledDialog();
     const step = await within(dialog).findByTestId("payment-method-step");
     fireEvent.click(within(step).getByRole("checkbox", { name: /^Credits/ }));
@@ -945,7 +945,7 @@ describe("Buy now's dialog", () => {
     const confirm = within(step).getByRole("button", { name: "Buy" });
     await waitFor(() => expect(confirm).toBeEnabled());
     await act(async () => fireEvent.click(confirm));
-    // A self-custody wallet approves the MANA spend first, then the purchase settles in MANA.
+    // The buyer approves the MANA spend first, an email account too, then the purchase settles in MANA.
     const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
     await act(async () => fireEvent.click(approve));
     expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
