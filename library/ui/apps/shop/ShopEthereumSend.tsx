@@ -216,6 +216,8 @@ export type ShopEthereumSendProps = {
   onCheckRecord?: () => void
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
+  /** `complete` only: the bought NAME's next step (its avatar's name), in place of Continue shopping. */
+  onAssign?: { label: string; loading?: boolean; onClick(): void }
   /** ETH/USD: the new fee shows about what it is in USD. */
   usd?: ShopEthereumUsd
   onClose(): void
@@ -912,10 +914,14 @@ function Body({
 }
 
 /** Where a purchase on Ethereum stands once it was confirmed. */
-export function ShopEthereumSend({ state, onClose, returnFocusRef, onTakeRecord, ...body }: ShopEthereumSendProps) {
+export function ShopEthereumSend({ state, onClose, returnFocusRef, onTakeRecord, onAssign, ...body }: ShopEthereumSendProps) {
   const { onMyItems, record, recordStep } = body
   // The purchase complete ends as the others do, its two buttons side by side under the rest, stacked on a phone.
-  const shopping = (
+  const shopping = onAssign ? (
+    <Button key="assign" size="lg" onClick={onAssign.onClick} loading={onAssign.loading}>
+      {onAssign.label}
+    </Button>
+  ) : (
     <Button key="shopping" size="lg" onClick={onClose}>
       Continue shopping
     </Button>

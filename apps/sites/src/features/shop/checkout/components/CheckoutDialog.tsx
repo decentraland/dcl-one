@@ -698,7 +698,7 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * this one, say).
  */
 /** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
-export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
+export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, retryLabel = TEXT.tryAgain, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; retryLabel?: string; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
@@ -718,7 +718,7 @@ export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel =
         </DialogButton>
         {onRetry ? (
           <DialogButton variant="primary" onClick={onRetry}>
-            {TEXT.tryAgain}
+            {retryLabel}
           </DialogButton>
         ) : null}
       </DialogCtas>

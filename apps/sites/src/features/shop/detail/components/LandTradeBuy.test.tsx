@@ -35,6 +35,8 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
 }));
 
 /** What the network says of a purchase still confirming: nothing yet, unless a test says so. */
+const readProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile }));
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
@@ -842,6 +844,33 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
     expect(screen.queryByTestId("mana-short")).toBeNull();
+  });
+
+  it("offers a bought NAME to the avatar, and nothing else", async () => {
+    readProfile.mockResolvedValue({ id: "p1", metadata: { avatars: [{ name: "Ada#1234", hasClaimedName: false }] } });
+    const page = (token: string) => (
+      <DemoShell demo={buyerDemo()} path="/shop/names">
+        <LandTradeBuy name="Nacho" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => ({ ...trade, sent: sells({ contractAddress: token, tokenId: "77" }) })} land={{ contractAddress: token, tokenId: "77" }} />
+      </DemoShell>
+    );
+    const buys = async (token: string) => {
+      render(page(token));
+      await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      await screen.findByTestId("order-complete");
+    };
+    await buys("0x2a187453064356c898cae034eaed119e1663acb8");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Assign to avatar" })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(readProfile.mock.lastCall?.[0]).toBe(BOOK.buyer.toLowerCase());
+    expect(screen.getByRole("button", { name: "My items" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Assign to avatar" }));
+    expect(await screen.findByText(/will change/)).toHaveTextContent("from Ada#1234 to Nacho.");
+    cleanup();
+    readProfile.mockClear();
+    await buys(LAND.contractAddress);
+    expect(screen.getByRole("button", { name: "Go to my items" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assign to avatar" })).toBeNull();
+    expect(readProfile).not.toHaveBeenCalled();
   });
 
   it("My items after a LAND bought on a trade opens the LAND shelf, a parcel's or an Estate's", async () => {
