@@ -61,6 +61,22 @@ describe('when Button owns content layout in a production bundle', () => {
     )
     expect(outline).toEqual({ height: filled!.height, line: filled!.height, top: '0px' })
   })
+  it('should keep an outline button its line where colours are forced', async () => {
+    await b.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }]
+    })
+    try {
+      await ready()
+      const outline = await b.evaluate<{ width: string; line: string; color: string }>(`(() => {
+        const s = getComputedStyle(document.querySelector('[data-case="pair"] [data-variant="outline"]'))
+        return { width: s.borderTopWidth, line: s.borderTopStyle, color: s.borderTopColor }
+      })()`)
+      expect(outline).toMatchObject({ width: '1px', line: 'solid' })
+      expect(outline.color).not.toBe('rgba(0, 0, 0, 0)')
+    } finally {
+      await b.session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
   it('should size the secondary-light icon and loading indicator for each button size', async () => {
     await ready()
     const metrics = await b.evaluate(
