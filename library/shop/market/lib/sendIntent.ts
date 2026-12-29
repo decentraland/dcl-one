@@ -291,19 +291,12 @@ export function venueManaAmount(venue: EthereumVenue): bigint {
   }
 }
 
-/**
- * A used NAME, by its contract. An email account neither buys one nor makes an offer on it until the Shop can reclaim it,
- * which is what hands over its ENS record: lifting that takes away the uses of this. A new NAME is registered, not bought
- * (`checkName`), and an offer already made on one can be cancelled (`checkCancel`).
- */
-const isUsedName = (contract: string, chainId: EthereumChainId) => sameAddress(contract, landNetwork(chainId).nameRegistrar);
-
-/** Whether `contract` can be what is bought or bid for: never MANA, a venue, the NAMEs' controller or the account itself, nor a used NAME for now. */
+/** Whether `contract` can be what is bought or bid for: never MANA, a venue, the NAMEs' controller or the account itself. */
 export function isTokenContract(contract: string, chainId: EthereumChainId, account: string): boolean {
   const land = landNetwork(chainId);
   const legacy = LEGACY_MARKETPLACE[chainId];
   const others = [manaToken(chainId).address, land.nameController, account, ZERO_ADDRESS, ...(legacy ? [legacy.address] : []), ...deployedOffChainMarketplaces(chainId).map((m) => m.address)];
-  return ADDRESS.test(contract) && !others.some((address) => address.toLowerCase() === contract.toLowerCase()) && !isUsedName(contract, chainId);
+  return ADDRESS.test(contract) && !others.some((address) => address.toLowerCase() === contract.toLowerCase());
 }
 
 function checkOffer(venue: Extract<EthereumVenue, { kind: "offer" }>, chainId: EthereumChainId): void {
@@ -417,7 +410,6 @@ function checkLegacy(venue: Extract<EthereumVenue, { kind: "legacy" }>, chainId:
 function checkTradeShape(venue: Extract<EthereumVenue, { kind: "trade" }>, chainId: EthereumChainId, account: string, time: bigint): void {
   const market = deployedOffChainMarketplaces(chainId).find((m) => m.address === lower(venue.marketplace));
   if (!market) mismatch("venue");
-  if (isUsedName(venue.nft.contract, chainId)) mismatch("contract");
   const trade = venue.trade;
   if (!ADDRESS.test(trade.signer) || trade.signer.toLowerCase() === account) mismatch("from");
   if (!HEX.test(trade.signature) || trade.signature.length < 4) mismatch("message");

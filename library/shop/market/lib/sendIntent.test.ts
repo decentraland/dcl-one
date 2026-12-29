@@ -210,10 +210,10 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(withTrade({ ...base, signer: ACCOUNT as Hex }), CHAIN_ID, NOW))).toBe("from");
     });
 
-    it("should refuse a used NAME until the Shop can reclaim it", () => {
+    it("should take a used NAME's trade", () => {
       const contract = landNetwork(CHAIN_ID).nameRegistrar;
       const used = { ...base, sent: [{ ...base.sent[0]!, contractAddress: contract as Hex }] };
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.trade, nft: { contract, tokenId: 7n }, trade: used } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
     });
 
     it("should refuse an expired trade", () => {
@@ -239,9 +239,9 @@ describe("checkEthereumPurchaseIntent", () => {
       expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
     });
 
-    it("should refuse a used NAME until the Shop can reclaim it", () => {
+    it("should take a used NAME's order", () => {
       const nft = landNetwork(CHAIN_ID).nameRegistrar.toLowerCase();
-      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("contract");
+      expect(reason(() => checkEthereumPurchaseIntent(intent({ ...VENUES.legacy, nft } as EthereumVenue), CHAIN_ID, NOW))).toBe("passed");
     });
 
     it("should refuse an Estate without the fingerprint read on open", () => {

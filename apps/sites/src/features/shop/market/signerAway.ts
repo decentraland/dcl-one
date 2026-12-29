@@ -6,6 +6,7 @@
 import { REMOTE_FLAG, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { marketplaceSession } from "@shop/market/access-rule";
 
 import { hasMagicSession } from "@/data/lib/auth/magic-session";
 
@@ -13,6 +14,13 @@ import { hasMagicSession } from "@/data/lib/auth/magic-session";
 export function useSignerAway(): WalletKind | null {
   const { account, host } = useShopWallet();
   return account ? (host?.signerAway?.() ?? null) : null;
+}
+
+/** Whether the signed-in account is a web3 wallet's, also while that wallet isn't here. */
+export function useWalletAccount(): boolean {
+  const { session, host } = useShopWallet();
+  const away = useSignerAway();
+  return away === "web3" || marketplaceSession(session, host?.web3Usable !== false).kind === "web3";
 }
 
 /**
