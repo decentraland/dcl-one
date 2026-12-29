@@ -1664,6 +1664,23 @@ describe("the cart page", () => {
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
   });
 
+  it("goes from its purchase sent to the success page, and never back to preparing it", async () => {
+    onTestFinished(marketplaceOn());
+    renderCart({ session: "web3", lines: [BUNDLE_LINE] });
+    await clickWhenEnabled(confirmButton);
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    const said: string[] = [];
+    const read = () => said.push(document.body.textContent ?? "");
+    const seen = new MutationObserver(read);
+    seen.observe(document.body, { childList: true, subtree: true, characterData: true });
+    onTestFinished(() => seen.disconnect());
+    await act(async () => fireEvent.click(approve));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    const sent = said.findIndex((text) => text.includes("Your purchase was sent"));
+    expect(sent).toBeGreaterThanOrEqual(0);
+    expect(said.slice(sent).filter((text) => text.includes("Preparing your purchase"))).toEqual([]);
+  });
+
   it("can be paid in MANA again after its page was left on Authorize", async () => {
     onTestFinished(marketplaceOn());
     const { demo, unmount } = renderCart({ session: "web3", lines: [BUNDLE_LINE] });

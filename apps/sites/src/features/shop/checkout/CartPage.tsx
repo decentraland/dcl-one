@@ -194,7 +194,12 @@ function CartScreen() {
   // The payment that waits for its MANA to be authorized, by what it buys, then the same one until it ends.
   const steps = usePurchaseSteps(
     co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], (id) => co.lines.find((l) => l.id === id)?.display.name),
-    (given) => co.running && !!co.checkout?.groups.some((g) => g.keyId === given.payment && (g.status === "authorizing" || groupInFlight(g))),
+    (given) => {
+      const groups = co.checkout?.groups ?? [];
+      const own = groups.find((g) => g.keyId === given.payment);
+      // The last payment stays on its step until the success page takes its place.
+      return co.running && !!own && (own.status === "authorizing" || groupInFlight(own) || groups.every((g) => g.status === "confirmed"));
+    },
     co.session.kind === "web2",
   );
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
