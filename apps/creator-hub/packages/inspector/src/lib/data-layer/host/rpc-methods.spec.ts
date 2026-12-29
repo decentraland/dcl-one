@@ -212,6 +212,36 @@ describe('Init RPC Methods', () => {
     });
   });
 
+  describe('getFiles and getFilesSizes', () => {
+    describe('when one of the listed files can not be read', () => {
+      it('should return the rest', async () => {
+        const mocked = await mockedRpcInit();
+        const { readFile, stat } = mocked.fs;
+        const unreadable = (path: string) => path.endsWith('Batch/a.glb');
+        mocked.fs.readFile = async (path: string) =>
+          unreadable(path)
+            ? Promise.reject(new Error('outside the project folder'))
+            : readFile(path);
+        mocked.fs.stat = async (path: string) =>
+          unreadable(path) ? Promise.reject(new Error('outside the project folder')) : stat(path);
+        const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+        const content = new Map<string, Uint8Array>([
+          ['Batch/a.glb', new Uint8Array([1])],
+          ['Batch/sub/b.glb', new Uint8Array([2, 3])],
+        ]);
+        await methods.importAsset({ content, basePath: 'assets', assetPackageName: '' });
+
+        const { files } = await methods.getFiles({ path: 'assets/Batch', ignore: [] });
+        expect(files.map(file => [file.path, Array.from(file.content)])).toEqual([
+          ['assets/Batch/sub/b.glb', [2, 3]],
+        ]);
+        expect(await methods.getFilesSizes({ path: 'assets/Batch', ignore: [] })).toEqual({
+          files: [{ path: 'assets/Batch/sub/b.glb', size: 2 }],
+        });
+      });
+    });
+  });
+
   describe('removeAssets', () => {
     // file undo entries are committed after a short window (undo-redo-provider deferred mode)
     const settle = () => new Promise(resolve => setTimeout(resolve, 150));
@@ -279,6 +309,32 @@ describe('Init RPC Methods', () => {
 
       await methods.undo({});
       expect(await mocked.fs.existFile('assets/Batch/a.glb')).toBe(true);
+    });
+
+    it('should report as failed a listed entry that is not a file it can read, and leave it', async () => {
+      const mocked = await mockedRpcInit();
+      // what the file system of a project answers for a link to a place outside of it
+      const linked = 'assets/Batch/linked.glb';
+      const { existFile, readdir } = mocked.fs;
+      mocked.fs.existFile = async (path: string) => (path === linked ? false : existFile(path));
+      mocked.fs.readdir = async (path: string) => [
+        ...(await readdir(path)),
+        ...(path === 'assets/Batch' ? [{ name: 'linked.glb', isDirectory: false }] : []),
+      ];
+      const rm = vi.spyOn(mocked.fs, 'rm');
+      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+      await importBatch(methods);
+      await settle();
+
+      const result = await methods.removeAssets({
+        paths: ['assets/Batch/a.glb', linked, 'assets/Batch/missing.glb'],
+      });
+
+      expect(result).toEqual({
+        success: ['assets/Batch/a.glb', 'assets/Batch/missing.glb'],
+        failed: [linked],
+      });
+      expect(rm).not.toHaveBeenCalledWith(linked);
     });
 
     it('should undo and redo an import and the removal of one file as a single step', async () => {
