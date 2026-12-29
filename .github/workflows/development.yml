@@ -72,6 +72,7 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
+      parallel: ${{ steps.schedule.outputs.parallel }}
       index: ${{ steps.index.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +96,45 @@ jobs:
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
+      - name: Choose parallel PR tests
+        id: schedule
+        if: github.event_name == 'pull_request' && github.repository == 'decentraland/dcl-one' && github.run_attempt == '1'
+        run: |
+          # Use a public request. Missing or incomplete data keeps the original schedule.
+          python3 -I -S - <<'PY' >> "$GITHUB_OUTPUT"
+          import datetime
+          import http.client
+          import json
+          import os
+          import urllib.parse
+
+          def parallel():
+              now = datetime.datetime.now(datetime.timezone.utc)
+              since = (now - datetime.timedelta(seconds=179)).strftime('%Y-%m-%dT%H:%M:%SZ')
+              path = ('/repos/decentraland/dcl-one/actions/workflows/development.yml/runs'
+                      '?event=pull_request&per_page=4&exclude_pull_requests=true&created='
+                      + urllib.parse.quote('>=' + since))
+              api = http.client.HTTPSConnection('api.github.com', timeout=2)
+              api.request('GET', path, headers={'User-Agent': 'dcl-ci-schedule', 'Accept': 'application/vnd.github+json'})
+              response = api.getresponse()
+              if response.status != 200:
+                  return False
+              payload = response.read(262145)
+              if len(payload) > 262144:
+                  return False
+              data = json.loads(payload)
+              runs = data['workflow_runs']
+              if not 0 < len(runs) == data['total_count'] <= 3:
+                  return False
+              ids = {run['id'] for run in runs}
+              return len(ids) == len(runs) and int(os.environ['GITHUB_RUN_ID']) in ids
+
+          try:
+              enabled = parallel()
+          except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+              enabled = False
+          print('parallel=true' if enabled else 'parallel=false')
+          PY
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests
         if: github.event_name == 'pull_request'
@@ -112,12 +152,19 @@ jobs:
         # Each shard builds its assigned integration tests and runs the binaries selected by recorded times.
         # One shard also runs the provisioned Archipelago tests (CATALYST_TEST_PROVISIONED_SHARD).
         shard: [1, 2, 3]
+        # Keep three shards per platform outside the parallel PR schedule.
+        include: >-
+          ${{ fromJSON(needs.changes.outputs.parallel == 'true' && '[
+            {"os":"ubuntu-26.04","shard":4}, {"os":"ubuntu-26.04","shard":5}, {"os":"ubuntu-26.04","shard":6},
+            {"os":"ubuntu-26.04","shard":7}, {"os":"ubuntu-26.04","shard":8}, {"os":"ubuntu-26.04","shard":9}
+          ]' || '[]') }}
     runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
       || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
       || matrix.os }}
     timeout-minutes: 100
     env:
-      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3
+      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.parallel == 'true' && matrix.os == 'ubuntu-26.04' && 9 || 3 }}
+      CATALYST_TEST_JOBS: ${{ needs.changes.outputs.parallel == 'true' && matrix.os == 'ubuntu-26.04' && '2' || '' }}
       CATALYST_TEST_PROVISIONED_SHARD: '1'
       # The doc-tests run in one shard (tooling/catalyst-test.sh).
       CATALYST_TEST_DOC_SHARD: '2'
@@ -492,7 +539,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}
+        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.parallel == 'true' && '["sites","sites-unit-2","sites-unit-3","play","play-unit"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
@@ -530,7 +577,7 @@ jobs:
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play'
+        if: matrix.app == 'play-unit' || (matrix.app == 'play' && needs.changes.outputs.parallel != 'true')
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
@@ -539,9 +586,9 @@ jobs:
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites'
+        if: matrix.app == 'sites' || matrix.app == 'sites-unit-2' || matrix.app == 'sites-unit-3'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test
+        run: nix develop --command pnpm --dir apps/sites test ${{ needs.changes.outputs.parallel == 'true' && format('--maxWorkers=2 --shard={0}/3', matrix.app == 'sites' && 1 || matrix.app == 'sites-unit-2' && 2 || 3) || '' }}
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
@@ -557,7 +604,7 @@ jobs:
         timeout-minutes: 15
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
       - name: Check Sites types and generated artifacts
-        if: ${{ !cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure') }}
+        if: ${{ !cancelled() && (matrix.app == 'sites' || matrix.app == 'contracts') && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
           nix develop --command pnpm --dir apps/sites typecheck
