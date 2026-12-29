@@ -519,8 +519,9 @@ impl InputManager<'_, '_> {
 pub struct ScenePresses(HashSet<(CommonInputAction, InputIdentifier)>);
 
 impl ScenePresses {
-    /// Whether the action was released and then pressed again in the frame of `edges`: it has
-    /// both edges and is still held.
+    /// Whether the action has both edges in the frame of `edges` and one of its inputs is still
+    /// held: an input released and pressed again, a change from one input of the action to
+    /// another, or a tap of one while another is held.
     pub fn pressed_again(&self, edges: &SceneEdges, action: CommonInputAction) -> bool {
         edges.down.contains(&action)
             && edges.up.contains(&action)
@@ -1181,9 +1182,9 @@ mod tests {
     /// The scene edges of one frame, with the presses kept from the frames before it.
     fn scene_frame(
         world: &mut World,
-        edges: SystemId<(), RootEdges>,
+        edges: SystemId<(), SceneFrame>,
         keyboard: &[(KeyCode, ButtonState, bool)],
-    ) -> RootEdges {
+    ) -> SceneFrame {
         for &(key_code, state, repeat) in keyboard {
             world.send_event(KeyboardInput {
                 key_code,
@@ -1201,29 +1202,51 @@ mod tests {
         result
     }
 
-    /// The frame's edges in the order `send_action_events` gives them to a scene's root.
-    type RootEdges = Vec<(CommonInputAction, ButtonState)>;
+    /// The frame's edges, and the actions among them that [`ScenePresses::pressed_again`] picks.
+    type SceneFrame = (SceneEdges, Vec<CommonInputAction>);
 
     fn scene_edges_system(
         input_manager: InputManager,
         mut presses: Local<ScenePresses>,
-    ) -> RootEdges {
+    ) -> SceneFrame {
         let edges = input_manager.scene_edges(&mut presses);
-        let down = edges.down.iter().map(|&down| (down, ButtonState::Pressed));
-        let up = edges.up.iter().map(|&up| (up, ButtonState::Released));
-        let mut ordered: RootEdges = down.chain(up).collect();
-        ordered.sort_by_key(|&(action, state)| {
-            state == ButtonState::Pressed && presses.pressed_again(&edges, action)
-        });
-        ordered
+        let again = edges
+            .down
+            .iter()
+            .copied()
+            .filter(|&action| presses.pressed_again(&edges, action))
+            .collect();
+        (edges, again)
     }
 
-    fn pressed(action: CommonInputAction) -> RootEdges {
-        vec![(action, ButtonState::Pressed)]
+    fn pressed(action: CommonInputAction) -> SceneFrame {
+        let edges = SceneEdges {
+            down: vec![action],
+            up: Vec::new(),
+        };
+        (edges, Vec::new())
     }
 
-    fn released(action: CommonInputAction) -> RootEdges {
-        vec![(action, ButtonState::Released)]
+    fn released(action: CommonInputAction) -> SceneFrame {
+        let edges = SceneEdges {
+            down: Vec::new(),
+            up: vec![action],
+        };
+        (edges, Vec::new())
+    }
+
+    /// Both edges, and the action is up at the end of the frame.
+    fn tapped(action: CommonInputAction) -> SceneFrame {
+        let edges = SceneEdges {
+            down: vec![action],
+            up: vec![action],
+        };
+        (edges, Vec::new())
+    }
+
+    /// Both edges, and the action is held at the end of the frame.
+    fn pressed_again(action: CommonInputAction) -> SceneFrame {
+        (tapped(action).0, vec![action])
     }
 
     /// Digit3 is both Quick Emote 3 and scene action 5. Pressed on the open emotes wheel (a HUD
@@ -1242,22 +1265,22 @@ mod tests {
         let up = (KeyCode::Digit3, ButtonState::Released, false);
         let seen = scene_frame(&mut world, scene, &[down]);
         world.run_system(stream).unwrap();
-        assert_eq!(seen, RootEdges::default());
+        assert_eq!(seen, SceneFrame::default());
         assert_eq!(edges(&mut receiver), [(SystemAction::QuickEmote3, true)]);
 
         // the wheel closes on the emote; the key is still down
         world
             .resource_mut::<InputPriorities>()
             .release(InputType::All, InputPriority::Ui);
-        assert_eq!(scene_frame(&mut world, scene, &[]), RootEdges::default());
-        assert_eq!(scene_frame(&mut world, scene, &[up]), RootEdges::default());
+        assert_eq!(scene_frame(&mut world, scene, &[]), SceneFrame::default());
+        assert_eq!(scene_frame(&mut world, scene, &[up]), SceneFrame::default());
 
         // a tap inside one frame, as the browser sends it, under the reservation
         world
             .resource_mut::<InputPriorities>()
             .reserve(InputType::All, InputPriority::Ui);
         let tapped = scene_frame(&mut world, scene, &[down, up]);
-        assert_eq!(tapped, RootEdges::default());
+        assert_eq!(tapped, SceneFrame::default());
     }
 
     /// The other way round: a press a scene got is released there, under a menu opened since.
@@ -1275,13 +1298,13 @@ mod tests {
         world
             .resource_mut::<InputPriorities>()
             .reserve(InputType::All, InputPriority::Ui);
-        assert_eq!(scene_frame(&mut world, scene, &[]), RootEdges::default());
+        assert_eq!(scene_frame(&mut world, scene, &[]), SceneFrame::default());
         assert_eq!(
             scene_frame(&mut world, scene, &[up]),
             released(CommonInputAction::IaAction5)
         );
         // once: the release is not delivered again
-        assert_eq!(scene_frame(&mut world, scene, &[]), RootEdges::default());
+        assert_eq!(scene_frame(&mut world, scene, &[]), SceneFrame::default());
     }
 
     /// Both edges of a key can land in one frame: a tap (press, release) gives both, and a key
@@ -1296,34 +1319,35 @@ mod tests {
         let up = (KeyCode::KeyW, ButtonState::Released, false);
         let repeat = (KeyCode::KeyW, ButtonState::Pressed, true);
 
-        assert_eq!(
-            scene_frame(&mut world, scene, &[down, up]),
-            [
-                (forward, ButtonState::Pressed),
-                (forward, ButtonState::Released),
-            ]
-        );
-        assert_eq!(scene_frame(&mut world, scene, &[]), RootEdges::default());
+        assert_eq!(scene_frame(&mut world, scene, &[down, up]), tapped(forward));
+        assert_eq!(scene_frame(&mut world, scene, &[]), SceneFrame::default());
 
         assert_eq!(scene_frame(&mut world, scene, &[down]), pressed(forward));
         assert_eq!(
             scene_frame(&mut world, scene, &[up, down]),
-            [
-                (forward, ButtonState::Released),
-                (forward, ButtonState::Pressed),
-            ]
+            pressed_again(forward)
         );
-        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(
+            scene_frame(&mut world, scene, &[repeat]),
+            SceneFrame::default()
+        );
         assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
 
         scene_frame(&mut world, scene, &[down]);
         world.send_event(KeyboardFocusLost);
         assert_eq!(scene_frame(&mut world, scene, &[]), released(forward));
-        assert_eq!(scene_frame(&mut world, scene, &[]), RootEdges::default());
+        assert_eq!(scene_frame(&mut world, scene, &[]), SceneFrame::default());
+
+        scene_frame(&mut world, scene, &[down]);
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset(KeyCode::KeyW);
+        assert_eq!(scene_frame(&mut world, scene, &[]), released(forward));
+        assert_eq!(scene_frame(&mut world, scene, &[]), SceneFrame::default());
     }
 
     /// A mouse or pad button held from before that comes up and goes down again in one frame is
-    /// still held: scenes get the release, then the press, and the last release when it comes.
+    /// still held: the frame has both edges, and the last release is delivered when it comes.
     #[test]
     fn a_held_button_released_and_pressed_in_one_frame_stays_held() {
         use bevy::input::{
@@ -1387,10 +1411,10 @@ mod tests {
             assert_eq!(button_frame(&[Pressed]), pressed(action), "{input:?}");
             assert_eq!(
                 button_frame(&[Released, Pressed]),
-                [(action, Released), (action, Pressed)],
+                pressed_again(action),
                 "{input:?}"
             );
-            assert!(button_frame(&[]).is_empty(), "{input:?}");
+            assert_eq!(button_frame(&[]), SceneFrame::default(), "{input:?}");
             assert_eq!(button_frame(&[Released]), released(action), "{input:?}");
         }
     }
@@ -1410,7 +1434,10 @@ mod tests {
         world.send_event(KeyboardFocusLost);
         assert_eq!(scene_frame(&mut world, scene, &[]), released(forward));
         assert_eq!(scene_frame(&mut world, scene, &[repeat]), pressed(forward));
-        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(
+            scene_frame(&mut world, scene, &[repeat]),
+            SceneFrame::default()
+        );
         assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
     }
 
@@ -1422,25 +1449,27 @@ mod tests {
         let down = (KeyCode::KeyW, ButtonState::Pressed, false);
         let up = (KeyCode::KeyW, ButtonState::Released, false);
         let repeat = (KeyCode::KeyW, ButtonState::Pressed, true);
-        let pressed_again = [
-            (forward, ButtonState::Released),
-            (forward, ButtonState::Pressed),
-        ];
 
         assert_eq!(
             scene_frame(&mut world, scene, &[down, repeat]),
             pressed(forward)
         );
-        assert!(scene_frame(&mut world, scene, &[repeat, repeat]).is_empty());
+        assert_eq!(
+            scene_frame(&mut world, scene, &[repeat, repeat]),
+            SceneFrame::default()
+        );
         assert_eq!(
             scene_frame(&mut world, scene, &[up, down, repeat]),
-            pressed_again
+            pressed_again(forward)
         );
         assert_eq!(
             scene_frame(&mut world, scene, &[repeat, up, down, repeat]),
-            pressed_again
+            pressed_again(forward)
         );
-        assert!(scene_frame(&mut world, scene, &[repeat]).is_empty());
+        assert_eq!(
+            scene_frame(&mut world, scene, &[repeat]),
+            SceneFrame::default()
+        );
         assert_eq!(scene_frame(&mut world, scene, &[up]), released(forward));
     }
 

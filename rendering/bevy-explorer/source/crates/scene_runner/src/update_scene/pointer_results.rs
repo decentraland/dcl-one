@@ -2753,7 +2753,13 @@ mod pointer_target_tests {
     use bevy::{
         ecs::system::RunSystemOnce,
         input::{
+            gamepad::{
+                gamepad_event_processing_system, GamepadAxisChangedEvent,
+                GamepadButtonChangedEvent, GamepadButtonStateChangedEvent, GamepadEvent,
+                RawGamepadButtonChangedEvent, RawGamepadEvent,
+            },
             keyboard::{keyboard_input_system, Key, KeyboardFocusLost, KeyboardInput},
+            mouse::{mouse_button_input_system, MouseButtonInput},
             ButtonState,
         },
     };
@@ -2899,8 +2905,22 @@ mod pointer_target_tests {
         world.init_resource::<ButtonInput<MouseButton>>();
         world.init_resource::<Events<KeyboardInput>>();
         world.init_resource::<Events<KeyboardFocusLost>>();
+        world.init_resource::<Events<MouseButtonInput>>();
+        world.init_resource::<Events<RawGamepadEvent>>();
+        world.init_resource::<Events<GamepadEvent>>();
+        world.init_resource::<Events<GamepadAxisChangedEvent>>();
+        world.init_resource::<Events<GamepadButtonStateChangedEvent>>();
+        world.init_resource::<Events<GamepadButtonChangedEvent>>();
         let mut schedule = Schedule::default();
-        schedule.add_systems((keyboard_input_system, send_action_events).chain());
+        schedule.add_systems(
+            (
+                keyboard_input_system,
+                mouse_button_input_system,
+                gamepad_event_processing_system,
+                send_action_events,
+            )
+                .chain(),
+        );
 
         (world, scene, schedule)
     }
@@ -2912,8 +2932,6 @@ mod pointer_target_tests {
         schedule: &mut Schedule,
         batches: &[&[(KeyCode, ButtonState, bool)]],
     ) -> Vec<(InputAction, PointerEventType)> {
-        use dcl_component::DclReader;
-
         for &batch in batches {
             for &(key_code, state, repeat) in batch {
                 world.send_event(KeyboardInput {
@@ -2927,6 +2945,13 @@ mod pointer_target_tests {
             }
             schedule.run(world);
         }
+        root_payloads(world, scene)
+    }
+
+    /// What the scene's root got so far, oldest first.
+    fn root_payloads(world: &World, scene: Entity) -> Vec<(InputAction, PointerEventType)> {
+        use dcl_component::DclReader;
+
         let context = world.get::<RendererSceneContext>(scene).unwrap();
         let commands: Vec<PbPointerEventsResult> =
             context.crdt_store.go[&SceneComponentId::POINTER_RESULT].0[&SceneEntityId::ROOT]
@@ -2990,6 +3015,55 @@ mod pointer_target_tests {
                 delivered,
                 [(action, PetDown), (action, PetUp)].repeat(3),
                 "{key:?}"
+            );
+        }
+    }
+
+    /// A mouse or pad button held from before that comes up and goes down again in one frame: the
+    /// root gets the release, then the press, and the last release when it comes.
+    #[test]
+    fn scene_roots_get_ordered_edges_for_mouse_and_gamepad_buttons() {
+        use common::inputs::InputIdentifier;
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        for (input, action) in [
+            (
+                InputIdentifier::Mouse(MouseButton::Left),
+                InputAction::IaPointer,
+            ),
+            (
+                InputIdentifier::Gamepad(GamepadButton::South),
+                InputAction::IaPrimary,
+            ),
+        ] {
+            let (mut world, scene, mut schedule) = movement_input_rig();
+            let pad = world.spawn(Gamepad::default()).id();
+            for states in [&[Pressed][..], &[Released, Pressed], &[], &[Released]] {
+                for &state in states {
+                    match input {
+                        InputIdentifier::Mouse(button) => {
+                            world.send_event(MouseButtonInput {
+                                button,
+                                state,
+                                window: Entity::PLACEHOLDER,
+                            });
+                        }
+                        InputIdentifier::Gamepad(button) => {
+                            let value = if state == Pressed { 1.0 } else { 0.0 };
+                            world.send_event(RawGamepadEvent::Button(
+                                RawGamepadButtonChangedEvent::new(pad, button, value),
+                            ));
+                        }
+                        _ => unreachable!("the table holds buttons only"),
+                    }
+                }
+                schedule.run(&mut world);
+            }
+            assert_eq!(
+                root_payloads(&world, scene),
+                [(action, PetDown), (action, PetUp)].repeat(2),
+                "{input:?}"
             );
         }
     }
