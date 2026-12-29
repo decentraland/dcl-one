@@ -235,6 +235,7 @@
       "miscellaneous": "Miscellaneous"
     },
     "empty": {
+      "toolbar": "No items yet",
       "title": "Add items to your collection",
       "title_mobile": "Add items from desktop",
       "description": "Drag and drop your files here, or <browse>browse your device</browse> to get started.",
@@ -1437,7 +1438,7 @@
       "ready_to_push": "Ready to push changes",
       "pending_mapping": "Pending mapping",
       "pending_migration": "Pending migration",
-      "retry": "Couldn't load · Retry"
+      "retry": "Couldn't load · Try again"
     },
     "mapping": {
       "none": "No mapping",

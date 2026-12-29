@@ -37,7 +37,7 @@ export const exclusions: readonly Exclusion[] = [
   {
     name: 'OverlayLayer',
     reason:
-      "Gives an overlay's own layer (useOverlayLayer) to the tips and menus inside it; it draws nothing of its own. The overlays that use it (the Sites checkout, the Creators dialogs, the cart drawer) need their apps' data, and Modal, which the gallery shows, provides the same through its dialog."
+      "Gives an overlay's own layer (useOverlayLayer) to the tips and menus inside it; it draws nothing of its own. The overlay that uses it on its own (the cart drawer) needs its app's data, and Modal, which the gallery shows, provides the same through its dialog."
   },
   {
     name: 'ChromeBody',

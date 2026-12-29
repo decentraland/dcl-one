@@ -23,6 +23,6 @@
   }
 }
 
-.linkButton {
-  margin-left: 0;
+.addRole {
+  align-self: flex-start;
 }

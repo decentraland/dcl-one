@@ -1,6 +1,6 @@
 import { useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../Button'
 import { NoteField } from '../NoteField'
 import { usePostComment } from '../../hooks/useCollectionEvents'
 import type { Collection } from '@/data/lib/creators/collections'
@@ -55,9 +55,10 @@ export function CommentComposer({ collection, address, role }: Props) {
           </span>
         )}
         <Button
+          size="sm"
+          viewport="responsive"
           className={styles.composerSend}
           type="submit"
-          size="sm"
           loading={post.isPending}
           disabled={!trimmed}
           data-testid="activity-comment-send"

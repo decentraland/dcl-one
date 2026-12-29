@@ -1,19 +1,6 @@
 // The design values TypeScript reads at runtime. Everything a stylesheet draws with is a custom property in
 // tokens.css; only what code needs as a value lives here.
 
-// Per-rarity design colors (Figma "Rarities/*", shop's palette), for the media wash computed per item.
-// Distinct from @dcl/schemas' Rarity.getColor: the designer re-tuned every one for the dark field.
-export const rarities = {
-  common: '#73d3d3',
-  uncommon: '#ff8362',
-  rare: '#34ce76',
-  epic: '#289cff',
-  legendary: '#a24bf3',
-  exotic: '#9cd71e',
-  mythic: '#ff4bed',
-  unique: '#fea217'
-} as const
-
 // Canonical breakpoints, for `useMediaQuery` and the literal widths of every stylesheet's media queries
 // (src/styles/breakpoints.spec.ts). `mobile` (768) is the primary one.
 export const breakpoints = {

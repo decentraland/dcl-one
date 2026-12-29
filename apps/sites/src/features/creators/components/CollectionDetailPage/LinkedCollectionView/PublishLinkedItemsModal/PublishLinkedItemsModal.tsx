@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Spinner } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useSaveCollection } from '../../../../hooks/useCollection'
 import { useItemCurations } from '../../../../hooks/useLinkedCollection'
@@ -32,7 +33,6 @@ import { PendingModal } from '../../../PendingModal'
 import { StepIndicator } from '../../../StepIndicator'
 import { ConfirmNameStep } from '../../PublishCollectionModal/ConfirmNameStep'
 import styles from '../../PublishCollectionModal/PublishCollectionModal.module.css'
-import shared from '../../../../styles/shared.module.css'
 import { LinkedItemsStep } from './LinkedItemsStep'
 import { LinkedKindStep } from './LinkedKindStep'
 import { LinkedPaymentStep } from './LinkedPaymentStep'
@@ -296,7 +296,7 @@ export function PublishLinkedItemsModal({
         {step === 'name' &&
           (profile.isLoading ? (
             <p className={styles.inlineNote} data-testid="publish-name-loading">
-              <span className={shared.spinner} aria-hidden />
+              <Spinner variant="light" size={16} aria-hidden />
             </p>
           ) : (
             <ConfirmNameStep

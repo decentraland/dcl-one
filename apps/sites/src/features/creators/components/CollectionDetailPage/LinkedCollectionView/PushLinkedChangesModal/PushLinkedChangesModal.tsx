@@ -1,4 +1,5 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
+import { Button, InputWebCreatorTools } from '@dcl/one-ui'
 import { SyncIcon } from '../../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
@@ -11,7 +12,6 @@ import { EMAIL_MAX_LENGTH, isValidEmail } from '@/data/lib/creators/email'
 import type { Item } from '@/data/lib/creators/items'
 import { openExternal } from '@/data/lib/creators/navigation'
 import { useNotifications } from '@/data/lib/creators/notifications'
-import { Button } from '../../../Button'
 import { Checkbox } from '../../../Checkbox'
 import { ConfirmModal } from '../../../ConfirmModal'
 import { Modal, ModalFooter } from '../../../Modal'
@@ -30,7 +30,6 @@ type Props = {
 export function PushLinkedChangesModal({ collection, session, items, onClose, onPushed }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()
-  const emailErrorId = useId()
   const showToast = useNotifications(state => state.showToast)
   const profile = useProfile(session.address)
   const [view, setView] = useState<'confirm' | 'terms'>('confirm')
@@ -115,32 +114,22 @@ export function PushLinkedChangesModal({ collection, session, items, onClose, on
           <h3 className={styles.heading}>{t('push_linked_modal.terms.title')}</h3>
           <p className={styles.text}>{t('push_linked_modal.terms.description')}</p>
           <div className={styles.inputWrapper}>
-            <label className={styles.emailField}>
-              {t('publish_collection_modal.name_step.email_label')}
-              <input
-                className={styles.emailInput}
-                type="text"
-                inputMode="email"
-                spellCheck={false}
-                autoComplete="email"
-                maxLength={EMAIL_MAX_LENGTH}
-                aria-required
-                value={currentEmail}
-                placeholder={t('publish_collection_modal.name_step.email_placeholder')}
-                aria-invalid={showEmailError}
-                aria-describedby={showEmailError ? emailErrorId : undefined}
-                data-invalid={showEmailError ? true : undefined}
-                data-testid="push-linked-email"
-                onChange={event => setEmail(event.target.value)}
-                onFocus={() => setEmailBlurred(false)}
-                onBlur={() => setEmailBlurred(true)}
-              />
-              {showEmailError && (
-                <p className={styles.errorText} id={emailErrorId} role="alert">
-                  {t('publish_collection_modal.name_step.invalid_email')}
-                </p>
-              )}
-            </label>
+            <InputWebCreatorTools
+              label={t('publish_collection_modal.name_step.email_label')}
+              inputMode="email"
+              spellCheck={false}
+              autoComplete="email"
+              maxLength={EMAIL_MAX_LENGTH}
+              aria-required
+              value={currentEmail}
+              placeholder={t('publish_collection_modal.name_step.email_placeholder')}
+              error={showEmailError ? t('publish_collection_modal.name_step.invalid_email') : undefined}
+              announceError
+              data-testid="push-linked-email"
+              onChange={event => setEmail(event.target.value)}
+              onFocus={() => setEmailBlurred(false)}
+              onBlur={() => setEmailBlurred(true)}
+            />
           </div>
           <Checkbox checked={accepted} onChange={setAccepted} testId="push-linked-terms-accept">
             {intl.formatMessage(
@@ -165,10 +154,22 @@ export function PushLinkedChangesModal({ collection, session, items, onClose, on
             </p>
           )}
           <ModalFooter className={styles.footer}>
-            <Button type="button" variant="secondary" data-testid="push-linked-back" onClick={() => setView('confirm')}>
+            <Button
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              data-testid="push-linked-back"
+              onClick={() => setView('confirm')}
+            >
               {t('publish_collection_modal.back')}
             </Button>
-            <Button type="submit" disabled={!accepted || !emailValid} data-testid="push-linked-submit">
+            <Button
+              size="md"
+              viewport="responsive"
+              type="submit"
+              disabled={!accepted || !emailValid}
+              data-testid="push-linked-submit"
+            >
               {t('push_linked_modal.submit')}
             </Button>
           </ModalFooter>

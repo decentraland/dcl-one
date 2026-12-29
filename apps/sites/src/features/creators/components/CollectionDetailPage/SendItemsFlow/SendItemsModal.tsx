@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Button } from '@dcl/one-ui'
 import { AddIcon, ChevronLeftIcon, ChevronRightIcon, ExpandMoreIcon as ExpandIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useFriends } from '../../../hooks/useSales'
@@ -16,7 +17,6 @@ import {
   type Transfer,
   type TransferDraft
 } from '@/data/lib/creators/mint'
-import { Button } from '../../Button'
 import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { Modal, ModalFooter } from '../../Modal'
 import { StepIndicator } from '../../StepIndicator'
@@ -86,13 +86,7 @@ export function SendItemsModal({
       }
     >
       {/* Keyed by step so the body remounts and the confirm step opens at the top, not where the list was scrolled. */}
-      <div
-        className={styles.body}
-        key={step}
-        data-busy={busy || undefined}
-        aria-busy={busy || undefined}
-        inert={busy}
-      >
+      <div className={styles.body} key={step} data-busy={busy || undefined} aria-busy={busy || undefined} inert={busy}>
         {step === 'select' ? (
           <>
             {transfers.map((transfer, index) => (
@@ -111,13 +105,14 @@ export function SendItemsModal({
             ))}
             {!recipientsFull && (
               <Button
+                variant="outline"
+                size="md"
+                viewport="responsive"
+                leadingIcon={<AddIcon fontSize="small" />}
                 className={styles.addTransfer}
-                type="button"
-                variant="secondary"
                 data-testid="send-add-transfer"
                 onClick={() => onTransfers([...transfers, createTransfer()])}
               >
-                <AddIcon fontSize="small" />
                 {t('send_items_modal.add_transfer')}
               </Button>
             )}
@@ -146,34 +141,35 @@ export function SendItemsModal({
 
       <ModalFooter className={sell.footer}>
         {step === 'select' ? (
-          <Button type="button" variant="secondary" data-testid="send-cancel" onClick={onClose}>
+          <Button variant="outline" size="md" viewport="responsive" data-testid="send-cancel" onClick={onClose}>
             {t('sell_item_modal.cancel')}
           </Button>
         ) : (
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
+            leadingIcon={<ChevronLeftIcon fontSize="small" />}
             disabled={busy}
             data-testid="send-back"
             onClick={() => onStep('select')}
           >
-            <ChevronLeftIcon fontSize="small" />
             {t('send_items_modal.back')}
           </Button>
         )}
         {step === 'select' ? (
           <Button
-            type="button"
-            variant="primary"
+            size="md"
+            viewport="responsive"
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             disabled={total === 0 || over}
             data-testid="send-continue"
             onClick={() => onStep('confirm')}
           >
             {t('send_items_modal.continue')}
-            <ChevronRightIcon fontSize="small" />
           </Button>
         ) : (
-          <Button type="button" variant="primary" loading={busy} data-testid="send-submit" onClick={onSubmit}>
+          <Button size="md" viewport="responsive" loading={busy} data-testid="send-submit" onClick={onSubmit}>
             {t('send_items_modal.submit')}
           </Button>
         )}

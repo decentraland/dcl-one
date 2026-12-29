@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
+import { Button, Skeleton } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../Button'
 import { Modal } from '../Modal'
 import { useCollectionEvents } from '../../hooks/useCollectionEvents'
 import { useCommittee } from '../../hooks/useCommittee'
@@ -47,7 +47,7 @@ export function CollectionActivityModal({ collection, address, items = [], comme
         {isLoading ? (
           <ol className={styles.timeline} aria-busy="true" data-testid="activity-loading">
             {Array.from({ length: 4 }, (_, i) => (
-              <div key={i} className={`${styles.skeletonRow} skeleton`} />
+              <Skeleton key={i} className={styles.skeletonRow} />
             ))}
           </ol>
         ) : isError ? (
@@ -56,7 +56,7 @@ export function CollectionActivityModal({ collection, address, items = [], comme
               {t('activity_modal.error')}
             </p>
             <div className={styles.stateActions}>
-              <Button type="button" variant="secondary" onClick={() => void refetch()}>
+              <Button variant="outline" size="md" viewport="responsive" onClick={() => void refetch()}>
                 {t('activity_modal.retry')}
               </Button>
             </div>
@@ -88,9 +88,9 @@ export function CollectionActivityModal({ collection, address, items = [], comme
             {hasNextPage && (
               <div className={styles.more}>
                 <Button
-                  type="button"
-                  variant="secondary"
+                  variant="outline"
                   size="sm"
+                  viewport="responsive"
                   loading={isFetchingNextPage}
                   data-testid="activity-load-more"
                   onClick={() => void fetchNextPage()}

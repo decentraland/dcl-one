@@ -3,7 +3,6 @@ import { useIntl } from '@/data/lib/creators/intl'
 import { ArrowBackIcon, EditIcon, PersonAddAltIcon as AssignIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { AssignCuratorModal } from '../../AssignCuratorModal'
-import { Button } from '../../Button'
 import { CollectionStatusPill } from '../../CollectionStatusPill'
 import { ConfirmModal } from '../../ConfirmModal'
 import { ProfileBadge } from '../../ProfileBadge'
@@ -24,6 +23,7 @@ import { LinkedApprovalFlowModal } from './LinkedApprovalFlowModal'
 import { ThirdPartyStatusFlow } from './ThirdPartyStatusFlow'
 import styles from './ReviewBar.module.css'
 import { Link } from 'react-router'
+import { Button } from '@dcl/one-ui'
 
 type Props = {
   session: Session
@@ -163,7 +163,7 @@ export function LinkedReviewBar({
 
       <div className={styles.actions}>
         {pendingItems.length > reviewedCount && (
-          <Button type="button" size="sm" variant="dark" data-testid="review-linked-next" onClick={reviewNext}>
+          <Button variant="dark" size="sm" viewport="responsive" data-testid="review-linked-next" onClick={reviewNext}>
             {t('item_editor.linked_review.review_next')}
           </Button>
         )}
@@ -175,9 +175,8 @@ export function LinkedReviewBar({
               testId="review-linked-approve-tooltip"
             >
               <Button
-                type="button"
                 size="sm"
-                variant="primary"
+                viewport="responsive"
                 aria-disabled={!canApprove || undefined}
                 data-testid="review-action-approve"
                 onClick={() => {
@@ -190,9 +189,9 @@ export function LinkedReviewBar({
               </Button>
             </Tooltip>
             <Button
-              type="button"
-              size="sm"
               variant="dark"
+              size="sm"
+              viewport="responsive"
               data-testid="review-action-reject"
               onClick={() => {
                 setRejecting(pendingItems)
@@ -206,9 +205,9 @@ export function LinkedReviewBar({
         {canToggleThirdParty &&
           (thirdParty.isApproved ? (
             <Button
-              type="button"
-              size="sm"
               variant="dark"
+              size="sm"
+              viewport="responsive"
               data-testid="review-action-disable"
               onClick={() => setDialog('disable')}
             >
@@ -216,9 +215,8 @@ export function LinkedReviewBar({
             </Button>
           ) : (
             <Button
-              type="button"
               size="sm"
-              variant="primary"
+              viewport="responsive"
               data-testid="review-action-enable"
               onClick={() => setDialog('enable')}
             >

@@ -126,6 +126,17 @@ a.badge:hover .name {
   padding: 10px;
   display: block;
 }
+.mosaic[data-appearance='glow'] {
+  gap: 2px;
+  background: none;
+}
+.mosaic[data-appearance='glow'] .cell {
+  border-radius: var(--mosaic-tile-radius, 0);
+  background: none;
+}
+.mosaic[data-appearance='glow'] .cell img {
+  padding: 0;
+}
 
 .avatar {
   display: inline-grid;

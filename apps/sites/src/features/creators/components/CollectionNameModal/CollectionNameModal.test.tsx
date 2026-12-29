@@ -32,10 +32,10 @@ describe('CollectionNameModal', () => {
     const { onSubmit } = renderModal()
     const submit = screen.getByTestId('collection-name-submit')
     expect(submit).toBeDisabled()
-    expect(screen.getByTestId('collection-name-count')).toHaveTextContent('0/32')
+    expect(screen.getByText('0/32')).toBeInTheDocument()
 
     await userEvent.type(screen.getByTestId('collection-name-input'), 'Pirate Hats')
-    expect(screen.getByTestId('collection-name-count')).toHaveTextContent('11/32')
+    expect(screen.getByText('11/32')).toBeInTheDocument()
     expect(submit).toBeEnabled()
 
     await userEvent.click(submit)
@@ -45,7 +45,7 @@ describe('CollectionNameModal', () => {
   it('caps the name at 32 characters', async () => {
     renderModal()
     await userEvent.type(screen.getByTestId('collection-name-input'), 'x'.repeat(40))
-    expect(screen.getByTestId('collection-name-count')).toHaveTextContent('32/32')
+    expect(screen.getByText('32/32')).toBeInTheDocument()
   })
 
   it('blocks names with a colon and explains why', async () => {
@@ -53,32 +53,32 @@ describe('CollectionNameModal', () => {
     await userEvent.type(screen.getByTestId('collection-name-input'), 'urn:like')
     await userEvent.click(screen.getByTestId('collection-name-submit'))
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(screen.getByTestId('collection-name-error')).toHaveTextContent(/":"/)
+    expect(screen.getByTestId('collection-name-input')).toHaveAccessibleDescription(/":"/)
   })
 
   it('shows the uniqueness hint until an error replaces it', () => {
     renderModal({ error: NAME_ALREADY_IN_USE_ERROR })
-    expect(screen.getByTestId('collection-name-error')).toBeInTheDocument()
-    expect(screen.queryByTestId('collection-name-hint')).not.toBeInTheDocument()
+    expect(screen.getByTestId('collection-name-input')).toBeInvalid()
+    expect(screen.getByTestId('collection-name-input')).not.toHaveAccessibleDescription(/unique/i)
   })
 
   it('maps the server name-taken error to friendly copy', () => {
     renderModal({ error: NAME_ALREADY_IN_USE_ERROR })
-    expect(screen.getByTestId('collection-name-error')).toHaveTextContent(/already in use/i)
+    expect(screen.getByTestId('collection-name-input')).toHaveAccessibleDescription(/already in use/i)
   })
 
   it('hides a stale server error once the user edits the name', async () => {
     renderModal({ error: NAME_ALREADY_IN_USE_ERROR })
-    expect(screen.getByTestId('collection-name-error')).toBeInTheDocument()
+    expect(screen.getByTestId('collection-name-input')).toBeInvalid()
     await userEvent.type(screen.getByTestId('collection-name-input'), 'Another Name')
-    expect(screen.queryByTestId('collection-name-error')).not.toBeInTheDocument()
+    expect(screen.getByTestId('collection-name-input')).not.toBeInvalid()
   })
 
   it('shows generic copy for any other server error, never the raw message', () => {
     renderModal({ error: 'ECONNREFUSED 10.0.0.1' })
-    const error = screen.getByTestId('collection-name-error')
-    expect(error).not.toHaveTextContent('ECONNREFUSED')
-    expect(error).toHaveTextContent(/try again/i)
+    const input = screen.getByTestId('collection-name-input')
+    expect(input).not.toHaveAccessibleDescription(/ECONNREFUSED/)
+    expect(input).toHaveAccessibleDescription(/try again/i)
   })
 
   it('closes from cancel but not while saving', async () => {
@@ -94,12 +94,11 @@ describe('CollectionNameModal', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('shows a spinner instead of the submit label while saving', () => {
+  it('marks the submit busy while saving', () => {
     renderModal({ isPending: true })
     const submit = screen.getByTestId('collection-name-submit')
-    expect(screen.getByTestId('button-spinner')).toBeInTheDocument()
-    expect(submit).not.toHaveTextContent(/continue/i)
-    expect(submit).toBeDisabled()
+    expect(submit).toHaveAttribute('aria-busy', 'true')
+    expect(submit).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('seeds the field for renames and submits the new name', async () => {

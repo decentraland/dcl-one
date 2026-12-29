@@ -84,25 +84,12 @@
 
 .spinner {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 28px;
-  height: 28px;
-  margin: -14px 0 0 -14px;
-  border-radius: 50%;
-  border: 3px solid var(--dcl-transparencies-white-20);
-  border-top-color: var(--dcl-neutrals-white);
-  animation: spin 0.8s linear infinite;
+  top: calc(50% - 15px);
+  left: calc(50% - 15px);
 }
 
 .errorText {
   margin: 8px 0 0;
   font-size: 13px;
   color: var(--color-err-strong);
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }

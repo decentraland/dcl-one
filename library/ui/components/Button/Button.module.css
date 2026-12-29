@@ -102,6 +102,9 @@
     --button-pressed: var(--dcl-transparencies-white-10);
     box-shadow: inset 0 0 0 1.5px var(--dcl-transparencies-white-40);
   }
+  .root:is([data-variant='outline'], [data-variant='dark'])[data-size='md'] {
+    --button-icon-size: 20px;
+  }
   .root[data-variant='outlineOnLight'] {
     --button-background: transparent;
     --button-border: var(--dcl-neutrals-shadow);

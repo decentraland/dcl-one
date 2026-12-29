@@ -1,35 +1,32 @@
 .pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 0.8px solid;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  text-transform: uppercase;
-  white-space: nowrap;
+  /* Its longest names, in some languages, outgrow the column. */
+  flex: 0 1 auto;
+  text-align: center;
+  white-space: normal;
 
   &[data-status="published"] {
-    color: var(--color-green);
-    border-color: var(--color-green);
-    background: var(--color-green-tint);
+    --outlined-tag-color: var(--dcl-feedback-success-subtle);
+    --outlined-tag-border: var(--dcl-feedback-success);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-success) 20%, transparent);
   }
   &[data-status="modified"] {
-    color: var(--dcl-system-blue-light-2);
-    border-color: var(--dcl-system-blue-light-1);
-    background: var(--color-info-tint);
+    --outlined-tag-color: var(--dcl-feedback-info-subtle);
+    --outlined-tag-border: var(--dcl-feedback-info);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-info) 20%, transparent);
   }
   &[data-status="under_review"] {
-    color: var(--color-amber);
-    border-color: var(--color-amber);
-    background: var(--color-orange-tint);
+    --outlined-tag-color: var(--dcl-brand-yellow);
+    --outlined-tag-border: var(--dcl-brand-yellow);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-yellow) 20%, transparent);
   }
-  &[data-status="rejected"],
+  &[data-status="rejected"] {
+    --outlined-tag-color: var(--dcl-feedback-warning);
+    --outlined-tag-border: var(--dcl-feedback-warning);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-warning) 20%, transparent);
+  }
   &[data-status="missing"] {
-    color: var(--color-red-bright);
-    border-color: var(--color-red-bright);
-    background: var(--color-red-tint);
+    --outlined-tag-color: var(--dcl-feedback-error-subtle);
+    --outlined-tag-border: var(--dcl-feedback-error);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-error) 20%, transparent);
   }
 }

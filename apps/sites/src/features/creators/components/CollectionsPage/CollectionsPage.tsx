@@ -16,7 +16,8 @@ import {
   SegmentedSwitchIcon,
   Spinner,
   textClasses,
-  useMediaQuery
+  useMediaQuery,
+  Skeleton
 } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { clearTopUpResume, parseTopUpReturn, readTopUpResume, stripTopUpReturn } from '@/data/lib/creators/creditsTopUp'
@@ -372,7 +373,7 @@ const CollectionsPage = () => {
       ) : isLoading ? (
         <div className={styles.grid} data-testid="collections-loading" aria-hidden>
           {Array.from({ length: COLLECTIONS_PAGE_SIZE }, (_, i) => (
-            <div className={cx(styles.skeletonCard, 'skeleton')} key={i} />
+            <Skeleton className={styles.skeletonCard} key={i} />
           ))}
         </div>
       ) : collections.isError ? (

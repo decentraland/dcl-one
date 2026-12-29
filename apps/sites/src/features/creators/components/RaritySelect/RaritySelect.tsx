@@ -7,12 +7,13 @@ type Props = {
   value: string
   onChange: (rarity: RarityName) => void
   disabled?: boolean
-  tone?: 'default' | 'dark'
+  /** A shorter trigger, for table rows. */
+  compact?: boolean
   testId?: string
 }
 
 /** Rarity picker: each option pairs the rarity name with its max supply, like the legacy builder. */
-export function RaritySelect({ value, onChange, disabled = false, tone, testId = 'rarity-select' }: Props) {
+export function RaritySelect({ value, onChange, disabled = false, compact = false, testId = 'rarity-select' }: Props) {
   const { t } = useTranslation()
   const options = useMemo(
     () =>
@@ -34,7 +35,8 @@ export function RaritySelect({ value, onChange, disabled = false, tone, testId =
       options={options}
       onChange={onChange}
       disabled={disabled}
-      tone={tone}
+      variant={compact ? 'compact' : 'default'}
+      ariaLabel={t('add_items_modal.rarity')}
       testId={testId}
     />
   )

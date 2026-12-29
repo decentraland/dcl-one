@@ -1,9 +1,9 @@
 import { useEffect, useMemo } from 'react'
+import { Button, Spinner } from '@dcl/one-ui'
 import { ChevronRightIcon, WarningAmberOutlinedIcon as WarningIcon } from '../../Icons'
 import approvedArt from '../../../assets/send-success.png'
 import errorArt from '../../../assets/modal-error.png'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../../Button'
 import { ConfirmModal } from '../../ConfirmModal'
 import { ItemFileThumbnail } from '../../ItemThumbnail'
 import { Modal, ModalFooter } from '../../Modal'
@@ -23,7 +23,6 @@ import { formatItemBytes } from './formatSize'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './ApprovalFlowModal.module.css'
 import publishModal from '../../CollectionDetailPage/PublishCollectionModal/PublishCollectionModal.module.css'
-import shared from '../../../styles/shared.module.css'
 
 type Props = {
   session: Session
@@ -209,11 +208,7 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
                     {step === 'deploy' ? (
                       <span data-testid="approval-item-size">
                         {formatItemBytes(t, sizes, item.id) ?? (
-                          <span
-                            className={cx(shared.spinner, styles.sizeSpinner)}
-                            role="status"
-                            aria-label={t('approval_flow.size_measuring')}
-                          />
+                          <Spinner variant="light" size={16} label={t('approval_flow.size_measuring')} />
                         )}
                       </span>
                     ) : (
@@ -230,17 +225,18 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
             </div>
           </div>
           <ModalFooter className={cx(publishModal.footer, styles.footer)}>
-            <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+            <Button variant="outline" size="md" viewport="responsive" disabled={busy} onClick={onClose}>
               {t('approval_flow.cancel')}
             </Button>
             <Button
-              type="button"
+              size="md"
+              viewport="responsive"
+              trailingIcon={!isLast ? <ChevronRightIcon fontSize="small" /> : undefined}
               loading={busy}
               data-testid={`approval-${step}`}
               onClick={() => void (step === 'root' ? flow.runRoot() : flow.runDeploy())}
             >
               {t(`linked_approval_flow.${step}.action`)}
-              {!isLast && <ChevronRightIcon fontSize="small" />}
             </Button>
           </ModalFooter>
         </div>

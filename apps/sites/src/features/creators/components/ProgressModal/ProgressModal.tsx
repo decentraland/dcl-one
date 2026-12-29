@@ -1,3 +1,4 @@
+import { ProgressBar } from '@dcl/one-ui'
 import { Modal } from '../Modal'
 import styles from './ProgressModal.module.css'
 
@@ -29,14 +30,18 @@ export function ProgressModal({ title, heading, description, label, done, total,
         <p className={styles.description}>{description}</p>
         <p className={styles.label}>{label}</p>
         <div className={styles.row}>
-          <progress
-            className={styles.bar}
-            value={done}
-            max={total}
-            aria-label={label}
-            data-active={done < total || undefined}
-            data-testid={`${testId}-bar`}
-          />
+          {/* Nothing is done yet: a moving band, so a bar waiting on its first unit never looks stuck. */}
+          {done === 0 ? (
+            <ProgressBar indeterminate className={styles.bar} aria-label={label} data-testid={`${testId}-bar`} />
+          ) : (
+            <ProgressBar
+              className={styles.bar}
+              value={done}
+              max={total}
+              aria-label={label}
+              data-testid={`${testId}-bar`}
+            />
+          )}
           <span className={styles.count} data-testid={`${testId}-count`}>
             {done}/{total}
           </span>

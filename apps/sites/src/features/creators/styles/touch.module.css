@@ -1,0 +1,6 @@
+/* A 32px icon button given a 44px touch target; the margin keeps its row as tall as before. */
+.target {
+  width: 44px;
+  height: 44px;
+  margin: -6px;
+}

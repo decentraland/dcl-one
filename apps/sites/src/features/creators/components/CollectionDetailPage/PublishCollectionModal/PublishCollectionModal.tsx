@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { Spinner } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useAllCollectionItems, useSaveCollection } from '../../../hooks/useCollection'
 import { useProfile } from '../../../hooks/useProfile'
@@ -17,7 +18,6 @@ import { ValidationGate } from './ValidationGate'
 import type { ItemCheck } from '@/data/lib/creators/validation'
 import { StepIndicator } from '../../StepIndicator'
 import styles from './PublishCollectionModal.module.css'
-import shared from '../../../styles/shared.module.css'
 
 enum Step {
   Name = 1,
@@ -134,67 +134,70 @@ export function PublishCollectionModal({
   const readOnly = isCollectionLocked(collection)
 
   return (
-    <Modal
-      title={t('publish_collection_modal.title')}
-      size="large"
-      onClose={onClose}
-      closeDisabled={busy}
-      testId="publish-collection-modal"
-      stepKey={step}
-      steps={<StepIndicator current={step} total={TOTAL_STEPS} testId="publish-steps" />}
-    >
-      <div className={styles.main}>
-        {step === Step.Name &&
-          (profile.isLoading ? (
-            <p className={styles.inlineNote} data-testid="publish-name-loading">
-              <span className={shared.spinner} aria-hidden />
-            </p>
-          ) : (
-            <ConfirmNameStep
-              initialName={collection.name}
-              initialEmail={email || profileEmail}
-              isSaving={saveCollection.isPending}
-              saveError={saveCollection.error?.message ?? null}
-              nameDisabled={readOnly}
-              onCancel={onClose}
-              onConfirm={confirmDetails}
-            />
-          ))}
-        {step === Step.Items &&
-          (itemsQuery.isLoading ? (
-            <p className={styles.inlineNote} data-testid="publish-items-loading">
-              <span className={shared.spinner} aria-hidden />
-            </p>
-          ) : (
-            <ConfirmItemsStep
-              address={address}
+    <>
+      <Modal
+        title={t('publish_collection_modal.title')}
+        size="large"
+        onClose={onClose}
+        closeDisabled={busy}
+        testId="publish-collection-modal"
+        stepKey={step}
+        steps={<StepIndicator current={step} total={TOTAL_STEPS} testId="publish-steps" />}
+      >
+        <div className={styles.main}>
+          {step === Step.Name &&
+            (profile.isLoading ? (
+              <p className={styles.inlineNote} data-testid="publish-name-loading">
+                <Spinner variant="light" size={16} aria-hidden />
+              </p>
+            ) : (
+              <ConfirmNameStep
+                initialName={collection.name}
+                initialEmail={email || profileEmail}
+                isSaving={saveCollection.isPending}
+                saveError={saveCollection.error?.message ?? null}
+                nameDisabled={readOnly}
+                onCancel={onClose}
+                onConfirm={confirmDetails}
+              />
+            ))}
+          {step === Step.Items &&
+            (itemsQuery.isLoading ? (
+              <p className={styles.inlineNote} data-testid="publish-items-loading">
+                <Spinner variant="light" size={16} aria-hidden />
+              </p>
+            ) : (
+              <ConfirmItemsStep
+                address={address}
+                collection={collection}
+                items={items}
+                readOnly={readOnly}
+                onBusyChange={setStepBusy}
+                onBack={() => setStep(Step.Name)}
+                onConfirm={() => setStep(Step.Payment)}
+              />
+            ))}
+          {step === Step.Payment && (
+            <PaymentStep
               collection={collection}
               items={items}
-              readOnly={readOnly}
+              session={session}
+              paymentMethod={paymentMethod}
+              onPaymentMethodChange={setPaymentMethod}
+              creditsUnavailable={creditsUnavailable}
+              email={email}
+              accepted={termsAccepted}
+              onAcceptedChange={setTermsAccepted}
               onBusyChange={setStepBusy}
-              onBack={() => setStep(Step.Name)}
-              onConfirm={() => setStep(Step.Payment)}
+              onBack={() => setStep(Step.Items)}
+              onPublished={onPublished}
+              onFailed={setError}
             />
-          ))}
-        {step === Step.Payment && (
-          <PaymentStep
-            collection={collection}
-            items={items}
-            session={session}
-            paymentMethod={paymentMethod}
-            onPaymentMethodChange={setPaymentMethod}
-            creditsUnavailable={creditsUnavailable}
-            email={email}
-            accepted={termsAccepted}
-            onAcceptedChange={setTermsAccepted}
-            onBusyChange={setStepBusy}
-            onBack={() => setStep(Step.Items)}
-            onPublished={onPublished}
-            onFailed={setError}
-          />
-        )}
-      </div>
+          )}
+        </div>
+      </Modal>
+      {/* After the wizard: back from checkout both open at once, and the last dialog to open is the one on top. */}
       {settlingOrder && <TopUpOutcome address={address} orderId={settlingOrder} onDone={settleOrder} />}
-    </Modal>
+    </>
   )
 }

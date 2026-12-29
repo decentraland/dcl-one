@@ -1,7 +1,7 @@
+import { Button } from '@dcl/one-ui'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { discountPct, isDiscountCapped, liveDiscountStatus, type CollectionDiscount } from '@/data/lib/creators/coupons'
-import { Button } from '../../Button'
 import { SaleTag } from '../SaleTag'
 import styles from './DiscountFlow.module.css'
 
@@ -55,11 +55,10 @@ export function CollectionDiscounts({ discounts, now, onEnd }: Props) {
             </div>
             {onEnd && (
               <Button
-                type="button"
-                variant="secondary"
+                variant="outline"
                 size="sm"
+                viewport="responsive"
                 data-testid="end-discount"
-                // Its cancellation is already on its way: a second one would only cost gas.
                 disabled={discount.ending}
                 onClick={() => onEnd(discount)}
               >

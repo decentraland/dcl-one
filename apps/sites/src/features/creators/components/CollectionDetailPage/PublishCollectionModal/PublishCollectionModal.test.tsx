@@ -10,6 +10,7 @@ import type { Collection } from '@/data/lib/creators/collections'
 import { PublishCollectionError } from '@/data/lib/creators/publishCollection'
 import { ItemType, type Item } from '@/data/lib/creators/items'
 import { ValidationSeverity, type ValidationIssue } from '@/data/lib/creators/validation'
+import { PendingModal } from '../../PendingModal'
 import { PublishCollectionModal } from './PublishCollectionModal'
 
 const rerun = vi.fn()
@@ -48,7 +49,11 @@ vi.mock('./PaymentStep', () => ({
     creditsUnavailable: boolean
     onFailed: (error: PublishCollectionError) => void
   }) => (
-    <div data-testid="payment-step" data-email={props.email} data-credits-unavailable={String(props.creditsUnavailable)}>
+    <div
+      data-testid="payment-step"
+      data-email={props.email}
+      data-credits-unavailable={String(props.creditsUnavailable)}
+    >
       <button data-testid="tos-fails" onClick={() => props.onFailed(new PublishCollectionError('tos_failed'))} />
       <button
         data-testid="credits-unavailable"
@@ -57,7 +62,7 @@ vi.mock('./PaymentStep', () => ({
     </div>
   )
 }))
-vi.mock('./TopUpOutcome', () => ({ TopUpOutcome: () => null }))
+vi.mock('./TopUpOutcome', () => ({ TopUpOutcome: () => <PendingModal label="Confirming" testId="top-up-pending" /> }))
 
 const collection = { id: 'c1', name: 'Halloween' } as Collection
 const session = { address: '0xabc' } as Session
@@ -132,6 +137,21 @@ describe('PublishCollectionModal item checks', () => {
     })
     expect(screen.queryByTestId('publish-validating')).not.toBeInTheDocument()
     expect(screen.getByTestId('payment-step')).toBeInTheDocument()
+  })
+
+  it('confirms a pending credits order in the dialog on top of the wizard', () => {
+    const opened: string[] = []
+    const show = vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (
+      this: HTMLDialogElement
+    ) {
+      this.open = true
+      opened.push(this.querySelector('[data-testid="payment-step"]') ? 'wizard' : 'order')
+    })
+    renderModal({
+      resume: { paymentMethod: 'credits', termsAccepted: true, email: 'jane.doe@example.com', orderId: 'order-1' }
+    })
+    expect(opened).toEqual(['wizard', 'order'])
+    show.mockRestore()
   })
 
   it('asks for the email again when the credits purchase was started without one', () => {

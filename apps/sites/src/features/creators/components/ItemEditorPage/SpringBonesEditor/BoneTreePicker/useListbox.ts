@@ -8,16 +8,14 @@ type Params<T extends string> = {
   /** The option the trigger points at while closed; where keyboard navigation starts. */
   current: T | null
   onPick: (value: T) => void
-  /** Multi-select: picking keeps the list open so more can be ticked. */
-  keepOpen?: boolean
   minWidth: number
 }
 
 /**
- * The behavior every listbox here shares: open state, the keyboard-active option, closing on an
- * outside click or Escape, and anchoring the portaled list to its trigger.
+ * The bone picker's list: its open state, the keyboard-active option, closing on an outside click or
+ * Escape, and anchoring the portaled list to its trigger.
  */
-export function useListbox<T extends string>({ options, current, onPick, keepOpen = false, minWidth }: Params<T>) {
+export function useListbox<T extends string>({ options, current, onPick, minWidth }: Params<T>) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState<T | null>(current)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -70,7 +68,7 @@ export function useListbox<T extends string>({ options, current, onPick, keepOpe
 
   function pick(value: T) {
     onPick(value)
-    if (!keepOpen) setOpen(false)
+    setOpen(false)
   }
 
   function onKeyDown(event: KeyboardEvent) {

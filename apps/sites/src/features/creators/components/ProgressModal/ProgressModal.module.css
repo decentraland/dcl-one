@@ -34,58 +34,11 @@
 
 .bar {
   flex: 1;
-  height: 10px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-  appearance: none;
-  background: var(--color-glass-hover);
-
-  &::-webkit-progress-bar {
-    background: var(--color-glass-hover);
-  }
-  /* A sweep across the empty track while work is in flight, so a bar waiting on its first unit never looks stuck. */
-  &[data-active],
-  &[data-active]::-webkit-progress-bar {
-    background: linear-gradient(
-      90deg,
-      var(--color-glass-hover) 0%,
-      var(--color-glass-line) 50%,
-      var(--color-glass-hover) 100%
-    );
-    background-size: 200% 100%;
-    animation: progress-shimmer 1.4s linear infinite;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    &[data-active],
-    &[data-active]::-webkit-progress-bar {
-      animation: none;
-    }
-  }
-
-  &::-webkit-progress-value {
-    border-radius: var(--radius-pill);
-    background: linear-gradient(90deg, var(--dcl-brand-ruby) 0%, var(--color-amber) 100%);
-    transition: width 0.3s ease;
-  }
-  &::-moz-progress-bar {
-    border-radius: var(--radius-pill);
-    background: linear-gradient(90deg, var(--dcl-brand-ruby) 0%, var(--color-amber) 100%);
-  }
+  min-width: 0;
 }
 
 .count {
   flex: none;
   font-size: 16px;
   color: var(--dcl-neutrals-gray);
-}
-
-@keyframes progress-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
-  }
 }

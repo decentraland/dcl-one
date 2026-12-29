@@ -2,7 +2,7 @@
 import '@/data/lib/creators/test/setup'
 import { describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { CategorySelect } from './CategorySelect'
@@ -20,12 +20,19 @@ describe('CategorySelect', () => {
 
     await userEvent.click(screen.getByTestId('category-select'))
     expect(screen.getAllByRole('option')).toHaveLength(2)
-    expect(screen.getByRole('img', { name: 'Upper Body' })).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('category-select-option-upper_body')).getByRole('img', {
+        name: 'Upper Body',
+        hidden: true
+      })
+    ).toBeInTheDocument()
     await userEvent.click(screen.getByTestId('category-select-option-upper_body'))
     expect(onChange).toHaveBeenCalledWith('upper_body')
 
     rerender(<CategorySelect value="upper_body" categories={['hat', 'upper_body']} onChange={onChange} />)
     expect(screen.getByTestId('category-select')).toHaveTextContent('Upper Body')
-    expect(screen.getByRole('img', { name: 'Upper Body' })).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('category-select')).getByRole('img', { name: 'Upper Body', hidden: true })
+    ).toBeInTheDocument()
   })
 })

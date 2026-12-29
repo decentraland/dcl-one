@@ -5,7 +5,6 @@ import { BodyShape, type ContractNetwork } from '@dcl/schemas'
 import { ArrowBackIosNewIcon, PersonOutlineIcon } from '../Icons'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { AvatarPreview } from '../AvatarPreview'
-import { Button } from '../Button'
 import { AddItemsModal } from '../CollectionDetailPage/AddItemsModal'
 import { CollectionNameModal } from '../CollectionNameModal'
 import { CollectionStatusPill } from '../CollectionStatusPill'
@@ -25,7 +24,7 @@ import { useCommittee } from '../../hooks/useCommittee'
 import { useCollectionCuration } from '../../hooks/useCuration'
 import { useFeatureFlag } from '../../hooks/useFeatureFlag'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
-import { useMediaQuery } from '@dcl/one-ui'
+import { Button, useMediaQuery, Spinner } from '@dcl/one-ui'
 import { track } from '@/data/lib/creators/analytics'
 import { modelValidationKey, useModelValidation } from '../../hooks/useModelValidation'
 import { useRerunValidation } from '../../hooks/useRerunValidation'
@@ -711,7 +710,7 @@ const ItemEditorPage = () => {
         <section className={styles.statePanel} data-testid="sign-in-panel">
           <PersonOutlineIcon />
           <h2 className={styles.stateTitle}>{t('collection_detail_page.sign_in.title')}</h2>
-          <Button type="button" variant="primary" data-testid="sign-in" onClick={() => signIn()}>
+          <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
             {t('collection_detail_page.sign_in.action')}
           </Button>
         </section>
@@ -725,7 +724,7 @@ const ItemEditorPage = () => {
         <section className={styles.statePanel} data-testid="collection-not-found">
           <h2 className={styles.stateTitle}>{t('collection_detail_page.not_found.title')}</h2>
           <p className={styles.stateText}>{t('collection_detail_page.not_found.description')}</p>
-          <Button type="button" variant="secondary" onClick={() => navigate('/create/collections')}>
+          <Button variant="outline" size="md" viewport="responsive" onClick={() => navigate('/create/collections')}>
             {t('collection_detail_page.not_found.back')}
           </Button>
         </section>
@@ -743,8 +742,9 @@ const ItemEditorPage = () => {
               t('collection_detail_page.error.description')}
           </p>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             onClick={() => {
               void collectionQuery.refetch()
               void itemsQuery.refetch()
@@ -761,7 +761,7 @@ const ItemEditorPage = () => {
     return (
       <div className={styles.workspace} data-testid="item-editor-page" aria-busy="true">
         <div className={styles.previewEmpty} data-testid="item-editor-loading">
-          <span className="spinner" aria-hidden />
+          <Spinner variant="light" size={30} aria-hidden />
         </div>
       </div>
     )

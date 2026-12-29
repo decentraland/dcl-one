@@ -40,19 +40,17 @@
 
 .inputRow {
   display: flex;
+  align-items: flex-end;
   gap: 8px;
+}
 
-  & > input {
-    flex: 1;
-    min-width: 0;
-  }
+.urlField {
+  flex: 1;
+  min-width: 0;
 }
 
 .connectButton {
-  &[data-size="sm"] {
-    flex: none;
-    height: 46px;
-  }
+  flex: none;
 }
 
 .addButton {
@@ -152,15 +150,4 @@
   font-size: 16px;
   line-height: 1.4;
   color: var(--dcl-neutrals-gray);
-}
-
-.modalField {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  color: var(--dcl-neutrals-snow);
 }

@@ -33,15 +33,12 @@
   justify-content: flex-end;
   gap: 12px;
 
-  & > * {
-    min-width: 0;
-  }
-
   @media (max-width: 768px) {
     flex-wrap: wrap;
 
     & > * {
       flex: 1;
+      min-width: fit-content;
     }
   }
 }

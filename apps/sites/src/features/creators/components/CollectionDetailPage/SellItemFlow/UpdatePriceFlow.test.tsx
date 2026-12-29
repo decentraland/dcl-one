@@ -220,7 +220,7 @@ describe('UpdatePriceFlow', () => {
       expect(update.mutate).toHaveBeenCalledTimes(1)
       await act(async () => last(update.mutate)[1].onSuccess?.(undefined))
       expect(screen.queryByTestId('update-price-pending')).not.toBeInTheDocument()
-      expect(screen.getByText('Price updated!')).toBeInTheDocument()
+      expect(screen.getByRole('dialog', { name: 'Price updated!' })).toBeInTheDocument()
     })
 
     it('should list the new order once however often its retry is submitted, and again only after that fails', async () => {

@@ -1,5 +1,5 @@
+import { Button } from '@dcl/one-ui'
 import { ForumOutlinedIcon as ForumIcon, OpenInNewIcon } from '../../Icons'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Collection } from '@/data/lib/creators/collections'
@@ -25,16 +25,17 @@ export function ForumVerdictModal({ collection, onClose }: Props) {
         <h3 className={styles.heading}>{title}</h3>
         <p className={styles.text}>{t('item_editor.review.verdict.body', { collection: collection.name })}</p>
         <ModalFooter className={shared.modalActions}>
-          <Button type="button" variant="secondary" data-testid="review-verdict-done" onClick={onClose}>
+          <Button variant="outline" size="md" viewport="responsive" data-testid="review-verdict-done" onClick={onClose}>
             {t('item_editor.review.verdict.done')}
           </Button>
           <Button
-            type="button"
+            size="md"
+            viewport="responsive"
+            trailingIcon={<OpenInNewIcon fontSize="small" />}
             data-testid="review-verdict-forum-link"
             onClick={() => openForumPost(collection, 'review_verdict')}
           >
             {t('item_editor.review.verdict.open_forum')}
-            <OpenInNewIcon fontSize="small" aria-hidden />
           </Button>
         </ModalFooter>
       </div>

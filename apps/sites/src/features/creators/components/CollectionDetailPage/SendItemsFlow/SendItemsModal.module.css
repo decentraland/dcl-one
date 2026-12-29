@@ -16,35 +16,6 @@
       opacity: 0.6;
     }
   }
-
-  .linkButton {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    align-self: flex-start;
-    min-height: 44px;
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--dcl-neutrals-white);
-    cursor: pointer;
-
-    &:hover {
-      text-decoration: underline;
-    }
-    &:disabled {
-      opacity: 0.5;
-      cursor: default;
-      text-decoration: none;
-    }
-
-    & > svg {
-      font-size: 16px;
-    }
-  }
 }
 
 .addTransfer {
@@ -75,24 +46,6 @@
   font-size: 14px;
   font-weight: 600;
   color: var(--dcl-neutrals-white);
-}
-
-.removeTransfer {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--dcl-neutrals-gray);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--dcl-transparencies-white-10);
-    color: var(--dcl-neutrals-white);
-  }
 }
 
 .recipients {

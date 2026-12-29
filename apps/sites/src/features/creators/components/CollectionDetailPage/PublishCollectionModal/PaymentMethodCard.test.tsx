@@ -23,7 +23,6 @@ function renderCard(props: Partial<React.ComponentProps<typeof PaymentMethodCard
       hasEnough={false}
       getMoreUrl="https://example.com/credits"
       selected={false}
-      showCheckbox={false}
       compactBuy={false}
       disabled={false}
       onSelect={() => {}}
@@ -61,7 +60,7 @@ describe('PaymentMethodCard', () => {
   })
 
   it('shortens the label to "Buy" when several methods are shown', () => {
-    renderCard({ method: 'mana', compactBuy: true, showCheckbox: true })
+    renderCard({ method: 'mana', compactBuy: true })
     expect(screen.getByTestId('payment-method-mana-buy')).toHaveTextContent(/^Buy$/)
   })
 
@@ -74,7 +73,7 @@ describe('PaymentMethodCard', () => {
 
 describe('PaymentMethodCard selection', () => {
   it('never looks selected while the balance is insufficient', () => {
-    renderCard({ selected: true, showCheckbox: true })
+    renderCard({ selected: true })
     expect(screen.getByTestId('payment-method-credits')).not.toHaveAttribute('data-selected')
     expect(screen.getByTestId('payment-method-credits-input')).not.toBeChecked()
   })

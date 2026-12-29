@@ -8,7 +8,6 @@ import {
 } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { AssignCuratorModal } from '../../AssignCuratorModal'
-import { Button } from '../../Button'
 import { CollectionActivityModal } from '../../CollectionActivityModal'
 import { ConfirmModal } from '../../ConfirmModal'
 import { CurationStatePill } from '../../CurationStatePill'
@@ -51,6 +50,7 @@ import { ForumVerdictModal } from './ForumVerdictModal'
 import { RejectCurationModal } from './RejectCurationModal'
 import styles from './ReviewBar.module.css'
 import { Link } from 'react-router'
+import { Button } from '@dcl/one-ui'
 
 type Props = {
   session: Session
@@ -240,9 +240,9 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
           <>
             <span data-testid="review-curation-error">{t('item_editor.review.curation_error')}</span>
             <Button
-              type="button"
-              size="sm"
               variant="dark"
+              size="sm"
+              viewport="responsive"
               data-testid="review-curation-retry"
               onClick={() => void curationQuery.refetch()}
             >
@@ -319,10 +319,10 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
         <div className={styles.actions}>
           {actions.map(action => (
             <Button
-              key={action}
-              type="button"
-              size="sm"
               variant={PRIMARY.has(action) ? 'primary' : 'dark'}
+              size="sm"
+              viewport="responsive"
+              key={action}
               data-testid={`review-action-${action}`}
               disabled={action === ReviewAction.REJECT && reasonsPending}
               onClick={() => onAction(action)}

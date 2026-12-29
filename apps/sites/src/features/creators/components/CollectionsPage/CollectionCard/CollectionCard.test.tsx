@@ -62,7 +62,7 @@ describe('CollectionCard', () => {
     expect(screen.getByTestId('collection-card-items')).toHaveTextContent('250 Items')
     expect(screen.getByTestId('collection-status')).toHaveTextContent(/published/i)
     expect(screen.getByTestId('collection-card-updated')).toHaveTextContent('Updated 3 weeks ago')
-    await waitFor(() => expect(screen.getAllByTestId('collection-mosaic-cell')).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByTestId('coll-thumb-cell')).toHaveLength(2))
   })
 
   it('derives the status badge from the publish/approve flags', () => {

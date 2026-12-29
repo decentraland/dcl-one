@@ -16,4 +16,23 @@ if (typeof window !== 'undefined') {
   })
 }
 
+// jsdom has no modal dialogs. A browser shows one over the page, and sends `cancel` to the last one shown for an Escape
+// nothing else took, wherever the focus is.
+if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {
+  const shown: HTMLDialogElement[] = []
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+    shown.push(this)
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false
+    if (shown.includes(this)) shown.splice(shown.indexOf(this), 1)
+  }
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    const top = shown.filter(dialog => dialog.isConnected).at(-1)
+    top?.dispatchEvent(new Event('cancel', { cancelable: true }))
+  })
+}
+
 afterEach(cleanup)

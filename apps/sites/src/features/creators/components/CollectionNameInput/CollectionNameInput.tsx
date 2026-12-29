@@ -1,8 +1,7 @@
-import { useId } from 'react'
+import { InputWebCreatorTools } from '@dcl/one-ui'
 import { InfoOutlinedIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { COLLECTION_NAME_MAX_LENGTH } from '@/data/lib/creators/collections'
-import styles from './CollectionNameInput.module.css'
 
 type Props = {
   value: string
@@ -16,7 +15,7 @@ type Props = {
   maxLength?: number
   /** Drops the uniqueness hint, which only standard collection names are held to. */
   hideHint?: boolean
-  /** Prefix for the `-input`, `-count`, `-error` and `-hint` test ids. */
+  /** Prefix of the `-input` test id. */
   testId: string
 }
 
@@ -33,38 +32,20 @@ export function CollectionNameInput({
   testId
 }: Props) {
   const { t } = useTranslation()
-  const errorId = useId()
   return (
-    <div className={styles.field}>
-      <label className={styles.label}>
-        {t('collection_name_input.label')}
-        <div className={styles.box} data-invalid={error ? true : undefined}>
-          <input
-            value={value}
-            placeholder={placeholder}
-            maxLength={maxLength}
-            disabled={disabled}
-            autoFocus={autoFocus}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? errorId : undefined}
-            data-testid={`${testId}-input`}
-            onChange={event => onChange(event.target.value)}
-          />
-          <span className={styles.charCount} data-testid={`${testId}-count`}>
-            {t('collection_name_input.char_count', { count: value.length, max: maxLength })}
-          </span>
-        </div>
-      </label>
-      {error ? (
-        <p className={styles.errorText} id={errorId} data-testid={`${testId}-error`}>
-          {error}
-        </p>
-      ) : hideHint ? null : (
-        <p className={styles.hintText} data-testid={`${testId}-hint`}>
-          <InfoOutlinedIcon fontSize="inherit" aria-hidden />
-          {t('collection_name_input.unique_hint')}
-        </p>
-      )}
-    </div>
+    <InputWebCreatorTools
+      label={t('collection_name_input.label')}
+      value={value}
+      placeholder={placeholder}
+      maxLength={maxLength}
+      disabled={disabled}
+      autoFocus={autoFocus}
+      error={error ?? undefined}
+      hint={error || hideHint ? undefined : t('collection_name_input.unique_hint')}
+      hintIcon={<InfoOutlinedIcon fontSize="inherit" />}
+      counter={t('collection_name_input.char_count', { count: value.length, max: maxLength })}
+      data-testid={`${testId}-input`}
+      onChange={event => onChange(event.target.value)}
+    />
   )
 }

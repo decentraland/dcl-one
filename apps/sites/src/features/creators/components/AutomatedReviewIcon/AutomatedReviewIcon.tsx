@@ -1,3 +1,4 @@
+import { Spinner } from '@dcl/one-ui'
 import {
   CheckCircleOutlineIcon as PassedIcon,
   HelpOutlineIcon as UnsupportedIcon,
@@ -13,7 +14,7 @@ export function AutomatedReviewIcon({ status }: { status: AutomatedReviewStatus 
   return (
     <span className={styles.glyph} data-status={status} aria-hidden>
       {status === 'running' ? (
-        <span className={styles.spinner} />
+        <Spinner variant="light" size={16} />
       ) : status === 'passed' ? (
         <PassedIcon fontSize="inherit" />
       ) : status === 'rejected' ? (

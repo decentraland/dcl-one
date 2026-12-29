@@ -8,7 +8,7 @@ import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Modal } from './Modal'
+import { Modal, useModalDismiss } from './Modal'
 
 // jsdom has no modal dialogs: opening and closing only toggle `open`, so the dialog's role shows.
 const showModal = vi.fn(function (this: HTMLDialogElement) {
@@ -177,6 +177,27 @@ describe('Modal', () => {
       render(<Modal title="Saved" onClose={onClose} />)
       act(screen.getByRole('dialog'))
       expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('is shown under the confirm a caller opens instead of closing, after a close the browser forces', () => {
+      function Draft() {
+        const [asking, setAsking] = useState(false)
+        return (
+          <>
+            <Modal title="Draft" onClose={() => setAsking(true)} />
+            {asking ? <Modal title="Discard changes?" onClose={() => setAsking(false)} /> : null}
+          </>
+        )
+      }
+      render(<Draft />)
+      const draft = screen.getByRole('dialog', { name: 'Draft' }) as HTMLDialogElement
+      draft.open = false
+      fireEvent(draft, new Event('close'))
+      const confirm = screen.getByRole('dialog', { name: 'Discard changes?' })
+      expect(showModal.mock.instances).toEqual([draft, draft, confirm])
+      fireEvent.keyDown(confirm, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).toBeNull()
+      expect(draft.open).toBe(true)
     })
 
     it('stops the browser from closing the dialog by itself, so the caller decides', () => {
@@ -1015,6 +1036,67 @@ describe('when the layout is bare (the Play host shell dialog)', () => {
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(dialog, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('lets what its children draw dismiss it, but not while it may not be dismissed', () => {
+    const onClose = vi.fn()
+    const Done = () => (
+      <button type="button" onClick={useModalDismiss()}>
+        Done
+      </button>
+    )
+    const { rerender } = render(
+      <Modal layout="bare" title="Publish" onClose={onClose} dismissible={false}>
+        <Done />
+      </Modal>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).not.toHaveBeenCalled()
+    rerender(
+      <Modal layout="bare" title="Publish" onClose={onClose}>
+        <Done />
+      </Modal>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('slides only its panel on a phone, and closes once the panel has left', () => {
+    const animated: Element[] = []
+    const animations: { onfinish?: () => void; cancel: () => void }[] = []
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }))
+    HTMLElement.prototype.animate = function (this: HTMLElement) {
+      const animation = { cancel: vi.fn() }
+      animated.push(this)
+      animations.push(animation)
+      return animation as unknown as Animation
+    }
+    document.body.setAttribute('data-mobile-dialog-motion', '')
+    try {
+      const onClose = vi.fn()
+      const Sheet = () => {
+        const panel = useRef<HTMLDivElement>(null)
+        return (
+          <Modal layout="bare" title="Publish" onClose={onClose} panelRef={panel}>
+            <div ref={panel} data-testid="panel" />
+          </Modal>
+        )
+      }
+      render(<Sheet />)
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Publish' }), { key: 'Escape' })
+      expect(animated).toEqual([screen.getByTestId('panel'), screen.getByTestId('panel')])
+      expect(onClose).not.toHaveBeenCalled()
+      animations.at(-1)?.onfinish?.()
+      expect(onClose).toHaveBeenCalledOnce()
+    } finally {
+      document.body.removeAttribute('data-mobile-dialog-motion')
+      delete (HTMLElement.prototype as Partial<HTMLElement>).animate
+      vi.unstubAllGlobals()
+    }
   })
 
   it('declares its fade-in only for readers who allow motion', () => {

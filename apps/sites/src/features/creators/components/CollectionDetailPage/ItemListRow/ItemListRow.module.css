@@ -1,24 +1,26 @@
 /* Shared by the header and the rows so they stay aligned: every track depends on the row width alone, never on its
-   content, so each row resolves the same widths. The name gets more room than the other fields; the rarity and pill
-   columns keep a floor so their nowrap tags never spill into the next cell, and so does the price while the list shows a
+   content, so each row resolves the same widths. The item keeps 280px while the fields share the rest; each field keeps
+   a floor so its icon, label or tag never spills into the next cell, and the price a wider one while the list shows a
    discount (`--price-min`, set by the page). Layered so the row's and the header's own
    display, gap and alignment win. */
 @layer foundations {
   .columns {
-    --before-rarity: 2;
-
     display: grid;
     grid-template-columns:
-      60px minmax(0, 1.5fr) repeat(var(--before-rarity), minmax(0, 1fr)) minmax(168px, 1fr)
-      var(--market-columns,) var(--status-column,) minmax(56px, auto);
+      60px minmax(90px, 204px) minmax(96px, 1fr) minmax(104px, 1fr) var(--play-mode-column,)
+      minmax(162px, 1fr) var(--market-columns,) var(--status-column,) minmax(67px, 80px);
     align-items: center;
     gap: var(--dcl-space-16);
 
+    @media (max-width: 1280px) {
+      column-gap: 8px;
+    }
+
     &[data-with-play-mode] {
-      --before-rarity: 3;
+      --play-mode-column: minmax(78px, 1fr);
     }
     &[data-with-market] {
-      --market-columns: minmax(var(--price-min, 0), 1fr) minmax(0, 1fr) minmax(144px, 1fr);
+      --market-columns: minmax(var(--price-min, 72px), 1fr) minmax(68px, 1fr) minmax(138px, 1fr);
     }
     &[data-with-status] {
       --status-column: minmax(136px, 1fr);
@@ -30,22 +32,28 @@
   min-height: 84px;
   padding: var(--dcl-space-12) var(--dcl-space-16);
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-40);
-  transition: background 0.15s ease;
+  background-color: var(--dcl-transparencies-black-40);
+  transition: background-color 0.15s ease;
 
   &:hover,
   &:focus-within {
-    background: var(--dcl-transparencies-black-60);
+    background-color: var(--dcl-transparencies-black-60);
   }
 
-  /* Inset shadows, not borders, so flagged rows stay aligned with the header's columns. */
+  /* Painted, not a border, so flagged rows stay aligned with the header's columns. */
+  &[data-validation] {
+    background-image:
+      linear-gradient(to right, var(--row-accent) 4px, transparent 4px),
+      linear-gradient(var(--row-tint, transparent) 0 0);
+  }
+
   &[data-validation="errors"] {
-    box-shadow: inset 3px 0 0 var(--dcl-system-red-dark-1);
-    background: var(--color-error-surface);
+    --row-accent: var(--dcl-feedback-error);
+    --row-tint: color-mix(in srgb, var(--dcl-feedback-error) 20%, transparent);
   }
 
   &[data-validation="warnings"] {
-    box-shadow: inset 3px 0 0 var(--color-amber);
+    --row-accent: var(--dcl-feedback-warning);
   }
 
   @media (max-width: 900px) {
@@ -53,7 +61,7 @@
     align-items: center;
     gap: var(--dcl-space-12);
     min-height: 100px;
-    padding: var(--dcl-space-12) var(--dcl-space-16);
+    padding: var(--dcl-space-12);
   }
 }
 
@@ -67,8 +75,7 @@
     flex-wrap: wrap;
     align-items: center;
     min-width: 0;
-    row-gap: 6px;
-    column-gap: 16px;
+    gap: var(--dcl-space-4) var(--dcl-space-12);
   }
 }
 
@@ -93,11 +100,29 @@
   color: var(--dcl-text-primary);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--dcl-space-12);
 
-  /* The rename button's padding and hidden pencil already space the badge. */
-  &:has(> button) {
-    gap: 0;
+  /* The rename button's padding and hidden pencil already take 10px of it. */
+  &:has(> .nameButton) {
+    gap: 2px;
+  }
+
+  @media (max-width: 900px) {
+    font-weight: 400;
+    line-height: 20px;
+  }
+}
+
+/* The name sits 12px from the thumbnail, inside the columns' 16px gap. */
+@media not all and (max-width: 900px) {
+  .name,
+  .nameEditor {
+    position: relative;
+    left: -4px;
+
+    @media (max-width: 1280px) {
+      left: 2px;
+    }
   }
 }
 
@@ -159,70 +184,22 @@
   min-width: 0;
   max-width: calc(100% + 8px);
   margin-left: -8px;
+
+  /* The name's column alone has no room for the field beside its buttons, so it borrows the next one's. */
+  @media not all and (max-width: 900px) {
+    @media (max-width: 1280px) {
+      grid-column: span 2;
+
+      & + .cell {
+        display: none;
+      }
+    }
+  }
 }
 
 .nameInput {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  padding: 4px 8px;
-  border: 1px solid var(--dcl-neutrals-snow);
-  border-radius: var(--radius-chip);
-  background: var(--dcl-transparencies-white-10);
-  color: var(--dcl-neutrals-snow);
-  font-size: 14px;
-  font-weight: 700;
-  outline: none;
-
-  &[data-invalid] {
-    border-color: var(--dcl-system-red);
-  }
-  &:disabled {
-    opacity: 0.6;
-  }
-}
-
-.editorButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  margin-left: 8px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dcl-radius-sm);
-  background: none;
-  color: var(--dcl-neutrals-white);
-  cursor: pointer;
-
-  & svg {
-    font-size: 20px;
-  }
-  &[data-variant="cancel"] {
-    background: var(--dcl-transparencies-black-40);
-    border: 1px solid var(--dcl-neutrals-graffito);
-
-    &:hover {
-      border-color: var(--dcl-neutrals-silver);
-    }
-  }
-  &[data-variant="save"] {
-    background: var(--dcl-brand-ruby);
-
-    &:hover {
-      background: var(--color-dcl-red-hover);
-    }
-  }
-  &:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  &:focus-visible {
-    outline: 2px solid var(--dcl-neutrals-white);
-    outline-offset: 2px;
-  }
 }
 
 .thumbButton {
@@ -279,6 +256,7 @@
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s ease;
+  margin-left: -10px;
   padding: 0 10px;
 
   & > svg {
@@ -305,6 +283,11 @@
   }
 }
 
+/* Large supplies break after the slash instead of running into the next column. */
+.sales {
+  white-space: normal;
+}
+
 .smartBadge {
   display: inline-flex;
   color: var(--dcl-neutrals-snow);
@@ -325,17 +308,15 @@
   justify-content: center;
   width: 32px;
   height: 32px;
-  margin-left: 8px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--dcl-radius-full);
   cursor: pointer;
-  background: var(--color-warning-overlay);
-  color: var(--color-amber);
+  background: color-mix(in srgb, currentColor 20%, transparent);
+  color: var(--dcl-feedback-warning);
 
   &[data-status="errors"] {
-    background: var(--color-error-overlay);
-    color: var(--dcl-system-red);
+    color: var(--dcl-feedback-error);
   }
 
   & svg {
@@ -354,7 +335,19 @@
   display: flex;
   align-items: center;
 
+  &[data-align="end"] {
+    justify-content: flex-end;
+  }
+
   @media (max-width: 900px) {
+    font-weight: 400;
+    line-height: 20px;
+
+    /* The rarity ends the first lines; what follows starts on a line of its own. */
+    &[data-testid="item-row-rarity"] {
+      flex: 0 0 100%;
+      padding-block: var(--dcl-space-4);
+    }
     /* The table grid needs the "-" to keep columns aligned; the wrapped card does not. */
     &[data-empty] {
       display: none;
@@ -372,6 +365,14 @@
   align-items: center;
   gap: var(--dcl-space-4);
   white-space: nowrap;
+
+  /* The 16px coin in the 20px box the other fields' icons take. */
+  & > .coin {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-inline: 2px;
+  }
 }
 
 /* The price a buyer pays and the one it replaces, as the Shop's cards draw them: the price in plain ink (the tag

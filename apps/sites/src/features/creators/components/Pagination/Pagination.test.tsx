@@ -15,8 +15,8 @@ describe('Pagination', () => {
     render(<Pagination page={5} pages={9} onPageChange={onPageChange} />, { wrapper })
 
     expect(screen.getByRole('button', { name: '5' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('button', { name: '3' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '7' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '9' })).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '6' }))
     await userEvent.click(screen.getByRole('button', { name: 'Previous page' }))

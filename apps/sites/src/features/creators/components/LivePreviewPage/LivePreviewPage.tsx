@@ -4,7 +4,6 @@ import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { BodyShape } from '@dcl/schemas'
 import {
   CheckIcon,
-  CloseIcon,
   DesktopWindowsOutlinedIcon as DesktopIcon,
   InfoOutlinedIcon as InfoIcon,
   LibraryAddOutlinedIcon as AddToCollectionIcon,
@@ -12,7 +11,6 @@ import {
   WarningAmberOutlinedIcon as WarningIcon
 } from '../Icons'
 import { AvatarPreview } from '../AvatarPreview'
-import { Button } from '../Button'
 import { CategorySelect } from '../CategorySelect'
 import type { AddItemsPrefill } from '../CollectionDetailPage/AddItemsModal'
 import { AvatarCustomizerDrawer, AvatarCustomizerToggle } from '../ItemEditorPage/AvatarCustomizer'
@@ -26,7 +24,7 @@ import { Switch } from '../Switch'
 import { ZoomControls } from '../ZoomControls'
 import { useBaseWearables } from '../../hooks/useBaseWearables'
 import { useLiveBridge } from '../../hooks/useLiveBridge'
-import { useMediaQuery } from '@dcl/one-ui'
+import { Button, CloseButton, InputWebCreatorTools, Spinner, useMediaQuery } from '@dcl/one-ui'
 import { useModelValidation } from '../../hooks/useModelValidation'
 import type { SpringBonesModel } from '../../hooks/useSpringBones'
 import { useIntl, useTranslation } from '@/data/lib/creators/intl'
@@ -123,13 +121,13 @@ function PermissionCard({ state, onRetry }: { state: 'prompt' | 'denied'; onRetr
             <li>{t('live_preview.local_network.denied.step_reload')}</li>
           </ol>
           <div className={styles.cardActions}>
-            <Button type="button" size="sm" onClick={() => window.location.reload()}>
+            <Button size="sm" viewport="responsive" onClick={() => window.location.reload()}>
               {t('live_preview.local_network.denied.reload')}
             </Button>
             <Button
-              type="button"
+              variant="outline"
               size="sm"
-              variant="secondary"
+              viewport="responsive"
               data-testid="live-preview-permission-retry"
               onClick={onRetry}
             >
@@ -353,7 +351,7 @@ const LivePreviewPage = () => {
   const placeholder = permission ? (
     <PermissionCard state={permission} onRetry={bridge.connect} />
   ) : bridge.status === 'connecting' ? (
-    <span className="spinner" aria-hidden />
+    <Spinner variant="light" size={30} aria-hidden />
   ) : (
     <span data-testid="live-preview-waiting">{t('live_preview.waiting')}</span>
   )
@@ -412,54 +410,50 @@ const LivePreviewPage = () => {
                     </span>
                   }
                 >
-                  {/* A div, not the usual label: two labelable controls may not share one label. */}
-                  <div className={editor.field}>
-                    <span className={editor.fieldLabel}>{t('live_preview.bridge_url')}</span>
-                    <div className={styles.inputRow}>
-                      <input
-                        className={editor.textInput}
-                        value={bridgeUrl}
-                        disabled={isConnected}
-                        placeholder="http://localhost:8080"
-                        aria-label={t('live_preview.bridge_url')}
-                        data-testid="live-preview-bridge-url"
-                        onChange={event => setBridgeUrl(event.target.value)}
-                      />
-                      {isConnected ? (
-                        <Button
-                          className={styles.connectButton}
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          data-testid="live-preview-disconnect"
-                          onClick={bridge.disconnect}
-                        >
-                          {t('live_preview.disconnect')}
-                        </Button>
-                      ) : (
-                        <Button
-                          className={styles.connectButton}
-                          type="button"
-                          size="sm"
-                          data-testid="live-preview-connect"
-                          onClick={bridge.connect}
-                        >
-                          {t('live_preview.connect')}
-                        </Button>
-                      )}
-                    </div>
+                  <div className={styles.inputRow}>
+                    <InputWebCreatorTools
+                      className={styles.urlField}
+                      label={t('live_preview.bridge_url')}
+                      value={bridgeUrl}
+                      disabled={isConnected}
+                      placeholder="http://localhost:8080"
+                      data-testid="live-preview-bridge-url"
+                      onChange={event => setBridgeUrl(event.target.value)}
+                    />
+                    {isConnected ? (
+                      <Button
+                        variant="outline"
+                        size="md"
+                        viewport="responsive"
+                        className={styles.connectButton}
+                        data-testid="live-preview-disconnect"
+                        onClick={bridge.disconnect}
+                      >
+                        {t('live_preview.disconnect')}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="md"
+                        viewport="responsive"
+                        className={styles.connectButton}
+                        data-testid="live-preview-connect"
+                        onClick={bridge.connect}
+                      >
+                        {t('live_preview.connect')}
+                      </Button>
+                    )}
                   </div>
                   {isConnected && (
                     <div className={styles.row}>
                       <Button
-                        type="button"
-                        size="sm"
                         variant="dark"
+                        size="sm"
+                        viewport="responsive"
+                        leadingIcon={<RefreshIcon fontSize="small" />}
                         loading={bridge.isRefreshing}
                         data-testid="live-preview-refresh"
                         onClick={bridge.refresh}
                       >
-                        <RefreshIcon fontSize="small" />
                         {t('live_preview.refresh')}
                       </Button>
                       {bridge.lastUpdateAt !== null && (
@@ -499,7 +493,6 @@ const LivePreviewPage = () => {
                         <CategorySelect
                           value={category}
                           categories={categories}
-                          tone="dark"
                           testId="live-preview-category"
                           onChange={value => {
                             setCategoryOverride(value)
@@ -539,13 +532,14 @@ const LivePreviewPage = () => {
 
                 <div className={editor.footer}>
                   <Button
+                    size="md"
+                    viewport="responsive"
+                    leadingIcon={<AddToCollectionIcon fontSize="small" />}
                     className={styles.addButton}
-                    type="button"
                     disabled={!definition}
                     data-testid="live-preview-add"
                     onClick={addToCollection}
                   >
-                    <AddToCollectionIcon fontSize="small" />
                     {t('live_preview.add_to_collection')}
                   </Button>
                 </div>
@@ -575,9 +569,7 @@ function MobileHint() {
     <div className={editor.mobileHint} data-testid="live-preview-mobile-hint">
       <DesktopIcon fontSize="small" />
       <span>{t('live_preview.mobile_hint')}</span>
-      <button type="button" aria-label={t('modal.close')} onClick={() => setDismissed(true)}>
-        <CloseIcon fontSize="small" />
-      </button>
+      <CloseButton variant="plain" aria-label={t('modal.close')} onClick={() => setDismissed(true)} />
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '../Button'
+import { Button, Spinner } from '@dcl/one-ui'
 import { Modal } from '../Modal'
 import { useObjectURL } from '../../hooks/useObjectURL'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -43,15 +43,16 @@ export function VideoModal({ video, viewOnly = false, onChange, onClose }: Props
             <div className={styles.actions}>
               {!viewOnly && (
                 <Button
-                  type="button"
-                  variant="secondary"
+                  variant="outline"
+                  size="md"
+                  viewport="responsive"
                   data-testid="video-modal-replace"
                   onClick={() => setReplacing(true)}
                 >
                   {t('video_modal.replace')}
                 </Button>
               )}
-              <Button type="button" variant="primary" data-testid="video-modal-done" onClick={onClose}>
+              <Button size="md" viewport="responsive" data-testid="video-modal-done" onClick={onClose}>
                 {t('video_modal.done')}
               </Button>
             </div>
@@ -64,7 +65,7 @@ export function VideoModal({ video, viewOnly = false, onChange, onClose }: Props
             aria-label={t('video_modal.loading')}
             data-testid="video-modal-loading"
           >
-            <span className="spinner" aria-hidden />
+            <Spinner variant="light" size={30} aria-hidden />
           </div>
         ) : (
           <>
@@ -79,8 +80,9 @@ export function VideoModal({ video, viewOnly = false, onChange, onClose }: Props
             {isReplacing && (
               <div className={styles.actions}>
                 <Button
-                  type="button"
-                  variant="secondary"
+                  variant="outline"
+                  size="md"
+                  viewport="responsive"
                   data-testid="video-modal-cancel"
                   onClick={() => setReplacing(false)}
                 >

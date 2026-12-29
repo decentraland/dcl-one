@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Button } from '@dcl/one-ui'
 import { useIntl } from '@/data/lib/creators/intl'
 import { Link } from 'react-router'
 import { EditIcon } from '../../Icons'
@@ -23,7 +24,7 @@ import {
   VALIDATOR_REVIEWER
 } from '@/data/lib/creators/curation'
 import { formatTimeAgo } from '@/data/lib/creators/time'
-import { cx } from '@/data/lib/creators/cx'
+import touch from '../../../styles/touch.module.css'
 import styles from './CurationRow.module.css'
 
 type Props = {
@@ -130,14 +131,16 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
           </span>
         )}
         {collection.forumLink ? (
-          <button
-            className={cx(styles.textAction, styles.forumLink)}
-            type="button"
+          <Button
+            className={styles.forumLink}
+            variant="text"
+            size="sm"
+            viewport="responsive"
             data-testid="curation-row-forum-link"
             onClick={() => openForumPost(collection, 'curation_list')}
           >
             {t('curation_page.list.forum_post')}
-          </button>
+          </Button>
         ) : (
           <span className={styles.unassigned}>{t('curation_page.list.not_posted')}</span>
         )}
@@ -151,29 +154,32 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
           <>
             <ProfileBadge address={assignee} self={assignee === address.toLowerCase()} testId="curation-row-curator" />
             {canAssign && (
-              <button
-                className={styles.iconAction}
-                type="button"
+              <Button
+                className={touch.target}
+                variant="transparentLight"
+                square="sm"
+                iconOnly
                 aria-label={t('curation_page.list.edit_assignee')}
                 data-testid="curation-row-edit-assignee"
                 onClick={() => onAssign(collection, curation, 'edit')}
               >
                 <EditIcon fontSize="small" />
-              </button>
+              </Button>
             )}
           </>
         ) : (
           <>
             <span className={styles.unassigned}>{t('curation_page.list.unassigned')}</span>
             {canAssign && (
-              <button
-                className={styles.textAction}
-                type="button"
+              <Button
+                variant="text"
+                size="sm"
+                viewport="responsive"
                 data-testid="curation-row-assign-me"
                 onClick={() => onAssign(collection, curation, 'self')}
               >
                 {t('curation_page.list.assign_to_me')}
-              </button>
+              </Button>
             )}
           </>
         )}

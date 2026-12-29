@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { BodyShape, WearableCategory } from '@dcl/schemas'
-import { CasinoIcon as RandomIcon, CloseIcon, FemaleIcon, MaleIcon, PersonIcon } from '../../Icons'
-import { Button } from '../../Button'
+import { Button, CloseButton } from '@dcl/one-ui'
+import { CasinoIcon as RandomIcon, FemaleIcon, MaleIcon, PersonIcon } from '../../Icons'
 import { Select } from '../../Select'
 import { useScrollFades } from '../../../hooks/useScrollFades'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -193,13 +193,14 @@ export function AvatarCustomizerDrawer({ catalog, onClose, testId = 'avatar-cust
         ? t('item_editor.customizer.hair_style')
         : t(`collection_detail_page.category.${slot.category}`)
     return (
-      <div className={styles.field} key={slot.category} data-select>
+      <div className={styles.field} key={slot.category}>
         <Select
           value={selection ? (selection[slot.category] ?? NONE) : null}
           options={options}
           disabled={!catalog}
-          tone="dark"
-          inlineLabel={label}
+          ariaLabel={label}
+          labelShown
+          variant="compact"
           testId={`${testId}-${slot.category}`}
           onChange={value => setBaseWearable(bodyShape, slot.category, value === NONE ? null : value)}
         />
@@ -217,25 +218,17 @@ export function AvatarCustomizerDrawer({ catalog, onClose, testId = 'avatar-cust
       <div className={styles.drawerHeader}>
         <span className={styles.drawerTitle}>{t('item_editor.customizer.drawer_title')}</span>
         <Button
-          type="button"
-          variant="secondary"
+          variant="outline"
           size="sm"
+          viewport="responsive"
+          leadingIcon={<RandomIcon fontSize="small" />}
           disabled={!catalog}
           data-testid={`${testId}-randomize`}
           onClick={() => catalog && randomize(catalog)}
         >
-          <RandomIcon fontSize="small" />
           {t('item_editor.customizer.randomize')}
         </Button>
-        <button
-          className={styles.closeButton}
-          type="button"
-          aria-label={t('modal.close')}
-          data-testid={`${testId}-close`}
-          onClick={onClose}
-        >
-          <CloseIcon fontSize="small" />
-        </button>
+        <CloseButton variant="plain" aria-label={t('modal.close')} data-testid={`${testId}-close`} onClick={onClose} />
       </div>
       <div className={styles.grid}>{SLOTS.map(renderSlot)}</div>
     </div>

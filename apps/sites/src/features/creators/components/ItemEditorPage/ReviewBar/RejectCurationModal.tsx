@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { CloseIcon as RemoveIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
+import { NoteField } from '../../NoteField'
 import { MultiSelect } from '../../MultiSelect'
 import { useRejectCuration } from '../../../hooks/useCuration'
 import type { Collection } from '@/data/lib/creators/collections'
@@ -103,22 +104,15 @@ export function RejectCurationModal({ collection, curation, address, onClose, on
             </ul>
           )}
         </div>
-        <fieldset className={styles.details}>
-          <legend className={styles.detailsLegend}>{t('reject_curation_modal.message')}</legend>
-          <textarea
-            className={styles.textArea}
-            value={message}
-            maxLength={REJECTION_MESSAGE_MAX_LENGTH}
-            placeholder={t('reject_curation_modal.message_placeholder')}
-            aria-label={t('reject_curation_modal.message')}
-            disabled={reject.isPending}
-            data-testid="rejection-message"
-            onChange={event => setMessage(event.target.value)}
-          />
-        </fieldset>
-        <span className={styles.charCount}>
-          {message.length}/{REJECTION_MESSAGE_MAX_LENGTH}
-        </span>
+        <NoteField
+          label={t('reject_curation_modal.message')}
+          value={message}
+          maxLength={REJECTION_MESSAGE_MAX_LENGTH}
+          placeholder={t('reject_curation_modal.message_placeholder')}
+          disabled={reject.isPending}
+          testId="rejection-message"
+          onChange={setMessage}
+        />
         {reject.isError && (
           <p className={styles.error} data-testid="reject-curation-error">
             {t('reject_curation_modal.error')}
@@ -126,15 +120,23 @@ export function RejectCurationModal({ collection, curation, address, onClose, on
         )}
         <ModalFooter className={shared.modalActions}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             disabled={reject.isPending}
             onClick={onClose}
             data-testid="reject-curation-cancel"
           >
             {t('reject_curation_modal.cancel')}
           </Button>
-          <Button type="submit" loading={reject.isPending} disabled={!canSubmit} data-testid="reject-curation-confirm">
+          <Button
+            size="md"
+            viewport="responsive"
+            type="submit"
+            loading={reject.isPending}
+            disabled={!canSubmit}
+            data-testid="reject-curation-confirm"
+          >
             {t('reject_curation_modal.confirm')}
           </Button>
         </ModalFooter>

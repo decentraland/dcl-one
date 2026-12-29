@@ -1,10 +1,10 @@
-import { ChevronLeftIcon, ChevronRightIcon, WarningAmberOutlinedIcon as WarningIcon } from '../../Icons'
+import { Button, InputWebCreatorTools, Alert } from '@dcl/one-ui'
+import { ChevronLeftIcon, ChevronRightIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Collection } from '@/data/lib/creators/collections'
 import { getNewOwnerError } from '@/data/lib/creators/collectionOwnership'
 import type { Friend } from '@/data/lib/creators/friends'
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
-import { Button } from '../../Button'
 import { Modal, ModalFooter } from '../../Modal'
 import { StepIndicator } from '../../StepIndicator'
 import { BeneficiaryInput } from '../SellItemFlow/BeneficiaryInput'
@@ -103,21 +103,15 @@ export function TransferOwnershipModal({
                 testId="new-owner"
               />
             </div>
-            <div className={sell.field}>
-              <span className={sell.label}>
-                {t('transfer_ownership_modal.confirm_label', { name: collection.name })}
-              </span>
-              <div className={sell.box}>
-                <input
-                  value={confirmation}
-                  placeholder={collection.name}
-                  autoComplete="off"
-                  spellCheck={false}
-                  data-testid="transfer-confirmation-input"
-                  onChange={event => onConfirmationChange(event.target.value)}
-                />
-              </div>
-            </div>
+            <InputWebCreatorTools
+              label={t('transfer_ownership_modal.confirm_label', { name: collection.name })}
+              value={confirmation}
+              placeholder={collection.name}
+              autoComplete="off"
+              spellCheck={false}
+              data-testid="transfer-confirmation-input"
+              onChange={event => onConfirmationChange(event.target.value)}
+            />
           </>
         ) : (
           <>
@@ -126,46 +120,46 @@ export function TransferOwnershipModal({
               <span className={sell.label}>{t('transfer_ownership_modal.new_owner')}</span>
               <RecipientLine address={newOwner} friends={friends} testId="transfer-confirm-owner" />
             </div>
-            <div className={sell.note} data-variant="warning" data-testid="transfer-ownership-warning">
-              <WarningIcon aria-hidden />
-              <p>{t('transfer_ownership_modal.warning')}</p>
-            </div>
+            <Alert tone="warning" data-testid="transfer-ownership-warning">
+              {t('transfer_ownership_modal.warning')}
+            </Alert>
           </>
         )}
       </div>
 
       <ModalFooter className={sell.footer}>
         {step === 'details' ? (
-          <Button type="button" variant="secondary" data-testid="transfer-cancel" onClick={onClose}>
+          <Button variant="outline" size="md" viewport="responsive" data-testid="transfer-cancel" onClick={onClose}>
             {t('sell_item_modal.cancel')}
           </Button>
         ) : (
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
+            leadingIcon={<ChevronLeftIcon fontSize="small" />}
             disabled={busy}
             data-testid="transfer-back"
             onClick={() => onStep('details')}
           >
-            <ChevronLeftIcon fontSize="small" />
             {t('send_items_modal.back')}
           </Button>
         )}
         {step === 'details' ? (
           <Button
-            type="button"
-            variant="primary"
+            size="md"
+            viewport="responsive"
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             disabled={!canContinue}
             data-testid="transfer-continue"
             onClick={() => onStep('confirm')}
           >
             {t('send_items_modal.continue')}
-            <ChevronRightIcon fontSize="small" />
           </Button>
         ) : (
           <Button
-            type="button"
-            variant="primary"
+            size="md"
+            viewport="responsive"
             disabled={busy}
             loading={busy}
             data-testid="transfer-submit"

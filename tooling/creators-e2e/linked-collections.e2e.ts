@@ -41,7 +41,9 @@ describe('linked collections', () => {
     const { page } = app
     await waitForTestId(page, 'linked-item-row')
 
-    await clickTestId(page, 'linked-select-all')
+    // Near the edge of its target: the invisible input must cover all of it.
+    const target = await page.locator(byTestId('linked-select-all')).locator('..').boundingBox()
+    await page.mouse.click(target!.x + target!.width - 6, target!.y + target!.height / 2)
     await waitForEnabled(page, 'publish-linked-items')
     await clickTestId(page, 'publish-linked-items')
     await waitForTestId(page, 'publish-linked-modal')

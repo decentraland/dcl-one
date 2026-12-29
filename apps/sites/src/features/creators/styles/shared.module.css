@@ -1,47 +1,4 @@
 @layer foundations {
-  .searchBox {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 46px;
-    width: 450px;
-    max-width: 100%;
-    padding: 7px 12px;
-    border: 1px solid var(--color-field-border);
-    border-radius: var(--dcl-radius-md);
-    background: var(--dcl-transparencies-white-10);
-    color: var(--dcl-neutrals-gray);
-
-    &:focus-within {
-      border-color: var(--dcl-neutrals-white);
-    }
-
-    & input {
-      flex: 1;
-      min-width: 0;
-      border: 0;
-      outline: 0;
-      background: none;
-      font: inherit;
-      font-size: 17px;
-      letter-spacing: -0.2px;
-      color: var(--dcl-neutrals-white);
-
-      &::placeholder {
-        color: var(--dcl-neutrals-gray);
-      }
-    }
-  }
-
-  .spinner {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.25);
-    border-top-color: var(--dcl-neutrals-white);
-    animation: spin 0.8s linear infinite;
-  }
 
   /* Footer of a form/confirm dialog: actions sharing the width, stacking when a label doesn't fit. */
   .modalActions {
@@ -58,49 +15,6 @@
     &[data-single] > button {
       flex: 0 0 auto;
       margin-inline: auto;
-    }
-  }
-
-  /* Shared shell for the sign-in / empty / error / no-results states. */
-  .panel {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 32px;
-    padding: 150px 24px;
-    border-radius: var(--dcl-radius-xl);
-    background: var(--dcl-transparencies-black-20);
-    text-align: center;
-
-    @media (max-width: 768px) {
-      gap: 20px;
-      padding: 48px 20px;
-    }
-  }
-
-  .panelTitle {
-    font-size: 20px;
-    font-weight: 700;
-    line-height: 1.2;
-    letter-spacing: 0.46px;
-    color: var(--dcl-neutrals-white);
-
-    @media (max-width: 768px) {
-      font-size: 18px;
-    }
-  }
-
-  .panelText {
-    margin: -20px 0 0;
-    max-width: 640px;
-    font-size: 16px;
-    line-height: 1.6;
-    color: var(--dcl-neutrals-snow);
-
-    @media (max-width: 768px) {
-      margin-top: -8px;
-      font-size: 14px;
     }
   }
 
@@ -125,11 +39,10 @@
   .page {
     display: flex;
     flex-direction: column;
-    gap: 32px;
+    gap: var(--dcl-space-24);
 
     @media (max-width: 768px) {
-      gap: 24px;
-      padding-top: 12px;
+      gap: var(--dcl-space-16);
     }
   }
 
@@ -137,25 +50,27 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 32px;
-    padding-bottom: 12px;
+    gap: var(--dcl-space-16);
+    min-height: 40px;
+    margin-bottom: var(--dcl-space-24);
 
-    @media (max-width: 1200px) {
-      flex-flow: row wrap;
-      gap: 16px;
+    @media (max-width: 768px) {
+      flex-wrap: wrap;
+      min-height: 32px;
+      margin-bottom: var(--dcl-space-16);
     }
   }
 
   .title {
     min-width: 0;
-    font-size: 32px;
+    font-size: var(--dcl-font-size-heading-1);
     font-weight: 700;
-    line-height: 1.2;
-    letter-spacing: 0.46px;
-    color: var(--dcl-neutrals-white);
+    line-height: 1.25;
+    color: var(--dcl-text-primary);
 
     @media (max-width: 768px) {
-      font-size: 20px;
+      font-size: var(--dcl-font-size-heading-4);
+      font-weight: 600;
     }
   }
 
@@ -209,26 +124,5 @@
       background: var(--dcl-neutrals-snow);
       color: var(--dcl-neutrals-shadow);
     }
-  }
-
-  .signInIcon {
-    display: flex;
-    color: var(--dcl-neutrals-white);
-
-    & svg {
-      width: 140px;
-      height: 140px;
-
-      @media (max-width: 768px) {
-        width: 100px;
-        height: 100px;
-      }
-    }
-  }
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
   }
 }

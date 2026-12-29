@@ -62,10 +62,11 @@
 }
 
 .actions[data-spread] {
-  justify-content: space-between;
+  @media not all and (max-width: 768px) {
+    justify-content: space-between;
 
-  & > button {
-    flex: 0 1 250px;
-    min-width: 0;
+    & > button {
+      flex: 0 1 250px;
+    }
   }
 }

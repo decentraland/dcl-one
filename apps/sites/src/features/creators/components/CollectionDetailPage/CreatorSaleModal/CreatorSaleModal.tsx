@@ -1,8 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject
+} from 'react'
 import { createPortal } from 'react-dom'
-import { OverlayLayer, useMobileDialogMotion, useOverlayLayer, type OverlayLayerValue } from '@dcl/one-ui'
+import { Alert, Button, InputWebCreatorTools, useModalEscape } from '@dcl/one-ui'
 import { portalRoot } from '../../../portalRoot'
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoOutlinedIcon } from '../../Icons'
+import { ChevronLeftIcon, ChevronRightIcon, InfoOutlinedIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation, type Translate } from '@/data/lib/creators/intl'
 import { isSocialLogin, type Session } from '@/data/lib/creators/auth'
@@ -23,7 +32,6 @@ import { discountedPriceCredits, type SaleableCollection } from '@/data/lib/crea
 import { startOfDay, windowOf, type SaleWhen } from '@/data/lib/creators/saleWindow'
 import { shopCreatorUrl } from '@/data/lib/creators/shop'
 import { useNotifications } from '@/data/lib/creators/notifications'
-import { Button } from '../../Button'
 import { CollectionMosaic } from '../../CollectionMosaic'
 import { ConfirmModal } from '../../ConfirmModal'
 import { PendingModal } from '../../PendingModal'
@@ -32,12 +40,11 @@ import { SuccessModal } from '../../SuccessModal'
 import { Tooltip } from '../../Tooltip'
 import { SaleTag } from '../SaleTag'
 import { CurrencyIcon } from './CurrencyIcon'
-import { ErrorNotice } from './ErrorNotice'
 import { formatDateTime } from './dates'
 import { RangePicker, type RangePickerHandle } from './RangePicker'
 import { SaleCountdown } from './SaleCountdown'
 import { SaleIcon as Icon } from './SaleIcon'
-import modal from '../../Modal/Modal.module.css'
+import { ModalCloseButton, ModalDismissButton, ModalOverlay, ModalTitle } from '../../Modal'
 import styles from './CreatorSaleModal.module.css'
 
 const PCT_PRESETS = [10, 20, 30, 50]
@@ -118,8 +125,6 @@ export function CreatorSaleModal({
   const [customPct, setCustomPct] = useState('15')
   const [when, setWhen] = useState<When>({ kind: 'preset', key: '3d', hours: 72 })
   const [whenOpen, setWhenOpen] = useState(false)
-  // Whether the calendar was open when the current backdrop press began.
-  const calendarOpenOnPress = useRef(false)
   // The window and cap as the review showed them, fixed on the way in so the signature is exactly what was read.
   const [reviewed, setReviewed] = useState<{
     startsAtMs: number | undefined
@@ -138,10 +143,6 @@ export function CreatorSaleModal({
   const [stripEdges, setStripEdges] = useState({ start: true, end: true })
   const whenPicker = useRef<RangePickerHandle>(null)
   const card = useRef<HTMLDivElement>(null)
-  const leave = useMobileDialogMotion(card)
-  // The tips inside draw into the scrim, above the page; Escape closes an open one before the dialog.
-  const [scrim, setScrim] = useState<HTMLDivElement | null>(null)
-  const { layer, dismissTop } = useOverlayLayer(scrim)
   const body = useRef<HTMLDivElement>(null)
   const whenTrigger = useRef<HTMLButtonElement>(null)
   // Where the calendar floats: over the page, on the trigger's box, so opening it never grows the card.
@@ -260,78 +261,16 @@ export function CreatorSaleModal({
     return { ...candidate, problem }
   }, [selected, pct, when, capOn, cap, review.supply, clock])
 
-  // The page under the scrim stays put while the modal is open, as under every other dialog here.
-  useEffect(() => {
-    const root = document.documentElement
-    const previous = root.style.overflow
-    root.style.overflow = 'hidden'
-    return () => {
-      root.style.overflow = previous
-    }
-  }, [])
-
   const blocked = review.listed.length === 0 && review.classic.length > 0
 
-  // Keyboard focus as the shared Modal handles it: in the dialog while it is open (each step swaps the card, and
-  // Continue unmounts the very button that was focused), Tab kept inside it, and handed back to whatever opened it.
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    return () => opener?.focus()
-  }, [])
+  // Each step swaps the card's content, and Continue unmounts the very button that was focused.
   useEffect(() => {
     const dialog = card.current
     if (dialog && !dialog.contains(document.activeElement)) dialog.focus()
   }, [step, created, busy])
-  useEffect(() => {
-    // The calendar floats outside the card and keeps its own focus and Escape while it is open; the blocked
-    // notice, the pending state and the success are shared modals, which handle both themselves.
-    if (whenOpen || blocked || created || busy) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (dismissTop()) event.preventDefault()
-        else onClose()
-        return
-      }
-      const dialog = card.current
-      if (event.key !== 'Tab' || !dialog) return
-      const focusables = dialog.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-      if (focusables.length === 0) {
-        event.preventDefault()
-        return
-      }
-      const first = focusables[0]
-      const last = focusables[focusables.length - 1]
-      const inside = dialog.contains(document.activeElement)
-      if (event.shiftKey && (document.activeElement === first || !inside)) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && (document.activeElement === last || !inside)) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  })
-  useEffect(() => {
-    // With the calendar open, an open tip still takes the first Escape: caught on the way down, before the calendar's
-    // own listener, which leaves a press taken here alone. The next one closes the calendar, and the form stays.
-    if (!whenOpen) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && dismissTop()) event.preventDefault()
-    }
-    document.addEventListener('keydown', onKey, true)
-    return () => document.removeEventListener('keydown', onKey, true)
-  }, [whenOpen, dismissTop])
 
   /** Every way out goes through here: leaving without a discount is the funnel's drop-off, and from which step. */
   function onClose() {
-    leave(finishClose)
-  }
-
-  function finishClose() {
     // With a wallet prompt still open the discount may yet be created: that is not a drop-off.
     if (!created && !unsettled.current) {
       track(DISCOUNT_ABANDONED_EVENT, {
@@ -363,7 +302,15 @@ export function CreatorSaleModal({
     const el = strip.current
     if (el) el.scrollBy({ left: direction * el.clientWidth * 0.8, behavior: 'smooth' })
   }
-  useEffect(measureStrip, [previewItems, step])
+  useEffect(() => {
+    measureStrip()
+    const el = strip.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    // The strip has no size until its dialog opens, after this effect.
+    const observer = new ResizeObserver(measureStrip)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [previewItems, step])
 
   function releaseBackedOut(run: number) {
     if (backedOut.current !== run) return false
@@ -553,22 +500,11 @@ export function CreatorSaleModal({
   if (step === 'review') {
     const shown = reviewed ?? terms
     return (
-      <SaleScrim layer={layer} scrimRef={setScrim} onClick={onClose}>
-        <div
-          className={styles.card}
-          ref={card}
-          tabIndex={-1}
-          data-testid="creator-sale-review"
-          onClick={e => e.stopPropagation()}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('creator_sale.title')}
-        >
+      <ModalOverlay key="review" title={t('creator_sale.title')} onClose={onClose} panelRef={card}>
+        <div className={styles.card} ref={card} tabIndex={-1} data-testid="creator-sale-review">
           <div className={styles.head}>
-            <h2 className={modal.title}>{t('creator_sale.title')}</h2>
-            <button className={modal.closeButton} type="button" onClick={onClose} aria-label={t('creator_sale.cancel')}>
-              <CloseIcon fontSize="small" />
-            </button>
+            <ModalTitle>{t('creator_sale.title')}</ModalTitle>
+            <ModalCloseButton />
           </div>
           <hr className={styles.divider} />
           {steps(2)}
@@ -699,7 +635,9 @@ export function CreatorSaleModal({
           <div className={styles.actions}>
             {error ? (
               <div className={styles.actionsNote}>
-                <ErrorNotice message={error} testId="creator-sale-error" />
+                <Alert tone="error" data-testid="creator-sale-error">
+                  {error}
+                </Alert>
               </div>
             ) : heldOpen ? (
               <div className={styles.actionsNote}>
@@ -710,8 +648,10 @@ export function CreatorSaleModal({
               </div>
             ) : null}
             <Button
-              type="button"
-              variant="secondary"
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              leadingIcon={<ChevronLeftIcon fontSize="small" />}
               onClick={() => {
                 // A rejected signature left its notice on screen when the creator came back to change
                 // something — the message then belonged to an attempt that no longer exists.
@@ -721,15 +661,20 @@ export function CreatorSaleModal({
               disabled={busy || heldOpen}
               data-testid="creator-sale-back"
             >
-              <ChevronLeftIcon fontSize="small" />
               {t('creator_sale.back')}
             </Button>
-            <Button type="button" data-testid="creator-sale-submit" onClick={() => void submit()} disabled={busy}>
+            <Button
+              size="md"
+              viewport="responsive"
+              data-testid="creator-sale-submit"
+              onClick={() => void submit()}
+              disabled={busy}
+            >
               {shown.startsAtMs ? t('creator_sale.submit_scheduled') : t('creator_sale.submit')}
             </Button>
           </div>
         </div>
-      </SaleScrim>
+      </ModalOverlay>
     )
   }
 
@@ -761,35 +706,20 @@ export function CreatorSaleModal({
   }
 
   return (
-    <SaleScrim
-      layer={layer}
-      scrimRef={setScrim}
-      // The calendar folds on the press, before this click lands (at once with reduced motion, or on a long press):
-      // a click that started with it open only ever folds it, never the whole modal.
-      onPointerDown={() => {
-        calendarOpenOnPress.current = whenOpen
-      }}
-      onClick={() => {
-        const foldedCalendar = calendarOpenOnPress.current || whenOpen
-        calendarOpenOnPress.current = false
-        if (!foldedCalendar) onClose()
+    <ModalOverlay
+      key="terms"
+      title={t('creator_sale.title')}
+      onClose={onClose}
+      panelRef={card}
+      // A press on the scrim with the calendar open only ever folds it, never the whole dialog.
+      onScrimPointerDown={event => {
+        if (whenOpen && event.target === event.currentTarget) event.preventDefault()
       }}
     >
-      <div
-        className={styles.card}
-        ref={card}
-        tabIndex={-1}
-        data-testid="creator-sale-modal"
-        onClick={e => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('creator_sale.title')}
-      >
+      <div className={styles.card} ref={card} tabIndex={-1} data-testid="creator-sale-modal">
         <div className={styles.head}>
-          <h2 className={modal.title}>{t('creator_sale.title')}</h2>
-          <button className={modal.closeButton} type="button" onClick={onClose} aria-label={t('creator_sale.cancel')}>
-            <CloseIcon fontSize="small" />
-          </button>
+          <ModalTitle>{t('creator_sale.title')}</ModalTitle>
+          <ModalCloseButton />
         </div>
         <hr className={styles.divider} />
         {steps(1)}
@@ -900,32 +830,29 @@ export function CreatorSaleModal({
                 <span>{whenLabel}</span>
                 <Icon name="arrow-drop-down" size={24} aria-hidden data-open={whenOpen ? '' : undefined} />
               </button>
-              {whenOpen && whenAnchor
-                ? createPortal(
-                    <div className={styles.whenAnchor} ref={anchor} style={whenAnchor}>
-                      <RangePicker
-                        stretch
-                        handle={whenPicker}
-                        label={t('creator_sale.when')}
-                        triggerSelector={WHEN_TRIGGER}
-                        testId="creator-sale-range"
-                        presetTestId="creator-sale-when"
-                        from={when.kind === 'range' ? when.from : Date.now()}
-                        to={when.kind === 'range' ? when.to : Date.now() + (when.hours - 1) * HOUR_MS}
-                        min={startOfDay(Date.now())}
-                        max={Date.now() + (MAX_DAYS - 1) * DAY_MS}
-                        presets={durationPresets}
-                        onApply={(from, to) => {
-                          setTouched(true)
-                          setWhen({ kind: 'range', from, to })
-                          setWhenOpen(false)
-                        }}
-                        onClose={() => setWhenOpen(false)}
-                      />
-                    </div>,
-                    portalRoot()
-                  )
-                : null}
+              {whenOpen && whenAnchor && (
+                <CalendarLayer anchorRef={anchor} style={whenAnchor} picker={whenPicker}>
+                  <RangePicker
+                    stretch
+                    handle={whenPicker}
+                    label={t('creator_sale.when')}
+                    triggerSelector={WHEN_TRIGGER}
+                    testId="creator-sale-range"
+                    presetTestId="creator-sale-when"
+                    from={when.kind === 'range' ? when.from : Date.now()}
+                    to={when.kind === 'range' ? when.to : Date.now() + (when.hours - 1) * HOUR_MS}
+                    min={startOfDay(Date.now())}
+                    max={Date.now() + (MAX_DAYS - 1) * DAY_MS}
+                    presets={durationPresets}
+                    onApply={(from, to) => {
+                      setTouched(true)
+                      setWhen({ kind: 'range', from, to })
+                      setWhenOpen(false)
+                    }}
+                    onClose={() => setWhenOpen(false)}
+                  />
+                </CalendarLayer>
+              )}
             </div>
             {terms.startsAtMs ? (
               <p className={styles.fieldHint} data-testid="creator-sale-when-hint">
@@ -935,39 +862,24 @@ export function CreatorSaleModal({
           </div>
 
           <div className={styles.field}>
-            <label className={styles.capLabel} htmlFor="creator-sale-cap">
-              {t('creator_sale.cap_label')}
-            </label>
-            <div className={styles.capInput} data-disabled={busy || undefined}>
-              <input
-                id="creator-sale-cap"
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                value={cap}
-                disabled={busy}
-                placeholder={t('creator_sale.cap_placeholder')}
-                aria-describedby={review.supply > 0 ? 'creator-sale-cap-hint' : undefined}
-                data-testid="creator-sale-cap"
-                onChange={e => {
-                  const v = e.target.value
-                  if (!/^\d{0,7}$/.test(v)) return
-                  setTouched(true)
-                  setCap(review.supply > 0 && Number(v) > review.supply ? String(review.supply) : v)
-                }}
-              />
-              {review.supply > 0 ? (
-                <span aria-hidden data-testid="creator-sale-cap-count">
-                  {terms.uses ?? 0}/{review.supply}
-                </span>
-              ) : null}
-            </div>
-            {review.supply > 0 ? (
-              <p className={styles.capHint} id="creator-sale-cap-hint">
-                <Icon name="circle-warning" size={15} aria-hidden />
-                <span>{t('creator_sale.cap_hint', { count: review.supply })}</span>
-              </p>
-            ) : null}
+            <InputWebCreatorTools
+              label={t('creator_sale.cap_label')}
+              inputMode="numeric"
+              autoComplete="off"
+              value={cap}
+              disabled={busy}
+              placeholder={t('creator_sale.cap_placeholder')}
+              suffix={review.supply > 0 ? `${terms.uses ?? 0}/${review.supply}` : undefined}
+              hint={review.supply > 0 ? t('creator_sale.cap_hint', { count: review.supply }) : undefined}
+              hintIcon={<Icon name="circle-warning" size={15} />}
+              data-testid="creator-sale-cap"
+              onChange={e => {
+                const v = e.target.value
+                if (!/^\d{0,7}$/.test(v)) return
+                setTouched(true)
+                setCap(review.supply > 0 && Number(v) > review.supply ? String(review.supply) : v)
+              }}
+            />
             {/* Not in the Shop's modal: there a social login can't end a discount either, but here it is the only place
               to say so before signing. */}
             {isManaged ? (
@@ -1052,14 +964,20 @@ export function CreatorSaleModal({
         <div className={styles.actions}>
           {error || inlineProblem ? (
             <div className={styles.actionsNote}>
-              <ErrorNotice message={error ?? inlineProblem} testId="creator-sale-error" />
+              {(error ?? inlineProblem) && (
+                <Alert tone="error" data-testid="creator-sale-error">
+                  {error ?? inlineProblem}
+                </Alert>
+              )}
             </div>
           ) : null}
-          <Button type="button" variant="secondary" onClick={onClose} disabled={busy} data-testid="creator-sale-cancel">
+          <ModalDismissButton variant="outline" disabled={busy} testId="creator-sale-cancel">
             {t('creator_sale.cancel')}
-          </Button>
+          </ModalDismissButton>
           <Button
-            type="button"
+            size="md"
+            viewport="responsive"
+            trailingIcon={<ChevronRightIcon fontSize="small" />}
             data-testid="creator-sale-continue"
             onClick={() => {
               setTouched(true)
@@ -1096,29 +1014,43 @@ export function CreatorSaleModal({
             disabled={busy || (touched && !!terms.problem)}
           >
             {t('creator_sale.continue')}
-            <ChevronRightIcon fontSize="small" />
           </Button>
         </div>
       </div>
-    </SaleScrim>
+    </ModalOverlay>
   )
 }
 
-/** The modal's scrim, which gives the tips inside it their layer (useOverlayLayer); portaled like Modal so the site header can't cover it. */
-function SaleScrim({
-  layer,
-  scrimRef,
-  children,
-  ...rest
+/** The calendar's box over its trigger, in the dialog's layer: while it shows, Escape folds it and leaves the dialog open. */
+function CalendarLayer({
+  anchorRef,
+  style,
+  picker,
+  children
 }: {
-  layer: OverlayLayerValue
-  scrimRef: (element: HTMLDivElement | null) => void
+  anchorRef: RefObject<HTMLDivElement | null>
+  style: CSSProperties
+  picker: RefObject<RangePickerHandle | null>
   children: ReactNode
-} & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'role'>) {
+}) {
+  const layer = useModalEscape(false, () => {})
+  useEffect(() => {
+    if (!layer) return
+    let drop: () => void
+    // The dialog drops a layer once Escape reaches it, but the calendar still shows while it folds.
+    const listen = () => {
+      drop = layer.register(() => {
+        listen()
+        picker.current?.close()
+      })
+    }
+    listen()
+    return () => drop()
+  }, [layer, picker])
   return createPortal(
-    <div {...rest} className={modal.scrim} ref={scrimRef} role="presentation">
-      <OverlayLayer layer={layer}>{children}</OverlayLayer>
+    <div className={styles.whenAnchor} ref={anchorRef} style={style}>
+      {children}
     </div>,
-    portalRoot()
+    layer?.portal ?? portalRoot()
   )
 }

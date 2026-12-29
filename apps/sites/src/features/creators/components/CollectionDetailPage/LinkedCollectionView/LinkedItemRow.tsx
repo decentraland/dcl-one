@@ -2,17 +2,22 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Item } from '@/data/lib/creators/items'
 import type { LinkedItemStatus } from '@/data/lib/creators/linkedItemStatus'
-import { areMappingsEqual, buildItemMappings, getItemMapping, type Mapping, type Mappings } from '@/data/lib/creators/mappings'
+import {
+  areMappingsEqual,
+  buildItemMappings,
+  getItemMapping,
+  type Mapping,
+  type Mappings
+} from '@/data/lib/creators/mappings'
 import { decodeLinkedUrn, type LinkedContract } from '@/data/lib/creators/thirdParty'
 import { CategoryIcon } from '../../ItemIcons'
-import { ItemThumb } from '@dcl/one-ui'
+import { Button, Checkbox, ItemThumb, Spinner, Tag } from '@dcl/one-ui'
 import { isRarity } from '@/data/lib/creators/rarities'
 import { ItemFileImage } from '../../ItemThumbnail'
 import { MappingEditor } from '../../MappingEditor'
 import pill from '../../CollectionStatusPill/CollectionStatusPill.module.css'
 import linked from './LinkedCollectionView.module.css'
 import row from '../ItemListRow/ItemListRow.module.css'
-import shared from '../../../styles/shared.module.css'
 
 const EMPTY = '—'
 const MAPPING_SAVE_DEBOUNCE_MS = 1000
@@ -173,13 +178,12 @@ export function LinkedItemRow({
   return (
     <article className={linked.row} data-testid="linked-item-row" data-selected={selected || undefined}>
       <div className={linked.selectCell}>
-        <input
-          type="checkbox"
+        <Checkbox
           checked={selected}
           disabled={!selectable}
           aria-label={t('linked_collection.select_item', { name: item.name })}
           data-testid="linked-item-select"
-          onChange={event => onSelectedChange(event.target.checked)}
+          onCheckedChange={onSelectedChange}
         />
       </div>
       <ItemThumb size={60} rarity={isRarity(item.rarity) ? item.rarity : undefined}>
@@ -200,14 +204,19 @@ export function LinkedItemRow({
       </div>
       <div className={row.cell} data-testid="linked-item-status-cell">
         {status ? (
-          <span className={pill.pill} data-testid="linked-item-status" data-status={status}>
+          <Tag variant="outlined" className={pill.pill} data-testid="linked-item-status" data-status={status}>
             {t(`linked_collection.item_status.${status}`)}
-          </span>
+          </Tag>
         ) : (
           EMPTY
         )}
       </div>
-      <div className={linked.mappingCell} data-testid="linked-item-mapping" data-saving={isSaving || undefined}>
+      <div
+        className={linked.mappingCell}
+        data-testid="linked-item-mapping"
+        data-saving={isSaving || undefined}
+        data-failed={(failedSave && !isSaving) || undefined}
+      >
         {contract ? (
           <MappingEditor
             value={mapping}
@@ -221,11 +230,12 @@ export function LinkedItemRow({
         ) : (
           t('linked_collection.mapping.none')
         )}
-        {isSaving && <span className={shared.spinner} data-testid="linked-item-mapping-saving" aria-hidden />}
+        {isSaving && <Spinner variant="light" size={16} data-testid="linked-item-mapping-saving" aria-hidden />}
         {failedSave && !isSaving && (
-          <button
-            className={linked.statusRetry}
-            type="button"
+          <Button
+            variant="text"
+            size="sm"
+            viewport="responsive"
             aria-label={t('linked_collection.mapping_retry_for', { name: item.name })}
             data-testid="linked-item-mapping-retry"
             onClick={() => {
@@ -235,7 +245,7 @@ export function LinkedItemRow({
             }}
           >
             {t('linked_collection.mapping_retry')}
-          </button>
+          </Button>
         )}
       </div>
       <div className={row.actionsCell}>{actions}</div>

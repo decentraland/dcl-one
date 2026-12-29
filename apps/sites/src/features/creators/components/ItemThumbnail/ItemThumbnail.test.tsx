@@ -5,17 +5,15 @@ import { render, screen } from '@testing-library/react'
 import { ItemThumbnail } from './ItemThumbnail'
 
 describe('ItemThumbnail', () => {
-  it('shows the artwork over a wash in the rarity color', () => {
+  it('shows the artwork over the glow of its rarity', () => {
     render(<ItemThumbnail src="https://cdn.example/hat.png" rarity="epic" />)
     expect(screen.getByTestId('item-thumbnail-img')).toHaveAttribute('src', 'https://cdn.example/hat.png')
-    const frame = screen.getByTestId('item-thumbnail')
-    expect(frame.style.backgroundImage).toContain('rgba(40, 156, 255')
+    expect(screen.getByTestId('item-thumbnail').querySelector('[data-rarity="epic"]')).toBeInTheDocument()
   })
 
   it('keeps the neutral field, and no artwork, when rarity and image are missing', () => {
     render(<ItemThumbnail />)
-    const frame = screen.getByTestId('item-thumbnail')
-    expect(frame.style.backgroundImage).toBe('')
+    expect(screen.getByTestId('item-thumbnail').querySelector('[data-rarity]')).not.toBeInTheDocument()
     expect(screen.queryByTestId('item-thumbnail-img')).not.toBeInTheDocument()
   })
 })

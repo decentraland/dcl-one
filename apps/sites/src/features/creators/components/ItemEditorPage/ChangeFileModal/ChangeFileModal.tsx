@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Button, Spinner } from '@dcl/one-ui'
 import { ErrorOutlineIcon as HintIcon, UploadFileOutlinedIcon as UploadIcon } from '../../Icons'
-import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
 import { Checkbox } from '../../Checkbox'
 import { ConfirmModal } from '../../ConfirmModal'
@@ -379,8 +379,9 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
               </section>
               <div className={draftModal.footer}>
                 <Button
-                  type="button"
-                  variant="secondary"
+                  variant="outline"
+                  size="md"
+                  viewport="responsive"
                   data-testid="change-file-cancel"
                   disabled={isSaving}
                   onClick={requestClose}
@@ -389,8 +390,8 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
                 </Button>
                 <div className={draftModal.footerRight}>
                   <Button
-                    type="button"
-                    variant="primary"
+                    size="md"
+                    viewport="responsive"
                     data-testid="change-file-save"
                     disabled={!canSave}
                     loading={isSaving}
@@ -417,7 +418,14 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
               onDrop={handleDrop}
             >
               {isLoading && (
-                <span className={styles.spinner} aria-hidden data-spinner data-testid="change-file-processing" />
+                <Spinner
+                  variant="light"
+                  size={30}
+                  className={styles.spinner}
+                  aria-hidden
+                  data-spinner
+                  data-testid="change-file-processing"
+                />
               )}
               <span className={styles.dropIcon}>
                 <UploadIcon />
@@ -445,7 +453,13 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
               </p>
             )}
             <div className={styles.pickActions}>
-              <Button type="button" variant="secondary" data-testid="change-file-cancel" onClick={requestClose}>
+              <Button
+                variant="outline"
+                size="md"
+                viewport="responsive"
+                data-testid="change-file-cancel"
+                onClick={requestClose}
+              >
                 {t('add_items_modal.cancel')}
               </Button>
             </div>

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Button, InputWebCreatorTools } from '@dcl/one-ui'
 import { useItemFileSrc } from '../../../hooks/useItemFileSrc'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ItemThumbnail } from '../../ItemThumbnail'
@@ -12,7 +13,6 @@ import { RaritySelect } from '../../RaritySelect'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './PublishItemRow.module.css'
 import publishModal from './PublishCollectionModal.module.css'
-import shared from '../../../styles/shared.module.css'
 
 type Props = {
   item: Item
@@ -107,15 +107,16 @@ export function PublishItemRow({
           </span>
         )}
         {isEditing ? (
-          <input
+          <InputWebCreatorTools
+            label={t('publish_collection_modal.items_step.name_placeholder')}
+            labelHidden
             className={styles.nameInput}
             value={name}
             maxLength={ITEM_NAME_MAX_LENGTH}
             disabled={isSaving}
             autoFocus
-            aria-label={t('publish_collection_modal.items_step.name_placeholder')}
             placeholder={t('publish_collection_modal.items_step.name_placeholder')}
-            data-invalid={name && !nameValid ? true : undefined}
+            aria-invalid={name && !nameValid ? true : undefined}
             data-testid="publish-item-name-input"
             onChange={event => setName(event.target.value)}
             onKeyDown={event => {
@@ -140,7 +141,7 @@ export function PublishItemRow({
       <span data-testid="publish-item-rarity">
         {isEditing ? (
           <div className={styles.selectCell}>
-            <RaritySelect value={rarity} onChange={setRarity} />
+            <RaritySelect compact value={rarity} onChange={setRarity} />
           </div>
         ) : (
           item.rarity && <RarityPill rarity={item.rarity} />
@@ -150,59 +151,61 @@ export function PublishItemRow({
         <div className={styles.actions} data-testid="publish-item-actions">
           {isEditing ? (
             <>
-              <button
-                className={styles.iconButton}
-                type="button"
-                data-variant="cancel"
+              <Button
+                variant="translucent"
+                square="md"
+                iconOnly
                 title={t('publish_collection_modal.items_step.cancel_edit')}
                 aria-label={t('publish_collection_modal.items_step.cancel_edit')}
                 disabled={isSaving}
                 data-testid="publish-item-cancel"
                 onClick={onCancelEdit}
               >
-                <CloseIcon />
-              </button>
-              <button
-                className={styles.iconButton}
-                type="button"
-                data-variant="save"
+                <CloseIcon fontSize="small" />
+              </Button>
+              <Button
+                variant="primary"
+                square="md"
+                iconOnly
+                loading={isSaving}
                 title={t('publish_collection_modal.items_step.save')}
                 aria-label={t('publish_collection_modal.items_step.save')}
-                disabled={!nameValid || isSaving}
-                aria-busy={isSaving || undefined}
+                disabled={!nameValid}
                 data-testid="publish-item-save"
                 onClick={save}
               >
-                {isSaving ? <span className={shared.spinner} aria-hidden /> : <CheckIcon />}
-              </button>
+                <CheckIcon fontSize="small" />
+              </Button>
             </>
           ) : (
             <>
               {canEdit && (
-                <button
-                  className={styles.iconButton}
-                  type="button"
+                <Button
+                  variant="transparentLight"
+                  square="sm"
+                  iconOnly
                   title={t('publish_collection_modal.items_step.edit')}
                   aria-label={t('publish_collection_modal.items_step.edit')}
                   disabled={locked}
                   data-testid="publish-item-edit"
                   onClick={startEditing}
                 >
-                  <EditIcon />
-                </button>
+                  <EditIcon fontSize="small" />
+                </Button>
               )}
               {canDelete && (
-                <button
-                  className={styles.iconButton}
-                  type="button"
+                <Button
+                  variant="transparentLight"
+                  square="sm"
+                  iconOnly
                   title={t('publish_collection_modal.items_step.delete')}
                   aria-label={t('publish_collection_modal.items_step.delete')}
                   disabled={locked}
                   data-testid="publish-item-delete"
                   onClick={onDelete}
                 >
-                  <TrashIcon />
-                </button>
+                  <TrashIcon fontSize="small" />
+                </Button>
               )}
             </>
           )}

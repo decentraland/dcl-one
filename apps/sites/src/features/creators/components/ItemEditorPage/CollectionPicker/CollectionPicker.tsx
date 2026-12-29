@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { AddIcon, ArrowBackIosNewIcon as BackIcon, SearchIcon } from '../../Icons'
-import { Button } from '../../Button'
+import { AddIcon, ArrowBackIosNewIcon as BackIcon } from '../../Icons'
 import { CollectionNameModal } from '../../CollectionNameModal'
 import { CollectionStatusPill } from '../../CollectionStatusPill'
 import { Pagination } from '../../Pagination'
@@ -9,11 +8,10 @@ import { useSaveCollection } from '../../../hooks/useCollection'
 import { useCollections } from '../../../hooks/useCollections'
 import { CollectionStatusFilter, type Collection } from '@/data/lib/creators/collections'
 import { buildNewCollection } from '@/data/lib/creators/saveCollection'
-import { cx } from '@/data/lib/creators/cx'
 import sidebar from '../ItemsSidebar/ItemsSidebar.module.css'
-import shared from '../../../styles/shared.module.css'
 import editor from '../ItemEditorPage.module.css'
 import { Link } from 'react-router'
+import { Button, Skeleton, SearchBar, GeneralSearch } from '@dcl/one-ui'
 
 // The picker's rows are shorter than the collections page's cards, so it fits more per page.
 const PICKER_PAGE_SIZE = 12
@@ -61,27 +59,27 @@ export function CollectionPicker({ address, onPick, testId = 'collection-picker'
             <h2 className={sidebar.collectionTitle}>{t('item_editor.picker.title')}</h2>
           </div>
         </div>
-        <div className={shared.searchBox} style={{ width: '100%', height: 40 }}>
-          <SearchIcon fontSize="small" />
-          <input
-            value={search}
-            placeholder={t('item_editor.picker.search')}
-            aria-label={t('item_editor.picker.search')}
-            data-testid={`${testId}-search`}
-            onChange={event => {
-              setSearch(event.target.value)
-              setPage(1)
-            }}
-          />
-        </div>
+        <SearchBar
+          appearance="semiTransparent"
+          fieldSize="md"
+          leading={<GeneralSearch size={20} />}
+          label={t('item_editor.picker.search')}
+          placeholder={t('item_editor.picker.search')}
+          value={search}
+          data-testid={`${testId}-search`}
+          onValueChange={value => {
+            setSearch(value)
+            setPage(1)
+          }}
+        />
         <Button
-          type="button"
-          variant="secondary"
+          variant="outline"
           size="sm"
+          viewport="responsive"
+          leadingIcon={<AddIcon fontSize="small" />}
           data-testid={`${testId}-create`}
           onClick={() => setCreateOpen(true)}
         >
-          <AddIcon fontSize="small" />
           {t('item_editor.picker.create')}
         </Button>
       </div>
@@ -89,7 +87,7 @@ export function CollectionPicker({ address, onPick, testId = 'collection-picker'
         {query.isLoading ? (
           <div className={sidebar.rows} aria-busy="true" data-testid={`${testId}-loading`}>
             {Array.from({ length: PICKER_PAGE_SIZE }, (_, index) => (
-              <div className={cx(sidebar.skeletonRow, 'skeleton')} key={index} />
+              <Skeleton className={sidebar.skeletonRow} key={index} />
             ))}
           </div>
         ) : query.isError ? (

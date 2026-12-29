@@ -1,7 +1,7 @@
 import { useState } from 'react'
+import { Button } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { LinkedContract } from '@/data/lib/creators/thirdParty'
-import { Button } from '../../../Button'
 import { EMPTY_LINKED_CONTRACT, LinkedContractFields } from '../../../LinkedContractFields'
 import { Modal, ModalFooter } from '../../../Modal'
 import nameModal from '../../../CollectionNameModal/CollectionNameModal.module.css'
@@ -47,15 +47,23 @@ export function EditContractModal({ initial, isPending, onSubmit, onClose }: Pro
         <LinkedContractFields value={contract} onChange={setContract} />
         <ModalFooter className={shared.modalActions}>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             data-testid="edit-contract-cancel"
             disabled={isPending}
             onClick={onClose}
           >
             {t('collection_name_modal.cancel')}
           </Button>
-          <Button type="submit" data-testid="edit-contract-submit" loading={isPending} disabled={!canSubmit}>
+          <Button
+            size="md"
+            viewport="responsive"
+            type="submit"
+            data-testid="edit-contract-submit"
+            loading={isPending}
+            disabled={!canSubmit}
+          >
             {t('edit_contract_modal.submit')}
           </Button>
         </ModalFooter>

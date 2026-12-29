@@ -103,19 +103,19 @@ function renderStep(list = items, address = ADDRESS, readOnly = false) {
       <TranslationProvider>{children}</TranslationProvider>
     </QueryClientProvider>
   )
-  render(
+  const step = (shown: Item[]) => (
     <ConfirmItemsStep
       address={address}
       collection={collection}
-      items={list}
+      items={shown}
       readOnly={readOnly}
       onBusyChange={vi.fn()}
       onBack={onBack}
       onConfirm={onConfirm}
-    />,
-    { wrapper }
+    />
   )
-  return { onConfirm, onBack }
+  const { rerender } = render(step(list), { wrapper })
+  return { onConfirm, onBack, showItems: (shown: Item[]) => rerender(step(shown)) }
 }
 
 beforeEach(() => {
@@ -209,6 +209,26 @@ describe('ConfirmItemsStep', () => {
     await userEvent.click(screen.getByTestId('delete-item-confirm'))
     await waitFor(() => expect(deleteItem).toHaveBeenCalledWith(ADDRESS, 'b'))
     await waitFor(() => expect(screen.queryByTestId('delete-item-modal')).not.toBeInTheDocument())
+  })
+
+  it('moves the focus to the step title once the deleted row is gone', async () => {
+    vi.mocked(deleteItem).mockResolvedValue(undefined)
+    const { showItems } = renderStep()
+    const button = within(screen.getAllByTestId('publish-item-row')[1]).getByTestId('publish-item-delete')
+    await userEvent.click(button)
+    await userEvent.click(screen.getByTestId('delete-item-confirm'))
+    await waitFor(() => expect(button).toHaveFocus())
+
+    showItems([items[0]])
+    expect(screen.getByRole('heading', { name: 'Confirm your Items before publishing' })).toHaveFocus()
+  })
+
+  it('gives the focus back to the delete button when the deletion is cancelled', async () => {
+    renderStep()
+    const button = within(screen.getAllByTestId('publish-item-row')[1]).getByTestId('publish-item-delete')
+    await userEvent.click(button)
+    await userEvent.click(screen.getByTestId('delete-item-cancel'))
+    await waitFor(() => expect(button).toHaveFocus())
   })
 
   it('never offers to delete the last item', () => {

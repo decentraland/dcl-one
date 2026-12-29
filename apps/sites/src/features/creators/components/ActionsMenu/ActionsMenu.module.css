@@ -3,31 +3,33 @@
   flex: none;
 }
 
+/* Figma's header "more" button: 40px, 44px on a phone; 32px in a table row, 40px where it is touched. */
 .trigger {
-  /* Figma's header "more" button: 40px, 44px on a phone. */
-  &:not([data-compact], [data-tone="dark"]) {
-    width: 40px;
-    height: 40px;
-    border-radius: var(--dcl-radius-md);
+  --trigger-size: 40px;
+  width: var(--trigger-size);
+  min-width: 0;
+  min-height: 0;
+  height: var(--trigger-size);
+  padding: 0;
 
-    @media (max-width: 768px) {
-      width: 44px;
-      height: 44px;
-    }
+  @media (max-width: 768px) {
+    --trigger-size: 44px;
   }
 
   &[data-compact] {
-    width: 32px;
-    height: 32px;
+    --trigger-size: 32px;
 
-    &:not([data-tone="dark"]) {
-      border-radius: var(--dcl-radius-sm);
-    }
-
-    /* Touch target on small screens. */
     @media (max-width: 900px) {
-      width: 40px;
-      height: 40px;
+      --trigger-size: 40px;
     }
+  }
+}
+
+.dots {
+  rotate: 90deg;
+
+  &:not([data-variant="row"]) {
+    width: 30px;
+    height: 30px;
   }
 }

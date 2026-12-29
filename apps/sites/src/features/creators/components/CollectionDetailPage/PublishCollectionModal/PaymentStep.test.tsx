@@ -128,8 +128,8 @@ describe('PaymentStep', () => {
       for (const card of ['open', 'paused'] as const) {
         vi.mocked(fetchCreditsBalance).mockResolvedValueOnce({ credits: 0, balanceCents: 0, cardPurchases: card })
         renderStep()
-        const credits = await screen.findByTestId('payment-method-credits')
-        await waitFor(() => expect(credits).toHaveAttribute('data-disabled'))
+        const credits = await screen.findByTestId('payment-method-credits-input')
+        await waitFor(() => expect(credits).toBeDisabled())
         if (card === 'open') expect(await screen.findByTestId('payment-method-credits-buy')).toBeInTheDocument()
         else expect(screen.queryByTestId('payment-method-credits-buy')).not.toBeInTheDocument()
         expect(screen.getByTestId('payment-method-mana')).toBeInTheDocument()

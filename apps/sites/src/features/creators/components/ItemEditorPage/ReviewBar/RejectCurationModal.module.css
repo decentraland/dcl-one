@@ -72,60 +72,6 @@
   }
 }
 
-.details {
-  /* 48px from the reasons, on top of the form's 24px gap. */
-  margin: 24px 0 0;
-  padding: 0 12px 12px;
-  min-width: 0;
-  border: 1px solid var(--dcl-neutrals-silver);
-  border-radius: var(--dcl-radius-xs);
-
-  &:focus-within {
-    border-color: var(--dcl-neutrals-white);
-  }
-}
-
-.detailsLegend {
-  padding: 0 4px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: 0.15px;
-  text-transform: uppercase;
-  color: var(--dcl-neutrals-silver);
-}
-
-.textArea {
-  display: block;
-  width: 100%;
-  min-height: 180px;
-  padding: 8px 0 0;
-  border: 0;
-  background: none;
-  color: var(--dcl-neutrals-white);
-  font: inherit;
-  font-size: 16px;
-  line-height: 1.5;
-  resize: vertical;
-
-  &::placeholder {
-    color: var(--dcl-neutrals-silver);
-  }
-  &:focus {
-    outline: 0;
-  }
-  &:disabled {
-    opacity: 0.6;
-  }
-}
-
-.charCount {
-  align-self: flex-end;
-  margin-top: -16px;
-  font-size: 12px;
-  color: var(--dcl-neutrals-gray);
-}
-
 .error {
   margin: 0;
   font-size: 14px;

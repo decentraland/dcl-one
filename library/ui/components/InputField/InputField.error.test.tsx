@@ -96,4 +96,11 @@ describe('when a shared field shows its error', () => {
     )
     expect(shared).toEqual(anatomy(screen.getByText('Bad')))
   })
+
+  it('should be an alert only when the field announces it', () => {
+    const { rerender } = render(<InputWebCreatorTools label="Email" error="Bad" />)
+    expect(screen.queryByRole('alert')).toBeNull()
+    rerender(<InputWebCreatorTools label="Email" error="Bad" announceError />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Bad')
+  })
 })

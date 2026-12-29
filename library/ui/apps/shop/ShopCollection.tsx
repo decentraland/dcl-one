@@ -9,6 +9,7 @@ import { rarityMedia } from '../../../shop/discovery/lib/rarity'
 import { ShopCard, type ShopCardLinkComponent } from '../../components/ShopCard/ShopCard'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import { cardRarity } from './cardRarity'
 import styles from './ShopCollection.module.css'
 import detail from './ShopDetailBadges.module.css'
 
@@ -122,13 +123,15 @@ export type ShopCollectionMosaicCell = { id: string; rarity?: string | null; pic
 /**
  * Up to four pictures over their rarity's background, in the collection layouts: one fills it, two side by side,
  * three with the first across the top, four two by two. `items` draws each item's thumbnail; `cells` draws pictures
- * the host made, so it keeps their sources and fallbacks.
+ * the host made, so it keeps their sources and fallbacks. `glow` is Figma's thumbnail-grid: collection-thumbnail
+ * tiles 2px apart, rounded by the caller's `--mosaic-tile-radius`.
  */
 export function ShopCollectionMosaic({
   items,
   cells: pictures,
+  appearance,
   className
-}: { className?: string } & (
+}: { appearance?: 'glow'; className?: string } & (
   | { items: readonly CollectionMosaicItem[]; cells?: never }
   | { cells: readonly ShopCollectionMosaicCell[]; items?: never }
 )) {
@@ -144,6 +147,7 @@ export function ShopCollectionMosaic({
     <span
       className={[styles.mosaic, className].filter(Boolean).join(' ')}
       data-count={cells.length}
+      data-appearance={appearance}
       aria-hidden
     >
       {cells.map((cell) => (
@@ -151,9 +155,15 @@ export function ShopCollectionMosaic({
           key={cell.id}
           className={styles.cell}
           data-testid="coll-thumb-cell"
-          style={{ backgroundImage: rarityMedia(cell.rarity) }}
+          style={appearance === 'glow' ? undefined : { backgroundImage: rarityMedia(cell.rarity) }}
         >
-          {cell.picture}
+          {appearance === 'glow' ? (
+            <ItemThumb layout="fill" rarity={cardRarity(cell.rarity)}>
+              {cell.picture}
+            </ItemThumb>
+          ) : (
+            cell.picture
+          )}
         </span>
       ))}
     </span>

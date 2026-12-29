@@ -193,8 +193,11 @@
   }
   .panel .icon > img {
     display: block;
-    width: 100%;
+    width: 360px;
+    max-width: 100%;
     height: auto;
+    aspect-ratio: 360 / 214.4;
+    object-fit: contain;
   }
   .panel .title {
     color: var(--dcl-text-primary);
@@ -216,6 +219,9 @@
   @media (max-width: 767.98px) {
     .panel {
       padding: var(--es-pad, var(--dcl-space-24));
+    }
+    .panel .icon > img {
+      width: 285px;
     }
     .panel .sub {
       font-size: var(--dcl-font-size-body-sm);

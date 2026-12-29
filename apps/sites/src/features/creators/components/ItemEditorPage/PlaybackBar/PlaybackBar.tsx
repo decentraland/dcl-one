@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PreviewEmote, PreviewEmoteEventType } from '@dcl/schemas'
-import { BookmarkIcon as CollectionIcon, StopIcon, VolumeOffIcon, VolumeUpIcon } from '../../Icons'
+import { StopIcon, VolumeOffIcon, VolumeUpIcon } from '../../Icons'
 import { EmoteControls, type WearablePreviewController } from '../../WearablePreview'
 import { Select } from '../../Select'
 import { Tooltip } from '../../Tooltip'
@@ -99,18 +99,7 @@ export function PlaybackBar({
       ...collectionEmotes.map(item => ({
         value: item.id,
         label: item.name,
-        trailing: (
-          <Tooltip content={t('item_editor.playback.from_collection')} asChild testId={`${testId}-from-collection`}>
-            <span
-              className={styles.collectionBadge}
-              data-icon-badge
-              tabIndex={0}
-              aria-label={t('item_editor.playback.from_collection')}
-            >
-              <CollectionIcon />
-            </span>
-          </Tooltip>
-        )
+        trailing: t('item_editor.playback.from_collection')
       })),
       ...DEFAULT_EMOTES.map((value, index) => ({
         value: value,
@@ -119,7 +108,7 @@ export function PlaybackBar({
         dividerBefore: index === 0 && collectionEmotes.length > 0
       }))
     ],
-    [collectionEmotes, t, testId]
+    [collectionEmotes, t]
   )
 
   function select(value: string) {
@@ -203,11 +192,12 @@ export function PlaybackBar({
   return (
     <div className={styles.wrap} data-testid={testId} data-playing={isEmoteActive || undefined}>
       <Select
+        className={styles.select}
+        variant="compact"
         value={dressedEmote?.id ?? (isEmoteActive ? emote : null)}
         options={options}
         placeholder={t('item_editor.playback.placeholder')}
         ariaLabel={t('item_editor.playback.select')}
-        tone="dark"
         testId={`${testId}-select`}
         onChange={select}
       />

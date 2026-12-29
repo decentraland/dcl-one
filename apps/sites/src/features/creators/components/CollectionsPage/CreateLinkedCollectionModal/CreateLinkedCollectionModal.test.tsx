@@ -61,7 +61,7 @@ describe('CreateLinkedCollectionModal', () => {
     checkMock.mockResolvedValue('not_nft')
     renderModal()
     await fillForm()
-    expect(await screen.findByTestId('linked-contract-error', {}, { timeout: 3000 })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('linked-contract-address-input')).toBeInvalid(), { timeout: 3000 })
     expect(screen.getByTestId('linked-collection-submit')).toBeDisabled()
   })
 

@@ -235,6 +235,7 @@
       "miscellaneous": "Divers"
     },
     "empty": {
+      "toolbar": "Aucun objet pour l’instant",
       "title": "Ajoutez des objets à votre collection",
       "title_mobile": "Ajoutez des objets depuis un ordinateur",
       "description": "Glissez-déposez vos fichiers ici ou <browse>parcourez votre appareil</browse> pour commencer.",
@@ -1078,7 +1079,7 @@
       "requested": "Examen demandé",
       "created": "Créée",
       "unassigned": "Non attribuée",
-      "assign_to_me": "M’attribuer l’examen",
+      "assign_to_me": "Me l’attribuer",
       "edit_assignee": "Changer le curateur attribué",
       "discussion": "Discussion",
       "forum_post": "Sujet du forum",

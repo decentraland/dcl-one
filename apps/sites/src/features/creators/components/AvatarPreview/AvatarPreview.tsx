@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PreviewEmote, PreviewEmoteEventType, PreviewUnityMode } from '@dcl/schemas'
-import { EmptyState } from '@dcl/one-ui'
+import { EmptyState, Spinner } from '@dcl/one-ui'
 import { Env } from '@/data/lib/creators/config'
 import {
   WearablePreview,
@@ -71,7 +71,7 @@ export function AvatarPreview(props: Props) {
     return (
       <div className={styles.wrap} data-testid={testId} data-loading>
         <div className={styles.loader} aria-busy="true" data-testid={`${testId}-loading`}>
-          <span className="spinner" aria-hidden />
+          <Spinner variant="light" size={30} aria-hidden />
         </div>
       </div>
     )
@@ -223,7 +223,7 @@ function MountedPreview({
       ) : (
         (isLoading || isPending) && (
           <div className={styles.loader} aria-busy="true" data-testid={`${testId}-loading`}>
-            <span className="spinner" aria-hidden />
+            <Spinner variant="light" size={30} aria-hidden />
           </div>
         )
       )}
