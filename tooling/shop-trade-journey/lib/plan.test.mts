@@ -25,6 +25,8 @@ describe("the plan", () => {
     assert.deepEqual(sent("UC-01c", both({ allows: { store: true } })), ["UC-01c use case: A, relayed: buy new"]);
     // One that uses up what it allowed leaves nothing to put back.
     assert.deepEqual(sent("UC-29a", both({ allows: { holds: true } })), ["UC-29a use case: B, allow MANA", "UC-29a use case: B, rent"]);
+    // A day after a batch that put it back, renting the LAND out again needs it once more.
+    assert.deepEqual([sent("UC-30b"), sent("UC-30b", both({ allows: { holds: true } }))], [["UC-30b setup: A, allow items", "UC-30b cleanup: A, take a rental down", "end, Sepolia cleanup: A, disallow"], ["UC-30b cleanup: A, take a rental down"]]);
   });
   it("cancels what nobody took, and not what somebody did", () => {
     const start = both({ allows: { items: true } }, { allows: { market: true } });

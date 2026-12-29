@@ -421,6 +421,7 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.gets("A");
   },
   "UC-30b": (p) => {
+    p.given("A", "holds", true);
     p.rental();
     p.entry.stays.push("The LAND, with the Rentals contract, still A's to claim back.");
   },
