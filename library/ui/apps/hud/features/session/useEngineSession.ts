@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
-import type { ZoomPreview } from '../engine/AvatarDragSurface'
+import type { FitPreview, ZoomPreview } from '../engine/AvatarDragSurface'
 import { isBaseWearable } from '@explorer-core/engine/outfitRandomizer'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
@@ -1792,7 +1792,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
   const fitTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
-  const fitReply = useRef<{ requestId: number; applied: (value: number, cancelled?: boolean) => void } | null>(null)
+  const fitReply = useRef<{ requestId: number; fit: FitPreview; applied: boolean } | null>(null)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
   const previewReadyFallback = useFallbackTimer(AVATAR_PREVIEW_READY_TIMEOUT_MS)
@@ -3420,13 +3420,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'passportPreviewState':
           setPassportPreviewState({ id: msg.id, state: msg.state })
           break
-        case 'previewFitted':
-          if (fitReply.current?.requestId === msg.requestId) {
+        case 'previewFitted': {
+          const reply = fitReply.current
+          if (reply?.requestId !== msg.requestId) break
+          if (msg.update && reply.applied) {
+            reply.fit.updated(msg.zoom, msg.update)
+            if (msg.update === 'reset') fitReply.current = null
+          } else if (!msg.update && !reply.applied) {
             fitTimer.clear()
-            fitReply.current.applied(msg.zoom, msg.cancelled)
-            fitReply.current = null
+            if (msg.cancelled) fitReply.current = null
+            else reply.applied = true
+            reply.fit.applied(msg.zoom, msg.cancelled)
           }
           break
+        }
         case 'avatarPreviewReady':
           previewReadyFallback.clear()
           if (previewOpen.current) setAvatarPreviewReady(true)
@@ -5324,14 +5331,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (request != null && request !== 'outfit') {
       const fit = request
       const requestId = nextRequestId()
-      fitReply.current = { requestId, applied: fit.applied }
+      fitReply.current = { requestId, fit, applied: false }
       // A bridge reload can lose the reply. Let the player try again.
       fitTimer.start(() => {
-        if (fitReply.current?.requestId !== requestId) return
+        if (fitReply.current?.requestId !== requestId || fitReply.current.applied) return
         fitReply.current = null
-        fit.applied(zoom, true)
+        // A suspended renderer can resume after the deadline. Cancel its work too.
+        driverRef.current?.send({ kind: 'previewZoom', zoom: fit.lastZoom, anchor })
+        fit.applied(fit.lastZoom, true)
       })
-      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, fit: { requestId, panel: fit.panel, inset: fit.inset } })
+      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, fit: { requestId, panel: fit.panel, inset: fit.inset, button: fit.button } })
     } else {
       fitTimer.clear()
       fitReply.current = null

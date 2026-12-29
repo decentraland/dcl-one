@@ -139,8 +139,8 @@ const settle = (preview: { frame: (dt?: number) => void }): void => {
 }
 
 describe('camera timing when a wearable changes', () => {
-  async function dressed(stage: 'catalog' | null) {
-    const preview = await openShop(stage)
+  async function dressed(stage: 'catalog' | 'names' | null, overLobby = false) {
+    const preview = await openShop(stage, overLobby)
     draft.look = { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: ['urn:shirt'], forceRender: [] }
     const wear = (urn: string | null): void => preview.emit({ kind: 'previewAvatar', urns: urn ? [urn] : null } as PageToScene)
     const equipReset = (): void => preview.emit({ kind: 'previewZoom', zoom: 1, anchor: 0.5, outfitChanged: true } as PageToScene)
@@ -159,6 +159,83 @@ describe('camera timing when a wearable changes', () => {
     page.emit({ kind: 'previewZoom', zoom: PREVIEW_MIN_ZOOM, anchor: 0.5, fit: { requestId: 7, panel: WINDOW, inset: 32 } } as PageToScene)
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
   const wide = { radius: 2.5, top: 4, bottom: -0.1 }
+
+  it('keeps a pending Fit when the lobby underneath closes', async () => {
+    const page = await dressed(null, true)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      page.wear('urn:wings')
+      requestFit(page)
+      page.emit({ kind: 'engineViewport', region: 'lobby', rect: null } as PageToScene)
+      page.report(2, 4)
+      await tick()
+      expect(page.send).toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: expect.closeTo(BODY / page.camera()) })
+      expect(page.camera()).toBeGreaterThan(BODY)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('refits from the same bounds when switching between Names and the catalogue', async () => {
+    const page = await dressed('names')
+    const measure = vi.fn().mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      requestFit(page)
+      await tick()
+      const fitted = page.camera()
+      for (const framing of ['catalog', 'names'] as const) {
+        page.emit({ kind: 'previewStage', rect: STAGE, framing } as PageToScene)
+        page.frame(1)
+        expect(page.camera()).toBeCloseTo(fitted)
+        const target = framing === 'catalog' ? SHOP_FRAMING : SHOP_NAMES_FRAMING
+        expect(page.send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'previewFitted', requestId: 7, zoom: expect.closeTo(target.range / fitted) }))
+      }
+      expect(measure).toHaveBeenCalledTimes(1)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('restores the category as a saved outfit appears, before the equipped list arrives', async () => {
+    const page = await dressed(null)
+    page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    page.frame(1)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      requestFit(page)
+      await tick()
+      const fitted = page.camera()
+      draft.look = { ...draft.look, wearables: ['urn:new'] }
+      page.frame(1)
+      expect(page.camera()).toBe(fitted)
+      page.report(2, 4)
+      expect(page.camera()).toBeCloseTo(HEAD)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it.each(['before', 'after'])('keeps a new Fit when the equipped list arrives %s measurement', async (when) => {
+    const page = await dressed(null)
+    draft.look = { ...draft.look, wearables: ['urn:new'] }
+    page.frame(1)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      requestFit(page)
+      const late = (): void => {
+        page.equipReset()
+        page.emit({ kind: 'previewFocus', focus: 'body', outfitChanged: true } as PageToScene)
+      }
+      if (when === 'before') late()
+      page.report(2, 4)
+      await tick()
+      if (when === 'after') late()
+      expect(page.camera()).toBeGreaterThan(BODY)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
 
   it.each([null, 'catalog'] as const)('fits a measured turn once per look and waits for the replacement (stage %s)', async (stage) => {
     const page = await dressed(stage)
@@ -570,6 +647,25 @@ describe('camera timing when a wearable changes', () => {
     page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, dpr: 1 } as PageToScene)
     page.report(2, 4)
     expect(page.camera()).toBeCloseTo(BODY)
+  })
+
+  it('rejects a picture of a try-on that is different from the saved outfit', async () => {
+    const page = await dressed(null)
+    const { captureAvatarThumbnail } = await import('../../bridge-scene/src/domains/avatarPreview')
+    api.consoleCommand = vi.fn().mockResolvedValue('PNG')
+    try {
+      page.wear('urn:try-on')
+      page.report(2, 4)
+      const picture = captureAvatarThumbnail({ bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', eyes: null, hair: null, skin: null, wearables: ['urn:shirt'], forceRender: [] })
+      for (let i = 0; i < 12; i++) {
+        page.frame(1 / 60)
+        await tick()
+      }
+      expect(await picture).toBeNull()
+      expect(api.consoleCommand).not.toHaveBeenCalled()
+    } finally {
+      delete api.consoleCommand
+    }
   })
 
   it('pictures the replacement when an outfit finishes during a save', async () => {

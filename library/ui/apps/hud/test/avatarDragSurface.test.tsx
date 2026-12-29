@@ -90,7 +90,7 @@ describe('AvatarDragSurface', () => {
     expect(onZoom).toHaveBeenCalledTimes(2)
   })
 
-  it('fits above the controls in screen pixels and continues wheeling from the measured scale', async () => {
+  it('reports the panel and button in screen pixels and continues wheeling from the measured scale', async () => {
     const { el, onZoom, view } = surface()
     const fit = view.getByRole('button', { name: 'Fit avatar in view' })
     Object.defineProperty(el, 'offsetHeight', { value: 800 })
@@ -98,9 +98,12 @@ describe('AvatarDragSurface', () => {
     fit.getBoundingClientRect = () => new DOMRect(230, 420, 20, 20)
     fireEvent.click(fit)
     const request = onZoom.mock.calls[0][2]
-    expect(request.panel).toEqual({ x: 10, y: 60, width: 250, height: 360 })
+    expect(request.panel).toEqual({ x: 10, y: 60, width: 250, height: 400 })
+    expect(request.button).toEqual({ x: 230, y: 420 })
+    expect(request.lastZoom).toBe(1)
     expect(request.inset).toBe(16)
-    act(() => request.applied(0.67))
+    act(() => request.applied(0.8))
+    act(() => request.updated(0.67, 'reframe'))
     fireEvent.wheel(el, { deltaY: -10 })
     await frame()
     const zoom = onZoom.mock.calls[1][0]
@@ -116,7 +119,10 @@ describe('AvatarDragSurface', () => {
     const el = view.getByTestId('avatar-drag-surface')
     Object.defineProperty(el, 'offsetHeight', { value: 400 })
     el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
-    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    const button = view.getByRole('button', { name: 'Fit avatar in view' })
+    button.getBoundingClientRect = () => new DOMRect(200, 360, 40, 40)
+    fireEvent.click(button)
+    expect(onZoom.mock.calls[0][2].panel.height).toBe(360)
     act(() => onZoom.mock.calls[0][2].applied(1))
     framePreview.mockClear()
     fireEvent.wheel(el, { deltaY: -100 })
@@ -126,6 +132,26 @@ describe('AvatarDragSurface', () => {
     await frame()
     expect(onScroll).toHaveBeenCalledTimes(tab === 'wearables' ? 1 : 0)
     expect(onZoom).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the current Backpack Fit across late equipped lists until the bridge resets it', async () => {
+    const onZoom = vi.fn()
+    const onScroll = vi.fn()
+    const props = { onZoom, onScroll, onRotate: vi.fn(), framePreview: vi.fn(), fitClassName: 'fitView' }
+    const view = render(<AvatarDragSurface {...props} lookKey="hat" />)
+    const el = view.getByTestId('avatar-drag-surface')
+    Object.defineProperty(el, 'offsetHeight', { value: 400 })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
+    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    const request = onZoom.mock.calls[0][2]
+    view.rerender(<AvatarDragSurface {...props} lookKey="wings" />)
+    act(() => request.applied(0.6))
+    view.rerender(<AvatarDragSurface {...props} lookKey="skirt" />)
+    expect(onZoom).toHaveBeenCalledTimes(1)
+    act(() => request.updated(1, 'reset'))
+    fireEvent.wheel(el, { deltaY: -100 })
+    await frame()
+    expect(onScroll).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the displayed zoom while Fit waits and after a cancellation', async () => {

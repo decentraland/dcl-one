@@ -1,7 +1,7 @@
 // The avatar preview's view arithmetic (bridge-scene/src/domains/previewView): the Shop's framings, checked against
 // the design by where they draw the avatar in the preview's window, and how far a zoomed view moves.
 import { describe, expect, it } from 'vitest'
-import { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin, type Framing } from '../../bridge-scene/src/domains/previewView'
+import { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin, turnZoom, type Framing } from '../../bridge-scene/src/domains/previewView'
 
 const PITCH = 12
 const ASPECT = 573 / 942
@@ -136,4 +136,12 @@ describe("the Backpack's camera", () => {
     expect(panned(2, 1000, 12, bounds)).toBe(3.1)
     expect(panned(2, -1000, 12, bounds)).toBe(0.17)
   })
+})
+
+it('only reserves the bottom corner when the turn reaches the Fit button', () => {
+  const panel = { x: 0, y: 0, width: 573, height: 942 }
+  const request = { requestId: 7, panel, inset: 32, button: { x: 490, y: 880 } }
+  const zoom = (radius: number) => turnZoom({ radius, top: 3.5, bottom: -radius * Math.sin(RAD) }, SHOP_NAMES_FRAMING, PITCH, panel, { scale: 1, centre: 0.5 }, request)
+  expect(zoom(0.8)).toBe(1)
+  expect(zoom(1.3)).toBeLessThan(1)
 })

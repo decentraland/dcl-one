@@ -24,11 +24,16 @@ const cancelFrame = (id: number): void => {
   else clearTimeout(id)
 }
 
-export type ZoomPreview = (zoom: number, anchor: number, request?: 'outfit' | {
+export type FitPreview = {
   panel: ScreenRect
   inset: number
+  button: { x: number; y: number }
+  lastZoom: number
+  updated: (zoom: number, update: 'reframe' | 'reset') => void
   applied: (zoom: number, cancelled?: boolean) => void
-}) => void
+}
+
+export type ZoomPreview = (zoom: number, anchor: number, request?: 'outfit' | FitPreview) => void
 
 export function AvatarDragSurface({
   onRotate,
@@ -68,6 +73,7 @@ export function AvatarDragSurface({
   // Only a fitted Backpack view intercepts pan and the first inward scroll.
   const fitted = useRef(false)
   const fitting = useRef<number | null>(null)
+  const activeFit = useRef<number | null>(null)
   const [busy, setBusy] = useState(false)
   const finishFit = (): void => {
     if (fitting.current == null) return
@@ -94,6 +100,7 @@ export function AvatarDragSurface({
     if (p.zoom != null) {
       finishFit()
       handlers.current.onZoom?.(p.zoom, p.anchor)
+      activeFit.current = null
       fitted.current = false
       zoom.current = sent.current = p.zoom
       if (p.zoom === 1) handlers.current.framePreview?.(false)
@@ -116,7 +123,8 @@ export function AvatarDragSurface({
       turn?.stop()
       const turned = turn?.turned() ?? 0
       if (turned !== 0) handlers.current.onRotate(-turned)
-      if (sent.current !== 1 || fitting.current != null) handlers.current.onZoom?.(1, 0.5)
+      if (sent.current !== 1 || fitting.current != null || activeFit.current != null) handlers.current.onZoom?.(1, 0.5)
+      activeFit.current = null
       finishFit()
     },
     []
@@ -127,12 +135,20 @@ export function AvatarDragSurface({
   }
 
   const previousLook = useRef(lookKey)
+  const previousFrame = useRef(framePreview)
   // Changing the outfit or category resets framing but preserves rotation.
   useLayoutEffect(() => {
     clearCameraInput()
+    const outfitChanged = lookKey !== previousLook.current
+    const categoryChanged = previousFrame.current !== framePreview
+    previousLook.current = lookKey
+    previousFrame.current = framePreview
+    // The bridge sees Backpack changes before the resolved item list reaches the HUD.
+    // An intervening Fit already belongs to the new look.
+    if (framePreview && outfitChanged && !categoryChanged && (activeFit.current != null || fitting.current != null)) return
+    activeFit.current = null
     fitted.current = false
     zoom.current = 1
-    const outfitChanged = lookKey !== previousLook.current
     if (sent.current !== 1 || fitting.current != null) {
       if (outfitChanged) handlers.current.onZoom?.(1, 0.5, 'outfit')
       else handlers.current.onZoom?.(1, 0.5)
@@ -141,7 +157,6 @@ export function AvatarDragSurface({
     sent.current = 1
     if (outfitChanged) framePreview?.(false, true)
     else framePreview?.(false)
-    previousLook.current = lookKey
   }, [lookKey, framePreview])
 
   const fitAvatar = (event: React.MouseEvent<HTMLButtonElement>): void => {
@@ -160,17 +175,32 @@ export function AvatarDragSurface({
     }
     const unit = panel.height / surface.offsetHeight
     const top = Math.max(0, panel.top)
-    const bottom = Math.min(panel.bottom, event.currentTarget.getBoundingClientRect().top, window.innerHeight)
+    const button = event.currentTarget.getBoundingClientRect()
+    // Backpack has a centered Randomize row at the button's height. Shop only has the corner button.
+    const bottom = Math.min(panel.bottom, window.innerHeight, framePreview ? button.top : panel.bottom)
     // Avoid flashing the spinner for a measurement that completes in the next frame.
     const timer = window.setTimeout(() => setBusy(true), 200)
+    activeFit.current = null
     fitting.current = timer
     onZoom?.(scale, 0.5, {
       panel: { x: panel.left, y: top, width: panel.width, height: bottom - top },
       inset: 32 * unit,
+      button: { x: button.left, y: button.top },
+      lastZoom: sent.current,
+      updated: (value, update) => {
+        if (activeFit.current !== timer) return
+        if (update === 'reset') {
+          activeFit.current = null
+          fitted.current = false
+          clearCameraInput()
+        }
+        zoom.current = sent.current = value
+      },
       applied: (value, cancelled) => {
         if (fitting.current !== timer) return
         finishFit()
         if (cancelled) return
+        activeFit.current = timer
         fitted.current = framePreview != null
         zoom.current = sent.current = value
       }

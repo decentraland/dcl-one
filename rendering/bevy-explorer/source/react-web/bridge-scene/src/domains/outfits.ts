@@ -440,31 +440,40 @@ export function registerOutfits(ctx: Ctx): void {
     await sendEquipped(ctx)
   }
 
+  const pictureWorn = async (me: { userId: string; isGuest: boolean }, slot: number, worn: Outfit, shows: () => boolean): Promise<void> => {
+    if (thumbnailOf(me.userId, slot, worn) == null) {
+      // Changed since, or while the picture was taken: the avatar may not show this outfit.
+      const look = currentLook()
+      if (look == null || !shows()) return
+      const thumbnail = await captureAvatarThumbnail(look).catch(() => null)
+      if (thumbnail == null || !shows()) return
+      await serially(async () => {
+        // A save or delete may have changed the slot meanwhile.
+        const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
+        const held = now?.outfits.find((o) => o.slot === slot)
+        if (!shows() || now == null || held == null || !sameOutfit(held.outfit, worn)) return
+        if (thumbnailOf(me.userId, slot, worn) != null) return
+        writeThumbnail(me.userId, slot, { outfit: worn, thumbnail })
+        await emit(me.userId, now)
+      })
+    }
+  }
+
   // Save the player's look into the empty `slot`, then re-emit. An outfit on preview is put away first,
   // so the picture and the saved outfit are the player's own look; a look changed since (a roll) is saved
   // as it is. The page offers only empty slots; one that holds another outfit by the time the save runs
   // is refused, and the page sees what it holds. One that already holds this look (a repeated click) is
   // left as it is.
   ctx.on('saveOutfit', async (msg) => {
-    await busy(msg.slot, 'save', async () => {
+    const saved = await busy(msg.slot, 'save', async () => {
       const me = getPlayer()
       const onShow = currentLook()
       if (me == null || onShow == null) return
       const current = identity.session(() => getPlayer()?.userId ?? null)
       const previewing = beforePreview != null && previewed != null && sameOutfit(currentOutfit(onShow), previewed)
-      const restored = previewing ? restorePreview() : null
-      const look = currentLook() ?? onShow
-      if (restored != null) {
-        const shown = lookShown()
-        await restored.catch((e: unknown) => console.error('[outfits] refresh equipped wearables', e))
-        await shown
-      }
-      const outfit = currentOutfit(look)
-      const picture = await captureAvatarThumbnail()
-      // Changed meanwhile: the picture may not show the saved look. The tab takes it when it next opens.
-      const now = currentLook()
-      const thumbnail = now != null && sameOutfit(currentOutfit(now), outfit) ? picture : null
-      await serially(async () => {
+      if (previewing) void restorePreview().catch((e: unknown) => console.error('[outfits] refresh equipped wearables', e))
+      const outfit = currentOutfit(currentLook() ?? onShow)
+      return await serially(async () => {
         let changed = false
         const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
           const held = metadata.outfits.find((o) => o.slot === msg.slot)
@@ -476,13 +485,20 @@ export function registerOutfits(ctx: Ctx): void {
           changed = true
           return { ...metadata, outfits }
         })
-        if (next == null) return
-        const saved = next.outfits.find((o) => o.slot === msg.slot)?.outfit ?? outfit
-        writeThumbnail(me.userId, msg.slot, { outfit: saved, thumbnail })
-        if (!current()) return
-        await emit(me.userId, next, changed ? { savedWearables: saved.wearables.map(itemUrn) } : {})
+        if (next == null || !current()) return
+        await emit(me.userId, next, changed ? { savedWearables: outfit.wearables.map(itemUrn) } : {})
+        return { me, outfit, current, previewing }
       })
     })
+    if (saved == null) return
+    // Rendering may take hundreds of frames. The slot is already stored and available.
+    const { me, outfit, current } = saved
+    const shows = (): boolean => {
+      const look = currentLook()
+      return current() && look != null && sameOutfit(currentOutfit(look), outfit)
+    }
+    if (saved.previewing) await lookShown()
+    await pictureWorn(me, msg.slot, outfit, shows)
   })
 
   ctx.on('deleteOutfit', async (msg) => {
@@ -550,21 +566,7 @@ export function registerOutfits(ctx: Ctx): void {
     })
     if (me == null || worn == null) return
     if (action === 'equip' && shows()) ctx.send({ kind: 'outfitEquipped' })
-    if (thumbnailOf(me.userId, slot, worn) == null) {
-      // Changed since, or while the picture was taken: the avatar may not show this outfit.
-      if (!shows()) return
-      const thumbnail = await captureAvatarThumbnail()
-      if (thumbnail == null || !shows()) return
-      await serially(async () => {
-        // A save or delete may have changed the slot meanwhile.
-        const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
-        const held = now?.outfits.find((o) => o.slot === slot)
-        if (now == null || held == null || !sameOutfit(held.outfit, worn)) return
-        if (thumbnailOf(me.userId, slot, worn) != null) return
-        writeThumbnail(me.userId, slot, { outfit: worn, thumbnail })
-        await emit(me.userId, now)
-      })
-    }
+    await pictureWorn(me, slot, worn, shows)
   }
 
   ctx.on('previewOutfit', async (msg) => {

@@ -100,7 +100,7 @@ export function turnZoom(
   pitchDegrees: number,
   viewport: ScreenRect,
   focus: { scale: number; centre: number },
-  { panel, inset }: NonNullable<PreviewZoomRequest['fit']>
+  { panel, inset, button }: NonNullable<PreviewZoomRequest['fit']>
 ): number | null {
   const { radius, top, bottom } = bounds
   if (!(radius > 0 && top > bottom && Number.isFinite(radius + top + bottom))) return null
@@ -113,7 +113,13 @@ export function turnZoom(
   const below = Math.min(panel.y + panel.height, viewport.y + viewport.height) - floor
   const across = Math.min(x - left, right - x) - inset
   if (!(ppm > 0 && above > 0 && below > 0 && across > 0)) return null
-  const scale = Math.min(1, across / (radius * ppm), top > 0 ? above / (top * ppm) : 1, bottom < 0 ? below / (-bottom * ppm) : 1)
+  let scale = Math.min(1, across / (radius * ppm), top > 0 ? above / (top * ppm) : 1, bottom < 0 ? below / (-bottom * ppm) : 1)
+  // The lower-right button only overlaps a turn that reaches both its left and top edges.
+  if (button && bottom < 0) {
+    const beside = (button.x - x) / (radius * ppm)
+    const aboveButton = (button.y - floor) / (-bottom * ppm)
+    scale = Math.min(scale, Math.max(beside, aboveButton))
+  }
   // Bound the effect of an outlier vertex while allowing four times the ordinary wheel range.
   return Number.isFinite(scale) && scale > 0 ? Math.max(PREVIEW_MIN_ZOOM / 4, scale) : null
 }

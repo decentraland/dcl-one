@@ -377,6 +377,22 @@ describe('the bridge outfits domain', () => {
       player = { userId: '0xA', isGuest: false }
     })
 
+    it.each(['saved', 'deleted', 'switched'])('releases the saved slot before capture and checks it again (%s)', async (state) => {
+      const { request, sent, lastOutfits, identity } = await bridge()
+      let finish!: (value: string) => void
+      captureAvatarThumbnail.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const saving = request({ kind: 'saveOutfit', slot: 1 })
+      await vi.waitFor(() => expect(captureAvatarThumbnail).toHaveBeenCalled())
+      expect(deployOutfits).toHaveBeenCalledTimes(1)
+      expect(sent.at(-1)).toEqual({ kind: 'outfitBusy', slot: 1, action: 'save', busy: false })
+      expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 1])
+      if (state === 'deleted') await request({ kind: 'deleteOutfit', slot: 1 })
+      if (state === 'switched') identity.observe('0xB')
+      finish(PICTURE)
+      await saving
+      expect(pictureIn(1)).toBe(state === 'saved' ? PICTURE : undefined)
+    })
+
     it('should deploy every slot without the pictures and show the new outfit with its picture', async () => {
       const { request, lastOutfits } = await bridge()
       await request({ kind: 'saveOutfit', slot: 1 })
@@ -1323,8 +1339,8 @@ describe('the bridge outfits domain', () => {
     it('should tell the page the slot is busy until the outfits are shown', async () => {
       const { request, sent } = await bridge()
       await request({ kind: 'saveOutfit', slot: 1 })
-      expect(sent.map((m) => m.kind)).toEqual(['outfitBusy', 'outfits', 'outfitBusy'])
-      expect([sent[0], sent.at(-1)]).toEqual([
+      expect(sent.map((m) => m.kind)).toEqual(['outfitBusy', 'outfits', 'outfitBusy', 'outfits'])
+      expect([sent[0], sent[2]]).toEqual([
         { kind: 'outfitBusy', slot: 1, action: 'save', busy: true },
         { kind: 'outfitBusy', slot: 1, action: 'save', busy: false }
       ])
@@ -1352,9 +1368,10 @@ describe('the bridge outfits domain', () => {
 
       it('should end the busy state', async () => {
         const { request, sent } = await bridge()
-        await expect(request({ kind: 'saveOutfit', slot: 1 })).rejects.toThrow('no frame')
+        await request({ kind: 'saveOutfit', slot: 1 })
         expect(sent).toEqual([
           { kind: 'outfitBusy', slot: 1, action: 'save', busy: true },
+          expect.objectContaining({ kind: 'outfits', savedWearables: ['urn:a'] }),
           { kind: 'outfitBusy', slot: 1, action: 'save', busy: false }
         ])
       })

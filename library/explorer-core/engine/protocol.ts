@@ -2755,9 +2755,9 @@ export interface PreviewZoomRequest {
   anchor: number
   /** An equip holds the old view until the replacement is visible. */
   outfitChanged?: boolean
-  /** Fit the rendered avatar inside this panel, above the controls. The inset clears
+  /** Fit the rendered avatar inside the panel, clear of the button. The inset clears
    *  the edge fade in CSS pixels. Use zoom as a fallback on an older renderer. */
-  fit?: { requestId: number; panel: ScreenRect; inset: number }
+  fit?: { requestId: number; panel: ScreenRect; inset: number; button?: { x: number; y: number } }
 }
 
 /** The wheel over the Backpack's preview avatar: `delta` is how far it turned, PREVIEW_SCROLL_PER_NOTCH a
@@ -3280,7 +3280,7 @@ export type SceneToPage =
   | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
-  | { kind: 'previewFitted'; requestId: number; zoom: number; cancelled?: boolean }
+  | { kind: 'previewFitted'; requestId: number; zoom: number; cancelled?: boolean; update?: 'reframe' | 'reset' }
   | PassportPreviewStateMessage
   | MinimapReadyMessage
   | GalleryMessage

@@ -21,7 +21,7 @@ describe('wearables domain', () => {
     const h = renderSession()
     await enterAsGuest(h)
     const callback = vi.fn()
-    const fit = { panel: { x: 0, y: 40, width: 500, height: 850 }, inset: 32, applied: callback }
+    const fit = { panel: { x: 0, y: 40, width: 500, height: 850 }, inset: 32, lastZoom: 1, button: { x: 430, y: 835 }, updated: vi.fn(), applied: callback }
     act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
     const first = h.driver.last('previewZoom')!.fit!.requestId
     act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
@@ -32,8 +32,32 @@ describe('wearables domain', () => {
     h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.8 })
     expect(callback).toHaveBeenCalledTimes(1)
     expect(callback.mock.calls[0][0]).toBe(0.7)
+    h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.63, update: 'reframe' })
+    expect(fit.updated).toHaveBeenCalledWith(0.63, 'reframe')
     act(() => h.session().backpack.zoom(1, 0.5, 'outfit'))
     expect(h.driver.last('previewZoom')).toMatchObject({ zoom: 1, outfitChanged: true })
+  })
+
+  it.each(['timeout', 'cancelled'])('ignores updates for an old Fit after a second request ends (%s)', async (cause) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const fit = { panel: { x: 0, y: 40, width: 500, height: 850 }, inset: 32, lastZoom: 1, button: { x: 430, y: 835 }, updated: vi.fn(), applied: vi.fn() }
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
+      const first = h.driver.last('previewZoom')!.fit!.requestId
+      h.driver.emit({ kind: 'previewFitted', requestId: first, zoom: 0.6 })
+      act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, { ...fit, lastZoom: 0.6 }))
+      const second = h.driver.last('previewZoom')!.fit!.requestId
+      if (cause === 'timeout') act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      else h.driver.emit({ kind: 'previewFitted', requestId: second, zoom: 0.6, cancelled: true })
+      h.driver.emit({ kind: 'previewFitted', requestId: first, zoom: 0.3, update: 'reframe' })
+      h.driver.emit({ kind: 'previewFitted', requestId: second, zoom: 1, update: 'reset' })
+      expect(fit.updated).not.toHaveBeenCalled()
+      expect(fit.applied).toHaveBeenLastCalledWith(0.6, true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('releases Fit if the bridge loses the reply and ignores a late response', async () => {
@@ -42,10 +66,11 @@ describe('wearables domain', () => {
     const applied = vi.fn()
     vi.useFakeTimers()
     try {
-      act(() => h.session().backpack.zoom(1, 0.5, { panel: { x: 0, y: 0, width: 300, height: 500 }, inset: 32, applied }))
+      act(() => h.session().backpack.zoom(1, 0.5, { panel: { x: 0, y: 0, width: 300, height: 500 }, inset: 32, lastZoom: 0.63, button: { x: 240, y: 430 }, updated: vi.fn(), applied }))
       const requestId = h.driver.last('previewZoom')!.fit!.requestId
       act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
-      expect(applied).toHaveBeenCalledWith(1, true)
+      expect(h.driver.last('previewZoom')).toEqual({ kind: 'previewZoom', zoom: 0.63, anchor: 0.5 })
+      expect(applied).toHaveBeenCalledWith(0.63, true)
       h.driver.emit({ kind: 'previewFitted', requestId, zoom: 0.5 })
       expect(applied).toHaveBeenCalledTimes(1)
     } finally {
