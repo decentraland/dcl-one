@@ -1334,7 +1334,7 @@ export default function ItemDetail() {
                   {resaleLeads ? buyResale : null}
                   {awaitsResales ? (
                     <div aria-busy="true" data-testid="resales-loading">
-                      <Skeleton tone="overlay" className="shop-pdp__resale-wait" />
+                      <Skeleton className="shop-pdp__resale-wait" />
                     </div>
                   ) : null}
                   {makeOffer}
