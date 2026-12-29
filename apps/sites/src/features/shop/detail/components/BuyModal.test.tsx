@@ -243,6 +243,9 @@ describe("the dialog on a resale, which only MANA pays", () => {
     demo.chain.approvals.set(PERMISSION, false);
     await pressBuy(dialog);
     expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent("The seller isn't selling this item right now");
+    // Its Close and the head's: nothing to try again.
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.queryByTestId("authorize-step-action")).toBeNull();
     expect(signed(demo)).toEqual([]);
     expect(demo.relay.posts).toHaveLength(0);
@@ -255,8 +258,20 @@ describe("the dialog on a resale, which only MANA pays", () => {
     demo.chain.approvals.set(PERMISSION, false);
     await act(async () => fireEvent.click(approve));
     await waitFor(() => expect(document.body).toHaveTextContent(/The seller isn't selling this item right now/), { timeout: 5000 });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(signed(demo)).toEqual([]);
     expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("whose seller can't be read once Buy is pressed: it can be tried again", async () => {
+    const { demo } = buyResale("web3", 10n ** 21n);
+    const dialog = await settledDialog();
+    await waitFor(() => expect(within(dialog).getByTestId("buy-modal-buy")).toBeEnabled());
+    demo.chain.callAt = () => Promise.reject(new Error("offline"));
+    await pressBuy(dialog);
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 8000 })).toHaveTextContent("We couldn't check this listing, so nothing was bought. Try again in a moment.");
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(signed(demo)).toEqual([]);
   });
 
   it("sold by this very purchase, the listing is offered no more: opened again, the dialog still follows the purchase to its end", async () => {

@@ -317,7 +317,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} closeLabel={changed || phase.final ? "Close" : undefined} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

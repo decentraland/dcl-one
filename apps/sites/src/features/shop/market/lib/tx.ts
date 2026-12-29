@@ -113,7 +113,7 @@ export class ListingEndedError extends RefusedBeforeWallet {
   }
 }
 
-/** The seller holds the token and doesn't let the marketplace take it right now: the purchase wasn't signed or sent. It can be tried again. */
+/** The seller holds the token and doesn't let the marketplace take it right now: the purchase wasn't signed or sent. Another try now ends the same. */
 export class SellerPermissionOffError extends RefusedBeforeWallet {
   override name = "SellerPermissionOffError";
   readonly approvalSent: boolean;
@@ -207,7 +207,7 @@ export function walletRefused(e: unknown): boolean {
  * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
  * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
  * so that answer offers none. `clears`: what is still confirming is the clearing before that approval. `allows`: what that approval would allow.
- * `final`: another Buy can't succeed, as the token is reported or its listing is over.
+ * `final`: another Buy can't succeed now, as the token is reported, its listing is over or its seller isn't selling it.
  */
 export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string; clears: boolean; allows: bigint | null } | { kind: "error"; message: string; final?: true };
 
@@ -227,8 +227,8 @@ export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailur
   if (sent) return { kind: "pending", txHash: sent };
   // It ended right after an earlier allowance was cleared for it: both are said.
   if (e instanceof AllowanceClearedError && e.cause instanceof ListingEndedError) return { kind: "error", message: `${e.message} ${e.cause.message}`, final: true };
-  if (e instanceof AllowanceClearedError && (e.cause instanceof SellerPermissionOffError || e.cause instanceof SellerPermissionUnreadError)) return { kind: "error", message: `${e.message} ${e.cause.message}` };
-  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError ? { final: true } : {}) };
+  if (e instanceof AllowanceClearedError && (e.cause instanceof SellerPermissionOffError || e.cause instanceof SellerPermissionUnreadError)) return { kind: "error", message: `${e.message} ${e.cause.message}`, ...(e.cause instanceof SellerPermissionOffError ? { final: true } : {}) };
+  return { kind: "error", message: (e as Error)?.message || "We couldn't complete the purchase. Nothing was bought.", ...(endedByReport(e) || e instanceof ListingEndedError || e instanceof SellerPermissionOffError ? { final: true } : {}) };
 }
 
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {

@@ -2149,7 +2149,7 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
       turn(h, false);
       const requestApproval = vi.fn(async () => (cover(h), true));
       const deps = { ...h.deps, requestApproval, approvalStepAlways: true };
-      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF } });
+      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF, final: true } });
       expect(requestApproval).not.toHaveBeenCalled();
       nothingAsked(h);
       turn(h, true);
@@ -2187,7 +2187,7 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
       cover(h);
       return true;
     });
-    expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: AUTHORIZED_THEN_OFF } });
+    expect(await runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: AUTHORIZED_THEN_OFF, final: true } });
     nothingAsked(h);
   });
 
@@ -2198,7 +2198,7 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
     await vi.waitFor(() => expect(asked(h)).toHaveLength(1));
     turn(h, false);
     h.wallet.release();
-    expect(await run).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF } });
+    expect(await run).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF, final: true } });
     expect(h.relay.posts).toEqual([]);
     expect(h.wallet.sent).toEqual([]);
   });
@@ -2211,7 +2211,7 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
     await vi.waitFor(() => expect(asked(h)).toHaveLength(1));
     turn(h, false);
     h.wallet.release();
-    expect(await run).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF } });
+    expect(await run).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF, final: true } });
     expect(asked(h)).toHaveLength(1);
     expect(h.relay.posts).toEqual([]);
     expect(h.wallet.sent).toEqual([]);
@@ -2225,7 +2225,7 @@ describe("a resale whose seller stopped letting the marketplace take it", () => 
     const h = await harness({ method: "mana", offer });
     cover(h);
     turn(h, false);
-    expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, ...ctx } }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF } });
+    expect(await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, ...ctx } }, h.group, h.resolved)).toMatchObject({ status: "failed", failure: { kind: "refused", message: OFF, final: true } });
     nothingAsked(h);
   });
 

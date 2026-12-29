@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
 import { ReportedTokenError } from "../../market/lib/reported";
-import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
+import { ALLOWANCE_CLEARED, APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED, SALE_STILL_PENDING, SellerPermissionOffError, SellerPermissionUnreadError, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, type OrderPhase } from "../../market/purchase/executeOrder";
 import type { ManaWei } from "@shop/model/money";
@@ -323,10 +323,10 @@ describe("LandTradeBuy", () => {
     await act(async () => release());
     expect(sent).toEqual([]);
     // The revoked press ends on its failure. Its review could only say the listing changed, with Buy off: no Try again,
-    // and Cancel closes it.
+    // and Close closes it.
     expect(screen.getByText(/This purchase changed or was closed before this step, so nothing more was sent\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    await act(async () => fireEvent.click(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: "Close" })));
     expect(closed).toHaveBeenCalledOnce();
   });
 
@@ -1146,7 +1146,7 @@ describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", "This purchase changed or was closed before this step, so nothing more was sent."],
     ["after the approval went out", "Your MANA authorization went out, but this listing changed or its dialog closed first, so nothing was bought. Review it and buy again."],
-  ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Cancel alone", async (_when, message) => {
+  ])("changed while the wallet asks (%s), the press sends nothing more, says so, and offers Close alone", async (_when, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
     const sent: string[] = [];
@@ -1163,7 +1163,7 @@ describe("LandTradeBuy on a trade that changes", () => {
     expect(sent).toEqual([]);
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(opener).toHaveFocus();
   });
@@ -1171,7 +1171,7 @@ describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
     ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
-  ])("reported while the wallet asks (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
+  ])("reported while the wallet asks (%s), it says that and offers Close alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     const wallet = held<void>();
     vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
@@ -1190,14 +1190,14 @@ describe("LandTradeBuy on a trade that changes", () => {
   it.each([
     ["before the approval", false, "This item was reported as stolen, so this can't be completed."],
     ["after the approval went out", true, "Your MANA authorization went out, but this item was then reported as stolen, so nothing was bought. You can turn that authorization off in Settings."],
-  ])("found reported by the purchase itself (%s), it says that and offers Cancel alone", async (_when, approvalSent, message) => {
+  ])("found reported by the purchase itself (%s), it says that and offers Close alone", async (_when, approvalSent, message) => {
     const user = userEvent.setup();
     vi.mocked(buyTradeWithMana).mockRejectedValueOnce(new ReportedTokenError({ approvalSent }));
     await openFromPage(user);
     await user.click(screen.getByTestId("order-buy"));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(within(screen.getByTestId("buy-error").parentElement!).getByRole("button", { name: "Close" })).toBeEnabled();
   });
 
   it.each(["User rejected the request.", "The network is busy."])("unchanged, a failed press offers Try again, whose review buys it with one more sale: %s", async (failure) => {
@@ -1287,6 +1287,21 @@ describe("LandTradeBuy while its seller lets no marketplace take it", () => {
     }
     await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     expect(screen.queryByTestId("seller-permission")).toBeNull();
+  });
+
+  it.each([
+    ["off", new SellerPermissionOffError({ approvalSent: true }), false],
+    ["unread", new SellerPermissionUnreadError({ approvalSent: true }), true],
+  ] as const)("stopped once Buy is pressed (%s): only what can be read again is offered again", async (_stop, stopped, again) => {
+    vi.mocked(tradeSellerPermission).mockResolvedValue("on");
+    vi.mocked(buyTradeWithMana).mockRejectedValueOnce(stopped);
+    shows();
+    await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    const error = await screen.findByTestId("buy-error");
+    expect(error).toHaveTextContent(stopped.message);
+    expect(screen.queryAllByRole("button", { name: "Try again" })).toHaveLength(again ? 1 : 0);
+    expect(screen.queryAllByRole("button", { name: "Cancel" })).toHaveLength(again ? 1 : 0);
   });
 
   it("holds Buy while it is read", async () => {

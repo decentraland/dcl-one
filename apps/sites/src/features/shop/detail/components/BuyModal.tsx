@@ -473,6 +473,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const asked = changed ? null : (splitAuthorization(combined, name) ?? (co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], () => name)));
   const steps = usePurchaseSteps(asked, () => busy, co.session.kind === "web2");
 
+  // What stopped it can't be tried again now: only closing is offered.
+  const ended = run.kind !== "error" && !outage && !gone && result?.status === "failed" && !!result.failure.final;
   const title = steps ? PURCHASE_STEPS_TITLE : phase === "complete" ? TEXT.titleComplete : phase === "error" ? TEXT.titleError : phase === "nofunds" ? TEXT.titleNoFunds : TEXT.titleBuy;
   const processingText = resume ? TEXT.completingResume : TEXT.completing;
   const lost = unanswered(co.checkout?.groups[0], !!services.locks);
@@ -542,8 +544,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
           <ErrorBody
             message={run.kind === "error" ? run.message : outage ? TEXT.outage : gone ? TEXT.gone : result?.status === "failed" ? result.failure.message : null}
             link={run.kind === "error" && run.held ? { href: run.held.href, label: `Open ${run.held.name}` } : undefined}
+            closeLabel={ended ? TEXT.close : undefined}
             onClose={close}
-            onRetry={() => {
+            onRetry={ended ? undefined : () => {
               // The split's failure goes back to the method step; the checkout's own retries in its place.
               if (run.kind === "error") combined.reset();
               else if (outage || gone) co.revalidate();

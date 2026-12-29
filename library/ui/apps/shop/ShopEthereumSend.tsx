@@ -459,6 +459,7 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
   if (!charged) {
     // Nothing went, so the record wasn't handed over now: it was already the other account's when this was reviewed.
     if (state.cause === 'record-moved') return 'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged.'
+    if (state.cause === 'not-selling') return `${REFUSED[state.cause]}. Nothing was charged.`
     return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
   }
   // A step that was turned down is an earlier try's, kept as a failure is read again (after Try again, after Check again,

@@ -374,7 +374,7 @@ describe("a seller who doesn't let the marketplace take the token", () => {
       listen();
       const phases: string[] = [];
       const failed = await buyerOf(kind)(wallet, (phase) => phases.push(phase)).catch((e: unknown) => e);
-      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message });
+      expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message, ...(message === UNREAD ? {} : { final: true }) });
       expect(phases).toEqual(["checking"]);
       expect(asked(wallet)).toEqual([]);
     }
@@ -385,7 +385,7 @@ describe("a seller who doesn't let the marketplace take the token", () => {
     chain.allowance = 0n;
     listen();
     const failed = await buyerOf(kind)(wallet, (phase) => void (phase === "approving" && stop(chain.listing, kind))).catch((e: unknown) => e);
-    expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: went });
+    expect(purchaseFailure(failed, null)).toEqual({ kind: "error", message: went, ...(went === UNREAD_WENT ? {} : { final: true }) });
     expect(asked(wallet)).toEqual(["approve"]);
   });
 
@@ -395,7 +395,7 @@ describe("a seller who doesn't let the marketplace take the token", () => {
     listen();
     const failed = await buyerOf(kind)(wallet, (phase) => void (phase === "clearing" && (chain.listing.all = false))).catch((e: unknown) => e);
     const ended = purchaseFailure(failed, null);
-    expect(ended).toEqual({ kind: "error", message: expect.stringMatching(/^Your earlier MANA authorization was cleared, and the new one didn't go through\. Nothing else was sent\./) });
+    expect(ended).toEqual({ kind: "error", message: expect.stringMatching(/^Your earlier MANA authorization was cleared, and the new one didn't go through\. Nothing else was sent\./), final: true });
     expect(ended).toMatchObject({ message: expect.stringContaining(OFF) });
     expect(asked(wallet)).toEqual(["approve"]);
   });

@@ -562,12 +562,16 @@ describe('ShopEthereumSend', () => {
   it.each([
     ['sold', 'Someone else bought it first'],
     ['listing-ended', 'The listing is no longer available'],
-    ['not-selling', "The seller isn't selling this item right now"],
     ['name-taken', 'Someone else registered this NAME first'],
     ['reported', 'This item was reported as stolen']
   ] as const)('should say why it was stopped before anything was sent when the check found it %s', (cause, lead) => {
     render(<ShopEthereumSend state={{ kind: 'failed', reason: 'rejected', cause, steps: [] }} onClose={noop} />)
     expect(screen.getByTestId('ethereum-send')).toHaveTextContent(`${lead}, so nothing was sent. Nothing was charged.`)
+  })
+
+  it("should say once that nothing went when the seller isn't selling it", () => {
+    render(<ShopEthereumSend state={{ kind: 'failed', reason: 'rejected', cause: 'not-selling', steps: [] }} onClose={noop} />)
+    expect(screen.getByText("The seller isn't selling this item right now. Nothing was charged.")).toBeInTheDocument()
   })
 
   it('should say why the rest was stopped after a paid approval, without saying nothing was charged', () => {
