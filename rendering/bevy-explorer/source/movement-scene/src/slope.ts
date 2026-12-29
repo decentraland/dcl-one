@@ -1,7 +1,7 @@
 // The avatar on a face too steep to stand on (ground.ts, steepAngle and steepNormal). It slides down the face, speeding
 // up at g along it (src/vertical.ts), and is in the air for the jump: the jump from the ground waits for the coyote
-// time to pass, and the glider does not open. Faces that hold it still (a groove, a corner) leave it stuck, which
-// counts as ground.
+// time to pass, and the glider does not open; one already open glides on along the face (vertical.ts, underGlider).
+// Faces that hold it still (a groove, a corner) leave it stuck, which counts as ground.
 import { Vector3 } from '@dcl/sdk/math';
 import { prevActualVelocity, prevRequestedVelocity } from '.';
 import { SLIDE_ANGLE, STUCK_ASK_SPEED, STUCK_HELD, STUCK_SPEED, VEC3_ZERO } from './constants';
@@ -54,8 +54,7 @@ export const slope: Slope = noSlope();
 
 // `angle`: of the steep face the avatar rests on this tick (ground.ts, steepAngle and steepNormal; 0: none, or the
 // avatar is on the ground, climbing a step or pushed up). The move is the engine's report of the last frame, the
-// velocity it applied and the one the avatar moved at: the transform the scene is sent changes only once the avatar has
-// moved 0.01 m, or turned over 0.0001 rad, from the last one sent, so a slow slide reads there as no move on most ticks.
+// velocity it applied and the one the avatar moved at.
 export function updateSlope(angle: number) {
   nextSlope(slope, angle, Vector3.length(prevActualVelocity), steepNormal,
     angle > 0 ? alongFace(prevRequestedVelocity, steepNormal) : 0);

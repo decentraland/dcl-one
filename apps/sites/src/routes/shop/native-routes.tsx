@@ -8,6 +8,8 @@ import {
   type RouteObject,
 } from "react-router";
 
+import { Button } from "@dcl/one-ui";
+
 import ShopChrome from "./frames/ShopChrome";
 import type { ShopHost } from "./native-contract";
 import { nativeShopPages } from "./native-pages";
@@ -35,9 +37,9 @@ function Failure() {
           ? error.message
           : "This screen is unavailable. Please try again."}
       </p>
-      <button type="button" onClick={() => void retry.revalidate()}>
+      <Button size="md" onClick={() => void retry.revalidate()}>
         Try again
-      </button>
+      </Button>
     </section>
   );
 }

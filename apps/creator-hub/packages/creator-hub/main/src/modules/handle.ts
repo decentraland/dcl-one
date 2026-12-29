@@ -21,14 +21,20 @@ const CONTENT_CHANNELS = new Set<keyof Ipc>([
   'electron.fetchAuthIdentity',
 ]);
 
-function shortenDataUrl(value: unknown) {
+// Sent many times a second while a scene that logs every frame plays: a line each would push
+// everything else out of the log an issue report attaches. Their errors are still logged.
+const UNLOGGED_CHANNELS = new Set<keyof Ipc>(['console.pushSceneLogs']);
+
+/** Data URLs and binary values (an imported texture's bytes) are logged as their size alone. */
+function shortenData(value: unknown) {
+  if (ArrayBuffer.isView(value)) return `[${value.byteLength} bytes]`;
   if (typeof value !== 'string' || !value.startsWith('data:')) return value;
   return `[data:${value.slice(5, value.search(/[;,]|$/))}, ${value.length} bytes]`;
 }
 
 /**
  * Renders IPC arguments for the log. Credential-shaped values and contact details are
- * masked and data URLs shortened, because these lines land in the electron log on disk,
+ * masked and data URLs and binary values shortened, because these lines land in the electron log on disk,
  * which issue reports attach.
  */
 export function formatArgs(args: unknown[]): string {
@@ -36,7 +42,7 @@ export function formatArgs(args: unknown[]): string {
     .map(
       (arg, idx) =>
         `args[${idx}]=${JSON.stringify(arg, (key, value) =>
-          SENSITIVE_KEY.test(key) ? '[redacted]' : shortenDataUrl(value),
+          SENSITIVE_KEY.test(key) ? '[redacted]' : shortenData(value),
         )}`,
     )
     .join(' ');
@@ -56,7 +62,9 @@ export async function handle<T extends keyof Ipc>(
 ) {
   ipcMain.handle(channel, async (event, ...args) => {
     try {
-      log.info(`[IPC] channel=${channel} ${logArgs(channel, args)}`.trim());
+      if (!UNLOGGED_CHANNELS.has(channel)) {
+        log.info(`[IPC] channel=${channel} ${logArgs(channel, args)}`.trim());
+      }
       const value = await handler(event, ...(args as Parameters<Ipc[T]>));
       const result: IpcResult<typeof value> = {
         success: true,

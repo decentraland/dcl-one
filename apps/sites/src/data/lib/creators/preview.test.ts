@@ -11,6 +11,7 @@ import {
   isModelFailure,
   retryWhilePreviewReloads,
   toEmoteWithBlobs,
+  toWearableWithBlobs,
   type UnsavedFiles
 } from './preview'
 import { ItemType, type Item } from './items'
@@ -68,6 +69,14 @@ describe('toEmoteWithBlobs', () => {
   })
 })
 
+describe('toWearableWithBlobs', () => {
+  it('tells the renderer whether the item draws its vertex colours, off unless asked', () => {
+    const contents = { 'hat.glb': new Blob(['glb']) }
+    expect(toWearableWithBlobs(contents).data).toMatchObject({ useVertexColor: false })
+    expect(toWearableWithBlobs(contents, 'draft', { useVertexColor: true }).data).toMatchObject({ useVertexColor: true })
+  })
+})
+
 describe('itemToDefinition', () => {
   it('resolves every content path to its storage url and keeps the item id', () => {
     const definition = itemToDefinition(wearable)
@@ -86,6 +95,24 @@ describe('itemToDefinition', () => {
   it('encodes definitions the way the preview url expects', () => {
     const definition = itemToDefinition(wearable)
     expect(JSON.parse(atob(definitionToBase64(definition)))).toEqual(definition)
+  })
+})
+
+describe('an item with changes never sent to review', () => {
+  const source = (unsentChanges: Item['unsentChanges']) => ({
+    kind: 'items' as const,
+    items: [{ ...wearable, unsentChanges }]
+  })
+
+  it('never goes by URL while the changes are what shows', () => {
+    expect(buildPreviewOptions(source('visible'), avatar, PreviewEmote.IDLE).base64s).toEqual([])
+    const drafts = { w1: { 'male/hat.glb': new Blob(['glb']) } }
+    const male = { ...avatar, bodyShape: BodyShape.MALE }
+    expect(buildPreviewOptions({ ...source('visible'), drafts }, male, PreviewEmote.IDLE).blobs).toHaveLength(1)
+  })
+
+  it('goes by URL as its approved version', () => {
+    expect(buildPreviewOptions(source('approved'), avatar, PreviewEmote.IDLE).base64s).toHaveLength(1)
   })
 })
 

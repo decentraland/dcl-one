@@ -1,10 +1,11 @@
 //! realm-provider: `GET /main/about` (also `/main` and `/about`), the realm
-//! doc unity-explorer boots Genesis City from; `GET /realms`; `GET /status`.
-//! Anything else answers upstream's `404 Not found` (`/main/preview-wearables`
-//! in the boot corpus). The content block reads the node's sync status
-//! directly: `healthy`/`acceptingUsers` require `Syncing` content and, when
-//! attached, a healthy comms core. Discovery counts use that same core probe.
+//! doc unity-explorer boots Genesis City from; `GET /realms`, `GET /status`
+//! and service probes. Serve adds the statistics handler for `/hot-scenes`.
+//! The content block reads the node's sync status
+//! directly. Entry requires `Syncing` content and, when attached, a healthy
+//! comms core. A 503 keeps the diagnostic document and the same core counts.
 
+use crate::shared::health::{SERVER_PASS, status_checks_router_with};
 use crate::shared::routing::{erase, get};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -124,7 +125,8 @@ pub struct AboutComms {
     pub protocol: String,
     pub users_count: u64,
     pub adapter: String,
-    pub fixed_adapter: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_adapter: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,6 +173,7 @@ pub fn routes() -> Router<Shared> {
         .route("/status", get(status))
         // Upstream's `/ping`: 200 with the path as its body.
         .route("/ping", get(|| async { "/ping" }))
+        .merge(status_checks_router_with(SERVER_PASS).with_state(()))
         .fallback(erase(not_found))
 }
 
@@ -272,8 +275,15 @@ pub fn about(state: &Shared) -> AboutResponse {
     }
 }
 
-async fn main_about(State(state): State<Shared>) -> Json<AboutResponse> {
-    Json(about(&state))
+async fn main_about(State(state): State<Shared>) -> (StatusCode, Json<AboutResponse>) {
+    state.content.sync.refresh().await;
+    let doc = about(&state);
+    let status = if doc.healthy {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(doc))
 }
 
 async fn realms(State(state): State<Shared>) -> Json<Vec<RealmEntry>> {

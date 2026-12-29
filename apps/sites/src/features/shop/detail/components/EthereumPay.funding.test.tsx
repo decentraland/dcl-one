@@ -12,6 +12,7 @@ import { LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { landNetwork } from "@shop/land/contracts";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { nodeOrder, transakNode, widgetSays } from "../../mana/buyManaTestkit";
+import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
 import { readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../../mana/pendingManaOrder";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
@@ -30,7 +31,7 @@ type Props = Parameters<typeof EthereumPay>[0];
 const SHORT = { mana: { needed: 120n * MANA, balance: 0n }, eth: { likelyFee: 10n ** 15n, maxFee: 2n * 10n ** 15n, balance: 0n } };
 const refresh = vi.fn();
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  state.view = { funds: SHORT, review: null, usd: undefined, send: null, tryAgain: null, lost: false, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, refresh, confirm: vi.fn(), confirmFee: vi.fn(), ...over };
+  state.view = { funds: SHORT, review: null, usd: {}, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, refresh, confirm: vi.fn(), confirmFee: vi.fn(), ...over };
 };
 const props: Props = {
   open: true,
@@ -45,14 +46,14 @@ const props: Props = {
 function mount() {
   const client = new QueryClient();
   const invalidate = vi.spyOn(client, "invalidateQueries");
-  const tree = () => (
+  const tree = (over: Partial<Props> = {}) => (
     <QueryClientProvider client={client}>
-      <EthereumPay {...props} />
+      <EthereumPay {...props} {...over} />
     </QueryClientProvider>
   );
   const view = render(tree());
   refresh.mockClear();
-  return { invalidate, update: () => view.rerender(tree()) };
+  return { invalidate, update: (over: Partial<Props> = {}) => view.rerender(tree(over)) };
 }
 const kept = (over: Partial<PendingManaOrder> = {}): PendingManaOrder => ({ orderId: "e-1", network: "ethereum", startedAt: Date.now() - 1_000, hint: null, ...over });
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -86,6 +87,29 @@ describe("EthereumPay, short of MANA or ETH", () => {
     expect(node.widgets()).toBe(1);
   });
 
+  it("should open no new order once the token is reported, with the introduction open or Transak on its way", async () => {
+    const { update } = mount();
+    press("Buy ETH");
+    act(() => update({ reported: true }));
+    expect(screen.queryByRole("dialog", { name: "Buy ETH" })).toBeNull();
+    expect(screen.getByTestId("ethereum-checks")).toBeInTheDocument();
+    expect(node.widgets()).toBe(0);
+    act(() => update());
+    press("Buy ETH");
+    press("Continue to Transak");
+    act(() => update({ reported: true }));
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+    expect(screen.queryByTitle("Transak checkout")).toBeNull();
+  });
+
+  it("should keep following an order opened before the token was reported", async () => {
+    writePendingManaOrder(ACCOUNT, kept(), "ETH");
+    const { update } = mount();
+    press("View status");
+    act(() => update({ reported: true }));
+    expect(screen.getByRole("dialog", { name: "Your ETH is on its way!" })).toBeInTheDocument();
+  });
+
   it("should tell the end of an order it finds here, then read the funds again", async () => {
     writePendingManaOrder(ACCOUNT, kept(), "ETH");
     node.answer((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 0.02, cryptoCurrency: "ETH", network: "ethereum" }));
@@ -108,6 +132,33 @@ describe("EthereumPay, short of MANA or ETH", () => {
     expect(readPendingManaOrder(ACCOUNT, "ETH")).toBeNull();
   });
 
+  it("should keep a slow order on its way after half an hour, and not offer to pay again", async () => {
+    writePendingManaOrder(ACCOUNT, kept({ startedAt: Date.now() - TRANSAK_FOLLOW_MS - 1 }), "ETH");
+    mount();
+    expect(screen.getByRole("button", { name: "View status" })).toBeInTheDocument();
+    await waitFor(() => expect(node.reads("e-1")).toBe(1));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "View status" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buy ETH" })).not.toBeInTheDocument();
+    expect(readPendingManaOrder(ACCOUNT, "ETH")?.orderId).toBe("e-1");
+  });
+
+  it.each(["in the checks", "with its status open"])("should keep an order on its way when its half hour passes %s", async (where) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    writePendingManaOrder(ACCOUNT, kept({ startedAt: Date.now() - TRANSAK_FOLLOW_MS + 3_000 }), "ETH");
+    mount();
+    await screen.findByRole("button", { name: "View status" });
+    const watching = where !== "in the checks";
+    if (watching) press("View status");
+    for (let step = 0; step < 12; step++) await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    expect(node.reads("e-1")).toBeGreaterThan(1);
+    expect(readPendingManaOrder(ACCOUNT, "ETH")?.orderId).toBe("e-1");
+    if (watching) press("Back to your purchase");
+    expect(screen.getByRole("button", { name: "View status" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buy ETH" })).not.toBeInTheDocument();
+  }, 20_000);
+
   it("should go back to Buy ETH by itself once it learns the order was never paid", async () => {
     writePendingManaOrder(ACCOUNT, kept({ hint: "closed" }), "ETH");
     node.answer((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" }));
@@ -129,7 +180,7 @@ describe("EthereumPay, short of MANA or ETH", () => {
 
   it("should tell how an order opened from the moved fee ended, and not go back to the review", async () => {
     const ready = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
-    const review = { spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
+    const review = { allowanceLeft: null, spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
     show({ funds: ready, review });
     const { update } = mount();
     press("Continue");
@@ -149,7 +200,7 @@ describe("EthereumPay, short of MANA or ETH", () => {
 
   it("should go back to the checks when buying from the moved fee is closed without paying", () => {
     const funds = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 10n ** 15n, maxFee: 2n * 10n ** 15n, balance: 0n } };
-    const review = { spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
+    const review = { allowanceLeft: null, spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
     show({ funds: { ...funds, eth: { ...funds.eth, balance: 10n ** 18n } }, review });
     const { update } = mount();
     press("Continue");

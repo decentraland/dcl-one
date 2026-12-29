@@ -4,10 +4,9 @@
 //! fake renderer) and another serves.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
-use catalyst::db::scratch::{OwnedDatabase, Schema};
+use crate::serve::{self, FleetDb, free_port, tail};
 use catalyst::explore::imposters::zips;
 use reqwest::StatusCode;
 use tokio::process::{Child, Command};
@@ -41,14 +40,6 @@ struct Node {
     url: String,
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -56,15 +47,9 @@ fn client() -> reqwest::Client {
         .unwrap()
 }
 
-fn tail(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(20)..].join("\n")
-}
-
 /// A serve process over `shared`, its own state under `root/name`.
 async fn start(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     shared: &Path,
@@ -72,21 +57,21 @@ async fn start(
 ) -> Node {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
-    let port = free_port();
+    serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
         .current_dir(&home)
         .env("DATABASE_URL", &db.url)
         .env("HTTP_SERVER_HOST", "127.0.0.1")
-        .env("HTTP_SERVER_PORT", port.to_string())
         .env("SERVE_METRICS_BIND", "127.0.0.1:0")
         .env("FLEET_JOBS_ENABLED", "false")
         .env("LIVEKIT_ALLOW_DEV_CREDS", "true")
         .env("ENCRYPTION_KEY", "07".repeat(32))
         .env("SESSION_SECRET", uuid::Uuid::new_v4().simple().to_string())
         .env("SERVE_UNSYNCED", "true")
-        .env("SERVE_STANDALONE", "true")
+        .env("NATS_URL", &db.nats_url)
+        .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
         .env("FLEET_API_PROCESSES", "2")
         .env("JOB_LEASE_NAMESPACE", db.name())
         .env("AB_CDN_CACHE_DIR", home.join("cdn"))
@@ -96,33 +81,11 @@ async fn start(
         .env("IMPOSTERS_DIR", shared)
         .env("TEMP", &home)
         .env("TMP", &home)
-        .env("TMPDIR", &home)
-        .kill_on_drop(true)
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(home.join("serve.log")).unwrap());
+        .env("TMPDIR", &home);
     for (key, value) in extra {
         cmd.env(key, value);
     }
-    let mut child = cmd.spawn().unwrap();
-    let url = format!("http://127.0.0.1:{port}");
-    let client = client();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "serve {name} exited during startup: {}",
-                tail(&home.join("serve.log"))
-            );
-            if let Ok(resp) = client.get(format!("{url}/health")).send().await
-                && resp.status() == StatusCode::OK
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .expect("serve did not become healthy");
+    let (child, url) = serve::start(cmd, name, &home.join("serve.log"), free_port()).await;
     Node { child, url }
 }
 
@@ -176,7 +139,7 @@ async fn seeded_tiles_are_served_by_every_process_in_every_spelling() {
     let Some(root) = fixture("imposters-serve-seed") else {
         return;
     };
-    let Some(db) = OwnedDatabase::new("imposters_serve_seed", Schema::Full, 2).await else {
+    let Some(db) = FleetDb::new("imposters_serve_seed", 2).await else {
         return;
     };
     let shared = root.join("shared");
@@ -322,7 +285,7 @@ async fn a_tile_one_process_bakes_another_serves() {
     let Some(root) = fixture("imposters-serve-bake") else {
         return;
     };
-    let Some(db) = OwnedDatabase::new("imposters_serve_bake", Schema::Full, 2).await else {
+    let Some(db) = FleetDb::new("imposters_serve_bake", 2).await else {
         return;
     };
     let shared = root.join("shared");

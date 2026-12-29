@@ -119,7 +119,9 @@ describe("the Shop overview", () => {
 
   it("empty: new drops are on the way", async () => {
     overview("empty");
-    expect(await screen.findByTestId("overview-empty")).toHaveTextContent("New drops are on the way");
+    const empty = await screen.findByTestId("overview-empty");
+    expect(empty).toHaveTextContent("New drops are on the way");
+    expect(within(empty).getByRole("link", { name: "Browse Collectibles" })).toHaveAttribute("href", "/shop/items");
     expect(screen.queryByTestId("trending-rail")).toBeNull();
   });
 

@@ -1,14 +1,15 @@
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 
-import { ai, fs, editor, consoleWindow, misc, pkg } from '#preload';
+import type { TextureResizeRequest, TextureTools } from '/shared/types/optimizer';
+import { ai, fs, editor, consoleWindow, misc, optimizer, pkg } from '#preload';
 
 import { type Project } from '/shared/types/projects';
 import type { AiAssetMention } from '/shared/types/ai';
 import type { RecordedEvent } from '/shared/types/recording';
 import { PACKAGES } from '/shared/types/pkg';
 import { getPath, getWritablePath } from '../';
-import type { Severity } from '../../store/snackbar/types';
+import type { Severity, SmartItemsNotice } from '../../store/snackbar/types';
 import { store } from '../../store';
 import { getOpenProject } from '/@/lib/open-project';
 import { actions as aiActions } from '../../store/ai';
@@ -45,10 +46,14 @@ export enum Method {
   MENTION_ASSET = 'mention_asset',
   COPY_TO_CLIPBOARD = 'copy_to_clipboard',
   SET_CONSOLE_WINDOW_OPEN = 'set_console_window_open',
+  PUSH_SCENE_CONSOLE = 'push_scene_console',
   NOTIFY_SCENE_METADATA = 'notify_scene_metadata',
   NOTIFY_READY = 'notify_ready',
   NOTIFY_SCENE_EDITED = 'notify_scene_edited',
   RECORD_EVENTS = 'record_events',
+  GET_TEXTURE_TOOLS = 'get_texture_tools',
+  RESIZE_TEXTURES = 'resize_textures',
+  NOTIFY_SMART_ITEMS = 'notify_smart_items',
 }
 
 export type Params = {
@@ -68,10 +73,14 @@ export type Params = {
   [Method.MENTION_ASSET]: AiAssetMention;
   [Method.COPY_TO_CLIPBOARD]: { text: string };
   [Method.SET_CONSOLE_WINDOW_OPEN]: { open: boolean };
+  [Method.PUSH_SCENE_CONSOLE]: SceneConsoleOutput;
   [Method.NOTIFY_SCENE_METADATA]: { title: string; scene?: Project['scene'] };
   [Method.NOTIFY_READY]: Record<string, never>;
   [Method.NOTIFY_SCENE_EDITED]: Record<string, never>;
   [Method.RECORD_EVENTS]: { events: RecordedEvent[] };
+  [Method.GET_TEXTURE_TOOLS]: Record<string, never>;
+  [Method.RESIZE_TEXTURES]: { textures: TextureResizeRequest[] };
+  [Method.NOTIFY_SMART_ITEMS]: SmartItemsNotice;
 };
 
 export type Result = {
@@ -94,10 +103,14 @@ export type Result = {
   [Method.MENTION_ASSET]: void;
   [Method.COPY_TO_CLIPBOARD]: void;
   [Method.SET_CONSOLE_WINDOW_OPEN]: void;
+  [Method.PUSH_SCENE_CONSOLE]: void;
   [Method.NOTIFY_SCENE_METADATA]: void;
   [Method.NOTIFY_READY]: void;
   [Method.NOTIFY_SCENE_EDITED]: void;
   [Method.RECORD_EVENTS]: void;
+  [Method.GET_TEXTURE_TOOLS]: TextureTools;
+  [Method.RESIZE_TEXTURES]: { textures: Uint8Array[] };
+  [Method.NOTIFY_SMART_ITEMS]: void;
 };
 
 // The AI assistant's quick actions (its "Plan Game" and "Promote Game" buttons).
@@ -109,12 +122,23 @@ const DCL_IGNORE_FILE = '.dclignore';
 // A publish list is a few dozen lines; anything near this is not one the editor wrote.
 const MAX_PUBLISH_RULES_LENGTH = 64 * 1024;
 
+/** What the scene played inside the editor logged (the inspector's `push_scene_console`). */
+export type SceneConsoleOutput = {
+  logs: string[];
+  // The lines start a new run: they replace those of the last one.
+  newRun: boolean;
+  // The user pressed Play for this run: bring the console into view.
+  open: boolean;
+};
+
 export type SceneRpcServerCallbacks = {
   // The inspector's scene RPC server is up and can take pushes (fires again for every
   // reloaded iframe).
   onReady?: () => void;
   // The user changed the scene; the data layer is writing it to disk.
   onSceneEdited?: () => void;
+  // The scene played inside the editor logged something, or a run of it started.
+  onSceneConsole?: (output: SceneConsoleOutput) => void;
 };
 
 /** Whether an entry of an inspector `record_events` batch is shaped like an event at all. */
@@ -123,6 +147,7 @@ function isRecordedEvent(event: unknown): event is RecordedEvent {
 }
 
 /** Identifies a layout regardless of the order its parcels are listed in. */
+
 const layoutKey = (scene: { base: string; parcels: string[] } | undefined) =>
   scene ? `${scene.base}|${[...scene.parcels].sort().join(';')}` : undefined;
 
@@ -238,6 +263,10 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
       );
     });
 
+    this.handle('notify_smart_items', async notice => {
+      store.dispatch(snackbarActions.setSmartItemsNotice({ path: project.path, notice }));
+    });
+
     this.handle('broadcast_mobile_debug_command', async ({ cmd, args }) => {
       return editor.broadcastMobileDebugCommand(cmd, args);
     });
@@ -281,6 +310,18 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
 
     this.handle('optimize_scene', async () => {
       store.dispatch(optimizerActions.open());
+    });
+
+    // The import dialog resizes a model's textures that break the size constraints with the
+    // optimizer's toolchain. It asks first whether the toolchain is here, to say so when the
+    // import will download it.
+    this.handle('get_texture_tools', async () => {
+      const { status, downloadSizeMb } = await optimizer.tools();
+      return { installed: status === 'ready', downloadSizeMb };
+    });
+
+    this.handle('resize_textures', async ({ textures }) => {
+      return { textures: await optimizer.resizeTextures(textures) };
     });
 
     this.handle('prompt_assistant', async ({ text }) => {
@@ -330,6 +371,11 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
       } catch (error) {
         console.error('[SceneRpc] Failed to toggle the detached console window', error);
       }
+    });
+
+    this.handle('push_scene_console', async ({ logs, newRun, open }) => {
+      if (!Array.isArray(logs) || !logs.every(line => typeof line === 'string')) return;
+      callbacks.onSceneConsole?.({ logs, newRun: newRun === true, open: open === true });
     });
 
     this.handle('set_ui_designer_mode', async ({ open }) => {

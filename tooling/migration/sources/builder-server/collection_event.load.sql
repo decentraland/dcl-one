@@ -6,7 +6,7 @@ FROM stage s
 JOIN builder.collections c ON c.id = s.collection_id
 WHERE s.type IN ('collection.published', 'review.human_required', 'review.automated_started',
                  'review.automated_passed', 'review.automated_rejected', 'review.automated_error',
-                 'review.appeal_requested', 'review.assigned', 'review.approved', 'review.rejected',
+                 'review.approval_requested', 'review.appeal_requested', 'review.assigned', 'review.approved', 'review.rejected',
                  'changes.submitted', 'review.comment')
   AND s.actor IN ('creator', 'curator', 'validator', 'system')
   AND jsonb_typeof(s.payload) = 'object'

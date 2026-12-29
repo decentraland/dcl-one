@@ -115,10 +115,13 @@ IMAGES_PACKAGING = (
     'flake.*', 'rust-toolchain*', 'infra/packages/**', 'infra/containers/**', '.cargo/**',
     'services/catalyst/rust-toolchain*', 'services/catalyst/Cargo.*', 'services/catalyst/**/Cargo.toml',
     'library/**/Cargo.toml', 'apps/dcl-scene-cli/Cargo.toml',
-    # cast-bot's lock, and the patched LiveKit SDK it builds from (infra/packages/cast-bot.nix).
+    # The media relay's Go dependencies, the presentation bot's lock and its patched LiveKit SDK.
+    'services/catalyst/cast-relay/go.mod', 'services/catalyst/cast-relay/go.sum',
     'services/catalyst/cast-bot/Cargo.lock', 'rendering/bevy-explorer/patches/client-sdk-rust/**',
     'tooling/patched-sources.py',
     'apps/sites/package.json', 'apps/sites/pnpm-lock.yaml', 'apps/sites/pnpm-workspace.yaml', 'apps/sites/.npmrc',
+    # Sites installs the rule book as a directory dependency (infra/packages/sites.nix).
+    'library/wearable-validator/package.json',
     PLAY_HOST + 'package.json', PLAY_HOST + 'pnpm-lock.yaml',
     # The UI gallery Sites serves (infra/packages/ui-gallery.nix) pins library/ui's dependency set.
     'library/ui/package.json', 'library/ui/pnpm-lock.yaml', 'library/ui/pnpm-workspace.yaml',

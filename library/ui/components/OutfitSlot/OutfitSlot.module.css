@@ -1,0 +1,294 @@
+/* Figma's OutfitSlot: a 237×360 card at 16px corners.
+   - Empty: 5% white under a 2px dashed rim of 40% white (8px dashes, 8px gaps), the 160×280 silhouette 13px down
+     in 40% black, and "Empty Slot" (16px, 60% white) in the middle.
+   - SaveIdle and SaveHover (an inviting slot, a hovered or focused empty one): 10% and 20% white under a 4px rim of
+     10% white inside, the 60px add mark 132px down and SAVE OUTFIT (16px semibold) 16px under it.
+   - Saving: the same plate with a 34px spinner 197px down.
+   - Outfit: #691fa9 under a 3px rim of 10% white inside, with a 30% pink (#ff4bed) glow blurred 100px off its
+     bottom right corner.
+   - HoverOutfit: a 4px glow of a pink-to-purple gradient (#ff427b, #dc0ee0 at 56%, #7d089b) around the card, blurred
+     6px, the 32px delete button 10px from the top right, and EQUIP. The design draws EQUIP under the card; with
+     two rows of slots 30px apart it would cover the row below, so it sits inside the card, 10px from its bottom.
+   The equipped outfit is ringed in the brand's colour, which the design does not draw.
+   The 5% white, #691fa9, the pinks and purples, the blurs and the sizes have no token. These rules sit outside the cascade
+   layer: the slot's parts are native buttons, which a host's own reset would otherwise restyle. */
+.root {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 237px;
+  height: 360px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--dcl-radius-lg);
+  background: none;
+  color: var(--dcl-neutrals-snow);
+  font: inherit;
+}
+
+.locked {
+  pointer-events: none;
+  cursor: default;
+}
+
+.skeleton {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.plate,
+.invite,
+.empty:is(:hover, :focus-visible) {
+  background: var(--dcl-transparencies-white-10);
+  box-shadow: inset 0 0 0 4px var(--dcl-transparencies-white-10);
+}
+
+.plate {
+  display: flex;
+  justify-content: center;
+}
+
+.spinner {
+  margin-top: 197px;
+}
+
+.empty {
+  background: rgba(255, 255, 255, 0.05);
+  text-align: center;
+  cursor: pointer;
+}
+
+.empty:hover {
+  background: var(--dcl-transparencies-white-20);
+}
+
+.empty:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+
+.dashes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--dcl-transparencies-white-40);
+  stroke-width: 2px;
+  stroke-dasharray: 8 8;
+  pointer-events: none;
+}
+
+.silhouette {
+  position: absolute;
+  left: 38.5px;
+  top: 13px;
+  width: 160px;
+  height: 280px;
+  background: var(--dcl-transparencies-black-40);
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+}
+
+.emptyText {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 157px;
+  color: var(--dcl-transparencies-white-60);
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.save {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 132px;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.addIcon {
+  display: flex;
+  width: 60px;
+  height: 60px;
+}
+
+.addIcon > * {
+  width: 100%;
+  height: 100%;
+}
+
+.invite .dashes,
+.invite .silhouette,
+.invite .emptyText,
+.empty:is(:hover, :focus-visible) .dashes,
+.empty:is(:hover, :focus-visible) .silhouette,
+.empty:is(:hover, :focus-visible) .emptyText {
+  display: none;
+}
+
+.invite .save,
+.empty:is(:hover, :focus-visible) .save {
+  display: flex;
+}
+
+.glow {
+  position: absolute;
+  inset: -4px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #ff427b 1%, #dc0ee0 56%, #7d089b 100%);
+  opacity: 0;
+  transition: opacity 100ms linear;
+  pointer-events: none;
+}
+
+/* the gradient again, blurred 6px, under the sharp one */
+.glow::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  filter: blur(6px);
+}
+
+.card {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #691fa9;
+  box-shadow: inset 0 0 0 3px var(--dcl-transparencies-white-10);
+  pointer-events: none;
+}
+
+.pink {
+  position: absolute;
+  left: 213px;
+  top: 302px;
+  width: 188px;
+  height: 244px;
+  border-radius: 50%;
+  background: #ff4bed;
+  opacity: 0.3;
+  filter: blur(100px);
+}
+
+/* The square picture overflows the card by 80px on every side, so the avatar fills its height. */
+.picture {
+  position: absolute;
+  left: -80px;
+  top: -80px;
+  display: flex;
+  width: 397px;
+  height: 520px;
+  object-fit: contain;
+}
+
+.picture > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.card .silhouette {
+  top: 40px;
+}
+
+.preview {
+  position: absolute;
+  inset: 52px 0 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0 0 var(--dcl-radius-lg) var(--dcl-radius-lg);
+  background: none;
+  cursor: pointer;
+}
+
+.preview:focus-visible {
+  outline: none;
+}
+
+.ring {
+  position: absolute;
+  inset: -7px;
+  border: 3px solid var(--dcl-brand-orange);
+  border-radius: 22px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.equipped .ring {
+  opacity: 1;
+}
+
+.delete {
+  position: absolute;
+  top: 10px;
+  right: 9px;
+}
+
+.equip {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: auto;
+}
+
+/* Delete and EQUIP show only on a hovered or keyboard-focused outfit, and keep taking presses while unseen: the
+   pointer over them hovers the outfit, which shows them, and a test runner can press them without a hover first. */
+.outfit:not(:hover, :has(:focus-visible)) :is(.delete, .equip) {
+  opacity: 0;
+}
+
+.outfit:not([data-equipping]):not(:hover, :has(:focus-visible)) .equip {
+  pointer-events: none;
+}
+
+.outfit[data-equipping] .equip {
+  opacity: 1;
+}
+
+.outfit:is(:hover, :has(:focus-visible)) {
+  z-index: 2;
+}
+
+.outfit:is(:hover, :has(:focus-visible)) .glow {
+  opacity: 1;
+}
+
+.outfit:is(:hover, :has(:focus-visible)) .ring {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glow {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .root {
+    border: 1px solid CanvasText;
+  }
+
+  .equipped .ring {
+    border-color: Highlight;
+  }
+}

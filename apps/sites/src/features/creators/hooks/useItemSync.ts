@@ -11,29 +11,34 @@ export function itemEntitiesKey(collectionId: string | undefined, pointers: stri
   return ['item-entities', collectionId, pointers] as const
 }
 
+/** The entities of the collection's items; only published items have anything deployed, so drafts cost no request. */
+function useItemEntities(collection: Collection | undefined, items: Item[]) {
+  const isPublished = !!collection?.isPublished
+  const pointers = useMemo(
+    () => (isPublished ? items.flatMap(item => (item.isPublished && item.urn ? [item.urn] : [])) : []),
+    [isPublished, items]
+  )
+  const query = useQuery({
+    queryKey: itemEntitiesKey(collection?.id, pointers),
+    queryFn: () => fetchEntitiesByPointers(pointers),
+    enabled: pointers.length > 0,
+    staleTime: 30_000
+  })
+  return { pointers, query }
+}
+
 /**
  * Each item's Catalyst sync status, as every view shows it: tags are left out, since a tag edit is live
- * without a review, and so are metrics the editor corrected (the approval's deploy plan still compares both). Only published items have anything
- * deployed, so drafts cost no request; the collection's pending curation turns "unsynced" into "under review".
+ * without a review, and so are metrics the editor corrected (the approval's deploy plan still compares both). The
+ * collection's pending curation turns "unsynced" into "under review".
  */
 export function useItemSyncs(
   address: string | undefined,
   collection: Collection | undefined,
   items: Item[]
 ): Map<string, ItemSync> {
-  const collectionId = collection?.id
   const isPublished = !!collection?.isPublished
-  const pointers = useMemo(
-    () => (isPublished ? items.flatMap(item => (item.isPublished && item.urn ? [item.urn] : [])) : []),
-    [isPublished, items]
-  )
-
-  const entitiesQuery = useQuery({
-    queryKey: itemEntitiesKey(collectionId, pointers),
-    queryFn: () => fetchEntitiesByPointers(pointers),
-    enabled: pointers.length > 0,
-    staleTime: 30_000
-  })
+  const { pointers, query: entitiesQuery } = useItemEntities(collection, items)
   const curationQuery = useCollectionCuration(address, collection)
 
   const entities = entitiesQuery.data

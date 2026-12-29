@@ -1,7 +1,6 @@
 .wordmark {
   display: block;
-  width: auto;
-  height: 48px;
+  max-width: 100%;
 }
 
 .news {
@@ -10,20 +9,19 @@
   gap: var(--dcl-space-12);
 }
 .newstitle {
-  font-weight: 500;
-  font-size: var(--dcl-font-size-heading-4);
-  line-height: 1.6;
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  line-height: 1.43;
   color: var(--dcl-neutrals-snow);
 }
-/* The form keeps the 65px band decentraland.org gives its newsletter embed. Below 768px the shared field
-   puts its button under the input, so the band grows to hold both. */
+/* The frame's 106px includes the field and the space reserved for its hidden label. */
 .newsform {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  width: 100%;
-  max-width: 450px;
-  min-height: 65px;
+  justify-content: flex-end;
+  min-height: 106px;
+}
+.mail {
+  color: var(--dcl-neutrals-silver);
 }
 .newsnote {
   font-size: var(--dcl-font-size-button-sm);
@@ -35,20 +33,16 @@
   color: var(--dcl-feedback-error);
 }
 
+@media (min-width: 768px) {
+  /* Complete the footer's 12px gap around the shared field's action. */
+  .subscribe {
+    margin-inline-start: var(--dcl-space-4);
+  }
+}
+
 @media (max-width: 990px) {
-  .wordmark {
-    height: 40px;
-    max-width: min(322px, 100%);
-    object-fit: contain;
-  }
-  .news {
-    width: 100%;
-    align-items: center;
-  }
   .newstitle {
-    text-align: center;
-  }
-  .newsform {
-    max-width: 100%;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
   }
 }

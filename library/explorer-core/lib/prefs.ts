@@ -35,9 +35,12 @@ export const PREF = {
   voiceUsed: 'nearbyVoiceUsed',
   launchCount: 'launchCount',
   gpuGuideSeen: 'hud.gpuGuideSeen',
+  performanceIssuePromptDismissed: 'hud.performanceIssuePromptDismissed',
   loginMusicMuted: 'hud.loginMusicMuted',
   askBeforeLeaving: 'hud.askBeforeLeaving',
-  launchAllowed: 'hud.launchAllowed'
+  launchAllowed: 'hud.launchAllowed',
+  galleryPublicHintDismissed: 'hud.galleryPublicHintDismissed',
+  shopSkipWebRedirect: 'shop.skipWebRedirect'
 } as const
 
 const DB = 'hud-prefs'

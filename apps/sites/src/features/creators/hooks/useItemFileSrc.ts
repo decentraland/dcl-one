@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { BuilderServerError, fetchContent, getContentsStorageUrl } from '@/data/lib/creators/builder'
-import type { Item } from '@/data/lib/creators/items'
+import { isPrivateDraft, type ItemFileAccess } from '@/data/lib/creators/items'
 import { createLimiter } from '@/data/lib/creators/limiter'
 import { privateKey } from '@/data/lib/creators/queryKeys'
 import { useWallet } from '../store/wallet'
@@ -36,12 +36,12 @@ export function useItemFile(hash: string | null | undefined, enabled: boolean) {
 
 /**
  * The storage URL of an item's stored file where anyone may read it there.
- * @returns the URL for a published item's file; null for a draft's file, which only a read signed by the session
- *   can get, or when there is no file
+ * @returns the URL for a published item's file; null for a private draft's file, which only a read signed by the
+ *   session can get, or when there is no file
  */
-export function publicItemFileSrc(item: Pick<Item, 'isPublished'>, hash: string | null | undefined): string | null {
+export function publicItemFileSrc(item: ItemFileAccess, hash: string | null | undefined): string | null {
   if (!hash) return null
-  return item.isPublished ? getContentsStorageUrl(hash) : null
+  return isPrivateDraft(item) ? null : getContentsStorageUrl(hash)
 }
 
 /**
@@ -49,7 +49,7 @@ export function publicItemFileSrc(item: Pick<Item, 'isPublished'>, hash: string 
  * private, an object URL of the file read by the session, revoked once it no longer shows.
  * @returns null without a file, while a draft's file loads, or when it can't be read
  */
-export function useItemFileSrc(item: Pick<Item, 'isPublished'>, hash: string | null | undefined): string | null {
+export function useItemFileSrc(item: ItemFileAccess, hash: string | null | undefined): string | null {
   const address = useWallet(state => state.session?.address)
   const publicSrc = publicItemFileSrc(item, hash)
   const needsRead = !!hash && !publicSrc

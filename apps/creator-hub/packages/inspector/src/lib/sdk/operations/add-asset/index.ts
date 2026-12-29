@@ -29,7 +29,7 @@ import { CoreComponents, EditorComponentNames } from '../../components';
 import updateSelectedEntity from '../update-selected-entity';
 import { addChild } from '../add-child';
 import type { EnumEntity } from '../../enum-entity';
-import type { AssetData } from '../../../logic/catalog';
+import { isSmart, type AssetData } from '../../../logic/catalog';
 import { pushChild, removeChild } from '../../nodes';
 import { ROOT } from '../../tree';
 import { parseMaterial, parseSyncComponents, resolveSelfReferences } from './utils';
@@ -411,6 +411,13 @@ export function addAsset(engine: IEngine) {
 
       if (assetId && custom) {
         CustomAsset.createOrReplace(mainEntity, { assetId });
+      }
+
+      if (assetId && !custom && isSmart({ composite })) {
+        const SmartItem = engine.getComponent(
+          EditorComponentNames.SmartItem,
+        ) as EditorComponents['SmartItem'];
+        SmartItem.createOrReplace(mainEntity, { assetId, version: composite.version });
       }
 
       if (custom) {

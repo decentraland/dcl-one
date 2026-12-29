@@ -17,8 +17,7 @@ export type NavManaBalanceProps<C extends ElementType = 'a'> = PolymorphicLinkPr
 
 /**
  * The Sites header's MANA balance, beside the Credits': its network's mark and the amount, in the text colour, a link
- * (the wallets page) with a tooltip naming the network. NavBar's own `balances` are plain figures, with Ethereum's
- * mark in colour, so the Sites top bar draws these in its balance slot instead.
+ * to the wallets page with a tooltip naming the network.
  */
 export function NavManaBalance<C extends ElementType = 'a'>({
   as,

@@ -4,13 +4,14 @@ import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobb
 import { LobbyStageTab, fadeTo } from '../../features/settings/LobbyStageTab'
 
 const ALL = ['game-world', 'halloween-2026', 'holidays-2026']
+/** Each look's name, as its picture gives it to the radio. */
+const names = (): (string | null)[] => screen.getAllByRole('radio').map((l) => l.querySelector('img:not([alt=""])')?.getAttribute('alt') ?? null)
 
 describe('Settings → Lobby', () => {
   it('lists the looks on offer in their order, marks the chosen one and picks another', () => {
     const onPick = vi.fn()
     render(<LobbyStageTab preset="halloween-2026" offered={ALL} onPick={onPick} />)
-    const looks = screen.getAllByRole('radio')
-    expect(looks.map((l) => l.getAttribute('title'))).toEqual(['Game World', 'Halloween 2026', 'Holidays 2026'])
+    expect(names()).toEqual(['Game World', 'Halloween 2026', 'Holidays 2026'])
     expect(screen.getByRole('radio', { name: 'Halloween 2026' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('radio', { name: 'Game World' }))
     expect(onPick).toHaveBeenCalledWith('game-world')
@@ -18,7 +19,7 @@ describe('Settings → Lobby', () => {
 
   it('leaves out a look the session does not offer, the default one first', () => {
     render(<LobbyStageTab preset="holidays-2026" offered={['holidays-2026', 'game-world']} onPick={vi.fn()} />)
-    expect(screen.getAllByRole('radio').map((l) => l.getAttribute('title'))).toEqual(['Holidays 2026', 'Game World'])
+    expect(names()).toEqual(['Holidays 2026', 'Game World'])
     expect(screen.queryByRole('radio', { name: 'Halloween 2026' })).toBeNull()
     expect(screen.getByRole('radio', { name: 'Holidays 2026' })).toHaveAttribute('aria-checked', 'true')
   })
@@ -40,6 +41,11 @@ describe('Settings → Lobby', () => {
   it('marks the first look on offer for a choice that is not offered', () => {
     render(<LobbyStageTab preset="halloween-2026" offered={['holidays-2026', 'game-world']} onPick={vi.fn()} />)
     expect(screen.getByRole('radio', { name: 'Holidays 2026' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it("names each look in the tip that shows above it on hover", () => {
+    render(<LobbyStageTab preset="halloween-2026" offered={ALL} onPick={vi.fn()} />)
+    expect(screen.getAllByRole('tooltip', { hidden: true }).map((t) => t.textContent)).toEqual(['Game World', 'Halloween 2026', 'Holidays 2026'])
   })
 
   it('says the backgrounds are loading, with no look and no preview, while none is known to be on offer', () => {

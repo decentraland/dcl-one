@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
+import { TextArrow } from '../TextArrow/TextArrow'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -112,6 +113,8 @@ type FramedParts = {
   closeLabel?: string
   /** A routable detail fills the phone viewport and uses this localized back control. */
   mobileBackLabel?: string
+  /** Shows text beside the arrow only on phone details with mobileBackLabel and the close button enabled. */
+  showMobileBackLabel?: boolean
   /** Uses the desktop cover close. Without a focused trigger, a desktop detail opens with focus on its title. */
   desktopDetailClose?: 'cover'
   /**
@@ -168,6 +171,7 @@ type BareProps = {
   closeButton?: never
   closeLabel?: never
   mobileBackLabel?: never
+  showMobileBackLabel?: never
   desktopDetailClose?: never
   variant?: never
 }
@@ -196,6 +200,31 @@ function orderedPair(
   return mainFirst ? pair.reverse() : pair
 }
 const nativeDialogs = new Set<HTMLDialogElement>()
+
+// Nested dialogs can unmount in either order. Only the first lock owns the original page styles.
+const scrollLocks = new WeakMap<
+  HTMLElement,
+  { count: number; overflow: string; paddingRight: string }
+>()
+
+function lockScroll(root: HTMLElement) {
+  let lock = scrollLocks.get(root)
+  if (!lock) {
+    const { overflow, paddingRight } = root.style
+    lock = { count: 0, overflow, paddingRight }
+    scrollLocks.set(root, lock)
+    const scrollbar = window.innerWidth - root.clientWidth
+    root.style.overflow = 'hidden'
+    if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
+  }
+  lock.count++
+  return () => {
+    if (--lock.count > 0) return
+    root.style.overflow = lock.overflow
+    root.style.paddingRight = lock.paddingRight
+    scrollLocks.delete(root)
+  }
+}
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
   const box = dialog.getBoundingClientRect()
@@ -257,6 +286,7 @@ export function Modal({
   closeButton = true,
   closeLabel = 'Close',
   mobileBackLabel,
+  showMobileBackLabel,
   desktopDetailClose,
   returnFocusRef,
   returnFocusFallbackRef,
@@ -334,30 +364,21 @@ export function Modal({
     const returnTo = returnFocusRef?.current ?? opener
     const title = titleRef.current
     const root = document.documentElement
-    const { overflow, paddingRight } = root.style
-    let modal = false
-    const unlock = () => {
-      root.style.overflow = overflow
-      root.style.paddingRight = paddingRight
-    }
+    let unlock: (() => void) | undefined
     const phone =
       inPage && typeof window.matchMedia === 'function' ? window.matchMedia(PAGE_ON_PHONE) : null
     // A page dialog arrives shown in the page (server-rendered `open`); above a phone it is reopened modal.
     const place = () => {
       if (phone?.matches) {
-        if (modal) hide(dialog)
-        modal = false
-        unlock()
+        if (unlock) hide(dialog)
+        unlock?.()
+        unlock = undefined
         showInPage(dialog)
         return
       }
-      if (modal) return
+      if (unlock) return
       if (serverOpen) hide(dialog)
-      modal = true
-      // The scrollbar's width becomes padding, so hiding it does not shift the page.
-      const scrollbar = window.innerWidth - root.clientWidth
-      root.style.overflow = 'hidden'
-      if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
+      unlock = lockScroll(root)
       const initialFocus = initialFocusRef?.current
       const focusTitle =
         !initialFocus &&
@@ -394,7 +415,7 @@ export function Modal({
       phone?.removeEventListener('change', place)
       hide(dialog)
       title?.removeAttribute('tabindex')
-      unlock()
+      unlock?.()
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
       if (target?.isConnected) target.focus()
     }
@@ -419,6 +440,13 @@ export function Modal({
   }, [dialog, open, dismissOverlay, inPage])
 
   const leave = useMobileDialogMotion(dialog, open, !dismissible)
+  const mobileBackProps = {
+    ref: mobileBackRef,
+    viewport: 'mobile' as const,
+    className: styles.mobileBack,
+    onClick: dismiss,
+    disabled: !dismissible
+  }
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)
     .join(' ')
@@ -567,16 +595,16 @@ export function Modal({
             />
           ) : null}
           {layout === 'detail' && mobileBackLabel && closeButton ? (
-            <NavArrow
-              ref={mobileBackRef}
-              direction="left"
-              appearance="none"
-              viewport="mobile"
-              className={styles.mobileBack}
-              aria-label={mobileBackLabel}
-              onClick={dismiss}
-              disabled={!dismissible}
-            />
+            showMobileBackLabel ? (
+              <TextArrow as="button" arrow="start" label={mobileBackLabel} {...mobileBackProps} />
+            ) : (
+              <NavArrow
+                direction="left"
+                appearance="none"
+                aria-label={mobileBackLabel}
+                {...mobileBackProps}
+              />
+            )
           ) : null}
           {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
           {detailed && !desktopCoverClose ? heading : null}

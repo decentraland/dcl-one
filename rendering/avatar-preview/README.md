@@ -172,7 +172,8 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`, `shadow`, `glow`) and from
-`update` messages; `ready` at boot, `module_loaded` once the engine's module is downloaded and
+`update` messages (`lockRadius` also leaves the wheel and vertical swipes to the embedding page: the
+engine never sees them and the page around the frame scrolls); `ready` at boot, `module_loaded` once the engine's module is downloaded and
 compiled (a host may time the engine's start from there rather than through the download),
 `started` once per page when the engine is up (its render device exists and its frames run),
 `load {renderer: "bevy"}`, `error {message, fatal?}`, `emote_event` (`animation_play`,

@@ -119,14 +119,49 @@ export function parseManaWei(value: unknown): ManaWei | null {
   return parsed === null ? null : (parsed as ManaWei);
 }
 
-/** A typed MANA amount ("12.5") as exact wei; null for anything that is not a positive amount with at most 18 decimals. */
+/** A typed MANA amount ("12.5") as exact wei; null for anything that is not a positive amount a contract can take, with at most 18 decimals. */
 export function parseManaInput(text: string): ManaWei | null {
   const t = text.trim();
   if (!/^\d+(\.\d{1,18})?$/.test(t)) return null;
   const [whole, fraction = ""] = t.split(".");
   const wei = BigInt(whole!) * 10n ** 18n + BigInt(fraction.padEnd(18, "0") || "0");
-  return wei > 0n ? (wei as ManaWei) : null;
+  return wei > 0n && inU256(wei) ? (wei as ManaWei) : null;
 }
+
+/**
+ * What a MANA field holds while it is typed, as exact wei. "2." and ".5" are amounts too, on the way to "2.5" or whole;
+ * anything else is not. The field keeps what was typed: dropping a character could turn one amount into another, "2,5"
+ * into 25 or "1.000,50" into 1.0005.
+ */
+export function parseTypedMana(text: string): ManaWei | null {
+  return parseManaInput(text.trim().replace(/^(\d+)\.$/, "$1").replace(/^\.(?=\d)/, "0."));
+}
+
+/** What is wrong with a typed MANA amount that isn't one; nothing while it is still zero, as "0." on the way to "0.5". */
+export function typedManaProblem(text: string): string | undefined {
+  const typed = text.trim();
+  if (/^0*\.?0*$/.test(typed) || parseTypedMana(typed) !== null) return undefined;
+  if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
+  if (/^\d+\.?\d*$/.test(typed)) return "This amount is too large.";
+  return "Enter a MANA amount, with a point for decimals, such as 2.5.";
+}
+
+/**
+ * An amount the page shows with thousands commas (`formatMana(amount, { group: true })`, such as "1,234.5"), typed back to
+ * confirm it: its commas are dropped only when they group whole thousands from a first digit that isn't a zero, so "0,500",
+ * "1,23" and "2,5" stay refused. Only for confirming an amount that is shown: a field where a price is entered keeps
+ * `parseTypedMana`'s strict reading.
+ */
+export function parseRetypedMana(text: string): ManaWei | null {
+  return parseTypedMana(ungrouped(text));
+}
+
+/** `typedManaProblem` for an amount typed back as `parseRetypedMana` reads it. */
+export function retypedManaProblem(text: string): string | undefined {
+  return typedManaProblem(ungrouped(text));
+}
+
+const ungrouped = (typed: string) => (/^\s*[1-9]\d{0,2}(,\d{3})+(\.\d*)?\s*$/.test(typed) ? typed.replace(/,/g, "") : typed);
 
 export function manaToWire(value: ManaWei): string {
   return value.toString();
@@ -228,6 +263,22 @@ export function formatMana(wei: ManaWei, opts: { group?: boolean; decimals?: num
   fraction = fraction.replace(/0+$/, "");
   const wholeText = opts.group ? whole.toLocaleString("en-US") : whole.toString();
   return fraction ? `${wholeText}.${fraction}` : wholeText;
+}
+
+const SHORT_UNITS = [
+  [1_000_000_000n, "B"],
+  [1_000_000n, "M"],
+  [1_000n, "K"],
+] as const;
+
+/**
+ * A MANA balance for a tight space: whole to two decimals under 10,000 ("9,999.99"), then in thousands, millions or
+ * billions ("12.34K", "1.23M"), never rounded up. Lossy: pair it with the full amount, in a title and for a reader.
+ */
+export function formatManaShort(wei: ManaWei): string {
+  const whole = wei / WEI_PER_MANA;
+  const unit = whole < 10_000n ? undefined : SHORT_UNITS.find(([size]) => whole >= size);
+  return unit ? formatMana((wei / unit[0]) as ManaWei, { group: true, decimals: 2 }) + unit[1] : formatMana(wei, { group: true, decimals: 2 });
 }
 
 const WEI_PER_CENT_MANA = WEI_PER_MANA / 100n;

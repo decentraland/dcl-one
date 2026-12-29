@@ -22,12 +22,11 @@ pub(crate) const CUT: u8 = 128;
 /// clean line when a card fills the screen.
 const EDGE: f32 = 4.0;
 
-/// One blade: its root along the card, its half width at the root and the lean of its tip, in
+/// One blade: its root along the card, its width scale and the lean of its tip, in
 /// card widths, and its height as a share of the card's.
 type Blade = (f32, f32, f32, f32);
 
-/// The blades of each strip: one mass across the card and up to its top, solid at the root and
-/// breaking into spikes above, a little lower toward its sides, where the blades fan outward.
+/// Each strip is a little lower toward its sides, where the blades fan outward.
 const STRIPS: [&[Blade]; 2] = [
     &[
         (0.096, 0.021, -0.076, 0.47),
@@ -107,35 +106,37 @@ pub(crate) fn uv(strip: usize, along: f32, height: f32) -> [f32; 2] {
     ]
 }
 
-/// How much of a strip's point is blade, 0 to 1: each blade curves toward its lean as it rises
-/// and narrows to a point at its tip.
-fn blade_cover(strip: usize, along: f32, height: f32) -> f32 {
-    STRIPS[strip]
-        .iter()
-        .filter(|(.., top)| height < *top)
-        .map(|(root, half_width, lean, top)| {
+/// Each blade curves toward its lean as it rises, widens from a narrow root and
+/// tapers to a point. Where blades overlap, the higher coverage wins.
+fn mask_bytes() -> Vec<u8> {
+    let mut bytes = vec![0; SIZE * SIZE];
+    for (y, row) in bytes.as_chunks_mut::<SIZE>().0.iter_mut().enumerate() {
+        let strip = usize::from(y >= SIZE / 2);
+        let from_root = y.min(SIZE - 1 - y);
+        let height = (from_root as f32 + 0.5) / (SIZE / 2) as f32;
+        for &(root, width_scale, lean, top) in STRIPS[strip] {
+            if height >= top {
+                continue;
+            }
             let rise = height / top;
-            let centre = root + lean * rise * rise;
-            let half = half_width * (1.0 - rise).powf(0.85) * (1.0 + 0.5 * rise);
-            ((half - (along - centre).abs()) * SIZE as f32 / EDGE + 0.5).clamp(0.0, 1.0)
-        })
-        .fold(0.0, f32::max)
-}
-
-fn texel(x: usize, y: usize) -> u8 {
-    let [along, across] = [x, y].map(|at| (at as f32 + 0.5) / SIZE as f32);
-    let cover = if across < 0.5 {
-        blade_cover(0, along, across * 2.0)
-    } else {
-        blade_cover(1, along, (1.0 - across) * 2.0)
-    };
-    (cover * 255.0) as u8
+            let centre = (root + lean * rise * rise) * SIZE as f32;
+            // Leave gaps where the card meets the ground so its straight edge stays hidden.
+            let half = width_scale * (1.0 - rise).powf(0.85) * (0.36 + 1.16 * rise) * SIZE as f32;
+            let radius = half + EDGE * 0.5;
+            let end = ((centre + radius).ceil() as usize).min(SIZE);
+            let start = ((centre - radius).floor() as usize).min(end);
+            for (i, texel) in row[start..end].iter_mut().enumerate() {
+                let distance = ((start + i) as f32 + 0.5 - centre).abs();
+                let cover = ((half - distance) / EDGE + 0.5).clamp(0.0, 1.0);
+                *texel = (*texel).max((cover * 255.0) as u8);
+            }
+        }
+    }
+    bytes
 }
 
 pub(crate) fn image() -> Image {
-    let mut bytes: Vec<u8> = (0..SIZE * SIZE)
-        .map(|i| texel(i % SIZE, i / SIZE))
-        .collect();
+    let mut bytes = mask_bytes();
     let levels = byte_mips::<1>(&mut bytes, (SIZE, SIZE), Some((0, CUT)));
     let mut image = Image::new_fill(
         Extent3d {
@@ -164,34 +165,29 @@ mod tests {
     use super::*;
     use crate::mips::share_reaching;
 
-    fn is_blade(x: usize, y: usize) -> bool {
-        texel(x, y) >= CUT
-    }
-
     /// The share of `level` that passes the cut.
     fn kept(level: &[u8]) -> f32 {
         share_reaching(level.as_chunks::<1>().0, 0, CUT)
     }
 
-    /// Each strip is one mass at the root, most of the card wide, breaking into many spikes
-    /// above, and about half of it is blade.
+    /// Both strips show ground between blades at the roots and keep their tips and coverage.
     #[test]
-    fn strips_are_a_wide_mass_of_spikes() {
+    fn strips_have_separate_roots_and_tips() {
+        let level = mask_bytes();
         let runs = |row: usize| {
-            let blade: Vec<bool> = (0..SIZE).map(|x| is_blade(x, row)).collect();
+            let blade: Vec<bool> = (0..SIZE).map(|x| level[row * SIZE + x] >= CUT).collect();
             blade.windows(2).filter(|pair| !pair[0] && pair[1]).count()
         };
         for (root_row, towards_tips) in [(0, 1), (SIZE - 1, -1)] {
-            assert_eq!(runs(root_row), 1);
-            let width = (0..SIZE).filter(|x| is_blade(*x, root_row)).count();
-            assert!(width > SIZE * 4 / 5, "{width} texels wide");
+            // The terrain can hide the lowest part of the strip on a slope.
+            for step in [0, SIZE / 16, SIZE / 8] {
+                let row = (root_row as i32 + towards_tips * step as i32) as usize;
+                assert!(runs(row) >= 10, "joined roots at row {row}");
+            }
             // 0.7 of the way up the strip
             let high = root_row as i32 + towards_tips * (SIZE as i32 * 7 / 20);
             assert!(runs(high as usize) >= 5, "{} spikes", runs(high as usize));
         }
-        let level: Vec<u8> = (0..SIZE * SIZE)
-            .map(|i| texel(i % SIZE, i / SIZE))
-            .collect();
         let coverage = kept(&level);
         assert!((0.4..0.6).contains(&coverage), "coverage {coverage}");
     }
@@ -200,12 +196,13 @@ mod tests {
     /// edges never show a cut blade and one strip never shows in the other's card.
     #[test]
     fn blades_stay_inside_their_strip() {
+        let level = mask_bytes();
         for at in 0..SIZE {
             for side in [0, SIZE - 1] {
-                assert_eq!(texel(side, at), 0, "side {side}, row {at}");
+                assert_eq!(level[at * SIZE + side], 0, "side {side}, row {at}");
             }
             for middle in [SIZE / 2 - 2, SIZE / 2 - 1, SIZE / 2, SIZE / 2 + 1] {
-                assert_eq!(texel(at, middle), 0, "column {at}, row {middle}");
+                assert_eq!(level[middle * SIZE + at], 0, "column {at}, row {middle}");
             }
         }
     }

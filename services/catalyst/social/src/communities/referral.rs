@@ -56,9 +56,9 @@ fn login_database_error(error: sqlx::Error) -> CommError {
 const LOGIN_MAX_AGE_MS: i64 = 86_400_000;
 // Login timestamps may run up to five minutes ahead.
 const LOGIN_FUTURE_SKEW_MS: i64 = 300_000;
-/// How long a tier the rewards backend had no supply for waits before it is
-/// asked again.
-const EMPTY_SUPPLY_RETRY: &str = "1 hour";
+/// How long a tier waits that the rewards backend had no supply for, or that
+/// has no reward server or campaign key.
+const REWARD_RETRY: &str = "1 hour";
 /// The other unclaimed rows of tier `$1` without a stored response, excluding
 /// the row `$2` that was just asked.
 macro_rules! unclaimed_tier_rows {
@@ -503,12 +503,13 @@ impl Referral {
     }
     /// Resume a bounded due set without requiring another login. Requests with
     /// no confirmed response stay quarantined for provider reconciliation; a
-    /// confirmed empty supply is retried after `EMPTY_SUPPLY_RETRY`.
+    /// confirmed empty supply is retried after `REWARD_RETRY`.
     pub async fn drain_pending_rewards(&self) -> Result<(), CommError> {
         if let Err(error) = sqlx::query("DELETE FROM social.referral_login_receipts WHERE (invited_user,login_id) IN (SELECT invited_user,login_id FROM social.referral_login_receipts WHERE expires_at < timezone('UTC',clock_timestamp()) AND received_at <= timezone('UTC',clock_timestamp()) - interval '24 hours' ORDER BY expires_at,invited_user,login_id LIMIT 1000 FOR UPDATE SKIP LOCKED)")
             .execute(&self.pool).await {
             tracing::warn!(%error, "login receipt cleanup failed; continuing reward delivery");
         }
+        self.defer_unconfigured_rewards().await?;
         let rows: Vec<(String, String, i32, bool)> = sqlx::query_as(
             "SELECT referrer,invited_user,reward_tier,reward_requested_at IS NULL AND reward_response IS NULL FROM social.referral_progress \
              WHERE reward_tier IS NOT NULL \
@@ -543,6 +544,63 @@ impl Referral {
             }
         }
         Ok(())
+    }
+
+    /// Moves the due unclaimed rows of tiers that cannot be asked for an hour
+    /// ahead, so that they take no guard connection every minute.
+    async fn defer_unconfigured_rewards(&self) -> Result<(), CommError> {
+        let tiers: Vec<i32> = REWARD_TIERS
+            .iter()
+            .filter(|&&tier| self.campaign(tier).is_err())
+            .map(|&tier| crate::casts::clamp_i32(tier))
+            .collect();
+        if tiers.is_empty() {
+            return Ok(());
+        }
+        let deferred = sqlx::query(
+            "UPDATE social.referral_progress SET reward_retry_at=timezone('UTC',now())+$2::interval \
+             WHERE reward_tier=ANY($1) AND reward_requested_at IS NULL AND reward_response IS NULL \
+               AND (reward_retry_at IS NULL OR reward_retry_at <= timezone('UTC',now()))",
+        )
+        .bind(&tiers)
+        .bind(REWARD_RETRY)
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?
+        .rows_affected();
+        if deferred > 0 {
+            tracing::warn!(
+                deferred,
+                ?tiers,
+                "referral rewards wait: no reward server or campaign key for their tiers"
+            );
+        }
+        Ok(())
+    }
+
+    /// The reward endpoint and the campaign key of `tier`.
+    fn campaign(&self, tier: i64) -> Result<(url::Url, &str), CommError> {
+        let url = self.settings.reward_server_url.as_deref().ok_or_else(|| {
+            CommError::MessageOnly(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Reward server is not configured".into(),
+            )
+        })?;
+        let url = url::Url::parse(url)
+            .and_then(|base| base.join("/api/rewards"))
+            .map_err(|_| CommError::Internal)?;
+        let key = self
+            .settings
+            .reward_keys
+            .get(&tier)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| {
+                CommError::MessageOnly(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Reward campaign key is not configured for tier {tier}"),
+                )
+            })?;
+        Ok((url, key))
     }
 
     /// Commit a claim before the non-idempotent provider POST and retain its
@@ -600,26 +658,7 @@ impl Referral {
                 return Ok(RewardAttempt::Settled);
             }
             // Configuration failures happen before claiming and remain retryable.
-            let url = self.settings.reward_server_url.as_deref().ok_or_else(|| {
-                CommError::MessageOnly(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Reward server is not configured".into(),
-                )
-            })?;
-            let url = url::Url::parse(url)
-                .and_then(|base| base.join("/api/rewards"))
-                .map_err(|_| CommError::Internal)?;
-            let key = self
-                .settings
-                .reward_keys
-                .get(&total)
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| {
-                    CommError::MessageOnly(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Reward campaign key is not configured for tier {total}"),
-                    )
-                })?;
+            let (url, key) = self.campaign(total)?;
             let claimed = sqlx::query("UPDATE social.referral_progress SET reward_requested_at=timezone('UTC',now()) WHERE invited_user=$1 AND reward_tier=$2 AND reward_requested_at IS NULL")
                 .bind(invited).bind(tier).execute(&mut *guard).await.map_err(database_error)?.rows_affected();
             if claimed == 0 {
@@ -654,7 +693,7 @@ impl Referral {
                 let gather = if previous.is_none() {
                     "0"
                 } else {
-                    EMPTY_SUPPLY_RETRY
+                    REWARD_RETRY
                 };
                 let mut tx = sqlx::Connection::begin(&mut *guard)
                     .await
@@ -671,7 +710,7 @@ impl Referral {
                 ))
                 .bind(tier)
                 .bind(invited)
-                .bind(EMPTY_SUPPLY_RETRY)
+                .bind(REWARD_RETRY)
                 .bind(gather)
                 .execute(&mut *tx)
                 .await
@@ -686,7 +725,7 @@ impl Referral {
                 ))
                 .bind(tier)
                 .bind(invited)
-                .bind(EMPTY_SUPPLY_RETRY)
+                .bind(REWARD_RETRY)
                 .execute(&mut *tx)
                 .await
                 .map_err(database_error)?;

@@ -4,20 +4,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
+import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, shopEthereumWaits, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { useShopServices } from "../../checkout/services";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { readOpenOffers } from "../../market/purchase/offerAllowance";
 import { landCategoryOf } from "@shop/land/contracts";
 import { readEstateAsShown } from "@shop/land/estate";
-import type { TransakCurrency } from "@shop/checkout/lib/transak";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import type { ManaWei } from "@shop/model/money";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
-import BuyManaModal from "../../mana/BuyManaModal";
-import { useBuyManaByCard } from "../../mana/useBuyManaByCard";
-import { useBuyManaPending } from "../../mana/useBuyManaPending";
+import { useEthereumFunding } from "../../mana/useEthereumFunding";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, venueOf, type EthereumPurchase } from "../../market/ethereum/venue";
@@ -51,6 +52,8 @@ export type EthereumPayProps = {
   listing: EthereumPayListing | null;
   /** The page has no listing any more. */
   gone?: boolean;
+  /** The token was reported as stolen. */
+  reported?: boolean;
   /** The node's MANA quote for this very trade, when its price is in USD. */
   manaQuote?: ManaWei | null;
   /** A purchase of this token this browser sent and hasn't seen end. It comes before any new one. */
@@ -91,84 +94,44 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
     if (open && left) onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per account that leaves it open
   }, [open, left]);
+  // Only the session on screen closes the dialog: a Dismiss that ends late (it waited for another tab) speaks for the
+  // session it was pressed in, which another opening, or another account's, may have replaced since.
+  const onScreen = useRef(session.id);
+  onScreen.current = session.id;
+  const ownId = session.id;
   return (
     <PaySession
       key={session.id}
       {...session.props}
       open={open && !left}
+      left={left}
+      reported={props.reported}
+      nothingOnSale={props.listing === null || !!props.gone}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
-      onClose={props.onClose}
+      onClose={() => {
+        if (onScreen.current === ownId) props.onClose();
+      }}
       onBought={props.onBought}
       onMyItems={props.onMyItems}
     />
   );
 }
 
-/**
- * Buying by card what the purchase is short of, MANA or ETH: the dialog to show, if any, and what opens it. An order
- * already on its way opens on its status, so nobody pays twice, and the purchase's funds are read again once an order
- * ends or its dialog closes. `free`: the purchase's own screen can give way to the dialog.
- */
-function useFunding({ account, free, refresh }: { account: string | null; free: boolean; refresh: () => void }) {
-  const byCard = useBuyManaByCard();
-  const mana = useBuyManaPending(account);
-  const eth = useBuyManaPending(account, { currency: "ETH" });
-  const orders = { MANA: mana, ETH: eth };
-  // The account the dialog was opened for: another one closes it.
-  const [buying, setBuying] = useState<{ account: string; currency: TransakCurrency } | null>(null);
-  if (buying && buying.account !== account) setBuying(null);
-
-  const onItsWay = [mana.pending?.orderId, eth.pending?.orderId].filter(Boolean).join();
-  const before = useRef(onItsWay);
-  useEffect(() => {
-    const ended = before.current !== "" && before.current !== onItsWay;
-    before.current = onItsWay;
-    if (ended && free) refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per order that ends
-  }, [onItsWay]);
-
-  const buy = (currency: TransakCurrency) => {
-    if (byCard !== "on" || !account) return undefined;
-    return () => (orders[currency].pending ? orders[currency].viewStatus() : setBuying({ account, currency }));
-  };
-  // An end that was followed here comes first: it says what happened to money already paid.
-  const currency = eth.dialog ? "ETH" : mana.dialog ? "MANA" : buying?.currency;
-  let dialog = null;
-  if (free && account && currency) {
-    const resume = orders[currency].dialog ?? undefined;
-    dialog = (
-      <BuyManaModal
-        key={resume ? `${currency}:${resume.orderId}:${resume.end?.outcome ?? "follow"}` : currency}
-        account={account}
-        currency={currency}
-        network={resume?.network ?? "ethereum"}
-        resume={resume}
-        unpaidToIntro
-        onClose={() => {
-          orders[currency].closeDialog();
-          setBuying(null);
-          refresh();
-        }}
-      />
-    );
-  }
-  return { dialog, onBuyMana: buy("MANA"), onBuyEth: buy("ETH"), onItsWay: { mana: mana.pending !== null, eth: eth.pending !== null } };
-}
-
 /** The purchase of the listing the dialog opened on, once it was read, or why there is none. */
-function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchTrade, loadEstate = estateNow }: Omit<EthereumPayProps, "open">): {
+function useListedPurchase({ open, item, token, listing, manaQuote, loadTrade = fetchTrade, loadEstate = estateNow }: EthereumPayProps): {
   purchase: EthereumPurchase | null;
   fault: ShopEthereumNoticeReason | null;
   retry?: () => void;
 } {
   const tradeId = listing?.tradeId ?? null;
   const estate = listing !== null && landCategoryOf(listing.contractAddress)?.category === "estate";
-  // Read for each opening and never kept: what is bought is what the node and the registry say now.
-  const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
+  // Read for each opening and never kept: what is bought is what the node and the registry say now. A closed dialog that
+  // only follows a purchase reads neither.
+  const trade = useQuery({ queryKey: ["ethereum-pay-trade", tradeId], queryFn: () => loadTrade(tradeId!), enabled: open && tradeId !== null, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false });
   const now = useQuery({
     queryKey: ["ethereum-pay-estate", token.chainId, token.contractAddress, token.tokenId],
     queryFn: ({ signal }) => loadEstate(listing!, signal),
-    enabled: estate,
+    enabled: open && estate,
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -188,9 +151,25 @@ function useListedPurchase({ item, token, listing, manaQuote, loadTrade = fetchT
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 
-function PaySession(props: EthereumPayProps & { changed: boolean }) {
-  const { open, changed, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
+/**
+ * The MANA of the account's open offers when this purchase leaves them without their approval: both use what the same
+ * marketplace may take. Nothing is said while that can't be told, and the purchase never waits for it.
+ */
+function useOffersLeftShort(account: string | null, chainId: EthereumChainId, left: bigint | null): bigint | undefined {
+  const open = useQuery({
+    queryKey: ["open-offers", chainId, account],
+    queryFn: () => readOpenOffers({ account: account!.toLowerCase(), chainId, spender: latestOffChainMarketplace(chainId).address }),
+    enabled: account !== null && left !== null,
+    staleTime: 30_000,
+    retry: false,
+  });
+  return left !== null && open.data !== undefined && open.data > left ? open.data : undefined;
+}
+
+function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
+  const { open, changed, reported = false, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
@@ -203,7 +182,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   if (ready !== null && (held === null || held.kind === "kept")) setHeld(ready);
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
-  const view = useEthereumPurchase(purchase, env);
+  // Another account never follows what this one opened, not even for the moment the dialog takes to close.
+  const view = useEthereumPurchase(left ? null : purchase, env, { onBuySent: () => removeSentToken(cart, account, token) });
   // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
   if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
@@ -226,16 +206,17 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
-  }, [complete, qc, token.contractAddress, token.tokenId, onBought]);
+  }, [complete, qc, token, onBought]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
   const last = useRef<{ account: string; view: EthereumPurchaseView } | null>(null);
   if (capable && account && view.send) last.current = { account, view };
 
+  const openOffers = useOffersLeftShort(open && account ? account : null, chain, view.review?.allowanceLeft ?? null);
   const [reviewing, setReviewing] = useState(false);
   // Only from the checks, or where the network fee moved past the ETH there is: never over a purchase being sent.
-  const funding = useFunding({
+  const funding = useEthereumFunding({
     account: open && capable ? account : null,
     free: view.send ? view.send.kind === "fee-moved" : !(reviewing && view.review),
     // What there is now is told by the checks, also where the fee moved over a review.
@@ -243,9 +224,22 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
       setReviewing(false);
       view.refresh();
     },
+    stopped: reported,
   });
   const wait = () => {
     if (!view.mustStayOpen) onClose();
+  };
+  // Read again before each step is signed: a report the page gets meanwhile stops the steps left, whatever the sender's own read answers.
+  const reportedNow = useRef(reported);
+  useLayoutEffect(() => {
+    reportedNow.current = reported;
+  }, [reported]);
+  const unreported = () => !reportedNow.current;
+  const canPutAway = view.dismiss !== null && !view.tryAgain && (nothingOnSale || listed.fault !== null);
+  const [notPutAway, setNotPutAway] = useState(false);
+  const putAway = () => {
+    setNotPutAway(false);
+    void view.dismiss?.().then(onClose, () => setNotPutAway(true));
   };
 
   if (!open) return null;
@@ -258,22 +252,31 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
   if (purchase && purchase.kind !== "kept" && account && !view.send && venueOf(purchase, account, chain) === null)
     return <ShopEthereumNotice reason="unsupported" onClose={onClose} />;
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
-  if (view.historyBlocked && view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting")) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  const nothingSent = view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting");
+  if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
+  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} busy={view.busy} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
+  // A failure (a step of it was kept) or a new fee that a new read finds behind another send: the screen says so, links that
+  // send and reads again, as the notice would over nothing sent.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   if (view.send)
     return (
       <ShopEthereumSend
         state={view.send}
-        txUrl={view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         changed={changed}
-        onConfirmFee={view.confirmFee}
+        reported={reported}
+        onConfirmFee={() => void view.confirmFee(unreported)}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
         onCheckAgain={
-          view.send.kind !== "unconfirmed" || view.tryAgain
+          keptBehind
+            ? () => void view.refresh()
+            : view.send.kind !== "unconfirmed" || view.tryAgain || (canPutAway && !listed.retry)
             ? undefined
             : () => {
                 // What couldn't be read of the listing may be what a new try waits for.
@@ -281,6 +284,10 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
                 view.refresh();
               }
         }
+        // A lost purchase with nothing to take its place, or a listing that can't be bought: put away, the page stops
+        // showing it.
+        onDismiss={canPutAway ? putAway : undefined}
+        dismissFailed={notPutAway}
         onMyItems={onMyItems}
         onClose={wait}
       />
@@ -291,16 +298,18 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
         item={item}
         {...view.review}
         quoted={listing?.quoted}
+        openOffers={openOffers}
         usd={view.usd}
-        blocked={changed ? "changed" : view.historyBlocked ? "history" : null}
+        blocked={reported ? "reported" : changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={view.confirm}
+        onConfirm={() => void view.confirm(unreported)}
         onClose={wait}
       />
     );
   return (
     <ShopEthereumChecks
       subject={subject}
+      reported={reported}
       funds={purchase === null ? "checking" : view.funds}
       address={account ?? undefined}
       onBuyMana={funding.onBuyMana}
@@ -308,6 +317,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean }) {
       onItsWay={funding.onItsWay}
       onContinue={() => setReviewing(true)}
       onRetry={view.refresh}
+      ethUsd={view.usd.eth}
       onClose={onClose}
     />
   );

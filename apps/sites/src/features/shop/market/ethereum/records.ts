@@ -23,6 +23,9 @@ export type SendRecord = {
   nonce: number;
   /** The most it could cost, ETH wei, as a decimal string. */
   maxFee: string;
+  /** The most and the tip it offered per gas, wei, as decimal strings: what takes its place has to offer more. */
+  feePerGas?: string;
+  tipPerGas?: string;
   sentAt: number;
   outcome?: RecordOutcome;
   /** The fee it cost once mined, ETH wei, as a decimal string. */
@@ -31,8 +34,17 @@ export type SendRecord = {
   block?: string;
   /** The purchase's price as its review showed it, MANA wei, as a decimal string: the purchase step's, once it was sent. */
   price?: string;
+  /** A rent's: the listing's signer and nonces, its days, and the time of the block the review that sent it read, in seconds. */
+  signer?: string;
+  nonces?: string[];
+  days?: string;
+  pinnedAt?: string;
+  /** The order that its receipt says an older listing's removal took down, by its id: the call names only the token. */
+  removed?: string;
   /** When this browser learned how it ended, which can be long after it was sent: every outcome read from the chain has it. */
   settledAt?: number;
+  /** The buyer put away this step, which the network lost: no page brings it up by itself. It counts for all else. */
+  dismissed?: boolean;
 };
 
 /** An account's records. An unreadable history is never an empty one: what a send is decided on is read whole or not at all. */
@@ -81,7 +93,15 @@ function isRecord(value: unknown): value is SendRecord {
     (r.nonce as number) >= 0 &&
     typeof r.maxFee === "string" &&
     DECIMAL.test(r.maxFee) &&
+    (r.feePerGas === undefined || (typeof r.feePerGas === "string" && DECIMAL.test(r.feePerGas))) &&
+    (r.tipPerGas === undefined || (typeof r.tipPerGas === "string" && DECIMAL.test(r.tipPerGas))) &&
+    (r.signer === undefined || (typeof r.signer === "string" && /^0x[0-9a-f]{40}$/.test(r.signer))) &&
+    (r.nonces === undefined || (Array.isArray(r.nonces) && r.nonces.length === 3 && r.nonces.every((n) => typeof n === "string" && DECIMAL.test(n)))) &&
+    (r.days === undefined || (typeof r.days === "string" && DECIMAL.test(r.days))) &&
+    (r.pinnedAt === undefined || (typeof r.pinnedAt === "string" && DECIMAL.test(r.pinnedAt))) &&
+    (r.removed === undefined || (typeof r.removed === "string" && HASH.test(r.removed))) &&
     typeof r.sentAt === "number" &&
+    (r.dismissed === undefined || typeof r.dismissed === "boolean") &&
     (r.outcome === undefined || (typeof r.outcome === "string" && OUTCOMES.has(r.outcome))) &&
     (r.fee === undefined || (typeof r.fee === "string" && DECIMAL.test(r.fee))) &&
     (r.price === undefined || (typeof r.price === "string" && DECIMAL.test(r.price))) &&
@@ -168,6 +188,19 @@ export function recordsOf(records: readonly SendRecord[], purchase: string): Sen
 /** A record whose outcome isn't known yet: on its way, or unconfirmed. */
 export const unresolved = (record: SendRecord): boolean => record.outcome === undefined;
 
+/**
+ * The least a transaction may offer per gas to take the place of `lost` ones at their nonce: an eighth more than each, on
+ * both fees, or a node that still has one of them keeps that one. Null when none of them tells what it offered.
+ */
+export function feeFloor(lost: readonly SendRecord[]): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | null {
+  const more = (offered: string) => (BigInt(offered) * 9n + 7n) / 8n;
+  return lost.reduce<ReturnType<typeof feeFloor>>((floor, { feePerGas, tipPerGas }) => {
+    if (feePerGas === undefined || tipPerGas === undefined) return floor;
+    const [fee, tip] = [more(feePerGas), more(tipPerGas)];
+    return { maxFeePerGas: floor && floor.maxFeePerGas > fee ? floor.maxFeePerGas : fee, maxPriorityFeePerGas: floor && floor.maxPriorityFeePerGas > tip ? floor.maxPriorityFeePerGas : tip };
+  }, null);
+}
+
 /** A record of a purchase on `chainId`: nonces are the chain's, so only those count together. */
 export const onChain = (record: SendRecord, chainId: EthereumChainId): boolean => record.purchase.startsWith(`${chainId}:`);
 
@@ -177,10 +210,15 @@ export function notePrice(store: RecordStore, account: string, hash: Hex, price:
   if (records.some((r) => r.hash === hash)) store.write(account, records.map((r) => (r.hash === hash ? { ...r, price: price.toString() } : r)));
 }
 
-/** The newest block a step of `purchase` succeeded in, from any confirmation: what is read next must be there or past it. */
-export function minedFloor(records: readonly SendRecord[], purchase: string): bigint {
+/** Marks as dismissed the steps of `purchase` with no known end. Call it holding the account's send lock. */
+export function dismissRecords(store: RecordStore, account: string, purchase: string): void {
+  store.write(account, store.read(account).map((r) => (r.purchase === purchase && unresolved(r) ? { ...r, dismissed: true } : r)));
+}
+
+/** The newest block a step of the account succeeded in, of any purchase: what is read next must be there or past it. */
+export function minedFloor(records: readonly SendRecord[], chainId: EthereumChainId): bigint {
   return records.reduce((newest, r) => {
-    const block = r.purchase === purchase && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
+    const block = onChain(r, chainId) && r.outcome === "success" && r.block !== undefined ? BigInt(r.block) : 0n;
     return block > newest ? block : newest;
   }, 0n);
 }
@@ -197,7 +235,7 @@ export function settleRecords(store: RecordStore, account: string, settled: read
     account,
     records.map((r) => {
       const end = unresolved(r) ? ends.get(r.hash) : undefined;
-      return end ? { ...r, outcome: end.outcome, ...(end.fee !== undefined ? { fee: end.fee } : {}), ...(end.block !== undefined ? { block: end.block } : {}), ...(end.settledAt !== undefined ? { settledAt: end.settledAt } : {}) } : r;
+      return end ? { ...r, outcome: end.outcome, ...(end.fee !== undefined ? { fee: end.fee } : {}), ...(end.block !== undefined ? { block: end.block } : {}), ...(end.settledAt !== undefined ? { settledAt: end.settledAt } : {}), ...(end.removed !== undefined ? { removed: end.removed } : {}) } : r;
     }),
   );
 }

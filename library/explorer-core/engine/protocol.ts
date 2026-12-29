@@ -17,9 +17,12 @@ import type {
   OutfitData,
   OutfitSlotData,
   OutfitsData,
+  PerformanceIssue,
   PlatformBanNotice,
   PortableInfo,
+  PortableInfoKind,
   ReactionData,
+  RealmKind,
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
@@ -328,6 +331,7 @@ export type PageToScene =
   | WorldPasswordResolveRequest
   | ItemPurchaseStateRequest
   | ShopRequestRefusedRequest
+  | GetItemCreatorRequest
   | EditorSceneRequest
   | EngineViewportRequest
   | InteractableAreaMessage
@@ -390,6 +394,13 @@ export interface SceneLoadingMessage {
  *  socket (re)connected (library/ui/apps/hud/features/preview/textureOptimizationToast.ts). */
 export interface TextureOptimizationMessage extends TextureOptimizationStatus {
   kind: 'textureOptimization'
+}
+
+/** A freeze or sustained low frame rate the engine detected while the player was in world; the
+ *  HUD offers to report it (library/ui/apps/hud/features/performance/performanceIssueToast.tsx). */
+export interface PerformanceIssueMessage {
+  kind: 'performanceIssue'
+  issue: PerformanceIssue
 }
 
 /** Mirrors SystemApi ChatMessageDefinition (sender_address → sender). */
@@ -842,6 +853,21 @@ export interface GetUserProfileRequest {
   requestId?: number
 }
 
+/** Ask who created an on-chain wearable or emote, for the Backpack's info card. Answered with `itemCreator`. */
+export interface GetItemCreatorRequest {
+  kind: 'getItemCreator'
+  /** The item's urn, without a token id. */
+  urn: string
+}
+
+/** An item's creator's address, or null when the shop's catalogue has none (base and off-chain items) or the
+ *  lookup failed. */
+export interface ItemCreatorMessage {
+  kind: 'itemCreator'
+  urn: string
+  creator: string | null
+}
+
 /** A fetched user's passport (kept separate from the local `profile` message so it
  *  never clobbers the local player's profile state). */
 export interface UserProfileMessage {
@@ -954,6 +980,11 @@ export interface Emote {
    *  emotes have neither. */
   firstAcquiredAt?: number
   lastAcquiredAt?: number
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -962,6 +993,8 @@ export interface Emote {
 export interface EmotesMessage {
   kind: 'emotes'
   emotes: Emote[]
+  /** The owned emotes could not be read, so `emotes` has the base ones only. */
+  failed?: boolean
 }
 
 /** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
@@ -1108,13 +1141,21 @@ export interface PlayerPoseMessage {
   camYaw: number
 }
 
-/** Which realm we're in. `satelliteView` is the satellite map the realm advertises in its
- *  `/about` — only Genesis City does, so anywhere else (Worlds, local scenes) it is null and
- *  the minimap forces the engine-rendered Camera style. Pushed on change. */
+/** Which realm we're in. `realmKind` is what its own `/about` makes it: a realm that lists no
+ *  scenes is Genesis City, one that lists them a World, a project being developed is local.
+ *  Pushed on change. */
 export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
+  /** The realm's address, which names a world even where its realm goes by another name. */
+  baseUrl?: string
+  /** The satellite map the realm advertises in its `/about`, null when it advertises none.
+   *  Genesis City's imagery is drawn only where one is advertised; the realm's kind is
+   *  `realmKind`, never this. */
   satelliteView: SatelliteView | null
+  /** The kind of realm; null until the engine has set one. Absent from an engine that does not
+   *  report it, where the HUD reads Genesis City from `satelliteView` instead. */
+  realmKind?: RealmKind | null
   /** A scene preview's realm, which has no place to link to. */
   preview?: boolean
 }
@@ -1161,7 +1202,7 @@ export interface SceneInfoMessage {
   realm?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
-  /** Genesis City (it advertises the satellite map); anything else is a World or a local realm. */
+  /** Genesis City; anything else is a World or a local realm. */
   genesis?: boolean
   preview?: boolean
 }
@@ -1266,15 +1307,17 @@ export interface PermissionWithdrawnMessage {
 }
 
 /** A scene used a permission, allowed or refused (scene → page, from the engine's permission-used
- *  stream). The HUD keeps the latest outcome per type for the scene the player stands in, so the
- *  rail can highlight the answer or rule that decided it and count the refusals the player did
- *  not click themselves. */
+ *  stream). The HUD keeps the latest outcome per type for the scene the player stands in and for
+ *  each portable, so the rail can highlight the answer or rule that decided it and count the
+ *  refusals the player did not click themselves. */
 export interface PermissionUsedMessage {
   kind: 'permissionUsed'
   ty: string
   sceneName: string
   scene: string
   realm: string
+  /** The scene is a portable experience (its live scene info): it counts wherever the player stands. */
+  isPortable: boolean
   allowed: boolean
   /** Absent for a use. Present when what the permission allows starts (true) or stops (false)
    *  acting on the player, such as a camera the scene holds; `allowed` is then true. */
@@ -1398,7 +1441,8 @@ export interface ShopRequestRefusedRequest {
 
 /** Which scope an Allow/Deny applies to. `once` = just this request (dismissing the prompt);
  *  `visit` = this request, and the page answers the same scene's later requests of the type the
- *  same way until the player leaves the scene or reloads it; the rest persist a rule in the engine. */
+ *  same way until the player leaves the scene or reloads it, or the portable stops; the rest persist
+ *  a rule in the engine. */
 export type PermissionLevelChoice = 'once' | 'visit' | 'scene' | 'realm' | 'global'
 
 /** Scope of a rule written from the permissions review (page → scene): the "Always for …" levels
@@ -1415,8 +1459,10 @@ export interface PermissionRuleRequest {
   /** Ignored for 'visit' (the page keeps that answer); null clears the stored rule at `level`
    *  (at 'global', stores Ask: the built-in default allows some types outright). */
   allow: boolean | null
-  scene: string
-  realm: string
+  /** Absent where the player stands in no scene, for a realm or a global rule. */
+  scene?: string
+  /** Absent for a portable, to which no realm rule applies: 'visit' then leaves the realm's alone. */
+  realm?: string
 }
 
 /** Forget every stored permission answer, at every level, back to the built-in defaults
@@ -1433,18 +1479,30 @@ export interface PermissionRuleItem {
   allow: PermissionRuleValue
 }
 
-/** Fetch the stored rules for a scene, the current realm and global (page → scene →
- *  getPermanentPermissions ×3); answered with `permissionRules`. */
+/** Fetch the stored rules for a scene, the current realm, global and each running portable (page →
+ *  scene → getPermanentPermissions); answered with `permissionRules`. */
 export interface GetPermissionRulesRequest {
   kind: 'getPermissionRules'
+  /** Absent where the player stands in no scene. */
+  scene?: string
+}
+
+/** The scene-level rules stored for one running portable. */
+export interface PortableRules {
   scene: string
+  sceneName: string
+  kind: PortableInfoKind
+  rules: PermissionRuleItem[]
 }
 
 export interface PermissionRulesMessage {
   kind: 'permissionRules'
-  scene: string
+  scene?: string
   realm: string
   rules: { scene: PermissionRuleItem[]; realm: PermissionRuleItem[]; global: PermissionRuleItem[] }
+  /** Every loaded portable but the super-user scenes (the HUD's own, the scene editor's), startup
+   *  ones included, which `PortablesMessage` leaves out. */
+  portables: PortableRules[]
 }
 
 /** The user's decision on a permission prompt (page → scene → SystemApi). */
@@ -1817,7 +1875,8 @@ export interface GetCommunityInvitesCountRequest {
 /** How many invites and requests received wait on the user (scene → page). */
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
-  count: number
+  /** Unset when one of its reads failed: the page keeps the counts it has, and adds `received` to them. */
+  count?: number
   /** The join requests each private community the user owns or moderates received, by community
    *  id, for its My Communities row; a community whose read failed is left out. */
   received?: Record<string, number>
@@ -1832,6 +1891,8 @@ export interface CommunityInvitesMessage {
   /** Communities the user asked to join, each with its `pendingRequestId`. */
   requestsSent: Community[]
   failed: Array<'invites' | 'requestsReceived' | 'requestsSent'>
+  /** Some of the invites or of the requests received could not be read now, so the lists do not give the counter. */
+  partial?: boolean
 }
 
 /** The card's Members tab sections an owner or moderator sees beside Members: banned members,
@@ -2007,6 +2068,8 @@ export interface CreateCommunityPostRequest {
   kind: 'createCommunityPost'
   id: string
   content: string
+  /** The same for each try of one announcement: this node's social API stores one post for it. */
+  idempotencyKey?: string
 }
 
 /** How an announcement's post went (scene → page): the composer clears on `ok`, and a failure is toasted. */
@@ -2014,6 +2077,8 @@ export interface CommunityPostCreatedMessage {
   kind: 'communityPostCreated'
   id: string
   ok: boolean
+  /** The request's own, so an answer that comes late is not taken for the announcement sent after it. */
+  idempotencyKey?: string
 }
 
 /** Delete an announcement: the owner any, an author their own (page → scene → signed DELETE
@@ -2291,7 +2356,7 @@ export interface SignedPlace {
   user_like?: boolean
   user_dislike?: boolean
   user_favorite?: boolean
-  user_count?: number
+  user_count?: number | null
   user_visits?: number
   updated_at?: string | null
   creator_address?: string | null
@@ -2415,11 +2480,11 @@ export interface WatchSkyTimeRequest {
 export interface SkyTime {
   /** The hour the sky shows, 0 to 24. */
   hours: number
-  /** The scene the player stands in holds the time of day and the player may not change it. */
+  /** The scene the player stands in, or the realm, holds the time of day and the player may not change it. */
   locked: boolean
   /** The speed of the player's clock; 0 when it is stopped. */
   speed: number
-  /** The player's clock sets the sky: no scene's time does. */
+  /** The player's clock sets the sky: no scene's or realm's time does. */
   followsClock: boolean
 }
 
@@ -2472,6 +2537,11 @@ export interface Wearable {
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
+  /** How many copies the player owns, from the owned catalog. Base items have none. */
+  amount?: number
+  /** The issue number of the player's lowest-numbered copy of a Polygon collectible, which counts up to its
+   *  rarity's maximum supply. Base, off-chain and Ethereum items have none. */
+  minted?: number
 }
 
 /** Currently-equipped wearables, resolved by urn independently of the (paginated) grid so every
@@ -2795,8 +2865,12 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** The saved outfits could not be read, so `metadata` is empty but not known to be. */
+  failed?: boolean
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
+  /** The selected outfit is intact because deleting it would also clear the second row. */
+  needsRowConfirmation?: boolean
 }
 
 export interface OutfitEquippedMessage {
@@ -2825,7 +2899,7 @@ export interface GetOutfitsRequest {
   kind: 'getOutfits'
 }
 
-/** Save the player's CURRENT look into a slot (scene captures getPlayer(); re-emits outfits). */
+/** Save the Backpack's look into a slot, putting away an outfit on preview first (re-emits outfits). */
 export interface SaveOutfitRequest {
   kind: 'saveOutfit'
   slot: number
@@ -2835,6 +2909,8 @@ export interface SaveOutfitRequest {
 export interface DeleteOutfitRequest {
   kind: 'deleteOutfit'
   slot: number
+  /** The player confirmed clearing the second row if they no longer own a NAME. */
+  clearExtraSlots?: boolean
 }
 
 /** Equip a saved outfit: apply its body shape, colors and wearables to the profile. */
@@ -3106,6 +3182,7 @@ export type SceneToPage =
   | LoginCodeMessage
   | SceneLoadingMessage
   | TextureOptimizationMessage
+  | PerformanceIssueMessage
   | ChatRelayMessage
   | ChatReactionMessage
   | ReactionMessage
@@ -3211,6 +3288,7 @@ export type SceneToPage =
   | WorldPasswordWithdrawnMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
+  | ItemCreatorMessage
   | PlatformBanMessage
   | AutoGraphicsMessage
   | PlatformBanCheckedMessage
@@ -3257,13 +3335,12 @@ export interface EventData {
 }
 
 /** A list of events (page → scene → events service, signed so each event carries `attending`).
- *  With `from` and `to` it is the events starting in that range; with `list` it is that list. */
+ *  With `to` it is the events whose next start is before it; with `list` it is that list. */
 export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
-  from?: string
+  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. A daily or weekly event comes with each of its dates before it; any other with its next ten. */
   to?: string
   list?: 'live' | 'highlight'
   /** Only the events held at these parcels. */
@@ -3336,7 +3413,7 @@ export interface DiscoverPlace {
   favorites?: number
   likes?: number
   dislikes?: number
-  user_count?: number
+  user_count?: number | null
   user_name?: string
   world?: boolean
   world_name?: string

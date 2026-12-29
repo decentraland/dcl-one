@@ -12,7 +12,6 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import FittingRoom from "./FittingRoom";
 
-const PREVIEW = "https://wearable-preview.decentraland.org";
 const MALE = "urn:decentraland:off-chain:base-avatars:BaseMale";
 const FEMALE = "urn:decentraland:off-chain:base-avatars:BaseFemale";
 const ACCOUNT = "0x1111111111111111111111111111111111111111";
@@ -77,7 +76,7 @@ describe("when the shopper is signed in", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading");
   });
 
-  it("should dress her own avatar in the ticked items through Unity's marketplace mode", async () => {
+  it("should dress her own avatar in the ticked items through Bevy's marketplace mode", async () => {
     render(<FittingRoom items={ITEMS} onClose={() => {}} />);
     await answerProfile({ avatar: { bodyShape: FEMALE } });
     expect(params().getAll("urn")).toEqual([HOODIE, HAT]);
@@ -191,27 +190,28 @@ test("without WebGL the stage says the preview is unavailable, and the list stil
   expect(screen.getByRole("status")).toHaveTextContent("The preview is unavailable.");
 });
 
-test("the ticked items go on a default mannequin through Unity's builder mode, and unticking one updates the scene in place", () => {
+test("the ticked items go on a default mannequin through Bevy's builder mode, and unticking one updates the scene in place", () => {
   render(<FittingRoom items={ITEMS} onClose={() => {}} />);
   expect(params().getAll("urn")).toEqual([HOODIE, HAT]);
   expect(params().get("profile")).toBe("default");
   expect(params().get("bodyShape")).toBe(MALE);
   expect(params().get("mode")).toBe("builder");
+  expect(new URL(frame().src).pathname).toBe("/avatar-preview/");
   expect(screen.getByRole("status").textContent).toBeTruthy();
 
   const win = frame().contentWindow!;
   const posted = vi.spyOn(win, "postMessage");
   act(() => {
-    window.dispatchEvent(new MessageEvent("message", { data: { type: "ready" }, source: win, origin: PREVIEW }));
-    window.dispatchEvent(new MessageEvent("message", { data: { type: "load", payload: { renderer: "unity" } }, source: win, origin: PREVIEW }));
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "ready" }, source: win, origin: window.location.origin }));
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "load", payload: { renderer: "bevy" } }, source: win, origin: window.location.origin }));
   });
   fireEvent.click(screen.getByRole("checkbox", { name: /Hat/ }));
   expect(frame().contentWindow).toBe(win);
   const update = posted.mock.calls.at(-1)![0] as { type: string; payload: { options: Record<string, unknown> } };
   expect(update).toMatchObject({ type: "update", payload: { options: { urns: [HOODIE] } } });
-  // Unity applies no fade setting from an update, and logs one it is sent: it stays on the mount URL.
+  // Bevy takes the whole option set with each update; the mount URL carries the same fade setting.
   expect(params().get("disableFadeEffect")).toBe("true");
-  expect(Object.keys(update.payload.options)).not.toContain("disableFadeEffect");
+  expect(update.payload.options).toMatchObject({ disableFadeEffect: true });
 });
 
 describe("when opening the fitting room from the cart", () => {

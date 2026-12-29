@@ -59,11 +59,8 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
 
     const current = PhysicsCombinedForce.getOrNull(engine.PlayerEntity)
     if (current && lastWritten) {
-      const found = { vector: current.vector ?? ZERO, physicsVector: current.physicsVector ?? ZERO }
-      if (
-        !Vector3.equals(found.vector, lastWritten.vector) ||
-        !Vector3.equals(found.physicsVector, lastWritten.physicsVector)
-      ) {
+      const found = { vector: current.vector ?? ZERO, vector2: current.vector2 ?? ZERO }
+      if (!Vector3.equals(found.vector, lastWritten.vector) || !Vector3.equals(found.vector2, lastWritten.vector2)) {
         console.error(
           'PBPhysicsCombinedForce was modified externally.',
           'Expected:',
@@ -76,8 +73,8 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
     }
 
     // each style is summed apart, and written only when it has a source
-    const sum: Record<PushField, Vector3Type> = { vector: ZERO, physicsVector: ZERO }
-    const has: Record<PushField, boolean> = { vector: false, physicsVector: false }
+    const sum: Record<PushField, Vector3Type> = { vector: ZERO, vector2: ZERO }
+    const has: Record<PushField, boolean> = { vector: false, vector2: false }
     for (const { vector, field } of forceSources.values()) {
       sum[field] = Vector3.add(sum[field], vector)
       has[field] = true
@@ -85,7 +82,7 @@ export function createPhysicsForceHelper(engine: IEngine): PhysicsForceHelper {
 
     PhysicsCombinedForce.createOrReplace(engine.PlayerEntity, {
       vector: has.vector ? sum.vector : undefined,
-      physicsVector: has.physicsVector ? sum.physicsVector : undefined
+      vector2: has.vector2 ? sum.vector2 : undefined
     })
     lastWritten = sum
   }

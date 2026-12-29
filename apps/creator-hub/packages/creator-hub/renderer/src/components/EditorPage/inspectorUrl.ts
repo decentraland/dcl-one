@@ -5,6 +5,7 @@ import type { Project } from '/shared/types/projects';
 // Development smart-item CDN. Assets uploaded from a PR via `/upload-assets` land here, so a
 // non-production build can point the inspector at it to test them before merge.
 const DEV_ASSET_CONTENT_URL = 'https://builder-items.decentraland.zone';
+const PROD_ASSET_CONTENT_URL = 'https://builder-items.decentraland.org';
 
 export type InspectorUrlInput = {
   inspectorPort: number;
@@ -16,6 +17,8 @@ export type InspectorUrlInput = {
   // When true, override the content URL with the dev CDN. The caller must gate this on a
   // non-production build; this function trusts the flag.
   useDevAssetCatalog?: boolean;
+  // Ids of the experimental editor tools to turn on, such as `dcl.terrain`.
+  experimentalTools?: string[];
 };
 
 /** Builds the inspector iframe URL, including every host-supplied config query param. */
@@ -27,6 +30,7 @@ export function buildInspectorUrl({
   project,
   userId,
   useDevAssetCatalog,
+  experimentalTools = [],
 }: InspectorUrlInput): string {
   const htmlUrl = `http://localhost:${import.meta.env.VITE_INSPECTOR_PORT || inspectorPort}`;
   let binIndexJsUrl = `${htmlUrl}/bin/index.js`;
@@ -55,8 +59,12 @@ export function buildInspectorUrl({
   // The dev-CDN toggle (non-production only) wins over the build-time env override.
   if (useDevAssetCatalog) {
     params.append('contentUrl', DEV_ASSET_CONTENT_URL);
-  } else if (import.meta.env.VITE_ASSET_PACKS_CONTENT_URL) {
-    params.append('contentUrl', import.meta.env.VITE_ASSET_PACKS_CONTENT_URL);
+  } else {
+    // Always named: without it, the inspector of a pull request's build picks the development CDN.
+    params.append(
+      'contentUrl',
+      import.meta.env.VITE_ASSET_PACKS_CONTENT_URL || PROD_ASSET_CONTENT_URL,
+    );
   }
 
   if (import.meta.env.VITE_ASSET_PACKS_JS_PORT && import.meta.env.VITE_ASSET_PACKS_JS_PATH) {
@@ -65,6 +73,10 @@ export function buildInspectorUrl({
   }
 
   params.append('binIndexJsUrl', binIndexJsUrl);
+
+  if (experimentalTools.length > 0) {
+    params.append('experimentalTools', experimentalTools.join(','));
+  }
 
   if (import.meta.env.VITE_SEGMENT_INSPECTOR_API_KEY) {
     params.append('segmentKey', import.meta.env.VITE_SEGMENT_INSPECTOR_API_KEY);

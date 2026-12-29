@@ -19,7 +19,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["DELETE /shop-api/v1/notify-requests", ["DELETE <shop-server host>/notify-requests"]],
   ["DELETE /shop-api/v1/outfits/{}", ["DELETE <shop-server host>/v1/outfits/{}"]],
   ["DELETE /shop-api/v1/picks/{}", ["DELETE /marketplace-api/v1/picks/{}"]],
-  ["DELETE /shop-api/v1/users/{}", ["DELETE /credits/users/{}"]],
   ["GET /shop-api/v1/accounts", ["GET /marketplace-api/v1/accounts"]],
   ["GET /shop-api/v1/activity", ["GET /marketplace-api/v1/activity"]],
   ["GET /shop-api/v1/bids", ["GET /marketplace-api/v1/bids"]],
@@ -27,19 +26,12 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/campaign-images/{}", []],
   ["GET /shop-api/v1/campaigns/active", ["GET /marketplace-api/v1/campaigns/active"]],
   ["GET /shop-api/v1/campaigns/{}", ["GET /marketplace-api/v1/campaigns/{}"]],
-  ["GET /shop-api/v1/captcha", ["GET /credits/captcha"]],
   ["GET /shop-api/v1/catalog", ["GET /marketplace-api/v1/catalog"]],
   ["GET /shop-api/v1/collections", ["GET /marketplace-api/v1/collections"]],
   ["GET /shop-api/v1/contracts", ["GET /marketplace-api/v1/contracts"]],
   ["GET /shop-api/v1/coupons", ["GET /marketplace-api/v1/coupons"]],
   ["GET /shop-api/v1/coupons/{}", ["GET /marketplace-api/v1/coupons/{}"]],
   ["GET /shop-api/v1/credit-authorizations/{}", ["GET /credits/credits/authorize/{}"]],
-  ["GET /shop-api/v1/credit-program/season", ["GET /credits/season"]],
-  ["GET /shop-api/v1/credit-program/seasons", ["GET /credits/seasons"]],
-  ["GET /shop-api/v1/credit-topups/mana/balance/{}", ["GET /transactions-api/v1/payments/balance/{}", "GET /v1/payments/balance/{}"]],
-  ["GET /shop-api/v1/credit-topups/mana/config", ["GET /transactions-api/v1/payments/config", "GET /v1/payments/config"]],
-  ["GET /shop-api/v1/credit-topups/mana/nonce/{}", ["GET /transactions-api/v1/payments/nonce/{}", "GET /v1/payments/nonce/{}"]],
-  ["GET /shop-api/v1/credit-topups/mana/quote", ["GET /credits/topup/mana/quote"]],
   ["GET /shop-api/v1/items", ["GET /marketplace-api/v1/items"]],
   ["GET /shop-api/v1/lists", ["GET /marketplace-api/v1/lists"]],
   ["GET /shop-api/v1/lists/{}", ["GET /marketplace-api/v1/lists/{}"]],
@@ -64,6 +56,7 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/rankings/{}/{}", ["GET /marketplace-api/v1/rankings/{}/{}"]],
   ["GET /shop-api/v1/rental-listings/prices", ["GET /signatures-api/v1/rental-listings/prices", "GET /v1/rental-listings/prices"]],
   ["GET /shop-api/v1/rentals-listings", ["GET /signatures-api/v1/rentals-listings", "GET /v1/rentals-listings"]],
+  ["GET /shop-api/v1/rentals/{}", ["GET /signatures-api/v1/rentals/{}", "GET /v1/rentals/{}"]],
   ["GET /shop-api/v1/sales", ["GET /marketplace-api/v1/sales"]],
   ["GET /shop-api/v1/sales/summary", ["GET /marketplace-api/v1/sales/summary"]],
   ["GET /shop-api/v1/sales/royalties", ["GET /marketplace-api/v1/sales/royalties"]],
@@ -77,21 +70,17 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v1/trendings", ["GET /marketplace-api/v1/trendings"]],
   ["GET /shop-api/v1/users/{}/credit-orders", ["GET /credits/users/{}/credit-orders"]],
   ["GET /shop-api/v1/users/{}/credits", ["GET /credits/users/{}/credits", "GET /credits/wallet/{}/balance"]],
-  ["GET /shop-api/v1/users/{}/credits/stream", ["GET /credits/users/{}/credits/stream"]],
   ["GET /shop-api/v1/users/{}/emotes", ["GET /marketplace-api/v1/users/{}/emotes"]],
   ["GET /shop-api/v1/users/{}/emotes/grouped", ["GET /marketplace-api/v1/users/{}/emotes/grouped"]],
   ["GET /shop-api/v1/users/{}/emotes/urn-token", ["GET /marketplace-api/v1/users/{}/emotes/urn-token"]],
   ["GET /shop-api/v1/users/{}/names", ["GET /marketplace-api/v1/users/{}/names"]],
   ["GET /shop-api/v1/users/{}/names/names-only", ["GET /marketplace-api/v1/users/{}/names/names-only"]],
-  ["GET /shop-api/v1/users/{}/progress", ["GET /credits/users/{}/progress"]],
   ["GET /shop-api/v1/users/{}/purchases", ["GET /credits/users/{}/purchases"]],
-  ["GET /shop-api/v1/users/{}/status", ["GET /credits/users/{}/status"]],
   ["GET /shop-api/v1/users/{}/wearables", ["GET /marketplace-api/v1/users/{}/wearables"]],
   ["GET /shop-api/v1/users/{}/wearables/grouped", ["GET /marketplace-api/v1/users/{}/wearables/grouped"]],
   ["GET /shop-api/v1/users/{}/wearables/urn-token", ["GET /marketplace-api/v1/users/{}/wearables/urn-token"]],
   ["GET /shop-api/v1/volume/{}", ["GET /marketplace-api/v1/volume/{}"]],
   ["GET /shop-api/v2/catalog", ["GET /marketplace-api/v2/catalog"]],
-  ["GET /shop-api/v2/credit-program/seasons", ["GET /credits/v2/seasons"]],
   ["GET /shop-api/v3/catalog/creators", ["GET /marketplace-api/v3/catalog/creators"]],
   ["GET /shop-api/v3/catalog/creators/search", ["GET /marketplace-api/v3/catalog/creators/search"]],
   ["GET /shop-api/v3/catalog/importable", ["GET /marketplace-api/v3/catalog/importable"]],
@@ -104,7 +93,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["GET /shop-api/v3/catalog/trending", ["GET /marketplace-api/v3/catalog/trending"]],
   ["GET /shop-api/v3/catalog/unified", ["GET /marketplace-api/v3/catalog/unified"]],
   ["PATCH /shop-api/v1/rentals-listings/{}", ["PATCH /signatures-api/v1/rentals-listings/{}", "PATCH /v1/rentals-listings/{}"]],
-  ["POST /shop-api/v1/captcha", ["POST /credits/captcha"]],
   ["POST /shop-api/v1/coupons", ["POST /marketplace-api/v1/coupons"]],
   ["POST /shop-api/v1/credit-authorizations", ["POST /credits/credits/authorize"]],
   ["POST /shop-api/v1/credit-authorizations/batch", ["POST /credits/credits/authorize/batch"]],
@@ -112,7 +100,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["POST /shop-api/v1/credit-authorizations/publication", ["POST /credits/credits/authorize-publication"]],
   ["POST /shop-api/v1/credit-authorizations/submitted", ["POST /credits/credits/authorize/submitted"]],
   ["POST /shop-api/v1/credit-quotes", ["POST /credits/prices/quote"]],
-  ["POST /shop-api/v1/credit-topups/mana", ["POST /credits/topup/mana"]],
   ["POST /shop-api/v1/iap/quote", ["POST /credits/credits/iap/quote"]],
   ["POST /shop-api/v1/iap/register", ["POST /credits/credits/iap/register"]],
   ["POST /shop-api/v1/iap/verify", ["POST /credits/credits/iap/verify"]],
@@ -130,7 +117,6 @@ const SHOP_UI_ROUTES: readonly [route: string, legacyAliases: string[]][] = [
   ["POST /shop-api/v1/rentals-listings", ["POST /signatures-api/v1/rentals-listings", "POST /v1/rentals-listings"]],
   ["POST /shop-api/v1/trades", ["POST /marketplace-api/v1/trades"]],
   ["POST /shop-api/v1/transak/widget-url", ["POST /marketplace-api/v1/transak/widget-url"]],
-  ["POST /shop-api/v1/users", ["POST /credits/users"]],
   ["POST /shop-api/v1/wert/sign", ["POST /marketplace-api/v1/wert/sign"]],
   ["PUT /shop-api/v1/lists/{}", ["PUT /marketplace-api/v1/lists/{}"]],
   ["PUT /shop-api/v1/outfits/{}", ["PUT <shop-server host>/v1/outfits/{}"]],
@@ -145,6 +131,14 @@ function shopUiRoutes(): Map<string, Set<string>> {
   const quoteSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/mana/quote.rs"), "utf8");
   expect(quoteSource).toContain('pub const ROUTE: &str = "/v1/purchase-offers";');
   routes.set("POST /shop-api/v1/purchase-offers", new Set());
+  const reportedSource = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/reported_tokens.rs"), "utf8");
+  expect(reportedSource).toContain('pub const PATH: &str = "/v1/reported-tokens/{chain_id}/{contract}/{token_id}";');
+  routes.set(`GET ${norm("/shop-api/v1/reported-tokens/{chainId}/{contractAddress}/{tokenId}")}`, new Set());
+  const market = readFileSync(join(__dirname, "../../../../../../services/catalyst/shop/src/market/mod.rs"), "utf8");
+  for (const path of ["/v3/catalog/item-listings", "/v3/catalog/token-resale"]) {
+    expect(market).toContain(`.route("${path}", get(`);
+    routes.set(`GET /shop-api${path}`, new Set([`GET /marketplace-api${path}`]));
+  }
   return routes;
 }
 

@@ -28,8 +28,8 @@ use super::errors::ApiError;
 use super::publication::{PublicationItem, PublicationQuote, Publications, createCollectionCall};
 use super::settlement::{FixedGate, IssuanceGate};
 use super::tests::{
-    FakeMarket, MockPayments, OwnDatabase, Wallet, app, available, call, scratch_wallet,
-    seed_wallet, send, signed_headers,
+    FakeMarket, OwnDatabase, Wallet, app, available, call, scratch_wallet, seed_wallet, send,
+    signed_headers, until_lock_waiters,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::guards::relay::guard_meta_transaction;
@@ -147,6 +147,8 @@ struct Without {
     /// `CREDITS_MANAGER_CONTRACT` left on the shared upstream manager the
     /// mainnet mirror posture defaults to, which issues nothing of ours.
     own_manager: bool,
+    /// `CREDITS_CAP_HEADROOM_PCT`, when not its default.
+    headroom_pct: Option<u32>,
 }
 
 async fn lane(without: Without) -> Option<Lane> {
@@ -165,6 +167,9 @@ async fn lane(without: Without) -> Option<Lane> {
             manager()
         }),
         mana_price_max_staleness_secs: 3600,
+        credit_cap_headroom_pct: without
+            .headroom_pct
+            .unwrap_or(super::batch::DEFAULT_CAP_HEADROOM_PCT),
         credit_ttl_seconds: CREDIT_TTL_SECS as u64,
         credit_publication_ttl_seconds: if without.enough_credit_life {
             APP_CALL_SECS - 1
@@ -201,7 +206,6 @@ async fn lane(without: Without) -> Option<Lane> {
                     .with_item(STORE_COLLECTION, "200", "4000000000000000000", true)
                     .with_mana_usd("0.5"),
             ),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(gate),
@@ -277,6 +281,21 @@ fn with(mut body: Value, path: &[&str], value: Value) -> Value {
     }
     at[*last] = value;
     body
+}
+
+/// The CreditUsed log of the credit `id`, spent whole in block 1.
+async fn use_credit(pool: &PgPool, id: &str) {
+    sqlx::query(
+        "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, sender, credit_id, salt, \
+           credit_value, credit_expires_at, value_wei) \
+         SELECT chain_id, 1, 1, contract, $2, address, credit_hash, id, amount_wei, extract(epoch FROM expires_at), amount_wei \
+         FROM credits.authorizations WHERE id = $1",
+    )
+    .bind(id)
+    .bind(format!("0x{}", "12".repeat(32)))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn authorizations(pool: &PgPool) -> i64 {
@@ -537,6 +556,66 @@ async fn two_first_requests_for_one_draft_hold_the_fee_once() {
         (second.1["credit"]["id"].clone(), 1),
         "one pledge, one credit"
     );
+}
+
+/// A request for a draft whose pledge is being settled and that settlement
+/// lock the wallet and then the pledge, whichever comes first: both complete.
+#[tokio::test]
+async fn a_repeated_request_and_the_settlement_of_its_pledge_both_complete() {
+    for request_first in [true, false] {
+        let Some(lane) = lane(Without::default()).await else {
+            return;
+        };
+        let creator = lane.creator.address.as_str();
+        let first = body(creator);
+        let again = with(
+            first.clone(),
+            &["externalCall", "salt"],
+            json!(format!("0x{}", "11".repeat(32))),
+        );
+        let (status, v) = call(&lane.app, &lane.creator, "post", LEGACY, &[], Some(first)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let held = v["credit"]["id"].clone();
+        use_credit(&lane.pool, held.as_str().unwrap()).await;
+
+        // Both wait for the wallet, in the order of this round.
+        let mut wallet = lane.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM credits.wallets WHERE address = $1 FOR UPDATE")
+            .bind(creator)
+            .execute(&mut *wallet)
+            .await
+            .unwrap();
+        let (request_turn, settlement_turn) = if request_first { (0, 1) } else { (1, 0) };
+        let request = async {
+            until_lock_waiters(&lane.pool, request_turn).await;
+            call(&lane.app, &lane.creator, "post", LEGACY, &[], Some(again)).await
+        };
+        let settlement = async {
+            until_lock_waiters(&lane.pool, settlement_turn).await;
+            super::settlement::settle(&lane.state.credits, 137, &manager(), 0, 1).await
+        };
+        let release = async {
+            until_lock_waiters(&lane.pool, 2).await;
+            wallet.commit().await.unwrap();
+        };
+        let ((status, v), settled, ()) = tokio::join!(request, settlement, release);
+
+        assert_eq!(status, StatusCode::OK, "{request_first} {v}");
+        assert_eq!(
+            v["credit"]["id"] == held,
+            request_first,
+            "a settled pledge is not taken again: {v}"
+        );
+        let settled = settled.unwrap();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert!(settled[0].consumed, "{settled:?}");
+        assert_eq!(available(&lane.pool, creator).await, "2799");
+        let live = crate::credits::Credits::spendable_on(&lane.pool, creator)
+            .await
+            .unwrap()
+            .live;
+        assert_eq!(live, i64::from(!request_first));
+    }
 }
 
 /// A live pledge whose credit no longer answers for the request, or that
@@ -853,6 +932,111 @@ async fn a_credit_is_sized_at_the_price_the_publication_settles_at() {
     assert_eq!(
         v["usdCents"], CHARGED_CENTS,
         "the fee in credits is the quote's, whatever the MANA costs"
+    );
+    assert_eq!(
+        purchase_share(&lane.pool, v["credit"]["id"].as_str().unwrap()).await,
+        "30600000000000000000",
+        "with no headroom the whole value is the publication's"
+    );
+}
+
+/// The purchase's share of a credit as its row stores it.
+async fn purchase_share(pool: &PgPool, id: &str) -> String {
+    sqlx::query_scalar("SELECT purchase_wei::text FROM credits.authorizations WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// With cap headroom, a publication is still debited its quoted fee and no
+/// more. The fee of 20.05 USD is 40.1 MANA at the shop's rate, 40.902 with
+/// the buffer and 61.353 signed at 150%. When the rarities contract prices
+/// the publication at 45 MANA, above the buffered quote, those 45 MANA and
+/// their buffer are the publication's share of the credit, not headroom: the
+/// pledge the wallet already holds is taken with its share raised, and the
+/// publication pulling its 45 MANA settles at the 201 credits of the fee.
+#[tokio::test]
+async fn a_publication_above_its_buffered_quote_is_debited_its_fee_alone() {
+    let Some(lane) = lane(Without {
+        headroom_pct: Some(150),
+        ..Without::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let id = first["credit"]["id"].as_str().unwrap().to_string();
+    assert_eq!(first["credit"]["amount"], "61353000000000000000");
+    assert_eq!(
+        purchase_share(&lane.pool, &id).await,
+        "40902000000000000000",
+        "the value without its headroom"
+    );
+
+    *lane.quotes.settles.lock().unwrap() = "45000000000000000000".to_string();
+    let (status, again) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(with(
+            body(&lane.creator.address),
+            &["externalCall", "salt"],
+            json!(format!("0x{}", "0b".repeat(32))),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["credit"]["id"], first["credit"]["id"]);
+    assert_eq!(
+        purchase_share(&lane.pool, &id).await,
+        "45900000000000000000",
+        "the 45 MANA the call pulls, with the buffer"
+    );
+
+    sqlx::query(
+        "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, sender, credit_id, salt, \
+             credit_value, credit_expires_at, value_wei) VALUES (137, 50, 0, $1, $2, $3, $4, $4, 1, 0, 45000000000000000000)",
+    )
+    .bind(manager())
+    .bind(format!("0x{}", "5a".repeat(32)))
+    .bind(&lane.creator.address)
+    .bind(&id)
+    .execute(&lane.pool)
+    .await
+    .unwrap();
+    let diffs = super::settlement::settle(&lane.state.credits, 137, &manager(), -1, 100)
+        .await
+        .unwrap();
+    assert!(diffs.len() == 1 && diffs[0].consumed, "{diffs:?}");
+    let settled: (String, String, Option<String>) = sqlx::query_as(
+        "SELECT kind, debited_credits::text, unpaid_credits::text FROM credits.usage_settlements \
+         WHERE authorization_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&lane.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        settled,
+        (
+            "purchase".to_string(),
+            (CHARGED_CENTS / 10).to_string(),
+            None
+        ),
+        "the fee, with nothing on top"
     );
 }
 
@@ -1266,7 +1450,6 @@ async fn a_request_the_rules_refuse_reserves_and_signs_nothing() {
             Outbound::for_tests(),
             lane.state.settings.clone(),
             Arc::new(FakeMarket::default().with_mana_usd("0.5")),
-            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(FixedGate(Ok(())))),
@@ -1694,17 +1877,7 @@ async fn a_publication_credit_settles_and_expires_as_a_purchase_credit_does() {
     };
 
     let used = authorize(1).await;
-    sqlx::query(
-        "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, sender, credit_id, salt, \
-           credit_value, credit_expires_at, value_wei) \
-         SELECT chain_id, 1, 1, contract, $2, address, credit_hash, id, amount_wei, extract(epoch FROM expires_at), amount_wei \
-         FROM credits.authorizations WHERE id = $1",
-    )
-    .bind(&used)
-    .bind(format!("0x{}", "12".repeat(32)))
-    .execute(&lane.pool)
-    .await
-    .unwrap();
+    use_credit(&lane.pool, &used).await;
     let settled = super::settlement::settle(&lane.state.credits, 137, &manager(), 0, 1)
         .await
         .unwrap();

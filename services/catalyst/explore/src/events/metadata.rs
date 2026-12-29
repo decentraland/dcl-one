@@ -129,15 +129,30 @@ fn location_changed(raw: &Map<String, Value>, previous: &Map<String, Value>) -> 
         .any(|key| raw.get(*key) != previous.get(*key))
 }
 
-/// `createEvent.ts:209-224`: a world event's default poster is the events
-/// site's `images/event-default.jpg`; a land event's the estate or parcel
-/// map image.
+/// World events use the bundled default or the custom events site's poster.
+/// A land event uses its estate or parcel map image.
 pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> String {
     if raw.get("world").and_then(Value::as_bool) == Some(true) {
-        return format!(
-            "{}/images/event-default.jpg",
-            events_base_url.trim_end_matches('/')
-        );
+        let base = events_base_url.trim_end_matches('/');
+        // Parse the configured base so the host and scheme-default ports are normalized.
+        // Stored artwork uses exact matching to avoid reclassifying explicit posters.
+        let legacy = url::Url::parse(base).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && matches!(
+                    (url.host_str(), url.path()),
+                    (Some("events.decentraland.org"), "/") | (Some("decentraland.org"), "/events")
+                )
+        });
+        return if legacy {
+            crate::node_assets::DEFAULT_EVENT_IMAGE.into()
+        } else {
+            format!("{base}/images/event-default.jpg")
+        };
     }
     match text(raw, "estate_id") {
         Some(estate_id) => format!("{LAND_URL}/estates/{estate_id}/map.png"),
@@ -546,10 +561,34 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
+        for base in [
+            EVENTS,
+            "http://events.decentraland.org",
+            "https://Events.Decentraland.org",
+            "http://events.decentraland.org:80",
+            "https://events.decentraland.org:443",
+            "https://decentraland.org/events",
+            "https://decentraland.org/events/",
+        ] {
+            assert_eq!(
+                default_image(&world, base),
+                crate::node_assets::DEFAULT_EVENT_IMAGE
+            );
+        }
         assert_eq!(
             default_image(&world, "https://events.example.org/"),
             "https://events.example.org/images/event-default.jpg"
         );
+        for base in [
+            "https://decentraland.org/Events",
+            "https://events.decentraland.org.",
+            "https://events.decentraland.org:444",
+        ] {
+            assert_eq!(
+                default_image(&world, base),
+                format!("{base}/images/event-default.jpg")
+            );
+        }
     }
 
     #[tokio::test]

@@ -88,6 +88,16 @@ async function removeEmptyDirectoryRecursive(
   }
 }
 
+/** Tells if the folder of `filePath` lists it: an entry can be there and still not be a file that can be read. */
+async function isListed(fs: FileSystemInterface, filePath: string): Promise<boolean> {
+  try {
+    const name = fs.basename(filePath);
+    return (await fs.readdir(fs.dirname(filePath))).some(entry => entry.name === name);
+  } catch (_) {
+    return false;
+  }
+}
+
 export async function initRpcMethods(
   fs: FileSystemInterface,
   engine: IEngine,
@@ -177,6 +187,7 @@ export async function initRpcMethods(
 
     async getFiles({ path, ignore = [] }) {
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignore);
+      // the callers take the list as complete: a listed file that can not be read fails the call
       const files = await Promise.all(
         filesInDir.map(async $ => ({
           path: $,
@@ -247,18 +258,36 @@ export async function initRpcMethods(
       return stateManager.executeTransaction('external', async () => {
         const baseFolder = basePath.length ? basePath + '/' : '';
         const undoAcc: FileOperation[] = [];
+        const read = async (path: string) =>
+          (await fs.existFile(path)) ? await fs.readFile(path) : null;
 
-        for (const [relativePath, fileContent] of content) {
-          const importName = assetPackageName
-            ? `${assetPackageName}/${relativePath}`
-            : relativePath;
-          const filePath = (baseFolder + importName).replaceAll('//', '/');
-          const prevValue = (await fs.existFile(filePath)) ? await fs.readFile(filePath) : null;
-          undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
-          await upsertAsset(fs, filePath, fileContent);
-        }
-
-        if (undoAcc.length > 0) {
+        undoRedoProvider.holdFileOperations();
+        try {
+          for (const [relativePath, fileContent] of content) {
+            const importName = assetPackageName
+              ? `${assetPackageName}/${relativePath}`
+              : relativePath;
+            const filePath = (baseFolder + importName).replaceAll('//', '/');
+            const prevValue = await read(filePath);
+            undoAcc.push({ prevValue, newValue: fileContent, path: filePath });
+            await upsertAsset(fs, filePath, fileContent);
+          }
+        } catch (error) {
+          // All the files or none. Only one that can't be put back is left to undo.
+          for (const operation of undoAcc.splice(0).reverse()) {
+            const { path, prevValue } = operation;
+            try {
+              const value = await read(path);
+              const isSame =
+                value && prevValue ? Buffer.compare(value, prevValue) === 0 : value === prevValue;
+              if (!isSame) await upsertAsset(fs, path, prevValue);
+            } catch (cause) {
+              console.error(`Failed to put "${path}" back:`, cause);
+              undoAcc.push(operation);
+            }
+          }
+          throw error;
+        } finally {
           undoRedoProvider.addUndoFile(undoAcc);
         }
         return {};
@@ -289,6 +318,11 @@ export async function initRpcMethods(
                 const prevValue = await fs.readFile(filePath);
                 await fs.rm(filePath);
                 undoAcc.push({ prevValue, newValue: null, path: filePath });
+              } else if (await isListed(fs, filePath)) {
+                // it is there but can not be read, such as a link to a place outside the
+                // project: it was not removed
+                failed.push(filePath);
+                continue;
               }
             } catch (e) {
               console.error(`Failed to delete ${filePath}:`, e);

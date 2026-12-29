@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BASE_PX_PER_PARCEL, type ParcelRect, type SatelliteManifest } from '../features/map/atlas'
-import { SatelliteDetail, type DetailView } from '../features/map/satelliteTiles'
+import { BASE_PX_PER_PARCEL, levelFor, type ParcelRect, type SatelliteManifest } from '../features/map/atlas'
+import { BaseChunks, SatelliteDetail, baseChunksForHost, nextDetailView, type DetailView } from '../features/map/satelliteTiles'
+import { parseSatelliteManifest } from '../features/map/satellitePyramid'
 
 const BASE = 'https://gateway.example.test/node/satellite-maps'
 const around = (x: number, y: number, half: number): ParcelRect => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
@@ -10,12 +11,125 @@ const centre = view(around(0, 0, 0.5), 0)
 const centreUrl = (v: string) => `${BASE}/sections/3%2C3/${v}/3/3%2C3.jpg`
 
 function setup(options: { capacity?: number; loadManifest?: () => Promise<SatelliteManifest | null> } = {}) {
-  const requests: { url: string; resolve: () => void; reject: () => void }[] = []
-  const decodeTile = (url: string) => new Promise<void>((resolve, reject) => requests.push({ url, resolve, reject }))
+  const requests: { url: string; signal: AbortSignal; resolve: () => void; reject: () => void }[] = []
+  const decodeTile = (url: string, signal: AbortSignal) => new Promise<void>((resolve, reject) => requests.push({ url, signal, resolve, reject }))
   const loadManifest = vi.fn(options.loadManifest ?? (async () => full('v1')))
   const store = new SatelliteDetail({ base: BASE, decodeTile, loadManifest, capacity: options.capacity })
   return { store, requests, loadManifest }
 }
+
+describe('BaseChunks', () => {
+  const named = parseSatelliteManifest({ sections: { '3,3': 'v1' }, base: 'base-1' })
+  const unnamed = parseSatelliteManifest({ sections: { '3,3': 'v1' } })
+
+  it('draws the community\'s chunks at once where there is no tile source to read', () => {
+    const chunks = new BaseChunks(null, vi.fn())
+    expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: null })
+    const listener = vi.fn()
+    chunks.subscribe(listener)
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('waits for the manifest, then names the set it holds', async () => {
+    const readManifest = vi.fn(async () => named)
+    const chunks = new BaseChunks(BASE, readManifest)
+    expect(chunks.getSnapshot()).toEqual({ ready: false, prefix: null })
+    const first = vi.fn()
+    const second = vi.fn()
+    chunks.subscribe(first)
+    chunks.subscribe(second)
+    await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
+    expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+    expect(readManifest).toHaveBeenCalledOnce()
+    expect(readManifest).toHaveBeenCalledWith(`${BASE}/manifest.json`)
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the community\'s chunks where the manifest names no set, is missing, or fails', async () => {
+    for (const answer of [() => Promise.resolve(unnamed), () => Promise.resolve(null), () => Promise.reject(new Error('down'))]) {
+      const chunks = new BaseChunks(BASE, vi.fn(answer))
+      chunks.subscribe(() => undefined)
+      await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
+      expect(chunks.getSnapshot().prefix).toBeNull()
+    }
+  })
+
+  it('tells no listener that has gone', async () => {
+    const chunks = new BaseChunks(BASE, async () => named)
+    const gone = vi.fn()
+    chunks.subscribe(gone)()
+    await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
+    expect(gone).not.toHaveBeenCalled()
+  })
+
+  describe('over time', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+    const settle = () => vi.advanceTimersByTimeAsync(0)
+    const second = parseSatelliteManifest({ sections: { '3,3': 'v1' }, base: 'base-2' })
+
+    it('holds its answer for the next mount, and reads again only once the refresh deadline has passed', async () => {
+      const readManifest = vi.fn(async () => named)
+      const chunks = new BaseChunks(BASE, readManifest)
+      chunks.subscribe(vi.fn())
+      await settle()
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+      // a map that mounts again finds the set at once, and asks for nothing
+      chunks.subscribe(vi.fn())
+      await settle()
+      expect(chunks.getSnapshot().ready).toBe(true)
+      expect(readManifest).toHaveBeenCalledOnce()
+      // after the deadline the next mount reads again; a changed set arrives without the layer going blank
+      readManifest.mockImplementation(async () => second)
+      await vi.advanceTimersByTimeAsync(60_000)
+      const listener = vi.fn()
+      chunks.subscribe(listener)
+      expect(chunks.getSnapshot().ready).toBe(true)
+      await settle()
+      expect(readManifest).toHaveBeenCalledTimes(2)
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-2` })
+      expect(listener).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the set it holds when a refresh fails', async () => {
+      const readManifest = vi.fn<() => Promise<SatelliteManifest | null>>(async () => named)
+      const chunks = new BaseChunks(BASE, readManifest)
+      chunks.subscribe(vi.fn())
+      await settle()
+      readManifest.mockImplementation(() => Promise.reject(new Error('down')))
+      await vi.advanceTimersByTimeAsync(60_000)
+      chunks.subscribe(vi.fn())
+      await settle()
+      expect(readManifest).toHaveBeenCalledTimes(2)
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+    })
+
+    it('draws the community\'s chunks once the manifest outlasts the deadline, and takes its answer when it comes', async () => {
+      let answer: (manifest: SatelliteManifest | null) => void = () => undefined
+      const readManifest = vi.fn(() => new Promise<SatelliteManifest | null>((resolve) => { answer = resolve }))
+      const chunks = new BaseChunks(BASE, readManifest, 3_000)
+      const listener = vi.fn()
+      chunks.subscribe(listener)
+      await vi.advanceTimersByTimeAsync(2_999)
+      expect(chunks.getSnapshot().ready).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: null })
+      expect(listener).toHaveBeenCalledOnce()
+      // another mount meanwhile does not start a second read
+      chunks.subscribe(vi.fn())
+      expect(readManifest).toHaveBeenCalledOnce()
+      answer(named)
+      await settle()
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+      expect(listener).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('is one per tile source, so a map that mounts again finds the answer held', () => {
+    expect(baseChunksForHost()).toBe(baseChunksForHost())
+  })
+})
 
 describe('SatelliteDetail', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -231,6 +345,147 @@ describe('SatelliteDetail', () => {
     expect(requests).toHaveLength(5)
   })
 
+  it('starts a new view\'s tiles at once, dropping the loads it does not need', async () => {
+    const { store, requests } = setup()
+    store.setView(view(around(0, 0, 2), 5))
+    await settle()
+    const old = requests.slice()
+    expect(old).toHaveLength(4)
+    // a walk well past the first view, none of whose tiles has arrived
+    store.setView(view(around(40, 40, 2), 5))
+    expect(old.every((r) => r.signal.aborted)).toBe(true)
+    const next = requests.slice(4)
+    expect(next).toHaveLength(4)
+    expect(next.some((r) => r.signal.aborted)).toBe(false)
+    expect(next.some((r) => old.some((o) => o.url === r.url))).toBe(false)
+    // however the dropped loads end, they free no place, draw nothing and are not tried again
+    old[0].resolve()
+    for (const r of old.slice(1)) r.reject()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(requests).toHaveLength(8)
+    expect(store.getSnapshot()).toEqual([])
+    next[0].resolve()
+    await settle()
+    expect(store.getSnapshot().map((t) => t.url)).toEqual([next[0].url])
+    expect(requests).toHaveLength(9)
+    store.setView(null)
+  })
+
+  it('loads a dropped tile again once it is back in view, whenever the dropped load ends', async () => {
+    const { store, requests } = setup()
+    store.setView(centre)
+    await settle()
+    store.setView(view(around(100, -100, 0.5), 0))
+    store.setView(centre)
+    expect(requests.map((r) => r.signal.aborted)).toEqual([true, true, false])
+    expect(requests[2].url).toBe(requests[0].url)
+    requests[0].reject()
+    await settle()
+    // still loading, so not asked for twice
+    store.setView(centre)
+    expect(requests).toHaveLength(3)
+    // the dropped load did not count as a failure: the first real one waits the first delay
+    requests[2].reject()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(requests).toHaveLength(4)
+    requests[3].resolve()
+    await settle()
+    expect(store.getSnapshot().map((t) => t.url)).toEqual([centreUrl('v1')])
+    store.setView(null)
+  })
+
+  it('keeps the loads a new view can still draw, a coarser tile over it included', async () => {
+    const { store, requests } = setup()
+    store.setView(centre)
+    await settle()
+    // zoomed in before the coarse tile arrived
+    store.setView(view(around(0, 0, 0.5), 5))
+    expect(requests[0].signal.aborted).toBe(false)
+    requests[0].resolve()
+    await settle()
+    expect(store.getSnapshot().map((t) => t.url)).toEqual([centreUrl('v1')])
+    // a step to the side keeps the tiles both views show
+    const fine = requests.slice(1)
+    store.setView(view(around(0.25, 0, 0.5), 5))
+    expect(fine.some((r) => r.signal.aborted)).toBe(false)
+    // zoomed back out: a finer tile draws nothing here
+    store.setView(centre)
+    expect(fine.every((r) => r.signal.aborted)).toBe(true)
+    store.setView(null)
+  })
+
+  it('cancels every load when closed', async () => {
+    const { store, requests } = setup()
+    store.setView(view(around(0, 0, 2), 5))
+    await settle()
+    store.setView(null)
+    expect(requests.map((r) => r.signal.aborted)).toEqual([true, true, true, true])
+  })
+
+  it('takes the source off a dropped image, which cancels its request', async () => {
+    const images: { src: string | null }[] = []
+    vi.stubGlobal('Image', class {
+      src: string | null = null
+      constructor() { images.push(this) }
+      removeAttribute(name: string) { if (name === 'src') this.src = null }
+      decode() { return new Promise<void>(() => {}) }
+    })
+    const store = new SatelliteDetail({ base: BASE, loadManifest: async () => full('v1') })
+    store.setView(centre)
+    await settle()
+    expect(images.map((image) => image.src)).toEqual([centreUrl('v1')])
+    store.setView(null)
+    expect(images.map((image) => image.src)).toEqual([null])
+  })
+
+  it('releases the image of an engine tile dropped while it decodes', async () => {
+    const release = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:classic-jpeg'
+      static revokeObjectURL = release
+    })
+    // as in Chrome, whose decode never settles once the source is gone
+    vi.stubGlobal('Image', class {
+      src = ''
+      removeAttribute() {}
+      decode() { return new Promise<void>(() => {}) }
+    })
+    const store = new SatelliteDetail({ base: BASE, classicReader: async () => 'AAAA', loadManifest: async () => full('v1') })
+    store.setView(centre)
+    await settle()
+    expect(release).not.toHaveBeenCalled()
+    store.setView(null)
+    await settle()
+    expect(release).toHaveBeenCalledExactlyOnceWith('blob:classic-jpeg')
+  })
+
+  it('counts a dropped engine read until it answers, then neither decodes nor retries it', async () => {
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:classic-jpeg'
+      static revokeObjectURL = () => {}
+    })
+    const reads: { path: string; answer: (bytes: string | null) => void }[] = []
+    const classicReader = (path: string) => new Promise<string | null>((answer) => reads.push({ path, answer }))
+    const decodeTile = vi.fn(async () => {})
+    const store = new SatelliteDetail({ base: BASE, classicReader, decodeTile, loadManifest: async () => full('v1') })
+    store.setView(view(around(0, 0, 2), 5))
+    await settle()
+    expect(reads).toHaveLength(4)
+    // the engine cannot drop a read, so the new view's first tile takes the place of the first answer
+    store.setView(centre)
+    await settle()
+    expect(reads).toHaveLength(4)
+    reads[0].answer('AAAA')
+    reads[1].answer(null)
+    await settle()
+    expect(decodeTile).not.toHaveBeenCalled()
+    expect(reads.slice(4).map((r) => r.path)).toEqual(['sections/3%2C3/v1/3/3%2C3.ktx2'])
+    reads[4].answer('AAAA')
+    await settle()
+    expect(store.getSnapshot().map((t) => t.level)).toEqual([3])
+    store.setView(null)
+  })
+
   it('keeps the previous capture until the replacement JPEG is ready', async () => {
     let manifest = full('v1')
     const { store, requests } = setup({ loadManifest: async () => manifest })
@@ -325,5 +580,25 @@ describe('SatelliteDetail', () => {
     store.setView(centre)
     await settle()
     expect(requests.map((r) => r.url).filter((url) => url === centreUrl('v1'))).toHaveLength(2)
+  })
+})
+
+describe('nextDetailView', () => {
+  const exact = around(0, 0, 4)
+
+  it('first reports the view grown by a quarter of its size on each side', () => {
+    expect(nextDetailView(null, exact, 60)).toEqual({ rect: around(0, 0, 6), pxPerParcel: 60 })
+  })
+
+  it('reports nothing while the last report covers the view at its level', () => {
+    const reported = nextDetailView(null, exact, 60)
+    expect(nextDetailView(reported, around(1.5, -1.5, 4), 61)).toBeNull()
+  })
+
+  it('reports again once the view leaves it or needs another level', () => {
+    const reported = nextDetailView(null, exact, 60)
+    expect(nextDetailView(reported, around(2.5, 0, 4), 60)).toEqual({ rect: around(2.5, 0, 6), pxPerParcel: 60 })
+    expect(levelFor(120)).not.toBe(levelFor(60))
+    expect(nextDetailView(reported, exact, 120)).toEqual({ rect: around(0, 0, 6), pxPerParcel: 120 })
   })
 })

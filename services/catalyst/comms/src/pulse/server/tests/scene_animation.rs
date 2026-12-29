@@ -51,6 +51,7 @@ fn input(anim: Option<SceneAnimation>) -> Vec<u8> {
             scene_animation: anim,
             ..valid_state(0)
         }),
+        sample_ms: None,
     }))
 }
 
@@ -191,6 +192,7 @@ fn every_clip_change_between_two_sends_is_listed_with_its_time_and_pose() {
                 position_x,
                 ..valid_state(0)
             }),
+            sample_ms: None,
         }))
     };
     let start = valid_state(0).position_x;
@@ -315,6 +317,7 @@ fn a_clip_named_before_its_registration_plays_from_when_it_was_named() {
                 position_x,
                 ..valid_state(0)
             }),
+            sample_ms: None,
         }))
     };
     let start = valid_state(0).position_x;
@@ -864,6 +867,7 @@ fn a_teleport_ends_a_wait() {
             scene_animation: Some(clip(run)),
             ..valid_state(1)
         }),
+        sample_ms: None,
     }));
     srv.dispatch(1, 0, &after, 0, 1320);
     srv.dispatch(1, 0, &registration(run, "run"), 0, 1330);

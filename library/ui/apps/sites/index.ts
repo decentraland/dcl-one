@@ -1,7 +1,6 @@
 // The app-scoped Sites UI that consumers import through @dcl/one-ui.
 export { CopyAddress } from './CopyAddress'
 export { EmailConfirmation, type EmailConfirmationState } from './account/EmailConfirmation'
-export { LeaveCreditsDialog } from './account/LeaveCreditsDialog'
 export { WalletTransactions } from './account/WalletTransactions'
 export { WalletBalance, type WalletNetworkDisplay, WalletsPanel } from './account/WalletsPanel'
 export { DesktopLogin } from './auth/DesktopLogin'
@@ -117,6 +116,7 @@ export {
 } from './events/types'
 export { default as ExFlowMapPage } from './flow-map/ExFlowMapPage'
 export { HelpAccordion } from './help/HelpAccordion'
+export { DiscordInvitePage } from './help/DiscordInvitePage'
 export { HelpChatBanner } from './help/HelpChatBanner'
 export { HelpPage } from './help/HelpPage'
 export { HelpSection } from './help/HelpSection'
@@ -167,7 +167,19 @@ export {
 export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
-export { ProfileFrame, type ProfileShellTab } from './profile/ProfileFrame'
+export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile/ProfileFrame'
+export {
+  profileCopy,
+  useProfileCopy,
+  type CollectiblesCopy,
+  type FriendsCopy,
+  type PhotosCopy,
+  type PhotoViewerCopy,
+  type ProfileCopy,
+  type ProfileTabCopy,
+  type ReferralsCopy,
+  type ScreensCopy
+} from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,
@@ -179,6 +191,7 @@ export {
   ProfileFriendsDialog,
   ProfileInviteButton
 } from './profile/ProfileOwnerActions'
+export { ProfileShareMenu } from './profile/ProfileMoreActions'
 export {
   OWNER_EMPTY_TITLE,
   PlacesOwnerEmpty,

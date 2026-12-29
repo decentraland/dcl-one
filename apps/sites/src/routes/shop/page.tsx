@@ -43,7 +43,8 @@ const NOINDEX: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["event"]);
  * useSeo (discovery/hooks.ts shopDocumentTitle), so hydration never changes the tab title.
  */
 export function shopTitle(page: ShopPageId, title: string): string {
-  return page === "overview" || title === "Shop" ? SHOP_DEFAULT_TITLE : shopDocumentTitle(title);
+  // Only the Overview: an item, outfit, list or creator named "Shop" keeps its name, as the page's own useSeo writes it.
+  return page === "overview" ? SHOP_DEFAULT_TITLE : shopDocumentTitle(title);
 }
 
 const SHOP_SITE_NAME = "Decentraland Shop";
@@ -78,6 +79,7 @@ export function shopMeta(page: ShopPageId) {
     const product = PRODUCT.has(page);
     return socialMeta({
       title: shopTitle(page, seo.title),
+      socialTitle: seo.socialTitle ? shopDocumentTitle(seo.socialTitle) : undefined,
       description: seo.description,
       image: seo.image,
       smallImage: !seo.largeImage,
@@ -86,7 +88,15 @@ export function shopMeta(page: ShopPageId) {
       siteName: product ? SITE_NAME : SHOP_SITE_NAME,
       noindex,
       jsonLd: page === "overview" && !noindex && seo.canonical ? [shopWebsite(seo, publicBase(matches ?? []))] : undefined,
-      extra: [{ property: "og:locale", content: "en_US" }],
+      extra: [
+        ...(seo.image && seo.imageAlt
+          ? [
+              { property: "og:image:alt", content: seo.imageAlt },
+              { name: "twitter:image:alt", content: seo.imageAlt },
+            ]
+          : []),
+        { property: "og:locale", content: "en_US" },
+      ],
     });
   };
 }

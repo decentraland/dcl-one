@@ -52,7 +52,7 @@ impl Plugin for PulseDebugPlugin {
                     ("Emote for selected peer", "emote"),
                     ("Uplink stalled", "uplink.stalled"),
                     (
-                        "Unacknowledged reliable messages",
+                        "Unacknowledged reliable messages (web: queued)",
                         "uplink.unacknowledgedReliable",
                     ),
                     ("Held (teleport / emote / input)", "uplink.held"),
@@ -146,7 +146,8 @@ fn pulse_state(
         if let Err(reason) = connection {
             unavailable["connectionEnabled"] = json!(reason);
         }
-        let (uplink, uplink_unavailable) = uplink_json(link.map(|link| link.uplink()));
+        let (uplink, uplink_unavailable) =
+            uplink_json(link.map(|link| link.uplink()), cfg!(target_arch = "wasm32"));
         if let Some(reason) = uplink_unavailable {
             unavailable["uplink"] = json!(reason);
         }
@@ -163,13 +164,21 @@ fn pulse_state(
     }
 }
 
-/// The uplink gate's readout: `link` is `None` without a connection, `Some(None)` from a driver
-/// without a gate. Null with the reason when there is nothing to show.
-fn uplink_json(link: Option<Option<UplinkSnapshot>>) -> (serde_json::Value, Option<&'static str>) {
+/// The uplink readout: `link` is `None` without a connection, `Some(None)` before the driver
+/// reports. Null with the reason when there is nothing to show. The `web` driver has no gate and
+/// reports only its queued reliable writes and a waiting input; its other fields are absent, with
+/// the reason.
+fn uplink_json(
+    link: Option<Option<UplinkSnapshot>>,
+    web: bool,
+) -> (serde_json::Value, Option<&'static str>) {
     match link {
         None => (serde_json::Value::Null, Some("No Pulse connection")),
-        Some(None) if cfg!(target_arch = "wasm32") => (
-            serde_json::Value::Null,
+        Some(Some(snapshot)) if web => (
+            json!({
+                "unacknowledgedReliable": snapshot.unacknowledged_reliable,
+                "held": [snapshot.held_teleport, snapshot.held_emote, snapshot.held_input],
+            }),
             Some("WebTransport exposes no acknowledgements: the web build has no uplink gate"),
         ),
         Some(None) => (
@@ -235,19 +244,22 @@ mod tests {
 
     #[test]
     fn the_uplink_readout_shows_what_the_gate_holds() {
-        let (value, unavailable) = uplink_json(Some(Some(UplinkSnapshot {
-            stalled: true,
-            unacknowledged_reliable: 8,
-            held_teleport: true,
-            held_emote: false,
-            held_input: true,
-            probes: 3,
-            round_trip: Duration::from_millis(820),
-            input_spacing: Duration::from_millis(177),
-            input_holds: 2,
-            input_held_for: Duration::from_millis(450),
-            longest_input_hold: Duration::from_millis(300),
-        })));
+        let (value, unavailable) = uplink_json(
+            Some(Some(UplinkSnapshot {
+                stalled: true,
+                unacknowledged_reliable: 8,
+                held_teleport: true,
+                held_emote: false,
+                held_input: true,
+                probes: 3,
+                round_trip: Duration::from_millis(820),
+                input_spacing: Duration::from_millis(177),
+                input_holds: 2,
+                input_held_for: Duration::from_millis(450),
+                longest_input_hold: Duration::from_millis(300),
+            })),
+            false,
+        );
 
         assert_eq!(
             value,
@@ -268,12 +280,34 @@ mod tests {
 
     #[test]
     fn the_uplink_readout_says_why_it_is_empty() {
-        assert_eq!(
-            uplink_json(None),
-            (serde_json::Value::Null, Some("No Pulse connection"))
+        for web in [false, true] {
+            assert_eq!(
+                uplink_json(None, web),
+                (serde_json::Value::Null, Some("No Pulse connection"))
+            );
+            let (value, reason) = uplink_json(Some(None), web);
+            assert_eq!(value, serde_json::Value::Null);
+            assert!(reason.is_some());
+        }
+    }
+
+    /// The web driver has no gate: only its queued writes and a waiting input are shown, and the
+    /// gate's fields are absent with the reason.
+    #[test]
+    fn the_web_uplink_readout_shows_only_what_it_measures() {
+        let (value, unavailable) = uplink_json(
+            Some(Some(UplinkSnapshot {
+                unacknowledged_reliable: 12,
+                held_input: true,
+                ..UplinkSnapshot::default()
+            })),
+            true,
         );
-        let (value, reason) = uplink_json(Some(None));
-        assert_eq!(value, serde_json::Value::Null);
-        assert!(reason.is_some());
+
+        assert_eq!(
+            value,
+            json!({"unacknowledgedReliable": 12, "held": [false, false, true]})
+        );
+        assert!(unavailable.is_some());
     }
 }

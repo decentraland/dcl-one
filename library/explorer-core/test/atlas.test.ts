@@ -12,6 +12,8 @@ import {
   growRect,
   levelFor,
   parcelTileFor,
+  baseChunkPrefix,
+  baseChunkUrl,
   parseSatelliteManifest,
   planDetail,
   rectContains,
@@ -107,6 +109,25 @@ describe('parcelTileFor', () => {
 
   it('covers 48 parcels, wide enough for the widest zoom (768 m)', () => {
     expect(parcelTileFor(0, 0).meters).toBe(48 * PARCEL_METERS)
+  })
+})
+
+describe('the base chunks source', () => {
+  const tiles = 'https://dcl.example/satellite-maps'
+  const named = parseSatelliteManifest({ sections: { '0,0': 'v1' }, base: 'base-1' })
+  const unnamed = parseSatelliteManifest({ sections: { '0,0': 'v1' } })
+
+  it('is the tile source\'s own set where the manifest names one', () => {
+    expect(baseChunkPrefix(named, tiles)).toBe('https://dcl.example/satellite-maps/base/base-1')
+    expect(baseChunkPrefix(named, `${tiles}/`)).toBe('https://dcl.example/satellite-maps/base/base-1')
+    expect(baseChunkUrl(3, 5, baseChunkPrefix(named, tiles))).toBe('https://dcl.example/satellite-maps/base/base-1/3%2C5.jpg')
+  })
+
+  it('is the community\'s chunks where it names none, or there is no tile source or manifest', () => {
+    for (const prefix of [baseChunkPrefix(unnamed, tiles), baseChunkPrefix(named, null), baseChunkPrefix(null, tiles)]) {
+      expect(prefix).toBeNull()
+      expect(baseChunkUrl(3, 5, prefix)).toBe(tileUrl(3, 5))
+    }
   })
 })
 
@@ -291,6 +312,20 @@ describe('the tile manifest', () => {
     expect(parseSatelliteManifest({ sections: [] })).toBeNull()
     expect(parseSatelliteManifest({ sections: {} })).toEqual(new Map())
     expect(parseSatelliteManifest('sections')).toBeNull()
+  })
+
+  it('keeps the base chunk set it names, by a usable version only', () => {
+    expect(parseSatelliteManifest({ sections: { '0,0': 'v1' }, base: 'base-1' })).toEqual(
+      new Map([
+        ['0,0', 'v1'],
+        ['base', 'base-1']
+      ])
+    )
+    for (const unusable of ['', '..', '../x', 'a/b', 'v 1', 7, null, ['v']]) {
+      expect(parseSatelliteManifest({ sections: { '0,0': 'v1' }, base: unusable })).toEqual(new Map([['0,0', 'v1']]))
+    }
+    // the set is no section: a tile path is built from sections only
+    expect(satelliteTilePath(parseSatelliteManifest({ sections: {}, base: 'base-1' })!, { level: 3, i: 0, j: 0 })).toBeNull()
   })
 
   it('builds the tile path from its section, version, level and position', () => {

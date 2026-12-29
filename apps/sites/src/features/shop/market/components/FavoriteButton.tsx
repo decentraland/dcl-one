@@ -43,7 +43,7 @@ export default function FavoriteButton({
       const item = shopFavorites.getState().items[key] ?? (await fetchCatalogByIds([key], shopClient()))[0];
       if (!item) throw new Error("Item unavailable");
       if (shopFavorites.getState().account === owner) {
-        await shopFavorites.toggle(item);
+        if ((await shopFavorites.toggle(item)) === false) throw new Error("The favorites service refused it");
         setDelta((d) => d + (was ? -1 : 1));
       }
     } catch {

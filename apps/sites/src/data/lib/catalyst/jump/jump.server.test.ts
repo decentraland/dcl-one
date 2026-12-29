@@ -71,6 +71,24 @@ describe("loadJumpPlace", () => {
     });
   });
 
+  describe("when the server says the population is unavailable", () => {
+    const withState = (state: string) => () =>
+      new Response(JSON.stringify({ ok: true, data: [placeRow({ world: false, user_count: 0 })], total: 1 }), {
+        status: 200,
+        headers: { "x-population-state": state },
+      });
+
+    it("should read the count as unknown, not as an empty place", async () => {
+      server = stub([["/places/api/places", withState("unavailable")]]);
+      await expect(loadJumpPlace({ lookup: [1, 2], realm: undefined }, server.opts)).resolves.toMatchObject({ user_count: null });
+    });
+
+    it("should keep a count the server says is stale or fresh, zero included", async () => {
+      server = stub([["/places/api/places", withState("stale")]]);
+      await expect(loadJumpPlace({ lookup: [1, 2], realm: undefined }, server.opts)).resolves.toMatchObject({ user_count: 0 });
+    });
+  });
+
   describe("when a World link has no position", () => {
     beforeEach(() => {
       server = stub([["/places/api/worlds", json({ ok: true, data: [placeRow()], total: 1 })]]);

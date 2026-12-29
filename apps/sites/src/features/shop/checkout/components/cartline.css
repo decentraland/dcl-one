@@ -177,33 +177,37 @@ a.shop-cartline__name:hover {
   font-size: 12px;
 }
 
-.shop-cartline__change,
 .shop-cartline__pending {
-  margin: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.2);
-  color: #ffb86b;
-  font-size: 12px;
-}
-
-.shop-cartline__pending {
-  margin-left: auto;
-  padding: 0;
-  background: none;
+  margin: 0 0 0 auto;
   color: var(--shop-gray-4, #cfcdd4);
   font-size: 13px;
 }
 
+/* Its label lines up with the text above it. */
 .shop-cartline__toggle {
   justify-self: start;
-  font-size: 13px;
-  text-decoration: underline;
+  margin-left: calc(-1 * var(--dcl-space-12));
 }
 
-.shop-cartline__guidance {
-  display: grid;
-  gap: 8px;
+.shop-cartline__off-market {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Ends where the price above it does. */
+.shop-cartline__note {
+  width: auto;
+  margin-right: var(--dcl-space-8);
+}
+
+.shop-cartline__off-market a {
+  color: inherit;
+}
+
+.shop-cartline__retry {
+  display: flex;
+  width: fit-content;
+  margin-left: calc(-1 * var(--dcl-space-12));
 }
 
 @media (min-width: 1081px) and (max-width: 1180px) {

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::GltfContainer",
@@ -19,16 +19,6 @@
         "0": {
           "json": {
             "src": "{assetPath}/invisible_semisphere.glb"
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "value": ["core::GltfContainer"]
           }
         }
       }

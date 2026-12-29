@@ -215,6 +215,7 @@ fn full_handshake_and_gameplay_over_the_wire() {
     let input = ClientMessage {
         message: Some(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         })),
     }
     .encode_to_vec();

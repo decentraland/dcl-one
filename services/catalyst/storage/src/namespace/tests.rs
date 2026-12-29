@@ -9,6 +9,38 @@ fn temp(tag: &str) -> PathBuf {
     ))
 }
 
+#[test]
+fn each_read_view_is_separate_from_every_other_directory() {
+    let root = temp("views");
+    let layout = StorageLayout::legacy(&root);
+    assert!(
+        layout
+            .clone()
+            .with_read_views(vec![], vec![], vec![root.join("reader")])
+            .is_err()
+    );
+    for roots in [
+        vec![PathBuf::from("relative")],
+        vec![root.join("../views")],
+        vec![root.clone(); 9],
+    ] {
+        assert!(
+            layout
+                .clone()
+                .with_read_views(roots, vec![], vec![])
+                .is_err()
+        );
+    }
+    for view in ["contents", "item-files", "tmp/sub", "reader", "reader/sub"] {
+        let bound = layout
+            .clone()
+            .with_read_views(vec![root.join(view)], vec![root.join("reader")], vec![])
+            .unwrap();
+        assert!(bound.validate().is_err(), "{view}");
+    }
+    assert!(!root.exists());
+}
+
 /// The container paths of the layout decision's "Where the bytes go" table.
 #[test]
 fn every_decided_path_is_registered_once() {

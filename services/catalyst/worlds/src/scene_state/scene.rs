@@ -1,10 +1,13 @@
 //! One hosted scene: its runtime, its connected clients and the entity
-//! range each was given. Removing a client closes its socket (the
+//! range each was given. Closing a client closes its socket (the
 //! `CancellationToken` the socket loop watches), so a kick, a revocation and
-//! an admin reset all end the connection rather than muting it.
+//! an admin reset all end the connection rather than muting it. The client's
+//! index and entity range are released by its socket's own removal, once the
+//! socket is read no more: no frame is ever handled under an index that has
+//! since gone to another connection.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use dashmap::DashMap;
 use parking_lot::Mutex;
@@ -19,6 +22,10 @@ use crate::scene_state::runtime::SceneRuntime;
 
 /// Connection ids are never reused, unlike entity-range indices.
 static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Sockets one address keeps on a scene: a second device, or a reconnect
+/// whose earlier socket has not closed yet.
+pub const MAX_CONNECTIONS_PER_ADDRESS: usize = 2;
 
 pub struct Client {
     pub index: u32,
@@ -39,11 +46,16 @@ pub struct Client {
     pub start: u32,
     pub size: u32,
 
-    /// Cancelled when the client is removed: the socket loop ends and closes.
-    /// The runtime holds it too and cancels it when it stops; the socket loop
-    /// then removes the client, so its index is freed only after the socket
-    /// stopped reading.
+    /// Cancelled when the client is closed or removed: the socket loop ends
+    /// and closes. The runtime holds it too and cancels it when it stops. The
+    /// socket loop then removes the client, so its index is freed only after
+    /// the socket stopped reading.
     pub cancel: CancellationToken,
+
+    /// Set when a newer socket of its address took its place
+    /// ([`MAX_CONNECTIONS_PER_ADDRESS`]): the socket closes with
+    /// [`REPLACED`](crate::scene_state::ws::REPLACED).
+    pub replaced: AtomicBool,
 
     /// How the permission core admitted this client (`None` for the local
     /// scene and Genesis scenes, which admit anyone not banned).
@@ -94,6 +106,9 @@ pub struct Scene {
     pub identity: SceneIdentity,
     pub runtime: Arc<dyn SceneRuntime>,
     clients: DashMap<u32, Arc<Client>>,
+    /// Connections the host closed whose socket has not stopped yet, by
+    /// connection id. Each still holds its index and its entity range.
+    closing: DashMap<u64, Arc<Client>>,
 
     /// When the last client left (or the scene loaded with none). Held while
     /// `clients` changes, so the two never disagree.
@@ -118,6 +133,7 @@ impl Scene {
             identity,
             runtime,
             clients: DashMap::new(),
+            closing: DashMap::new(),
             empty_since: Mutex::new(Some(std::time::Instant::now())),
             renewal: Mutex::new(renewal),
         }
@@ -186,6 +202,7 @@ impl Scene {
             start: init.start,
             size: init.size,
             cancel,
+            replaced: AtomicBool::new(false),
             grant,
             access_revision,
         });
@@ -194,6 +211,51 @@ impl Scene {
         *since = None;
         drop(since);
         (client, init)
+    }
+
+    /// Adds a socket's client. When that leaves `address` with more than
+    /// [`MAX_CONNECTIONS_PER_ADDRESS`] connections here, its oldest ones are
+    /// closed. Each keeps its entity range until its socket has stopped
+    /// ([`Self::close_connection`]), so for that moment the address holds more
+    /// ranges than connections. A newcomer that was given no range closes
+    /// nobody: the socket refuses it and the address keeps the sockets it has.
+    ///
+    /// Callers hold the membership lock
+    /// ([`SceneHostState::join`](crate::scene_state::SceneHostState::join)),
+    /// so the joins of one address never interleave here.
+    pub fn add_connection(
+        &self,
+        address: String,
+        tx: mpsc::Sender<Vec<u8>>,
+        grant: Option<AccessGrant>,
+        access_revision: Option<uuid::Uuid>,
+    ) -> (Arc<Client>, crate::scene_state::runtime::InitState) {
+        let added = self.add_client_admitted(address, tx, grant, access_revision);
+        if added.1.size > 0 {
+            self.keep_newest(&added.0.address, MAX_CONNECTIONS_PER_ADDRESS);
+        }
+        added
+    }
+
+    /// Closes all but the `keep` newest connections `address` holds here.
+    fn keep_newest(&self, address: &str, keep: usize) {
+        let mut held: Vec<(u64, u32)> = self
+            .clients
+            .iter()
+            .filter(|e| e.value().address.eq_ignore_ascii_case(address))
+            .map(|e| (e.value().id, *e.key()))
+            .collect();
+        held.sort_unstable();
+        let excess = held.len().saturating_sub(keep);
+        for (id, index) in held.into_iter().take(excess) {
+            self.close_matching(index, id, true);
+        }
+    }
+
+    /// The connected client at `index`.
+    #[cfg(test)]
+    pub(crate) fn client(&self, index: u32) -> Option<Arc<Client>> {
+        self.clients.get(&index).map(|c| Arc::clone(c.value()))
     }
 
     /// The range `index` was assigned at open time, if it is still connected.
@@ -211,19 +273,54 @@ impl Scene {
         }
     }
 
+    /// Removes whoever holds `index`, as that client's socket would.
+    #[cfg(test)]
     pub fn remove_client(&self, index: u32) {
-        self.remove_matching(index, |_| true);
+        self.remove_matching(index, None);
     }
 
-    /// Removes connection `id` if it still holds `index`: a decision made
-    /// across an await never removes a newer connection given the same index.
-    pub fn remove_connection(&self, index: u32, id: u64) -> bool {
-        self.remove_matching(index, |c| c.id == id)
+    /// Asks connection `id` to close, if it still holds `index`: its token
+    /// fires, it stops counting as a client and is sent nothing more. Its
+    /// index and entity range stay taken until its socket has stopped and
+    /// called [`Self::remove_connection`], so a frame that socket still
+    /// delivers is never handled under an index given to another connection.
+    /// A decision made across an await never closes a newer connection given
+    /// the same index.
+    pub fn close_connection(&self, index: u32, id: u64) -> bool {
+        self.close_matching(index, id, false)
     }
 
-    fn remove_matching(&self, index: u32, matches: impl FnOnce(&Client) -> bool) -> bool {
+    fn close_matching(&self, index: u32, id: u64, replaced: bool) -> bool {
         let mut since = self.empty_since.lock();
-        let Some((_, client)) = self.clients.remove_if(&index, |_, c| matches(c)) else {
+        let Some((_, client)) = self.clients.remove_if(&index, |_, c| c.id == id) else {
+            return false;
+        };
+        self.closing.insert(id, Arc::clone(&client));
+        if replaced {
+            client.replaced.store(true, Ordering::SeqCst);
+        }
+        client.cancel.cancel();
+        if self.clients.is_empty() {
+            since.get_or_insert_with(std::time::Instant::now);
+        }
+        true
+    }
+
+    /// Removes connection `id`, connected or closing, and frees its index:
+    /// what a socket's task calls once it reads the socket no more. A stale
+    /// call never removes a newer connection given the same index.
+    pub fn remove_connection(&self, index: u32, id: u64) -> bool {
+        self.remove_matching(index, Some(id))
+    }
+
+    fn remove_matching(&self, index: u32, id: Option<u64>) -> bool {
+        let mut since = self.empty_since.lock();
+        let connected = self
+            .clients
+            .remove_if(&index, |_, c| id.is_none_or(|id| c.id == id))
+            .map(|(_, client)| client);
+        let closing = || Some(self.closing.remove(&id?)?.1);
+        let Some(client) = connected.or_else(closing) else {
             return false;
         };
         client.cancel.cancel();
@@ -233,13 +330,14 @@ impl Scene {
         drop(since);
 
         // Only the removal that took the client tells the runtime.
-        for body in self.runtime.on_client_close(index) {
+        for body in self.runtime.on_client_close(client.index) {
             let frame = crate::scene_state::runtime::frame_crdt(&body);
-            self.broadcast(&frame, index);
+            self.broadcast(&frame, client.index);
         }
         true
     }
 
+    /// Closes every connection; each is counted once.
     pub fn kick_all(&self) -> usize {
         let held: Vec<(u32, u64)> = self
             .clients
@@ -247,11 +345,11 @@ impl Scene {
             .map(|e| (*e.key(), e.value().id))
             .collect();
         held.into_iter()
-            .filter(|(index, id)| self.remove_connection(*index, *id))
+            .filter(|(index, id)| self.close_connection(*index, *id))
             .count()
     }
 
-    /// Removes every connection `address` holds on this scene.
+    /// Closes every connection `address` holds on this scene.
     pub fn kick_address(&self, address: &str) -> usize {
         let held: Vec<(u32, u64)> = self
             .clients
@@ -260,7 +358,7 @@ impl Scene {
             .map(|e| (*e.key(), e.value().id))
             .collect();
         held.into_iter()
-            .filter(|(index, id)| self.remove_connection(*index, *id))
+            .filter(|(index, id)| self.close_connection(*index, *id))
             .count()
     }
 
@@ -314,6 +412,14 @@ impl SceneManager {
 
     pub fn is_empty(&self) -> bool {
         self.scenes.lock().is_empty()
+    }
+
+    /// Admitted clients only. An open socket may still be authenticating.
+    pub(super) fn has_clients(&self) -> bool {
+        self.scenes
+            .lock()
+            .values()
+            .any(|scene| scene.empty_since.lock().is_none())
     }
 
     pub fn all(&self) -> Vec<Arc<Scene>> {
@@ -488,6 +594,143 @@ mod tests {
         );
         assert_eq!(scene.kick_all(), 1);
         assert!(b.cancel.is_cancelled());
+    }
+
+    const A: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn relay_scene(config: ServerTransportConfig) -> Scene {
+        Scene::new("localScene", Arc::new(RelayRuntime::new("h", config)))
+    }
+
+    /// What a socket's task does once its token fired.
+    fn stop_socket(scene: &Scene, client: &Client) {
+        assert!(client.cancel.is_cancelled());
+        assert!(scene.remove_connection(client.index, client.id));
+    }
+
+    #[test]
+    fn an_address_keeps_its_newest_connections_only() {
+        let scene = relay_scene(ServerTransportConfig::default());
+        let (tx, _rx) = mpsc::channel(16);
+        let (other, _) = scene.add_connection(B.into(), tx.clone(), None, None);
+        let (first, _) = scene.add_connection(A.into(), tx.clone(), None, None);
+        let (second, _) =
+            scene.add_connection(A.to_uppercase().replace('X', "x"), tx.clone(), None, None);
+        assert!(!first.cancel.is_cancelled() && !second.cancel.is_cancelled());
+        let (third, init) = scene.add_connection(A.into(), tx.clone(), None, None);
+        assert!(first.cancel.is_cancelled(), "the oldest one is closed");
+        assert!(first.replaced.load(Ordering::SeqCst));
+        assert!(!second.cancel.is_cancelled() && !third.cancel.is_cancelled());
+        assert!(!other.cancel.is_cancelled() && !third.replaced.load(Ordering::SeqCst));
+        assert!(init.size > 0);
+        assert_eq!(scene.client_count(), 1 + MAX_CONNECTIONS_PER_ADDRESS);
+        stop_socket(&scene, &first);
+        // However many sockets the address opens, it keeps the newest ones.
+        let mut newest = vec![second, third];
+        for _ in 0..ServerTransportConfig::default().max_client_slots() {
+            let (client, init) = scene.add_connection(A.into(), tx.clone(), None, None);
+            assert!(init.size > 0);
+            stop_socket(&scene, &newest.remove(0));
+            newest.push(client);
+            assert_eq!(scene.client_count(), 1 + MAX_CONNECTIONS_PER_ADDRESS);
+        }
+        assert!(newest.iter().all(|c| !c.cancel.is_cancelled()));
+        let (late, init) = scene.add_connection(
+            "0xcccccccccccccccccccccccccccccccccccccccc".into(),
+            tx,
+            None,
+            None,
+        );
+        assert!(init.size > 0 && !late.cancel.is_cancelled());
+    }
+
+    /// A closed connection's socket may still deliver a frame. Its index is
+    /// not given out again before that socket has stopped, so the frame never
+    /// lands in a range that is someone else's by then.
+    #[test]
+    fn a_closed_connection_keeps_its_index_until_its_socket_stops() {
+        use crate::scene_state::crdt::{CrdtMessage, decode_batch, encode_batch};
+
+        let scene = relay_scene(ServerTransportConfig::default());
+        let (tx, _rx) = mpsc::channel(16);
+        let (first, _) = scene.add_connection(A.into(), tx.clone(), None, None);
+        scene.add_connection(A.into(), tx.clone(), None, None);
+        scene.add_connection(A.into(), tx.clone(), None, None);
+        assert!(first.cancel.is_cancelled(), "replaced by the third");
+        assert_eq!(scene.client_range(first.index), None);
+
+        let (newcomer, _) = scene.add_connection(B.into(), tx.clone(), None, None);
+        assert_ne!(newcomer.index, first.index, "the index is still held");
+        assert_ne!(newcomer.start, first.start);
+
+        // The frame the closed socket had pending when its token fired.
+        let pending = encode_batch(&[CrdtMessage::Put {
+            entity: first.start + 1,
+            component_id: 7,
+            timestamp: 1,
+            data: vec![1],
+        }]);
+        let _ = scene.runtime.on_client_crdt(first.index, &pending).unwrap();
+        stop_socket(&scene, &first);
+        assert!(
+            decode_batch(&scene.snapshot())
+                .iter()
+                .all(|m| !matches!(m, CrdtMessage::Put { .. })),
+            "what it wrote went with its range"
+        );
+
+        let (next, _) = scene.add_connection(B.into(), tx, None, None);
+        assert_eq!(next.index, first.index, "free once the socket stopped");
+        assert!(!scene.remove_connection(first.index, first.id));
+        assert!(!next.cancel.is_cancelled());
+    }
+
+    /// A kick, like a replaced socket, leaves the index to the socket's own
+    /// removal.
+    #[test]
+    fn a_kicked_connection_keeps_its_index_until_its_socket_stops() {
+        let scene = relay_scene(ServerTransportConfig::default());
+        let (tx, _rx) = mpsc::channel(16);
+        let (kicked, _) = scene.add_client(A.into(), tx.clone());
+        assert_eq!(scene.kick_address(A), 1);
+        assert_eq!(scene.kick_address(A), 0, "counted once");
+        assert_eq!(scene.client_count(), 0);
+        assert!(scene.idle_for().is_some());
+        let (newcomer, _) = scene.add_client(B.into(), tx.clone());
+        assert_ne!(newcomer.index, kicked.index);
+        stop_socket(&scene, &kicked);
+        let (next, _) = scene.add_client(B.into(), tx);
+        assert_eq!(next.index, kicked.index);
+        assert_eq!(scene.client_count(), 2);
+    }
+
+    /// On a full scene a newcomer gets no range and the socket refuses it:
+    /// the address keeps the connections it has.
+    #[test]
+    fn a_newcomer_without_a_range_closes_nobody() {
+        let config = ServerTransportConfig {
+            client_network_entities_limit: 21_504,
+            ..ServerTransportConfig::default()
+        };
+        assert_eq!(config.max_client_slots(), 3);
+        let scene = relay_scene(config);
+        let (tx, _rx) = mpsc::channel(16);
+        let (first, _) = scene.add_connection(A.into(), tx.clone(), None, None);
+        let (second, _) = scene.add_connection(A.into(), tx.clone(), None, None);
+        let (other, _) = scene.add_connection(B.into(), tx.clone(), None, None);
+
+        let (refused, init) = scene.add_connection(A.into(), tx.clone(), None, None);
+        assert_eq!(init.size, 0);
+        assert!(!first.cancel.is_cancelled() && !second.cancel.is_cancelled());
+        // What the socket does with a connection that has no range.
+        assert!(scene.remove_connection(refused.index, refused.id));
+
+        // Room made by someone leaving goes to the newcomer as usual.
+        assert!(scene.remove_connection(other.index, other.id));
+        let (third, init) = scene.add_connection(A.into(), tx, None, None);
+        assert!(init.size > 0 && !third.cancel.is_cancelled());
+        assert!(first.cancel.is_cancelled() && !second.cancel.is_cancelled());
     }
 
     #[test]

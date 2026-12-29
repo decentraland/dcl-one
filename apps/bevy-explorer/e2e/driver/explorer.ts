@@ -122,6 +122,10 @@ export interface SettleReport {
   settled: boolean
   /** what holds a blocked scene (`frozen`, `gltfs loading`, ...) */
   blocked?: string[]
+  /** on a scene that has stopped (failed, broken or frozen): whether the lifecycle loads it again
+   *  later, as a new instance, because its download failed for a reason that may pass. Absent on
+   *  a client that predates it */
+  loadsAgain?: boolean
   warning?: string
 }
 
@@ -165,6 +169,9 @@ export interface SceneStateReport {
   crdt: number
   javascript: number
   failed: number
+  /** the failed scenes whose failure may pass, which the lifecycle loads again if they are still
+   *  required when their wait is over. Absent on a client that predates it */
+  retrying?: number
   running: number
   blocked: number
   broken: number
@@ -216,6 +223,12 @@ export interface MediaPlayerRow {
   source: string
   lastPlaybackState?: string | null
   textureSize?: [number, number] | null
+  appliedVolume?: number | null
+  /** 0 (left) to 1 (right); null for a player that is not spatial. */
+  appliedPanning?: number | null
+  /** The distances a spatial player fades between; null for one that is not. */
+  spatial?: { minDistance: number; maxDistance: number } | null
+  panningRefused?: boolean | null
   retryAttempt?: number | null
   retryFailures?: number | null
   retryDelaySeconds?: number | null
@@ -223,10 +236,25 @@ export interface MediaPlayerRow {
   lastError?: string | null
 }
 
-/** `/media_state`: the loaded media players. */
+/** A `/media_state` clip row: a scene `AudioSource`, what the scene asks (`requested`), whether its
+ *  play has started (`playing`), where its clip's load is and the last `AudioEvent` state the scene
+ *  was sent (`MS_READY`, ...). */
+export interface MediaClipRow {
+  entity: string
+  scene: string | null
+  clip: string
+  requested: boolean
+  playing: boolean
+  loop: boolean
+  loadState: 'Loading' | 'Loaded' | 'Failed' | null
+  lastEvent: string | null
+}
+
+/** `/media_state`: the loaded media players and scene audio clips. */
 export interface MediaState {
   backend: string
   players: MediaPlayerRow[]
+  clips: MediaClipRow[]
 }
 
 /** `/media_retry_delay`: the wait before a failed web source's first reopen and the reopens allowed. */
@@ -529,6 +557,19 @@ export interface ClickAtReply {
   x: number
   y: number
   normalized: { x: number; y: number }
+  button: MouseButton
+  screen: Screen
+  input?: 'trusted' | 'synthetic'
+}
+
+/** Where `/drag_at` pressed and released, in pixels and normalized, over how many frames, and on
+ *  what window. The web page adds how (`input`). A drag over the world can also turn the camera
+ *  (the left-drag camera); the reply does not say whether it did. */
+export interface DragAtReply {
+  from: { x: number; y: number }
+  to: { x: number; y: number }
+  normalized: { from: { x: number; y: number }; to: { x: number; y: number } }
+  frames: number
   button: MouseButton
   screen: Screen
   input?: 'trusted' | 'synthetic'
@@ -1054,9 +1095,12 @@ export class Explorer {
     return until(() => this.worldState(), (state) => state.arrivals > before && state.inWorld, { timeoutMs, what })
   }
 
-  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m). */
-  async walkTo(x: number, y: number, z: number, timeoutS = 20): Promise<void> {
-    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}`)
+  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m).
+   *  A scene's `InputModifier` that disables movement fails the walk, unless
+   *  `ignoreInputModifiers`: this walk then goes as though none were set. The engine takes that
+   *  option in preview only and fails the walk elsewhere. */
+  async walkTo(x: number, y: number, z: number, timeoutS = 20, options: { ignoreInputModifiers?: boolean } = {}): Promise<void> {
+    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}${options.ignoreInputModifiers ? ' --ignore-input-modifiers' : ''}`)
   }
 
   /** Move straight to a world position (Decentraland coordinates) as a scene's `movePlayerTo`
@@ -1390,10 +1434,37 @@ export class Explorer {
   }
 
   /** A click at window pixels (as `/entity_screen_position` and `/hud_read` report them), or, with
-   *  `normalized`, at 0 to 1 of the window from the top left. */
+   *  `normalized`, at 0 to 1 of the window from the top left. Rejects with `{"refused", "cause"}`
+   *  as the error's output while a drag holds the mouse (`cause.holder` `drag_at`) and, on the
+   *  web, while another click or a HUD `click` or `fill` is still running (`click_at`,
+   *  `hud_click`, `hud_fill`): send one mouse command at a time. */
   async clickAt(x: number, y: number, button: MouseButton = 'left', options: { normalized?: boolean } = {}): Promise<ClickAtReply> {
     const flags = `${button === 'left' ? '' : ` --button ${button}`}${options.normalized ? ' --normalized' : ''}`
     return this.json<ClickAtReply>(`/click_at ${x} ${y}${flags}`)
+  }
+
+  /** A drag: press at (x1, y1), move to (x2, y2) over `frames` frames (20 by default) and
+   *  release there, in window pixels or, with `normalized`, 0 to 1 of the window, both inside it.
+   *  The release is always played once the press has been. The drag holds the mouse until it
+   *  resolves: `dragAt`, `clickAt` and the HUD's `click` and `fill` reject meanwhile with
+   *  `{"refused", "cause"}` as the error's output (`cause.holder` `drag_at`), and natively so do
+   *  `hoverEntity` and `clickEntity`, which refuse a drag in turn while they run or hold a press
+   *  (`cause.holder` `hover_entity`, `click_entity` or `click_entity --event down`). A drag is
+   *  refused as well while a `clickAt` or the HUD's `click` or `fill` is still running on the
+   *  web, or the HUD's `click` or `fill` has not resolved natively (`cause.holder` `click_at`,
+   *  `hud_click` or `hud_fill`). */
+  async dragAt(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    options: { button?: MouseButton; normalized?: boolean; frames?: number } = {}
+  ): Promise<DragAtReply> {
+    let line = `/drag_at ${x1} ${y1} ${x2} ${y2}`
+    if (options.button && options.button !== 'left') line += ` --button ${options.button}`
+    if (options.normalized) line += ' --normalized'
+    if (options.frames !== undefined) line += ` --frames ${options.frames}`
+    return this.json<DragAtReply>(line)
   }
 
   // --- scenes -------------------------------------------------------------------------------
@@ -1581,7 +1652,8 @@ export class Hud {
   }
 
   /** A real click on the control's centre, once a click would land there (`actionable`). Fails
-   *  on a synthetic (DOM-event) click unless the explorer allows it. */
+   *  on a synthetic (DOM-event) click unless the explorer allows it, and while a drag holds the
+   *  mouse (`Explorer.dragAt`). */
   async click(selector: Selector): Promise<HudInput> {
     await this.waitActionable(selector)
     const result = await this.#explorer.json<HudInput>(`/hud_click ${selectorArg(selector)}`)
@@ -1591,7 +1663,8 @@ export class Hud {
 
   /** Replace a field's text, once a click would land on it; the reply holds the field as the
    *  typing left it. A real fill leaves the field focused: it returns once the engine has handed
-   *  the field the keyboard, so the next key is the field's. */
+   *  the field the keyboard, so the next key is the field's. Fails while a drag holds the mouse
+   *  (`Explorer.dragAt`). */
   async fill(selector: Selector, text: string): Promise<HudInput> {
     await this.waitActionable(selector)
     const result = await this.#explorer.json<HudInput>(`/hud_fill ${JSON.stringify({ ...toSelectorObject(selector), text })}`)

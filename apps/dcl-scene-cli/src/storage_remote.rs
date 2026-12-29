@@ -180,6 +180,9 @@ pub struct Outgoing<'a> {
     pub body: Option<Vec<u8>>,
     pub confirm_all: bool,
     pub source: &'a str,
+    /// The capability token of a preview on this machine, when the request
+    /// goes to one ([`crate::preview_token`]).
+    pub bearer: Option<&'a str>,
 }
 
 pub fn client() -> Result<reqwest::Client> {
@@ -216,6 +219,9 @@ pub async fn forward(
     }
     if out.confirm_all {
         req = req.header(CONFIRM_HEADER, "true");
+    }
+    if let Some(token) = out.bearer {
+        req = req.bearer_auth(token);
     }
     if let Some(body) = out.body {
         req = req.header(reqwest::header::CONTENT_TYPE, "application/json");

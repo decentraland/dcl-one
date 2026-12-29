@@ -12,7 +12,8 @@ import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorT
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { formatDate, LoadFailure, Loading, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { formatDate, LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { useCreatorSales } from "../hooks";
 import {
   createCollectionSale,
@@ -76,12 +77,15 @@ export function SellerDiscountModal({
   now?: () => number;
 }) {
   const qc = useQueryClient();
-  const provider = useShopProvider();
-  const block = useWalletBlock("Starting a discount");
+  // A discount is one signature, no transaction: an email account's in-app signer starts one too.
+  const provider = useShopProvider({ managed: true });
+  const block = useWalletBlock("Starting a discount", { managed: true });
+  const inApp = useSignsInApp();
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
-  const write = useWrite();
+  const { account } = useShopWallet();
+  const write = useWrite(false, { flow: "creator_discount", chainId });
   // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
   // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
   const target = collection ? saleTarget(chainId, collection.contractAddress) : null;
@@ -163,8 +167,8 @@ export function SellerDiscountModal({
     if (!shown || write.busy || staleFailure) return;
     const sale = shown;
     setSubmitted(sale);
-    void write.run("Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
-      const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
+    void write.run(inApp ? "Signing the discount…" : "Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
+      const payload = await createCollectionSale({ provider, review, account: account ?? undefined, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {
         const published = await postCoupon(payload, review);
@@ -172,7 +176,7 @@ export function SellerDiscountModal({
         return published.id;
       } catch (e) {
         const outage = dataUnavailable(e);
-        if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.");
+        if (outage) throw new Error("Discounts are not available right now. Nothing was published.", { cause: e });
         throw e;
       }
     });
@@ -274,7 +278,7 @@ export function SellerDiscountModal({
 function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, string> }) {
   const qc = useQueryClient();
   const provider = useShopProvider();
-  const write = useWrite();
+  const write = useWrite(false, { flow: "end_sale", chainId: sale.chainId });
   const status = liveSaleStatus(sale);
   const live = status === "active" || status === "scheduled";
   return (

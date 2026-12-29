@@ -5,7 +5,8 @@ Status: accepted
 ## Decision
 
 Comms stores presenter authority in PostgreSQL, scoped to the LiveKit room name
-and SID. Presenter order and identity spelling are retained. Existing scene ban and
+and SID. Presenter order and identity spelling are retained; a demotion ends a
+wallet's role in every spelling. Existing scene ban and
 admin relations remain authoritative for scene policy. Logical World lobby
 moderation records the authorized per-address operation described below. Room metadata is a
 projection of those facts, with unrelated fields preserved from a successful
@@ -17,11 +18,20 @@ synchronous projection attempt. A failed attempt returns an error and leaves
 repair work durable. Repeating the edit is safe. SQL and provider failures do not
 supply an empty authority set.
 
-Every serve runs metadata recovery independently of fleet job leases. Due work
-runs every five seconds after its prior pass; a separate rotating inventory job
-runs every sixty seconds after its own pass. Their four-projection limits are
-independent, allowing up to eight overlapping projections per serve across these
-jobs. A successful complete absence may
+Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher
+independently of fleet job leases. The metadata operation runs five seconds
+after its prior pass. The inventory operation runs sixty seconds after its own
+pass. Both retain their own schedules, retries, and per-operation metrics.
+Use `spawn_local_group` for related per-replica operations. Its configuration
+closure completes registration before launch. A forced shutdown reports
+the single parent task. Claims expire if the process stops during repair.
+Inventory starts with up to fifteen seconds of jitter to spread replica startup.
+Due repairs can run four projections concurrently. Inventory takes at most
+two slots, preserving room for failed presenter and ban updates even during
+a slow inventory pass. Both draw on six shared background
+room permits per serve. The listing releases its permit before dispatching rooms.
+Permits cover local futures including SQL work, excluding interactive requests
+and provider work that survives a client timeout. A successful complete absence may
 park only unchanged captured schedules, preserving the incarnation, grants and
 initialization. Explicit edits and inventory rediscovery wake them again;
 absence never becomes authority to delete or reseed facts. Errors remain retryable.
@@ -42,7 +52,11 @@ receive complete presenter repair.
 
 Before an initial projection exists, a signed `room_finished` recorded for the
 exact room and SID ends the corresponding start hint's initialization work.
-This leaves any established projection and its repair obligations intact.
+The start retains this evidence when the room name is reused and the lifecycle
+row tracks a different SID. The evidence expires with the start, so compaction
+of the finish cannot interrupt recovery. A delayed start can use a finish
+still retained at admission. This leaves any established projection and its
+repair obligations intact.
 
 An authenticated `room_started` hint with an explicit SID different from a known
 SQL projection completes its metadata effect as not applicable. This hint has no
@@ -141,6 +155,22 @@ revision before its deferred authority lookup; a later manual edit wins. The
 optional inline capture has a 250 ms budget and skips promotion on uncertainty;
 the background lookup retains its independent five-second budget. Failed or
 unprivileged lookups create no presenter grant.
+
+Removing a scene admin ends their presenter role in the scene's current room. The
+grant and the role end in one transaction under the room lock, and the raised
+edit revision refuses an admission that read the grant before it ended. The role
+stays for a wallet that manages the scene without the grant, and for one whose
+role was last given by hand by another wallet that still manages the scene. Each
+role records that last wallet, for each spelling it was given in; one without a
+recorded granter ends with the grant. An authority that cannot be read, a lease
+document included, refuses the removal. The authorities are read before the room
+lock. Under it only roles without a granter and those of the granters found not to
+manage the scene end, so one that a manager gives while the removal waits stays.
+
+A manual edit signed under a scene admin's grant reads that grant again under the
+room lock and is refused when it ended meanwhile. An edit that waited for the
+room therefore cannot undo the removal. LAND, lease and World authority are not
+read again there: no provider or index call runs under the lock.
 
 A legacy webhook without room SID does not acquire incarnation authority from
 whichever room happens to exist now. It may reuse an already established exact

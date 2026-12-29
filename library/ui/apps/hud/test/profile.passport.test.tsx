@@ -506,6 +506,14 @@ describe('profile passport', () => {
       expect(screen.getByText('Locked')).toBeInTheDocument()
     })
 
+    it('opens on the badge it was asked for (a badge notification), and on the first one when that badge is not listed', () => {
+      const view = render(<ProfilePassport profile={profile} isSelf initialTab="badges" initialBadge="traveler" onClose={vi.fn()} />)
+      expect(screen.getByRole('heading', { name: 'Traveler Starter' })).toBeInTheDocument()
+      view.unmount()
+      render(<ProfilePassport profile={profile} isSelf initialTab="badges" initialBadge="gone" onClose={vi.fn()} />)
+      expect(screen.getByRole('heading', { name: 'Festive Trail' })).toBeInTheDocument()
+    })
+
     it("a tiered badge opens on its latest tier; someone else's passport lists only reached tiers", async () => {
       await open()
       await userEvent.click(screen.getByRole('button', { name: /^Traveler/ }))
@@ -995,6 +1003,53 @@ describe('passport equipped items', () => {
     expect(screen.queryByText('Base Female')).toBeNull()
   })
 
+  describe('when equipped items hide others', () => {
+    const HELMET: Wearable = { urn: 'urn:helmet', name: 'Space Helmet', rarity: 'epic', category: 'helmet', equipped: true, hides: ['hair', 'mask'] }
+    const MASK: Wearable = { urn: 'urn:mask', name: 'Fox Mask', rarity: 'rare', category: 'mask', equipped: true, hides: ['tiara'] }
+    const look = (forceRender: string[]): NonNullable<Profile['look']> => ({
+      bodyShape: BODY_SHAPE.urn, eyes: null, hair: null, skin: null, wearables: [], emotes: [], forceRender
+    })
+    const listed = (equippedWearables: Wearable[], forceRender?: string[]): string[] => {
+      const shown = { ...equippedProfile, equippedWearables, look: forceRender && look(forceRender) }
+      render(<ProfilePassport profile={shown} onClose={vi.fn()} />)
+      return [...equippedWearables, ...equippedProfile.equippedEmotes!].map((i) => i.name).filter((name) => screen.queryByText(name) != null)
+    }
+
+    it('leaves out the items of a hidden category, and keeps the hider and the emotes', () => {
+      expect(listed([BODY_SHAPE, BASE_HAIR, HELMET])).toEqual(['Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it("keeps a hidden category the player's look forces to show", () => {
+      expect(listed([BASE_HAIR, MASK, HELMET], ['hair'])).toEqual(['Casual Hair', 'Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it('ignores what a hidden item would hide', () => {
+      expect(listed([TIARA, MASK, HELMET], [])).toEqual(['Neon Tiara', 'Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it('goes by the first of two items in one category, the one the avatar wears', () => {
+      const plain: Wearable = { ...HELMET, urn: 'urn:plain', name: 'Plain Helmet', hides: [] }
+      expect(listed([plain, HELMET, BASE_HAIR], [])).toEqual(['Plain Helmet', 'Space Helmet', 'Casual Hair', 'Disco', 'Wave'])
+    })
+
+    it("ignores an item with no model for the player's body shape, which the avatar doesn't wear", () => {
+      const unfit: Wearable = { ...HELMET, bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] }
+      expect(listed([unfit, BASE_HAIR], [])).toEqual(['Space Helmet', 'Casual Hair', 'Disco', 'Wave'])
+    })
+
+    it('goes by the first item that fits the body shape', () => {
+      const unfit: Wearable = { ...HELMET, urn: 'urn:unfit', name: 'Unfit Helmet', hides: [], bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] }
+      expect(listed([unfit, HELMET, BASE_HAIR], [])).toEqual(['Unfit Helmet', 'Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it('asks the catalogue about no hidden item', async () => {
+      const fetchMock = stubSales()
+      listed([TIARA, MASK], [])
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      expect(new URL(String(fetchMock.mock.calls[0]![0])).searchParams.getAll('urn')).toEqual([DISCO.urn])
+    })
+  })
+
   // The same emote can sit in two wheel slots (the emote list isn't deduped, unlike the wearable
   // set). Both tiles render either way on the first pass, so the thing to pin is that they carry
   // DISTINCT keys — with a duplicate key React's reconciliation of this list is undefined.
@@ -1109,8 +1164,8 @@ describe('passport photos', () => {
     await openPhotos(true)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
     const menu = screen.getByRole('menu', { name: 'Photo options' })
-    expect(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'true')
-    expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy link', 'Download', 'Delete'])
+    expect(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy Link', 'Download', 'Delete'])
   })
 
   it('Delete from the grid asks first, then deletes and drops the photo', async () => {
@@ -1126,7 +1181,7 @@ describe('passport photos', () => {
   it('making a photo private takes it off the grid at once and closes its menu', async () => {
     const a = await openPhotos(true)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
-    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Make public' }))
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' }))
     expect(a.setPublic).toHaveBeenCalledWith('p0', false)
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(2))
     expect(screen.queryByRole('menu', { name: 'Photo options' })).toBeNull()
@@ -1137,7 +1192,7 @@ describe('passport photos', () => {
     a.setPublic = vi.fn(async () => ({ ok: false }))
     await openPhotos(true, a)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[1])
-    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Make public' }))
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' }))
     expect(a.setPublic).toHaveBeenCalledWith('p1', false)
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(3))
     const srcs = screen.getAllByRole('button', { name: 'Open photo' }).map((b) => b.querySelector('img')?.getAttribute('src'))

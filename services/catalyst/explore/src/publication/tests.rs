@@ -875,6 +875,24 @@ pub(super) fn age(path: &Path, by: Duration) {
         .unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_staging_sweep_leaves_links_to_expired_files_alone() {
+    let dir = tempdir("publication-staging-link");
+    let root = dir.0.join("pub");
+    let store = store_at(&root);
+    let target = dir.0.join("outside");
+    let link = root.join(STAGING_DIR).join("link");
+    std::fs::create_dir_all(root.join(STAGING_DIR)).unwrap();
+    std::fs::write(&target, b"kept").unwrap();
+    age(&target, STAGING_MAX_AGE + Duration::from_secs(3600));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    assert_eq!(store.sweep_staging().unwrap(), 0);
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+}
+
 /// The sweep removes only regular files directly under `.staging/` older
 /// than [`STAGING_MAX_AGE`]: a younger staged file, a directory there and
 /// everything under `.quarantined/` stay. Opening a store sweeps too.
@@ -907,20 +925,36 @@ async fn the_staging_sweep_spares_young_files_and_quarantine() {
         &staging.join("young"),
         STAGING_MAX_AGE + Duration::from_secs(60),
     );
+    let serving =
+        PublishedStore::open_for_serve(root.clone(), ASSET_BUNDLES, MemoryLedger::shared())
+            .unwrap();
+    assert_eq!(names(&staging), vec!["dir", "young"]);
+    assert_eq!(
+        serving
+            .sweep_staging_until(|| true)
+            .unwrap_err()
+            .downcast::<std::io::Error>()
+            .unwrap()
+            .kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    assert_eq!(names(&staging), vec!["dir", "young"]);
     store_at(&root);
     assert_eq!(names(&staging), vec!["dir"]);
     assert_eq!(names(&quarantined), vec!["k.abc"]);
 }
 
-/// The store's owner runs the sweep as a periodic job of its own, hourly.
+/// A lone publication store uses the same scheduler as a full node.
 #[tokio::test]
-async fn the_staging_sweep_runs_as_a_named_periodic_job() {
+async fn the_staging_sweep_runs_under_file_maintenance() {
     let dir = tempdir("publication-sweep-job");
     let store = store_at(&dir.0.join("pub"));
     let jobs = crate::jobs::Jobs::new();
-    store.spawn_staging_sweep(&jobs, "test-staging-sweep");
+    let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+    store.register_staging_sweep(&mut files, "test-staging-sweep");
+    files.spawn(&jobs);
     let names: Vec<String> = jobs.report().into_iter().map(|r| r.name).collect();
-    assert_eq!(names, vec!["test-staging-sweep"]);
+    assert_eq!(names, vec!["file-maintenance"]);
     assert_eq!(STAGING_SWEEP_INTERVAL, Duration::from_secs(3600));
     assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }

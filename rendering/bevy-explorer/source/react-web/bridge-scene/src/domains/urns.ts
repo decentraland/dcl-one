@@ -28,3 +28,27 @@ export function tokenUrnOf(el: { urn: string; individualData?: Array<{ id?: stri
   if (d?.tokenId != null && d.tokenId !== '') return `${el.urn}:${d.tokenId}`
   return el.urn
 }
+
+// A Polygon collectible's token id holds the item id in its top 40 bits and the copy's issue number in the
+// rest (the collections-v2 contract's encodeTokenId), so the issue number is its low 216 bits.
+const ISSUE_MASK = (1n << 216n) - 1n
+
+/** What the owned catalog says about the player's copies of an item: how many, and the issue number of the
+ *  lowest-numbered one when it is a Polygon collectible. A missing or unreadable count or token is left out. */
+export function ownedCopies(el: {
+  urn: string
+  amount?: unknown
+  individualData?: Array<{ tokenId?: string }>
+}): { amount?: number; minted?: number } {
+  const out: { amount?: number; minted?: number } = {}
+  if (typeof el.amount === 'number' && Number.isSafeInteger(el.amount) && el.amount > 0) out.amount = el.amount
+  if (el.urn.split(':')[3] !== 'collections-v2') return out
+  let lowest: bigint | undefined
+  for (const copy of el.individualData ?? []) {
+    if (copy.tokenId == null || !/^\d{1,78}$/.test(copy.tokenId)) continue
+    const issued = BigInt(copy.tokenId) & ISSUE_MASK
+    if (issued > 0n && (lowest == null || issued < lowest)) lowest = issued
+  }
+  if (lowest != null && lowest <= BigInt(Number.MAX_SAFE_INTEGER)) out.minted = Number(lowest)
+  return out
+}

@@ -1,4 +1,4 @@
-import { useId, useState, type ComponentType } from "react";
+import { useId, type ComponentType } from "react";
 
 import {
   GeneralCalendar,
@@ -10,7 +10,6 @@ import {
   GeneralTip,
   GeneralVote,
   MenusFriends,
-  ShopCredits,
   type IconProps,
   Switch,
 } from "@dcl/one-ui";
@@ -29,7 +28,6 @@ import styles from "./NotificationGroupAccordion.module.css";
 const GROUP_ICONS: Record<SubscriptionGroupKey, ComponentType<IconProps>> = {
   marketplace: GeneralMarketplace,
   worlds: GeneralPublic,
-  credits: ShopCredits,
   streaming: GeneralLive,
   events: GeneralCalendar,
   rewards: GeneralGift,
@@ -42,6 +40,9 @@ type NotificationGroupAccordionProps = {
   group: SubscriptionGroupKey;
   details: SubscriptionDetails;
   disabled: boolean;
+  /** Held by the list, which keeps one category open at a time. */
+  expanded: boolean;
+  onToggle: () => void;
   onToggleType: (type: string, enabled: boolean) => void;
 };
 
@@ -50,10 +51,11 @@ export function NotificationGroupAccordion({
   group,
   details,
   disabled,
+  expanded,
+  onToggle,
   onToggleType,
 }: NotificationGroupAccordionProps) {
   const contentId = useId();
-  const [expanded, setExpanded] = useState(false);
   const Icon = GROUP_ICONS[group];
 
   return (
@@ -64,13 +66,13 @@ export function NotificationGroupAccordion({
           className={styles.header}
           aria-expanded={expanded}
           aria-controls={contentId}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={onToggle}
         >
           <span className={styles.label}>
             <Icon className={styles.icon} size={20} aria-hidden="true" />
             {GROUP_LABELS[group]}
           </span>
-          <GeneralDownArrow className={styles.chevron} size={20} aria-hidden="true" />
+          <GeneralDownArrow className={styles.chevron} size={24} aria-hidden="true" />
         </button>
       </h3>
       <div id={contentId} className={styles.content} hidden={!expanded}>

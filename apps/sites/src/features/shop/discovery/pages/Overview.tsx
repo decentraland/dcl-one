@@ -4,9 +4,9 @@
 
 import { useEffect } from "react";
 import { preload } from "react-dom";
-import { Link, useHref, useLinkClickHandler } from "react-router";
+import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button, CreditsButton, ShopIndexNotice as IndexNotice, useShopQuery } from "@dcl/one-ui";
+import { Alert, Button, CreditsButton, ShopIndexNotice as IndexNotice, useShopQuery } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import heroDesktop from "../frames/assets/hero-credits-outfits.webp?url";
 import heroMobile from "../frames/assets/hero-credits-mobile.webp?url";
@@ -114,6 +114,9 @@ export default function Overview() {
   });
   const deals = useShopQuery(flags.creatorSales ? RAIL_KEYS.deals : null, (signal) => readDeals(shopReads(signal)));
 
+  const itemsHref = useHref(`${SHOP_BASE}/items`);
+  const openItems = useLinkClickHandler<HTMLAnchorElement>(`${SHOP_BASE}/items`);
+
   const items = listings.data?.items ?? [];
   const trendingItems = trending.data ?? [];
   const dealItems = deals.data?.items ?? [];
@@ -137,12 +140,9 @@ export default function Overview() {
       {unavailable ? (
         <IndexNotice freshness={unavailable} what={t("overview.newCreations")} onRetry={listings.refetch} />
       ) : listings.error ? (
-        <div className="shop-overview__error" role="alert" data-testid="overview-error">
-          <p>{t("overview.loadError")}</p>
-          <Button variant="secondary" size="sm" onClick={listings.refetch}>
-            {t("loadMore.retry")}
-          </Button>
-        </div>
+        <Alert tone="error" data-testid="overview-error" actions={<Button variant="secondary" size="sm" onClick={listings.refetch}>{t("loadMore.retry")}</Button>}>
+          {t("overview.loadError")}
+        </Alert>
       ) : listings.isLoading || items.length > 0 ? (
         <>
           <IndexNotice freshness={listings.data?.meta.freshness ?? listingsFreshness} what={t("overview.newCreations")} />
@@ -174,9 +174,9 @@ export default function Overview() {
         <div className="shop-overview__empty" data-testid="overview-empty">
           <h2>{t("overview.emptyTitle")}</h2>
           <p>{t("overview.emptyBody")}</p>
-          <Link className="shop-overview__cta" to={`${SHOP_BASE}/items`}>
+          <Button size="lg" href={itemsHref} onClick={openItems}>
             {t("notFound.cta")}
-          </Link>
+          </Button>
         </div>
       )}
 

@@ -149,24 +149,42 @@ pub async fn repair(
 
         let hashes: HashSet<&str> = missing.iter().map(|(_, _, h)| h.as_str()).collect();
         let held = storage
-            .exist_multiple(&hashes.into_iter().collect::<Vec<_>>())
+            .published_multiple(&hashes.into_iter().collect::<Vec<_>>())
             .await?;
         let budget = &budget;
         let fetches = held.iter().filter(|(_, held)| !**held).map(|(hash, _)| {
             let policy = DownloadPolicy::BestEffort;
-            download_file(client, storage, hash, &servers, Some(budget), policy)
+            let servers = &servers;
+            async move {
+                let ok =
+                    download_file(client, storage, hash, servers, Some(budget), policy).await?;
+                Ok::<_, crate::sync_types::SyncError>((hash, ok))
+            }
         });
-        let fetched: Vec<bool> = futures::stream::iter(fetches)
+        let fetched: Vec<_> = futures::stream::iter(fetches)
             .buffer_unordered(REPAIR_FETCH_CONCURRENCY)
             .try_collect()
             .await?;
-        report.fetched += fetched.into_iter().filter(|stored| *stored).count() as u64;
+        report.fetched += fetched.iter().filter(|(_, ok)| *ok).count() as u64;
+        // With views, a file that appeared after a failed download has no
+        // byte comparison. A later repair can pick it up.
+        let mut verified: Vec<_> = held
+            .iter()
+            .filter(|(_, ok)| !storage.has_read_views() || **ok)
+            .map(|(hash, _)| hash.as_str())
+            .collect();
+        if storage.has_read_views() {
+            verified.extend(
+                fetched
+                    .into_iter()
+                    .filter(|(_, ok)| *ok)
+                    .map(|(hash, _)| hash.as_str()),
+            );
+        }
 
         let mut tx = pool.begin().await?;
         crate::storage::gc::lock_store_shared(&mut tx).await?;
-        let stored = storage
-            .exist_multiple(&held.keys().map(String::as_str).collect::<Vec<_>>())
-            .await?;
+        let stored = storage.present_on_views_multiple(&verified).await?;
         let (mut deployments, mut keys, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
         for (deployment, key, hash) in missing {
             if stored.get(&hash).copied().unwrap_or(false) {
