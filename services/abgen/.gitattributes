@@ -1,0 +1,20 @@
+# Files embedded with include_str! and compared byte-for-byte against
+# generated output. Git's autocrlf gives them \r\n on a Windows checkout while
+# serde_json emits \n, so the golden comparison fails there and only there.
+crate/src/lodgen/testdata/** text eol=lf
+
+# Embedded sources — executed rather than compared, but pinned for the same
+# reason: what the binary carries should not depend on the checkout platform.
+crate/src/lodgen/scenerun/prelude.js text eol=lf
+crate/src/gpu/shaders/*.wgsl text eol=lf
+crate/src/gpu/shaders/bc7.wgsl whitespace=-blank-at-eof
+
+# Vendored third-party build, checked byte-for-byte against its provenance sha256:
+# never converted, on any platform.
+crate/src/lodgen/scenerun/sdk6/** -text
+
+# A CRLF shell script is not executable on Linux.
+*.sh text eol=lf
+
+# Preserve vendored codec bytes, including source files with CRLF line endings.
+crate/third_party/** -text -whitespace

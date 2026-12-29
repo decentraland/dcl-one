@@ -25,6 +25,7 @@
 #   hint       shown when there is no install command, or beside it
 
 [areas]
+abgen = "the asset bundle converter (services/abgen)"
 core = "every area: Git, Python, Node, pnpm, rustup"
 catalyst = "the backend workspace (services/catalyst)"
 sites = "the web apps (apps/sites)"
@@ -124,6 +125,15 @@ probe = "rust-script --version"
 uninstall = "cargo uninstall rust-script"
 dirs = ["%CARGO_HOME%\\bin", "%USERPROFILE%\\.cargo\\bin"]
 hint = "tooling\\windoctor.ps1 installs this version before it starts windoctor"
+
+# The converter's locked nixpkgs supplies this compiler for the Lambda image.
+[tools.rust-abgen]
+areas = ["abgen"]
+version = "1.97.1"
+kind = "rustup"
+components = ["rustfmt", "clippy"]
+install = "rustup toolchain install {version} --profile minimal --component {components}"
+uninstall = "rustup toolchain uninstall {version}"
 
 [tools.rust]
 areas = ["catalyst", "explorer"]
