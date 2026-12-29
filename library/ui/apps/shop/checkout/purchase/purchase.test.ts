@@ -2296,6 +2296,14 @@ describe("a relayed MANA group's approval", () => {
       expect(h.relay.posts).toEqual([]);
     });
 
+    it("asks for it at once with a reader that can't read as of a block", async () => {
+      const h = await group(() => 0n, session);
+      let waited: number[] = [];
+      h.requestApproval.mockImplementation(async () => ((waited = [...h.waits]), false));
+      await h.run();
+      expect([h.requestApproval.mock.calls.length, h.reads(), waited]).toEqual([1, 1, []]);
+    });
+
     it("still reads it at latest while no node answers as of that block, and takes what covers the sale", async () => {
       // The plan's five reads, one more of a node behind, and one of a node that has it.
       const h = await group((read) => (read < 7 ? 0n : PRICE), session);
