@@ -356,6 +356,40 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     expect(stages).toEqual(["checking", "awaiting-approval", "approving", "awaiting-confirmation", "confirming", "indexing"]);
   });
 
+  describe("stopped before the rental, for the tenant to press Rent", () => {
+    const input = (wallet: ReturnType<typeof fakeWallet>, client = stubClient({})) =>
+      ({ review: reviewAttempt(), provider: wallet, account: TENANT, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" }, rental: listing(), periodIndex: 1, operator: TENANT, agreedWei: 30n * 10n ** 18n, client, reader: readerOf(wallet), poll, wait }) as const;
+
+    it("approves exactly the rent and stops once it confirmed, with no rental asked for", async () => {
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing())], writes: [erc20Abi, rentalsAbi] });
+      const stages: string[] = [];
+      const out = await acceptRentalListing({ ...input(wallet), stopBeforeRent: true, onStage: (s) => stages.push(s) });
+      expect(out).toEqual({ stopped: true, approval: expect.stringMatching(/^0x/) });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+      expect(wallet.sent[0]).toMatchObject({ to: MAINNET.mana, args: [MAINNET.rentals, 30n * 10n ** 18n] });
+      expect(stages).toEqual(["checking", "awaiting-approval", "approving"]);
+    });
+
+    it("asks for nothing when the allowance already covers the rent, and the full call then rents", async () => {
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing())], writes: [erc20Abi, rentalsAbi] });
+      expect(await acceptRentalListing({ ...input(wallet), stopBeforeRent: true })).toEqual({ stopped: true, approval: null });
+      expect(wallet.sent).toHaveLength(0);
+      const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "executed", tenant: TENANT }) } } });
+      const out = await acceptRentalListing(input(wallet, client));
+      expect(out.rental.status).toBe("executed");
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
+    });
+
+    it("refuses after the approval, in the words that say the authorization stays, when the LAND can't be rented any more", async () => {
+      let takes = true;
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing(), { every: () => takes })], writes: [erc20Abi, rentalsAbi] });
+      const out = acceptRentalListing({ ...input(wallet), stopBeforeRent: true, onStage: (s) => s === "approving" && (takes = false) }).catch((e: unknown) => e);
+      expect(await out).toBeInstanceOf(RentalUnavailableError);
+      expect(String((await out as Error).message)).toMatch(/The rental wasn't sent, and your MANA authorization stays\.$/);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+  });
+
   describe("of a LAND the Rentals contract may not be able to take", () => {
     const rent = (held: Parameters<typeof rentableReads>[1], allowance = 10n ** 30n, onStage: (stage: string, wallet: ReturnType<typeof fakeWallet>) => void = () => {}) => {
       const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowance }, ...rentableReads(listing(), held)], writes: [erc20Abi, rentalsAbi] });

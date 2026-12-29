@@ -354,7 +354,15 @@ export type AcceptRentalInput = TxInput & {
   parcels?: readonly { x: number; y: number }[];
   /** The clock the listing's expiry is read against; tests set it. */
   now?: () => number;
+  /**
+   * Stops once the reads and the MANA approval, when one is needed, are done, right before the rental would be asked for:
+   * the tenant presses Rent for it, which calls this again (`acceptRentalListing` reads everything again then).
+   */
+  stopBeforeRent?: boolean;
 };
+
+/** Where `stopBeforeRent` stopped: the approval this call sent and saw confirm, or null when the allowance already covered it. */
+export type RentReady = { stopped: true; approval: string | null };
 
 /** The tuple `acceptListing` takes, from a listing as the signatures server stores it. */
 export function listingTuple(rental: RentalListing) {
@@ -412,8 +420,11 @@ export async function rentalsCanTake(reader: ChainReader, rental: RentalListing,
  * whose LAND the Rentals contract can't take, or an Estate with other parcels, or none, is refused before the allowance is
  * asked for, again right before each approval prompt, as the approval may wait behind another one, and again after it, as
  * it can take minutes. The listing must not have expired at any wallet step either, and then nothing more is asked for.
+ * With `stopBeforeRent` it stops after that last read, with no rental asked for.
  */
-export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
+export async function acceptRentalListing(input: AcceptRentalInput & { stopBeforeRent: true }): Promise<RentReady>;
+export async function acceptRentalListing(input: AcceptRentalInput & { stopBeforeRent?: false }): Promise<{ txHash: string; rental: RentalListing }>;
+export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing } | RentReady> {
   const { provider, asset, rental } = input;
   if (!asset.openRentalId) throw new Error("The provided NFT does not have an open rental");
   const period = rental.periods[input.periodIndex];
@@ -474,6 +485,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   });
   const unsent = approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.";
   const fingerprint = await rentable(unsent);
+  if (input.stopBeforeRent) return { stopped: true, approval };
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
   const hash = await send({ ...input, review }, data).catch((e: unknown) => {
     throw expired(e, unsent);
