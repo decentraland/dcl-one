@@ -1,12 +1,14 @@
-// The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. Nothing staged
-// ever reaches the site.
+// The problems a scenario stages: one answer of the site replaced in one window, before the page reads it. None of
+// it reaches the site, but for what an account by email signs, which the site signs for it.
 import type { Page, Route } from "playwright-core";
-import { encodeFunctionData, erc20Abi, erc721Abi, toHex, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, erc721Abi, pad, toHex, type Hex } from "viem";
 import { guarded } from "./browser.mts";
+import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
+import { CREDIT, issued } from "./credits.mts";
 import { AMOY, type Place } from "./places.mts";
 import { untraced } from "./evidence.mts";
 import type { Person } from "./scenarios.mts";
-import type { Item } from "./shop.mts";
+import type { Item, Token } from "./shop.mts";
 
 type Json = Record<string, unknown>;
 /** Where a page asks for the price and the stock of what it sells. */
@@ -84,6 +86,42 @@ export const seesApproval = (x: Person, at: Place, { contract, owner, operator }
   const asked = encodeFunctionData({ abi: erc721Abi, functionName: "isApprovedForAll", args: [owner, operator as Hex] }).toLowerCase();
   return seesOnChain(x, at, (to, data) => (to === contract.toLowerCase() && data.toLowerCase() === asked ? toHex(1, { size: 32 }) : null));
 };
+export type NftRow = { nft: { contractAddress: string; tokenId: string; owner: string; activeOrderId?: string }; order?: unknown };
+export type Nfts = { data: NftRow[]; total?: number };
+export const isToken = ({ nft }: NftRow, { contract, tokenId }: Token) => nft.contractAddress.toLowerCase() === contract.toLowerCase() && nft.tokenId === tokenId;
+/** The site's answer to a page that asks for tokens, as if `owner` held `token`, whoever does: on its own, among what `owner`
+ * has, and not among what others have. Null when the site itself fails. */
+export async function nftsAsHeld(route: Route, token: Token, owner: string): Promise<Nfts | null> {
+  const read = async (options?: { url: string }) => {
+    const real = await route.fetch(options);
+    const body = (await real.json().catch(() => null)) as Nfts | null;
+    return real.ok() && body?.data ? body : null;
+  };
+  const url = new URL(route.request().url());
+  const q = url.searchParams;
+  const asks = (name: string, value: string) => !q.has(name) || q.get(name)!.toLowerCase() === value.toLowerCase();
+  const body = await read();
+  if (!body) return null;
+  const held = (r: NftRow) => ({ ...r, nft: { ...r.nft, owner: owner.toLowerCase() } });
+  let data = body.data.map((r) => (isToken(r, token) ? held(r) : r));
+  if (q.has("owner") && !asks("owner", owner)) data = data.filter((r) => !isToken(r, token));
+  // The site leaves it out of what `owner` has, so its own record of it is asked for.
+  else if (q.has("owner") && asks("contractAddress", token.contract) && asks("tokenId", token.tokenId) && !data.some((r) => isToken(r, token))) {
+    const row = (await read({ url: `${url.origin}${url.pathname}?${new URLSearchParams({ contractAddress: token.contract, tokenId: token.tokenId })}` }))?.data.find((r) => isToken(r, token));
+    if (row) data = [held(row), ...data];
+  }
+  return { ...body, data, ...(typeof body.total === "number" ? { total: body.total + data.length - body.data.length } : {}) };
+}
+/** The page of `x` sees that `owner` holds `token`, whoever does. */
+export async function seesOwner(x: Person, at: Place, token: Token, owner: Hex): Promise<void> {
+  await x.page.route((url) => /\/v1\/nfts$/.test(url.pathname), guarded(async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const body = await nftsAsHeld(route, token, owner);
+    return body ? route.fulfill({ json: body }) : route.abort();
+  }));
+  const asked = encodeFunctionData({ abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] }).toLowerCase();
+  await seesOnChain(x, at, (to, data) => (to === token.contract.toLowerCase() && data.toLowerCase() === asked ? pad(owner, { size: 32 }) : null));
+}
 /** The page sees none of the testnet's coins in any wallet. */
 export const seesNoCoins = (page: Page, at: Place): Promise<void> =>
   page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
@@ -95,6 +133,33 @@ export async function seesMana(page: Page, who: Hex, wei: bigint, at: Place = AM
   await page.route((url) => at.rpc.test(url.origin + url.pathname), guarded((route) => {
     const answer = route.request().method() === "POST" ? manaAnswer(route.request().postDataJSON() as Call | null, who, wei, at) : null;
     return answer ? route.fulfill({ json: answer }) : route.fallback();
+  }));
+}
+
+/** The page of `x` sees that it has this many Credits, whatever it has. */
+export const seesCredits = async (x: Person, credits: number): Promise<void> =>
+  void (await stage(x.page, (url) => url.pathname.toLowerCase().endsWith(`/users/${x.address.toLowerCase()}/credits`), (body) => ({ ...body, usd: { balanceCents: credits * CREDIT } })));
+
+/** `usdPriceCents`: the price. `creditsCents`: the part of it that Credits pay, when MANA pays the rest. */
+type Line = { usdPriceCents: number; creditsCents?: number };
+/**
+ * Stands in for the site where the page of `x` asks it for the Credits of a purchase, of items at `price` each. So the site
+ * holds none of them, and nothing takes the credit that the page gets: nobody signed it.
+ */
+export async function fakeCredits(x: Person, price: bigint): Promise<void> {
+  if (!x.wallet.holds) throw new Error("a wallet that sends would pay for a purchase that fails: nobody signed its Credits");
+  await x.page.route((url) => /\/credit-authorizations(\/(batch|cancel))?$/.test(url.pathname), guarded((route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as { items: Line[] } | { salts: string[] } | Line;
+    if ("salts" in body) return route.fulfill({ json: { released: body.salts.length, retired: 0, spendableAtSeconds: null } });
+    const lines = "items" in body ? body.items : [body];
+    const paid = lines.map((l) => ({ all: l.usdPriceCents, credits: l.creditsCents ?? l.usdPriceCents }));
+    const wei = String(paid.reduce((sum, { all, credits }) => sum + (price * BigInt(credits)) / BigInt(all), 0n));
+    const credit = { id: toHex(crypto.getRandomValues(new Uint8Array(32))), amount: wei, availableAmount: wei, expiresAt: Math.floor(Date.now() / 1000) + 300, signature: toHex(0, { size: 65 }), contract: AMOY_CREDITS_MANAGER };
+    // As the site charges for each: whole Credits, rounded up.
+    const json = { credit, maxCreditedValue: wei, usdCents: paid.reduce((sum, { credits }) => sum + Math.ceil(credits / CREDIT) * CREDIT, 0), oracleRate: "0", lines };
+    x.wallet.credits.push(Promise.resolve(issued(body, json)));
+    return route.fulfill({ json });
   }));
 }
 

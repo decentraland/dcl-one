@@ -21,7 +21,7 @@ import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, Pr
 import { useCollectionName } from "../../discovery/components/filterNames";
 import { useResource } from "../../land/useResource";
 import { REPORTED_LINE } from "../../detail/reportedToken";
-import { useTradesOnEthereum } from "../emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../emailTrading";
 import { ethereumWalletNow } from "../ethereum/capability";
 import { headBlock } from "../ethereum/chain";
 import { persistedEthereumSend } from "../ethereum/persisted";
@@ -39,7 +39,7 @@ import { useFeeUpdated } from "./feeUpdated";
 import { manaNetworkOf } from "./kit";
 import { forgetSold, OfferReview, useOwnListing } from "./offerReview";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
-import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, type Block } from "./tokenDialog";
+import { BlockedBody, DialogHint, DialogLead, TokenAsset, TokenDoneBody, tokenKind, tokenName, TokenNameText, useSignInBlock, type Block } from "./tokenDialog";
 import { useEthereumAction } from "./useEthereumAction";
 
 type Send<N extends EthereumAction["name"]> = { purchase: { kind: "action"; chainId: number; action: Extract<EthereumAction, { name: N }>; item: { name: string; kind: string; image?: string } } };
@@ -114,6 +114,13 @@ async function readNow(bid: Bid, token: TokenRecord, account: string, refuseList
   throw new Error("the offer couldn't be read");
 }
 
+/** What an account that can't accept from here now is told: to sign in again, when that is what it lacks. */
+function useNotNow(token: TokenRecord): Block {
+  const signsIn = useTradesAfterSignIn(token);
+  const signIn = useSignInBlock();
+  return signsIn ? signIn : { text: <>Accepting offers from this account isn&apos;t available right now.</> };
+}
+
 type Props = { token: TokenRecord; bid: Bid; /** Reported as stolen: nothing more is sent, and what went out is still followed. */ reported?: boolean; onClose: () => void; env?: EthereumPurchaseEnv };
 
 export function AcceptEthereumOffer(props: Props) {
@@ -127,6 +134,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
   const asked = useRef(false);
   const failed = useRef(false);
   const capable = useTradesOnEthereum(token);
+  const notNow = useNotNow(token);
   const owner = useIsOwner(token);
   const { block: listed, refuseListed } = useOwnListing(token, openedAs);
   const read = useResource(openedAs && isEthereumChain(token.chainId) ? () => readOffer(bid, token, openedAs, refuseListed, env) : null, [openedAs, bid.id, bid.tradeId, bid.price]);
@@ -158,7 +166,7 @@ function Offer({ token, bid, reported = false, onClose, env }: Props) {
         : reported
           ? { text: REPORTED_LINE }
           : !capable
-            ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
+            ? notNow
             : read.status === "error" && settled(read.error)
               ? { text: whyNot(read.error) }
               : offer?.ended
@@ -238,6 +246,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
   const [seller] = useState(account);
   const [typed, setTyped] = useState("");
   const [taken, setTaken] = useState(false);
+  const notNow = useNotNow(token);
   const name = tokenName(token);
   const price = acceptablePrice(bid);
   const collectionName = useCollectionName(bid.contractAddress);
@@ -346,7 +355,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
       : reported
         ? { text: REPORTED_LINE }
         : !capable
-          ? { text: <>Accepting offers from this account isn&apos;t available right now.</> }
+          ? notNow
           : taken
             ? { text: <>Another offer for <TokenNameText token={token} /> is being accepted from this page. Check how it ends first.</> }
             : price === null

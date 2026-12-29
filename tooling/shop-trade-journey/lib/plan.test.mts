@@ -3,10 +3,11 @@ import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { CASES } from "./cases.mts";
 import { capAmoy, MAX_GWEI } from "./fees.mts";
-import { forecastText, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
+import { forecastText, leavesOut, readNow, RELAY_CALLS_A_DAY, tell, type Asked } from "./forecast.mts";
 import { whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { costBy, planOf, relayCalls, SENDS, shortOf, type Price, type Start, type Wallet } from "./plan.mts";
+import type { Scenario } from "./scenarios.mts";
 
 const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, ended: 1, allows: {}, ...more });
 const both = (a: Partial<Wallet> = {}, b: Partial<Wallet> = {}): Start => ({ Amoy: { A: wallet(a), B: wallet(b) }, Sepolia: { A: wallet(a), B: wallet(b) } });
@@ -95,6 +96,22 @@ describe("the plan", () => {
     assert.deepEqual(sent("UC-30a UC-30b"), ["UC-30a use case: A, claim"]);
     // The one that was claimed can be used again.
     assert.deepEqual(sent("UC-30a UC-31a", both({ tokens: 0 }, { tokens: 0 })), ["UC-30a use case: A, claim", "UC-31a use case: A, transfer a LAND"]);
+  });
+  it("starts nothing, and tops nobody up, for what waits for a LAND that no other frees", () => {
+    const poor = both({ gas: 0, mana: 0, tokens: 0, ended: 0 }, { gas: 0, mana: 0, tokens: 0 });
+    for (const id of ["UC-31a", "UC-30b"]) assert.deepEqual([sent(id, poor), !!plan(id, poor)[0]!.cant, plan(id, poor)[0]!.moves], [[], true, []], id);
+    // The next one still needs all of it.
+    const rented = both({ gas: 0, mana: 0, tokens: 0 }, { gas: 0, mana: 0, tokens: 0 });
+    const [alone, after] = [plan("UC-30b", rented)[0]!, plan("UC-31a UC-30b", rented)[1]!];
+    assert.deepEqual([after.sends, after.moves], [alone.sends, alone.moves]);
+    assert.deepEqual(["A", "B"].map((x) => alone.sends.some((t) => t.gives?.to === x)), [true, true]);
+  });
+  it("leaves out what waits, but not for what one before it may free", async () => {
+    const none = { origin: "https://shop.example", wallets: { A: "0xa", B: "0xb" } } as unknown as Asked;
+    const [freed] = casesOf("UC-31a") as [Scenario];
+    const asks = (more: Partial<Scenario>) => leavesOut({ ...freed, pending: async (_, { gas }) => (gas ? "a LAND" : null), ...more }, none);
+    assert.deepEqual([await asks({}), await asks({ mayBeFreed: undefined })], [null, "a LAND"]);
+    assert.deepEqual([await asks({ sends: undefined, blocked: "an Estate" }), await asks({ sends: undefined }), await asks({ mayBeFreed: undefined, pending: undefined })], ["it waits for an Estate", "it sends nothing", null]);
   });
   it("counts an emote of another collection as nothing to sell later", () =>
     assert.deepEqual(sent("UC-01l UC-20a", both({ tokens: 0, allows: { store: true } })).at(-2), "UC-20a setup: B, transfer"));

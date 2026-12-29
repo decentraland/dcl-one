@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { maxUint256 } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { startsWith } from "./case.mts";
 import type { Context, Person } from "./scenarios.mts";
-import { noGas, offered, onSale } from "./given.mts";
+import { holds, noGas, offered, onSale } from "./given.mts";
 
 const person = (name: string) => ({ name, wallet: { sent: [] as string[] } });
 const context = (gas: boolean) => ({ gas, a: person("A"), b: person("B"), item: {} }) as never;
@@ -32,6 +32,31 @@ describe("what a case starts from", () => {
   it("is staged in a run that sends nothing", () => assert.deepEqual(actors(false), [["Staged", "given"], ["Staged", "given"]]));
   it("is made by its owner in one that sends, after the permission it takes", () => {
     assert.deepEqual(actors(true), [["Chain", "given"], ["A", "given"], ["Chain", "given"], ["B", "given"]]);
+  });
+});
+
+describe("a token that someone holds, in a run that sends nothing", () => {
+  const [A, B] = [`0x${"a".repeat(40)}`, `0x${"b".repeat(40)}`];
+  const collection = `0x${"1".repeat(40)}`;
+  /** `free`: what the Shop shows each to hold. `has`: how many the chain says that A holds. */
+  const given = async (t: TestContext, free: Record<string, string>, has: bigint) => {
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const owner = new URL(url).searchParams.get("owner")!;
+      return Response.json({ data: free[owner] ? [{ nft: { contractAddress: collection, tokenId: free[owner], owner }, order: null }] : [] });
+    });
+    const window = (name: string, address: string) => ({ name, address, wallet: { holds: true, reads: [] }, page: { route: async () => {} } });
+    const chain = { chain: polygonAmoy, readContract: async ({ functionName, args }: { functionName: string; args: [bigint] }) => (functionName === "balanceOf" ? has : free[A] === String(args[0]) ? A : B) };
+    const c = { gas: false, sites: "https://testnet.example.com", item: { contract: collection }, a: window("A", A), b: window("B", B), chain } as unknown as Context;
+    let got: unknown;
+    const said = await holds(c, c.a, (token) => (got = token)).run({} as never);
+    return [said, (got as { tokenId: string }).tokenId];
+  };
+  it("is its own where it holds one", async (t) => assert.match((await given(t, { [A]: "7", [B]: "8" }, 1n)).join(), /^It is .*,7$/));
+  it("is one of the other's where the chain says that it holds none, and the step tells", async (t) => {
+    assert.match((await given(t, { [B]: "8" }, 0n)).join(), /^A holds none, so this run's windows see it hold .* which is B's,8$/);
+  });
+  it("isn't made up where the Shop hides those it holds", async (t) => {
+    await assert.rejects(given(t, { [B]: "8" }, 2n), /the chain says that A holds 2, and the Shop shows none that is free/);
   });
 });
 

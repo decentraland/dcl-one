@@ -12,6 +12,7 @@
 // option would read as a bug next to the balances shown. Buy stays disabled until the ticks are a rail that settles.
 // Ticking the second row when the two cannot pay together (the Credits cover it alone, so there is no split) moves the
 // pick to that row instead of leaving both ticked over a disabled Buy.
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CartItem, type CartItemCreator } from '../../components/CartItem/CartItem'
 import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
@@ -42,6 +43,7 @@ const TEXT = {
   notEnoughCredits: 'Not enough Credits',
   cancel: 'Cancel',
   buy: 'Buy',
+  signIn: 'Sign in',
   itemFallback: 'Item'
 } as const
 
@@ -107,6 +109,8 @@ export type ShopPaymentMethodStepProps = {
   /** Whether Buy can settle the picked rail now (priced, a wallet to sign): Buy waits otherwise. */
   ready: boolean
   onBuy(rail: StepRail): void
+  /** The account can't sign until it signs in again: Sign in takes the place of Buy. */
+  onSignIn?: () => void
   onClose(): void
   /** Something to read before confirming, above Buy: a price that changed, what Buy waits for. */
   notice?: ReactNode
@@ -298,15 +302,11 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         />
       </div>
 
-      {props.notice ? (
-        <div className={styles.notice} role="status">
-          {props.notice}
-        </div>
-      ) : null}
+      {props.notice ? <Alert tone="warning">{props.notice}</Alert> : null}
       {alone ? (
-        <div className={styles.notice} role="status" data-testid="payment-method-alone">
+        <Alert tone="warning" data-testid="payment-method-alone">
           {alone}
-        </div>
+        </Alert>
       ) : null}
 
       {/* Figma `shop-purchase-modal` item-mana: Cancel and Buy side by side at the same width. */}
@@ -320,16 +320,28 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
         >
           {TEXT.cancel}
         </Button>
-        <Button
-          type="button"
-          size="lg"
-          viewport="responsive"
-          data-testid="confirm-payment"
-          disabled={rail === null || !props.ready}
-          onClick={() => rail && props.onBuy(rail)}
-        >
-          {TEXT.buy}
-        </Button>
+        {props.onSignIn ? (
+          <Button
+            type="button"
+            size="lg"
+            viewport="responsive"
+            data-testid="payment-method-sign-in"
+            onClick={() => props.onSignIn?.()}
+          >
+            {TEXT.signIn}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="lg"
+            viewport="responsive"
+            data-testid="confirm-payment"
+            disabled={rail === null || !props.ready}
+            onClick={() => rail && props.onBuy(rail)}
+          >
+            {TEXT.buy}
+          </Button>
+        )}
       </div>
     </div>
   )

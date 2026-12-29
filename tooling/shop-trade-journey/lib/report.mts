@@ -58,9 +58,9 @@ export type RunRecord = UseCase & {
 /** What one payer spent on gas, from the receipts; for the relay, also its whole balance around the run. */
 export type Spend = { payer: string; gas: number; transactions: number; before?: number; after?: number };
 
-/** `0x1234…abcd` for each address in `text`. Transaction hashes stay whole; longer data, which can hold an address, is cut. */
+/** `0x1234…abcd` for each address in `text`, and no address of the tests' inbox. Transaction hashes stay whole; longer data, which can hold an address, is cut. */
 export function maskAddresses(text: string): string {
-  return text.replace(/0x[0-9a-fA-F]{65,}/g, (data) => `${data.slice(0, 10)}…`).replace(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g, (a) => `${a.slice(0, 6)}…${a.slice(-4)}`);
+  return text.replace(/0x[0-9a-fA-F]{65,}/g, (data) => `${data.slice(0, 10)}…`).replace(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g, (a) => `${a.slice(0, 6)}…${a.slice(-4)}`).replace(/[\w.-]+\+[\w-]+@[\w.-]+\w/g, "<email>");
 }
 
 export function duration(ms: number): string {

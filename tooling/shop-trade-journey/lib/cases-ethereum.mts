@@ -3,7 +3,7 @@
 import { encodeFunctionData, formatEther, parseEther } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
-import { byEmail, INBOX, later, manaPermission, MOCK_CARD, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
+import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { permitMana } from "./direct.mts";
@@ -12,8 +12,8 @@ import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
 import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { accepted, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, shortOfEth, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
+import { accepted, landReceived, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { acceptOffer, appears, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
@@ -88,6 +88,7 @@ const buysFromA = (c: Context, holding: typeof ownsLand, pages: Pages, before: S
       asks: [...asks, (asked) => accepts("listing", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)] as Asks,
       run: (s) => buyLand(c, c.b, land, c.price, s),
     }),
+    landReceived(c, c.b, () => land),
     ...more(() => land).filter((x) => x.part === "then"),
   ];
 };
@@ -187,7 +188,6 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
   },
   {
     v: "f", title: "not enough ETH for the fee", roles: buyer, staged: `${STAGED_LISTING} And B's ETH, which the page sees as none.`,
-    note: "The harness's wallet doesn't look at its own balance. A person's wallet does, and says that there isn't enough for the fee.",
     steps(c) {
       let land!: Token;
       return [
@@ -196,22 +196,16 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
         allowsMarketplace(c, c.b, false, SEPOLIA),
         { name: "B holds the MANA and no ETH", part: "given", actor: "Staged", run: () => seesNoCoins(c.b.page, SEPOLIA) },
         {
-          name: "B presses Buy, and the Shop says that it needs ETH, or the wallet does", part: "then",
+          name: "B presses Buy, and the Shop says that it needs ETH, before the wallet is asked", part: "then",
           actor: "B",
-          stops: (asked) => paysMarketplace(c)(asked),
           async run(s) {
             await opensLand(c, c.b, land);
             await c.b.page.getByTestId("land-buy").click({ timeout: PAGE_MS });
             const dialog = c.b.page.getByTestId("land-trade-buy");
-            const { said, buy, open } = await shortOfEth(c.b.page, s, dialog);
-            if (said && !open) {
-              s.unasked();
-              return said;
-            }
-            s.note(said ? `${said}, and Buy can be pressed` : "The Shop doesn't say before Buy that the ETH is short: only the wallet would");
-            await buy.click();
-            await finishWith(c.b.page, s, { what: "the purchase", done: dialog.getByTestId("order-complete"), failed: dialog.getByTestId("buy-error") });
-            throw new Error("the Shop says that B bought it");
+            const short = dialog.getByTestId("wallet-fee-short");
+            await appears(c.b.page, s, short);
+            if (await dialog.getByTestId("order-buy").isEnabled()) throw new Error("Buy can be pressed");
+            return mustSay((await short.innerText()).replace(/\s+/g, " "), /enough ETH for the network fee/);
           },
         },
       ];
@@ -469,6 +463,7 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
           run: (s) => acceptOffer(c.a.page, c.sites, land, c.price, s),
         }),
         notified(c, c.b, "the offer was accepted", accepted(() => land)),
+        landReceived(c, c.b, () => land),
       ];
     },
   },
@@ -733,6 +728,7 @@ const AFTER_RENT = variants("UC-30", "Claim it back, or rent it again", [
             return `ownerOf ${named(land)} is A`;
           },
         },
+        landReceived(c, c.a, () => land),
       ];
     },
   },
@@ -782,6 +778,7 @@ const MANAGE = variants("UC-31", "Manage and transfer a LAND", [
           },
         },
         ...ownedAfter(c, () => land, { from: c.a, to: c.b }),
+        landReceived(c, c.b, () => land),
       ];
     },
   },
@@ -827,6 +824,8 @@ const opensNames = async (c: Context, x: Person) => {
   await x.page.goto(`${c.sites}/shop/names`);
   await nameField(x).waitFor({ timeout: PAGE_MS });
 };
+/** What a NAME paid with Credits waits for. */
+const CREDITS_THERE = "a way to pay with Credits on Sepolia";
 const freeName = () => `e2e${Date.now().toString(36)}`.slice(0, 15);
 /** Why nobody can register a NAME on the site, when the site says so of one that nobody has. */
 async function namesOff(sites: string): Promise<string | null> {
@@ -866,7 +865,7 @@ const NAMES = [
       return {
         v, roles: { a: "registers the NAME" }, pending: namesOff,
         title: v === "a" ? "with MANA" : v === "b" ? "with Credits" : "short of Credits, so it buys a pack on the way",
-        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : v === "b" ? "a way to pay with Credits on Sepolia" : `a way to pay with Credits on Sepolia, and ${MOCK_CARD}`,
+        blocked: v === "a" ? "100 test MANA for A on Sepolia, which a new NAME costs" : CREDITS_THERE,
         steps: (c) => [
           typesFreeName(c, c.a, (n) => (name = n)),
           claims(c.a),
@@ -991,7 +990,31 @@ const NAMES = [
   ]),
   ...variants("UC-33", "Buy, sell and transfer a used NAME", [
     waits("a", "sell it, and buy it", NAME, "B has a NAME on sale", "A buys it", "A owns it on chain", { a: "buys the NAME" }),
-    byEmail("b", "an email account opens one that is on sale", INBOX, ["A signs in with the code from the email", "The page asks for a web3 wallet"], "looks at a NAME"),
+    {
+      v: "b", title: "an email account opens one that is on sale", roles: { a: "looks at a NAME with an email account" }, email: true,
+      steps: (c) => [
+        {
+          name: "A opens a NAME that is on sale, sees its price, and is told that it takes a web3 wallet", part: "then",
+          actor: "A",
+          async run(s) {
+            const [row] = (await shopApi<{ data?: ResaleRow[] }>(c.sites, "nfts?category=ens&isOnSale=true&first=1"))?.data ?? [];
+            if (!row) throw new Error("the site has no NAME on sale today");
+            const { page } = c.a;
+            await page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId: row.nft.tokenId }));
+            const price = page.getByTestId("item-price").first();
+            await appears(page, s, price);
+            await s.shot("the NAME, on sale");
+            if (await page.getByRole("button", { name: /^Buy with MANA$/i }).count()) throw new Error("the page offers to buy it");
+            const wanted = Number(formatEther(BigInt(row.order!.price)));
+            const [said, main] = [await price.innerText(), await page.locator("main").innerText()].map((t) => t.replace(/\s+/g, " ").trim()) as [string, string];
+            if (Number(said.replaceAll(",", "").match(/\d+(\.\d+)?/)?.[0]) !== wanted) throw new Error(`it is on sale for ${wanted} MANA, and the page says “${said}”`);
+            const why = "Buying a used NAME needs a web3 wallet.";
+            if (!main.includes(why)) throw new Error(`the page shows its price, and doesn't say “${why}”`);
+            return `“${row.nft.name}”, for ${wanted} MANA: the Shop says “${why}”`;
+          },
+        },
+      ],
+    },
     waits("c", "transfer it", NAME, "A owns a NAME", "A transfers it to B", "B owns it on chain", { a: "owns the NAME" }),
     byEmail("d", "an email account transfers it", `${INBOX}, and that account's own NAME and ETH on Sepolia`, ["A signs in with the code from the email", "A transfers it, in two transactions", "The other account owns it on chain"], "owns the NAME"),
     waits("e", "change its price, and take it down", NAME, "A has a NAME on sale", "A changes its price, and then takes it down", "It can't be bought any more", { a: "owns the NAME" }),
@@ -1031,7 +1054,7 @@ const NAMES = [
 ];
 
 const MORE_NAMES = variants("UC-32", "Register a new NAME", [
-  byEmail("g", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
+  byEmail("g", "an email account, with Credits", CREDITS_THERE, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
   waits("h", "and use it as the avatar's name", NAME, "A owns a NAME", "A assigns it to its avatar from My items", "A's profile has that name", { a: "owns the NAME" }),
 ]);
 

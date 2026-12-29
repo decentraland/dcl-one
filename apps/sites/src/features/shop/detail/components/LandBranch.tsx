@@ -24,6 +24,7 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
 import { dateText, epochMs, ManaName, manaNetwork, manaText } from "../../land/format";
+import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../../land/links";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "@shop/land/proximity";
 import {
   canBeClaimed,
@@ -72,9 +73,10 @@ import userIcon from "./landbranch-assets/user.svg";
 import { CancelEthereumOffer } from "../../market/components/CancelEthereumOffer";
 import { offerKey, tokenKey, useAcceptingOffer, useCancelledOffers } from "../../market/store/cancelledOffers";
 import { EnsureQueryClient } from "../../market/components/kit";
-import { useTradesOnEthereum } from "../../market/emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
+import { useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -196,23 +198,18 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   if (!result) {
     const outage = nft.error ? indexOutage(nft.error) : null;
     return (
-      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.isLoading ? "loading" : nft.error ? "error" : "missing"} aria-busy={nft.isLoading || undefined}>
+      <div className="shop-landtoken" data-testid="land-branch" data-state={nft.error ? "error" : "missing"}>
         <BackLink to={backTo} />
-        <div className="shop-landtoken__header shop-landtoken__header--empty" />
-        {nft.isLoading ? null : (
-          <div className="shop-landtoken__container">
-            <div className="shop-landtoken__notice" role={nft.error ? "alert" : "status"}>
-              <p>{nft.error ? (outage?.message ?? "This LAND could not be loaded.") : "This LAND was not found."}</p>
-              {nft.error ? (
-                <Button variant="secondary" size="md" onClick={() => nft.refetch()}>
-                  Try again
-                </Button>
-              ) : (
-                <Link className="shop-landtoken__link" to={backTo}>
-                  BROWSE LAND
-                </Link>
-              )}
-            </div>
+        {nft.error ? (
+          <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={() => nft.refetch()}>Try again</Button>}>
+            {outage ? "This LAND cannot be shown right now. This is a delay in our index." : "This LAND could not be loaded."}
+          </Alert>
+        ) : (
+          <div className="shop-landtoken__notice" role="status">
+            <p>This LAND was not found.</p>
+            <Link className="shop-landtoken__link" to={backTo}>
+              BROWSE LAND
+            </Link>
           </div>
         )}
       </div>
@@ -778,7 +775,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
-      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
+      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} className="shop-landtoken__sale-note" /> : null}
       {rentalOpen && maxPrice ? (
         <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
           <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />
@@ -846,8 +843,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             {!isOwner ? (
               <>
                 {isTenant && !ended ? (
-                  <Button className="shop-landtoken__wide shop-landtoken__builder" contentLayout="center" href="/download/creator-hub">
-                    Manage in Creator Hub
+                  <Button className="shop-landtoken__wide shop-landtoken__builder" contentLayout="center" href={CREATOR_HUB_HREF}>
+                    {MANAGE_IN_CREATOR_HUB}
                   </Button>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
@@ -909,16 +906,16 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             Manage
           </LinkButton>
         ) : null}
-        {isOwner && !web3 && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
-          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
+        {isOwner && !web3 && offersHere && order ? (
+          // An email account takes its listing down from its own address. The item page's own button is hidden on a LAND.
+          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="text">
             Remove listing
           </LinkButton>
         ) : null}
         {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. Nor for an Estate with
             no parcels, which its registry doesn't transfer. */}
         {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !noLand && !isHeldByRentals(asset) ? (
-          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
+          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="dark">
             Transfer
           </LinkButton>
         ) : null}
@@ -1054,7 +1051,7 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
 const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
 /** A full-width Button that goes to a page of the Shop; `unavailable` keeps it in reach, with its reason, going nowhere. */
-function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
+function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary" | "dark" | "text"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
   return (
@@ -1268,8 +1265,11 @@ function BidList({
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
   const pays = useSendsOnEthereum({ chainId, contractAddress });
-  // And it accepts the ones it gets, once it may sell.
-  const trades = useTradesOnEthereum({ chainId, contractAddress });
+  // And it accepts the ones it gets, once it may sell. With its signer gone it still sees them, and so does an account whose
+  // wallet isn't here: the review says what to do first (market/signerAway.ts).
+  const tradesNow = useTradesOnEthereum({ chainId, contractAddress });
+  const tradesLater = useTradesAfterSignIn({ chainId, contractAddress });
+  const walletAway = useSignerAway() === "web3";
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
   const accepting = useAcceptingOffer(tokenKey({ chainId, contractAddress, tokenId }));
@@ -1291,7 +1291,7 @@ function BidList({
           const cancels = !actions && pays && isBidder && !!bid.tradeId;
           const gone = cancels && cancelled.has(bid.tradeId!);
           // An acceptance on its way is followed on that page, whatever locks the others.
-          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? (trades && isSeller && !!bid.tradeId && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
+          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? ((walletAway || ((tradesNow || tradesLater) && !!bid.tradeId)) && isSeller && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">

@@ -139,6 +139,17 @@ describe('when an Alert has buttons', () => {
     expect(Math.abs(middle(icon) - middle(text))).toBeLessThanOrEqual(1)
   })
 
+  it('should keep the message on one line where the alert is as wide as what it holds', async () => {
+    await at(1440)
+    const { root, text, buttons } = await measureActions('actions-fit')
+    const lineHeight = await b.evaluate<number>(
+      `parseFloat(getComputedStyle(document.querySelector('[data-case="actions-fit"] p')).lineHeight)`
+    )
+    expect(width(root)).toBeLessThan(1000)
+    expect(text.bottom - text.top).toBeLessThan(lineHeight * 1.5)
+    expect(buttons[0]!.left).toBeGreaterThanOrEqual(text.right)
+  })
+
   it.each([1440, 390])(
     'should drop them under the message, sharing its width, in a narrow dialog at %ipx',
     async (viewport) => {
@@ -151,8 +162,21 @@ describe('when an Alert has buttons', () => {
       expect(first.left).toBeCloseTo(root.left + padding, 0)
       expect(second.right).toBeCloseTo(root.right - padding, 0)
       expect(icon.top).toBeLessThanOrEqual(text.top + 1)
+      // Two halves, whatever each one says.
+      expect(width(first)).toBeCloseTo(width(second), 1)
     }
   )
+
+  it('should give each its own full row where they do not fit side by side', async () => {
+    await at(1440)
+    const { root, buttons, padding } = await measureActions('actions-wrap')
+    const [first, second] = buttons as [Box, Box]
+    expect(second.top).toBeGreaterThanOrEqual(first.bottom)
+    for (const button of [first, second]) {
+      expect(button.left).toBeCloseTo(root.left + padding, 0)
+      expect(button.right).toBeCloseTo(root.right - padding, 0)
+    }
+  })
 
   it.each([767, 390, 320])(
     'should hold them under the large notice, no taller than what it holds, at %ipx',
@@ -176,7 +200,14 @@ describe('when an Alert has buttons', () => {
 
   it('should never let them past its edges on the narrowest phone', async () => {
     await at(320)
-    for (const name of ['actions', 'actions-one-line', 'actions-narrow', 'actions-lg']) {
+    for (const name of [
+      'actions',
+      'actions-one-line',
+      'actions-narrow',
+      'actions-wrap',
+      'actions-long',
+      'actions-lg'
+    ]) {
       const { root, text, buttons, padding } = await measureActions(name)
       for (const box of [text, ...buttons]) {
         expect(box.left, name).toBeGreaterThanOrEqual(root.left + padding - 0.5)
