@@ -1620,6 +1620,28 @@ describe("an email account's Ethereum purchase", () => {
         await s.refresh();
         expect(s.snapshot().send).toEqual({ kind: "failed", reason: "rejected", cause, steps: kept.map((step) => ("step" in step ? step : { step: buyStep, ...step })) });
       });
+
+      it("should keep why it was refused when the lost authorization landed since", async () => {
+        listed();
+        const approve = `0x${"01".repeat(32)}` as const;
+        records.write(signer.address, [{ purchase: purchaseKey(purchase(), TEST_CHAIN), maxFee: "1", attempt: "a1", step: "approve", hash: approve, nonce: 4, sentAt: clock - LOST_AFTER_MS }]);
+        chain.pendingNonce = 4;
+        chain.minedNonce = 4n;
+        const s = store(purchase());
+        s.start();
+        for (let i = 0; i < 40 && !s.snapshot().replaceable; i++) await new Promise((r) => setTimeout(r, 0));
+        expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+        // The authorization is mined after all, and the purchase is refused for a reason of its own: the authorization
+        // can't be that reason, so the screen keeps it, read after read.
+        chain.receipts.set(approve, { status: 1, gasUsed: 7n, price: 1n, block: chain.block });
+        chain.minedNonce = 5n;
+        chain.pendingNonce = 5;
+        refuse();
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+        await s.refresh();
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause });
+      });
     });
   });
 

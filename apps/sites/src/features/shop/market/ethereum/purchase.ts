@@ -379,10 +379,15 @@ export class EthereumPurchaseStore {
     if (this.view.send?.kind === "unconfirmed") this.lostOut = this.stepsOut();
     this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), ...(keeps ? {} : UNREAD_LEFT) });
     const result = await this.latestPlan();
-    // A refusal may be a lost step's own doing (the NAME it registered is now taken): its records say how it ended first.
-    if (result.kind === "ended" && (await this.lostLanded()) && (await this.fromRecords(mine, Infinity))) {
-      if (mine()) this.set({ busy: false });
-      return;
+    // A refusal may be a lost step's own doing (the NAME it registered is now taken): its records say how it ended first,
+    // over none of what an earlier read found, as the other exits replace it.
+    if (result.kind === "ended" && (await this.lostLanded())) {
+      if (!mine()) return;
+      this.set(UNREAD_LEFT);
+      if (await this.fromRecords(mine, Infinity)) {
+        if (mine()) this.set({ busy: false });
+        return;
+      }
     }
     this.plan = result.kind === "plan" ? result.plan : null;
     const wentTo = result.kind === "ended" && result.cause === "moved" ? await this.whereItWent() : null;
@@ -423,12 +428,16 @@ export class EthereumPurchaseStore {
       .map((r) => r.hash);
   }
 
-  /** Whether a step a lost try had out was mined since, read from the chain into the records. */
+  /**
+   * Whether the purchase's own step (a registration, a purchase, a transfer) that a lost try had out was mined since, read
+   * from the chain into the records. Only that step can be why the next one is refused: an authorization or its reset that
+   * landed leaves the refusal its own reason (the NAME someone else registered, the listing that sold).
+   */
   private async lostLanded(): Promise<boolean> {
     const out = this.lostOut;
     if (out.length === 0) return false;
     const all = await this.resolved();
-    return recordsOf(all, this.key).some((r) => out.includes(r.hash) && (r.outcome === "success" || r.outcome === "reverted"));
+    return recordsOf(all, this.key).some((r) => r.step === "buy" && out.includes(r.hash) && (r.outcome === "success" || r.outcome === "reverted"));
   }
 
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
