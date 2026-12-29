@@ -159,7 +159,7 @@ describe("when an email account's signer is gone and it holds a NAME", () => {
     const { wallet } = open("email", NAME, "", onSale);
     const manage = await screen.findByTestId("manage-actions");
     const action = await within(manage).findByTestId(testId);
-    expect([within(manage).queryByTestId("owner-resell"), within(manage).queryByTestId("owner-edit-price")]).toEqual([null, null]);
+    expect(within(manage).getAllByRole("link").map((link) => link.textContent)).toEqual([onSale ? "Remove from sale" : "Transfer", "Manage in Creator Hub"]);
     fireEvent.click(action);
     await signInDialog();
     nothingAsked(wallet);
