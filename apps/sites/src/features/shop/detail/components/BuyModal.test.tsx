@@ -1692,9 +1692,10 @@ describe("Buy now's dialog", () => {
   it("one nobody knows how it signed in, with a wallet here that isn't its own: signs in again, and reads nothing of the wallet", async () => {
     const signIn = vi.fn();
     renderBuy({ session: "web3", walletAccount: "0x00000000000000000000000000000000000000b2" }, { tweak: (d) => void Object.assign(d.host, { web3Usable: false, onSignIn: signIn }) });
-    const held = await within(await settledDialog()).findByTestId("buy-modal-held");
-    expect(held).toHaveTextContent(/^Sign in again to continue\. Sign in$/);
-    fireEvent.click(within(held).getByRole("button", { name: "Sign in" }));
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("buy-modal-held")).toHaveTextContent(/^Sign in again to continue\.$/);
+    expect(within(dialog).queryByRole("button", { name: /^buy$/i })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
     expect(signIn).toHaveBeenCalledOnce();
   });
 
