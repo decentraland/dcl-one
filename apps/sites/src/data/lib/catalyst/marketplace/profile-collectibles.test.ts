@@ -176,14 +176,17 @@ describe("fetchProfileCreations", () => {
     });
   });
 
-  describe("when the item mints on Ethereum", () => {
-    beforeEach(() => {
-      json.mockResolvedValueOnce({ data: [item({ network: "ETHEREUM", chainId: 1 })], total: 1 });
-    });
-
-    it("should price it in MANA, which credits cannot buy", async () => {
+  describe("when the item is on Ethereum, where nothing sells it new", () => {
+    it.each([
+      // The item catalogue's own row of one, which names no resale (`Item` and its credit price in `market/items.rs`).
+      ["that its resales are unknown", { price: "0", priceCredits: 0, isOnSale: false, available: 296, tradeId: null }, { kind: "resalesUnknown" }],
+      ["the same, whatever sale its row names", {}, { kind: "resalesUnknown" }],
+      ["what its cheapest resale costs, from a row that says it", { minListingPrice: MANA(80) }, { kind: "mana", mana: "80" }],
+      ["nothing, from a row that says it has none", { minListingPrice: null }, { kind: "none" }],
+    ])("should say %s", async (_, row, payment) => {
+      json.mockResolvedValueOnce({ data: [item({ network: "ETHEREUM", chainId: 1, ...row })], total: 1 });
       const { items } = await read();
-      expect(items[0]?.payment).toEqual({ kind: "mana", mana: "369" });
+      expect(items[0]?.payment).toEqual(payment);
     });
   });
 

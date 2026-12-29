@@ -8,6 +8,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Runs deliveries side by side, twice as many as the test pool has connections:
+/// an intake waits at most 3 s for one.
+async fn deliver_burst(deliveries: impl Iterator<Item = impl Future<Output = Response>>) {
+    use futures::StreamExt;
+    futures::stream::iter(deliveries)
+        .buffer_unordered(8)
+        .for_each(|_| async {})
+        .await;
+}
+
 fn resolved(room: &str) -> ResolvedRoom {
     let realm = RealmId::Shared("main".into());
     let scene = SceneId::parse("OriginalSceneHash").unwrap();
@@ -319,7 +329,7 @@ async fn initial_metadata_concurrent_unresolved_room_events_keep_exact_identity(
             .unwrap()
         }
     });
-    futures::future::join_all(burst).await;
+    deliver_burst(burst).await;
     assert_eq!(
         *scenes.calls.lock(),
         vec![room; 128],
@@ -789,7 +799,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 .unwrap()
             }
         });
-        futures::future::join_all(burst).await;
+        deliver_burst(burst).await;
         assert_eq!(
             api.requests.lock().len(),
             before,

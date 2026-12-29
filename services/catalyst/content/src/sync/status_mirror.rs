@@ -339,6 +339,15 @@ mod tests {
         guard.release().await;
     }
 
+    /// However slow the database, this read does not reach its time limit.
+    async fn refresh_on_a_held_clock(status: &Arc<SyncStatus>) {
+        tokio::time::pause();
+        let clock = crate::shared::test_wait::hold_paused_clock();
+        status.refresh().await;
+        drop(clock);
+        tokio::time::resume();
+    }
+
     #[tokio::test]
     async fn a_busy_sync_publishes_bootstrap_and_keeps_followers_current() {
         let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
@@ -363,7 +372,7 @@ mod tests {
             while local.heartbeat_ms().is_none() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            replica.refresh().await;
+            refresh_on_a_held_clock(&replica).await;
             let first = replica.heartbeat_ms().unwrap();
             assert_eq!(replica.state(), SyncState::Bootstrapping);
             local.set_state(SyncState::Syncing);
@@ -371,7 +380,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             replica.follower.role.lock().expires = None;
-            replica.refresh().await;
+            refresh_on_a_held_clock(&replica).await;
             assert!(replica.heartbeat_ms() > Some(first));
             assert_eq!(replica.state(), SyncState::Syncing);
         })
@@ -458,6 +467,9 @@ mod tests {
         publish(&pool, &leader, "test-host:1").await.unwrap();
         let beat = leader.heartbeat_ms().unwrap();
         assert!(beat >= before);
+        // However slow the database, the read must not reach its time limit.
+        tokio::time::pause();
+        let _clock = crate::shared::test_wait::hold_paused_clock();
         follower.refresh().await;
         assert_eq!(follower.heartbeat_ms(), Some(beat));
         assert_eq!(follower.sync_frontier_ms(), Some(1_700_000_000_000));
@@ -518,6 +530,9 @@ mod tests {
         let replica = Arc::new(SyncStatus::default());
         replica.attach_fleet(pool.clone());
         assert_eq!(replica.state(), SyncState::Bootstrapping);
+        // However slow the database, the reads must not reach their time limit.
+        tokio::time::pause();
+        let _clock = crate::shared::test_wait::hold_paused_clock();
         tokio::join!(replica.refresh(), replica.refresh());
         assert_eq!(
             replica
@@ -550,6 +565,9 @@ mod tests {
         let replica = Arc::new(SyncStatus::default());
         replica.attach_fleet(pool.clone());
         let connection = pool.acquire().await.unwrap();
+        // However slow the database, the reads must not reach their time limit.
+        tokio::time::pause();
+        let _clock = crate::shared::test_wait::hold_paused_clock();
         let refresh = replica.refresh();
         tokio::pin!(refresh);
         tokio::select! {
@@ -577,7 +595,7 @@ mod tests {
         publish(&pool, &SyncStatus::default(), "leader")
             .await
             .unwrap();
-        replica.refresh().await;
+        refresh_on_a_held_clock(&replica).await;
         let beat = replica.heartbeat_ms().unwrap();
         let _held = pool.acquire().await.unwrap();
         replica.follower.role.lock().expires = Some(tokio::time::Instant::now());

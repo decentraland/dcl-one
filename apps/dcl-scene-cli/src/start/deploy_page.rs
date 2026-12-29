@@ -38,7 +38,7 @@ pub(super) async fn route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    page(&st, &headers, peer.ip().is_loopback()).await
+    page(&st, &headers, !remote_peer(false, peer, &headers)).await
 }
 
 pub(super) async fn target_route(
@@ -46,7 +46,18 @@ pub(super) async fn target_route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    target_page(&st, &headers, peer.ip().is_loopback()).await
+    target_page(&st, &headers, !remote_peer(false, peer, &headers)).await
+}
+
+/// Whether a `GET /deploy` may start the review run on its own: a page that
+/// carries this run's token ([`super::page_token`]: a browser that opened
+/// the edit link, or the page's own polls), so a reader without it, a relayed
+/// request or another site's subresource only reads the page. With
+/// --allow-remote-deploy the other device holds no token, and its own
+/// navigation or same-origin poll starts the run.
+fn starts_review(st: &AppState, headers: &HeaderMap) -> bool {
+    super::page_token(st, headers).is_some()
+        || (st.allow_remote_deploy && cross_origin_refusal(headers).is_none())
 }
 
 /// The deploy entry's badge in the section nav, so a publish's liveness
@@ -773,14 +784,16 @@ fn verdict_json(verdict: &str, why: &str, remedy: Option<&str>) -> Response {
 
 /// `POST /deploy/preflight` — the refusal a catalyst would issue after the
 /// signature, said before it to the exact address about to sign. Gated like
-/// every signing route; the answer rides the cache the target page reads.
+/// `POST /deploy/sign`; the answer rides the cache the target page reads.
 pub(super) async fn preflight(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Json<PreflightReq>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
+    if let Some(blocked) =
+        signing_blocked(&st, peer, &headers).or_else(|| signing_token_refusal(&st, &headers))
+    {
         return blocked;
     }
     let address = match body {
@@ -874,6 +887,26 @@ pub(super) fn signing_blocked(
     rebound_origin_refusal(headers).map(forbidden)
 }
 
+/// The token of the panel's own routes, on top of [`signing_blocked`]: the
+/// run's bearer, which the page of the edit link carries, or the deploy
+/// token of the pending run, which a signing link carries in its fragment
+/// (`#token=`) for a browser that holds no page key. A page on this origin
+/// that was handed neither does not answer for the wallet. Not asked when
+/// --allow-remote-deploy opened signing to a device that is given neither.
+fn signing_token_refusal(st: &AppState, headers: &HeaderMap) -> Option<Response> {
+    if st.allow_remote_deploy || super::bearer_ok(st, headers) {
+        return None;
+    }
+    let given = headers
+        .get(super::deploy_api::TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let held = signer_slot(st)
+        .as_ref()
+        .is_some_and(|signer| crate::linker::token_matches(given, signer.deploy_token()));
+    (!held).then(|| forbidden(super::FORM_TOKEN_WHY))
+}
+
 /// `POST /deploy/sign` — the one signing endpoint; its panel is
 /// server-rendered inline on `/` and `/deploy`.
 pub(super) async fn sign_submit(
@@ -882,7 +915,9 @@ pub(super) async fn sign_submit(
     headers: HeaderMap,
     body: Result<Json<crate::linker::SignReq>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
+    if let Some(blocked) =
+        signing_blocked(&st, peer, &headers).or_else(|| signing_token_refusal(&st, &headers))
+    {
         return blocked;
     }
     let Ok(body) = body else {
@@ -2006,6 +2041,7 @@ async fn page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response 
                 && !p.nameless_world;
             if clean
                 && may_publish
+                && starts_review(st, headers)
                 && !st.deploy_dry_run
                 && std::env::var_os("DCL_PRIVATE_KEY").is_none()
                 && live_identity(st).is_none()

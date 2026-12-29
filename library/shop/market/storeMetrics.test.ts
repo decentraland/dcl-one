@@ -218,8 +218,10 @@ describe('bestSellers', () => {
     expect(bestSellers(collections).map(b => b.name)).toEqual(['b1', 'a2', 'a1'])
   })
 
-  it('carries the collection each item came out of', () => {
-    expect(bestSellers(collections)[0]!).toMatchObject({ name: 'b1', collectionName: 'beta', earnedWei: 120n })
+  it('carries the collection each item came out of, and its network', () => {
+    const [first, second] = bestSellers([collections[0]!, { ...collections[1]!, network: 'ETHEREUM' }])
+    expect(first!).toMatchObject({ name: 'b1', collectionName: 'beta', network: 'ETHEREUM', earnedWei: 120n })
+    expect(second!).toMatchObject({ name: 'a2', network: undefined })
   })
 
   it('leaves out what did not sell rather than padding the list with zeroes', () => {

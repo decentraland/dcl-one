@@ -29,6 +29,8 @@ struct Endpoint {
     failing: parking_lot::Mutex<HashMap<String, usize>>,
     /// Takes a second to fail.
     slow: AtomicBool,
+    /// The wallet holds none of the chain's own money.
+    no_gas_money: AtomicBool,
 }
 
 impl Endpoint {
@@ -78,6 +80,7 @@ async fn answer(State(node): State<Arc<Endpoint>>, Json(request): Json<Value>) -
         "eth_chainId" => format!("{:#x}", node.chain_id.load(Ordering::SeqCst)),
         "eth_gasPrice" => "0x3b9aca00".into(),
         "eth_estimateGas" => "0x30d40".into(),
+        "eth_getBalance" if node.no_gas_money.load(Ordering::SeqCst) => "0x0".into(),
         "eth_getBalance" => "0xde0b6b3a7640000".into(),
         "eth_call" => format!("0x{:064x}", 5_000_000_000_000_000_000u64),
         other => panic!("unexpected {other}"),
@@ -159,6 +162,32 @@ async fn land_resale(state: &SharedState) -> Value {
             "listing": { "tradeId": id } })
 }
 
+/// The line of an open resale on Polygon of token `token` for `usd_wei` in dollars, which only MANA pays.
+async fn dollar_resale(state: &SharedState, token: u64, usd_wei: u64) -> Value {
+    let venue = crate::market::listings::offchain_marketplace_v3(137).unwrap();
+    let mut trade: Value =
+        serde_json::from_str(&crate::market::listings::test_support::trade_json_on(
+            CREATOR,
+            &format!("0x{token:0130x}"),
+            137,
+        ))
+        .unwrap();
+    trade["sent"][0]["contractAddress"] = json!(COLLECTION);
+    trade["sent"][0]["tokenId"] = json!(token.to_string());
+    trade["received"][0]["assetType"] = json!(2);
+    trade["received"][0]["amount"] = json!(usd_wei.to_string());
+    let id = crate::market::listings::insert_trade(
+        &state.pool,
+        &crate::market::listings::test_support::parse(&trade.to_string()),
+        "MATIC",
+        venue.address,
+    )
+    .await
+    .unwrap();
+    json!({ "asset": { "chainId": 137, "contract": COLLECTION, "token": { "kind": "token", "tokenId": token.to_string() } },
+            "listing": { "tradeId": id } })
+}
+
 /// The answers of `lines` to a wallet, their chain reads ending at one deadline.
 async fn answers_in_time(state: &SharedState, lines: Vec<Value>) -> Vec<OfferAnswer> {
     answers_within(state, lines, Duration::from_secs(2)).await
@@ -230,6 +259,89 @@ async fn the_lines_of_a_request_share_the_reads_of_its_wallet() {
         assert_eq!(node.count(""), reads, "{lines} lines: {:?}", node.asked);
         assert_eq!(node.count("eth_chainId"), 1);
     }
+}
+
+/// Only the server knows the relay's minimum: a buyer learns it from the methods and the gas the offer names.
+#[tokio::test]
+async fn a_price_below_the_relays_minimum_is_offered_in_mana_only_to_a_wallet_that_pays_its_gas() {
+    let Some((mut state, chain)) = node(137).await else {
+        return;
+    };
+    chain.no_gas_money.store(true, Ordering::SeqCst);
+    Arc::get_mut(&mut state).unwrap().settings.relay_minimum = ManaWei::from_mana(1);
+    // Item 0 stays at 1 MANA.
+    sqlx::query("UPDATE shop.items SET price = 600000000000000000 WHERE item_id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let lines: Vec<LineRequest> = [mint(0), mint(1)]
+        .into_iter()
+        .map(|line| serde_json::from_value(line).unwrap())
+        .collect();
+    let rates = mana_usd_rates(&state.pool).await.unwrap();
+    let buyer = EvmAddress::parse(CREATOR).unwrap();
+    let both = json!(["credits", "mana"]);
+    // 200,000 gas at 1 gwei.
+    let fee = json!("200000000000000");
+    for (session, below) in [
+        (
+            Session::Web2 { account: buyer },
+            (json!(["credits"]), Value::Null, Value::Null),
+        ),
+        (
+            Session::Web3 { wallet: buyer },
+            (both.clone(), json!(true), fee),
+        ),
+    ] {
+        let reads = Arc::new(Reads::until(Instant::now() + Duration::from_secs(10)));
+        let answers = quote_lines(&state, session, &lines, &rates, 0, &reads).await;
+        let terms: Vec<(Value, Value, Value)> = answers
+            .iter()
+            .map(|answer| {
+                let offer = serde_json::to_value(answer).unwrap();
+                let mana = &offer["mana"];
+                let gas = mana["nativeGasRequired"].clone();
+                let short = mana["balances"]["nativeShortfall"].clone();
+                (offer["eligibility"]["allowed"].clone(), gas, short)
+            })
+            .collect();
+        let relayed = (both.clone(), json!(false), json!("0"));
+        assert_eq!(terms, [relayed, below], "{session:?}");
+    }
+}
+
+/// The relay prices the call a quote gives as the quote did, so what is offered as relayed is taken.
+#[tokio::test]
+async fn the_quote_and_the_relay_agree_on_a_dollar_price_at_the_minimum() {
+    use crate::evm::abi::{SaleKind, SalePrice, sale_price_at, trade_fixtures::wrap_combined};
+    let Some((mut state, _)) = node(137).await else {
+        return;
+    };
+    let minimum = ManaWei::from_mana(1);
+    Arc::get_mut(&mut state).unwrap().settings.relay_minimum = minimum;
+    let rates = mana_usd_rates(&state.pool).await.unwrap();
+    // 1 MANA is 0.5 USD.
+    let at = 500_000_000_000_000_000;
+    let mut lines = Vec::new();
+    for (token, usd_wei) in [(1, at), (2, at - 1)] {
+        lines.push(dollar_resale(&state, token, usd_wei).await);
+    }
+    let mut taken = Vec::new();
+    for answer in answers_in_time(&state, lines).await {
+        let offer = serde_json::to_value(&answer).unwrap();
+        let data = offer["mana"]["call"]["data"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no call: {offer}"));
+        let call = wrap_combined(alloy_primitives::hex::decode(data).unwrap());
+        let kind = SaleKind::OffChainMarketplace;
+        let SalePrice::Priced(price) = sale_price_at(&call, 137, kind, rates.purchase) else {
+            panic!("a priced sale: {offer}");
+        };
+        let relayed = price >= minimum.get();
+        assert_eq!(offer["mana"]["nativeGasRequired"], !relayed, "{offer}");
+        taken.push(relayed);
+    }
+    assert_eq!(taken, [true, false]);
 }
 
 #[tokio::test]
