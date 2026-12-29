@@ -889,7 +889,7 @@ const NAMES = [
       };
     }),
     {
-      v: "d", title: "a NAME that can't be registered", roles: { a: "looks for a NAME" },
+      v: "d", title: "a NAME that can't be registered", roles: { a: "looks for a NAME" }, pending: namesOff,
       steps: (c) => [
         {
           name: "One too short, too long or with other characters can't be claimed", part: "then",

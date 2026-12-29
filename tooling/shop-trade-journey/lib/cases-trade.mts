@@ -1394,13 +1394,20 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
           if (!(await buyButton(page).isVisible())) return "Its page doesn't offer it any more";
           await s.shot("the token's page");
           await buyButton(page).click();
-          const buy = page.locator('[data-testid="buy-modal-buy"]:not([disabled])');
-          await appears(page, s, buy.or(page.getByTestId("buy-error")).first());
+          // While the dialog checks the listing, Buy shows as loading.
+          const buy = page.locator('[data-testid="buy-modal-buy"]:not([disabled]):not([aria-disabled="true"])');
+          const stopped = page.getByTestId("seller-permission");
+          await appears(page, s, buy.or(stopped).or(page.getByTestId("buy-error")).first());
+          const refused = /no longer available|isn't (on|for) sale|isn't selling|can't be bought|unavailable/i;
+          if (await stopped.isVisible()) {
+            if (await page.getByTestId("buy-modal-buy").isVisible()) throw new Error("the dialog says why it can't be bought, and still offers Buy");
+            return mustSay(await text(page, "seller-permission"), refused);
+          }
           if (await buy.isVisible()) {
             await s.shot("the purchase, before Buy");
             await buy.click();
           }
-          return mustSay(await errorSaid(c.a, s), /no longer available|isn't (on|for) sale|can't be bought|unavailable/i);
+          return mustSay(await errorSaid(c.a, s), refused);
         },
       },
     ];

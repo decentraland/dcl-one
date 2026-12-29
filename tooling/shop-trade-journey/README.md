@@ -269,8 +269,8 @@ The run types the code that is mailed to the account, which it reads from an inb
 It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
 or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
 and again in each case that is about signing in, one at a time. It holds no coins or tokens, and only the
-Credits that the use cases by card bought for it, so what it holds is staged, whatever it has. These cases send nothing with
-`--spend-gas` either: they are left out of it.
+Credits that the use cases by card bought for it. What another use case needs it to hold is staged, whatever it has. These
+cases send nothing with `--spend-gas` either: they are left out of it.
 
 ### Sending
 
