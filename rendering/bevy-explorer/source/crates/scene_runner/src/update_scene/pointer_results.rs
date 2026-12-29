@@ -510,17 +510,13 @@ fn update_pointer_target(
                 let only = alone.only_in(scene_entity).filter(|_| !super_user);
                 let maybe_nearest = if let Some(only) = only {
                     // drawn whole outside the scene's bounds too
-                    collider_data
-                        .cast_ray_all_flushed(
-                            ray.origin,
-                            ray.direction.into(),
-                            f32::MAX,
-                            ColliderLayer::ClPointer as u32,
-                            true,
-                        )
-                        .into_iter()
-                        .filter(|hit| only.contains(&hit.id.entity))
-                        .min_by_key(|hit| FloatOrd(hit.toi))
+                    collider_data.cast_ray_nearest_of_flushed(
+                        ray.origin,
+                        ray.direction.into(),
+                        f32::MAX,
+                        ColliderLayer::ClPointer as u32,
+                        &only,
+                    )
                 } else {
                     collider_data.cast_ray_nearest_in_scene_flushed(
                         ray.origin,
@@ -816,9 +812,10 @@ fn update_manual_cursor(
 fn collect_proximity_candidates(
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     camera: Query<&GlobalTransform, With<PrimaryCamera>>,
-    mut scenes: Query<&mut SceneColliderData>,
+    mut scenes: Query<(&mut SceneColliderData, Has<SuperUserScene>)>,
     pointer_events: Query<(Entity, &SceneEntity, &PointerEvents)>,
     containing_scenes: ContainingScene,
+    alone: Res<SuperUserRaycastScene>,
     mut candidates: ResMut<ProximityCandidates>,
 ) {
     candidates.0.clear();
@@ -858,10 +855,15 @@ fn collect_proximity_candidates(
             continue;
         }
 
-        let Ok(mut collider_data) = scenes.get_mut(scene_entity.root) else {
+        let Ok((mut collider_data, super_user)) = scenes.get_mut(scene_entity.root) else {
             continue;
         };
         let entity_id = scene_entity.id;
+        // out of view while the editor shows another entity alone
+        let only = alone.only_in(scene_entity.root).filter(|_| !super_user);
+        if only.is_some_and(|only| !only.contains(&entity_id)) {
+            continue;
+        }
         // Restrict to CL_POINTER colliders. A multi-collider entity (e.g. a
         // GltfContainer with one pointer-aware mesh and several physics-only
         // hitboxes) should only fire proximity events relative to its
@@ -2766,6 +2768,9 @@ mod pointer_target_tests {
         update_world::mesh_collider::regions_of_parcels,
     };
     use bevy::ecs::system::RunSystemOnce;
+    use dcl_component::proto_components::sdk::components::{
+        pb_pointer_events::Info, PbPointerEvents,
+    };
     use dcl_types::SceneId;
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
@@ -2979,15 +2984,65 @@ mod pointer_target_tests {
         // the post over the notch is drawn whole
         assert_eq!(target(&mut world, Some((scene, &[513, 514]))), in_the_notch);
         assert_eq!(target(&mut world, Some((scene, &[]))), None);
+        // of two faces on each other it takes the one the whole scene's pointer takes
+        let id = |id| ColliderId::new(SceneEntityId { id, generation: 0 }, None, 0);
+        let mut colliders = world.get_mut::<SceneColliderData>(scene).unwrap();
+        let same = Transform::from_xyz(24.0, 2.0, -24.0).with_scale(Vec3::new(1.0, 4.0, 1.0));
+        for post in [513, 514] {
+            colliders.update_collider_transform(&id(post), &GlobalTransform::from(same));
+        }
+        assert_eq!(target(&mut world, Some((scene, &[513, 514]))), in_the_notch);
+        assert_eq!(
+            target(&mut world, Some((scene, &[514]))),
+            Some(behind_the_notch)
+        );
         let another = world.spawn_empty().id();
         assert_eq!(target(&mut world, Some((another, &[514]))), None);
 
         // the editor's own scene (grid, handles) stays in view
         world.entity_mut(scene).insert(SuperUserScene);
-        assert_eq!(
-            target(&mut world, Some((another, &[514]))),
-            Some(behind_the_notch)
-        );
+        assert_eq!(target(&mut world, Some((another, &[514]))), in_the_notch);
+    }
+
+    #[test]
+    fn what_the_editor_does_not_show_is_no_proximity_target() {
+        let (mut world, _) = notch_world();
+        let mut scenes = world.query_filtered::<Entity, With<SceneColliderData>>();
+        let scene = scenes.single(&world).unwrap();
+        let events = PbPointerEvents {
+            pointer_events: vec![Entry {
+                interaction_type: Some(InteractionType::Proximity as i32),
+                event_info: Some(Info {
+                    max_distance: Some(100.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+        };
+        let id = SceneEntityId {
+            id: 513,
+            generation: 0,
+        };
+        let context = world.get::<RendererSceneContext>(scene).unwrap();
+        let in_the_notch = context.bevy_entity(id).unwrap();
+        world.entity_mut(in_the_notch).insert((
+            SceneEntity {
+                root: scene,
+                scene_id: SceneId::DUMMY,
+                id,
+            },
+            PointerEvents::from(events),
+        ));
+        world.init_resource::<ProximityCandidates>();
+        let mut near = |shown: Option<&[SceneEntityId]>| {
+            world.resource_mut::<SuperUserRaycastScene>().only =
+                shown.map(|ids| (scene, std::sync::Arc::new(ids.iter().copied().collect())));
+            world.run_system_once(collect_proximity_candidates).unwrap();
+            world.resource::<ProximityCandidates>().0.len()
+        };
+        assert_eq!(near(None), 1);
+        assert_eq!(near(Some(&[id])), 1);
+        assert_eq!(near(Some(&[])), 0);
     }
 
     #[test]

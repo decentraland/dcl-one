@@ -99,8 +99,9 @@ struct DebugRaycast(bool);
 pub struct SuperUserRaycastScene {
     pub scene: Option<Entity>,
     /// While the editor shows one entity alone, its scene and the entities it shows there: the
-    /// pointer passes through everything else but super-user scenes, and a pinned raycast through
-    /// every other entity of its target. None = no filter.
+    /// pointer passes through everything else but super-user scenes, which sends no proximity
+    /// events either, and a pinned raycast through every other entity of its target. None = no
+    /// filter.
     pub only: Option<(Entity, Arc<HashSet<SceneEntityId>>)>,
 }
 
@@ -324,14 +325,26 @@ impl RaycastJob {
                         continue;
                     };
                     if let Some(only) = only.as_ref().filter(|_| scene == *target) {
-                        // hit-first keeps the nearest of these below
-                        if self.query != RaycastQueryType::RqtNone {
-                            hits.extend(
+                        match (self.query, self.shape) {
+                            (RaycastQueryType::RqtNone, _) => {}
+                            (RaycastQueryType::RqtHitFirst, RaycastShape::RsRay) => hits.extend(
+                                colliders
+                                    .cast_ray_nearest_of_flushed(
+                                        self.origin,
+                                        self.direction,
+                                        self.max_distance,
+                                        self.mask,
+                                        only,
+                                    )
+                                    .map(|hit| (scene, hit)),
+                            ),
+                            // hit-first keeps the nearest of these below
+                            _ => hits.extend(
                                 self.all(colliders)
                                     .into_iter()
                                     .filter(|hit| only.contains(&hit.id.entity))
                                     .map(|hit| (scene, hit)),
-                            );
+                            ),
                         }
                         continue;
                     }
