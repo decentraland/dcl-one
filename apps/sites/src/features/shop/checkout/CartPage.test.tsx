@@ -883,7 +883,7 @@ describe("the cart page", () => {
       const offers = [storeMint(session), bundleOrder(session)];
       const part = partitionCart(cart.getSnapshot().lines.map((line, i) => ({ line, offer: offers[i]! })), session);
       const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
-      state.groups = state.groups.map((g) => ({ ...g, status: "failed", attempts: 1, failure: { kind: "rejected", message: "You cancelled the request in your wallet." } }));
+      state.groups = state.groups.map((g) => ({ ...g, status: "failed", attempts: 1, failure: { kind: "rejected", message: "The request was cancelled." } }));
       return state;
     };
   }
@@ -2734,12 +2734,12 @@ describe("the cart page", () => {
     await clickWhenEnabled(confirmButton);
     // Upstream's failure panel says why; closed, the cart's banner keeps the way to resume.
     const dialog = await screen.findByTestId("cart-checkout", undefined, { timeout: 5000 });
-    expect(within(dialog).getByTestId("buy-error")).toHaveTextContent("We couldn't complete your purchase this time. You cancelled the request in your wallet.");
+    expect(within(dialog).getByTestId("buy-error")).toHaveTextContent("We couldn't complete your purchase this time. The request was cancelled.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByTestId("cart-checkout")).toBeNull());
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
     expect(drawn("A purchase from this cart didn't finish")).toEqual(["error", "status"]);
-    expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("You cancelled the request in your wallet.");
+    expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("The request was cancelled.");
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     await screen.findByText("SUCCESS PAGE");
@@ -3118,7 +3118,7 @@ describe("the cart page", () => {
         status,
         creditIds,
         attempts: 1,
-        failure: status === "failed" ? { kind: "rejected", message: "You cancelled the request in your wallet." } : null,
+        failure: status === "failed" ? { kind: "rejected", message: "The request was cancelled." } : null,
       };
       return state;
     };
@@ -3147,6 +3147,16 @@ describe("the cart page", () => {
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
     expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("asks one nobody knows how it signed in to sign in again, and says nothing of the wallet here, which isn't its own", async () => {
+    const signIn = vi.fn();
+    renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], walletAccount: BOOK.reseller }, (d) => void Object.assign(d.host, { web3Usable: false, onSignIn: signIn }));
+    await screen.findByText("Sign in again to continue");
+    expect(drawn("Sign in again to continue")).toEqual(["warning", "alert"]);
+    expect(document.body).not.toHaveTextContent(/your wallet|this wallet/i);
+    fireEvent.click(within(screen.getByText("Sign in again to continue").closest<HTMLElement>("[role=alert]")!).getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("confirming over a group left authorizing cancels its reserved credit before authorizing a new one", async () => {

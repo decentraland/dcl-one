@@ -23,12 +23,13 @@ import rollingArt from './presets/rolling.jpg';
 import valleyArt from './presets/valley.jpg';
 import islandArt from './presets/island.jpg';
 
-import { SculptProfile, usePreview } from './preview';
+import { usePreview } from '../shared/preview';
+import { SculptProfile } from './SculptProfile';
 import { SCULPT_ICONS } from './sculptIcons';
 import { SCATTER_ART, WATER_ART } from './pictures';
 
-import styles from './Overlay.module.css';
-import { Hint } from './Hint';
+import styles from '../shared/Overlay.module.css';
+import { Hint } from '../shared/Hint';
 
 export type CardProps = Props & {
   busy: boolean;

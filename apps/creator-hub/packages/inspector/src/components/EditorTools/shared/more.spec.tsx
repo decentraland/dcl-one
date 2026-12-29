@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { MoreSection } from './more';
+import { MoreSection, moreSettingsName } from './more';
 
 const Section: React.FC<{ changed?: boolean; initialOpen?: boolean }> = ({
   changed = false,
@@ -80,5 +80,12 @@ describe('when showing a tool\'s "More settings" section', () => {
 
       expect(screen.getByRole('button', { name: 'More settings' })).toBeTruthy();
     });
+  });
+});
+
+describe('when naming the "More settings" row', () => {
+  it('should say when a closed section hides a changed setting', () => {
+    expect(moreSettingsName(true)).toBe('More settings, some changed');
+    expect(moreSettingsName(false)).toBe('More settings');
   });
 });

@@ -354,7 +354,7 @@ export function EthereumTransfer({ token, to, onBack, onClose, env, block = null
             Transfer
           </DialogButton>
         </DialogCtas>
-        {review ? <DialogHint>No wallet pop-up: confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
+        {review ? <DialogHint>Confirming here sends {twoSteps ? "both" : "it"} from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

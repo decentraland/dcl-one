@@ -70,6 +70,14 @@ export function issued(asked: unknown, answer: unknown): Issued {
   };
 }
 
+/** Whether the site sells Credits by card today. One without the switch does. */
+export const takesCards = async (key: Hex, address: string, sites: string): Promise<boolean> =>
+  ((await signedGet<{ cardPurchases?: string }>(key, `${sites}/shop-api/v1/users/${address.toLowerCase()}/credits`)).cardPurchases ?? "open") === "open";
+
+/** What the site says of each pack that a wallet ordered, the latest first. */
+export const packsOf = async (key: Hex, address: string, sites: string): Promise<string[]> =>
+  (await signedGet<{ orders: { status: string }[] }>(key, `${sites}/shop-api/v1/users/${address.toLowerCase()}/credit-orders`)).orders.map((o) => o.status);
+
 /** `PENDING`: its Credits are on hold. They are spent once it is `SETTLED`, and back once it is `EXPIRED`. */
 export type CreditsPurchase = { id: string; salt: string; contractAddress: string | null; itemId: string | null; status: "PENDING" | "SETTLED" | "EXPIRED"; txHash?: Hex | null };
 /** The latest purchases that a wallet asked Credits for. */
