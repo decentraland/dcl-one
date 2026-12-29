@@ -74,6 +74,21 @@ function Fixture() {
           {long}
         </Alert>
       </div>
+      {/* As wide as what it holds, like a card of a page that fits its content. */}
+      <div style={{ display: 'flex' }}>
+        <div data-case="actions-fit">
+          <Alert
+            tone="info"
+            actions={
+              <Button size="sm" variant="secondary">
+                Try again
+              </Button>
+            }
+          >
+            {long}
+          </Alert>
+        </div>
+      </div>
       {/* The notice a purchase ends on, with buttons. */}
       <div style={{ width: 'min(640px, 100%)' }} data-case="actions-lg">
         <Alert tone="warning" size="lg" actions={twoButtons}>
