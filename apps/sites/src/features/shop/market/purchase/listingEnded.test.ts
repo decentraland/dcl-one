@@ -342,7 +342,7 @@ describe("a purchase the buyer declines in the wallet", () => {
       expect(purchaseFailure(failed, null)).toEqual({
         kind: "error",
         message: allowance
-          ? "You cancelled the request in your wallet. Nothing was bought."
+          ? "The request was cancelled. Nothing was bought."
           : "Your MANA authorization went out, but you then cancelled the purchase in your wallet, so nothing was bought. You can buy again, or turn that authorization off in Settings.",
       });
       expect(asked(wallet)).toEqual(allowance ? [] : ["approve"]);

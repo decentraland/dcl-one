@@ -180,7 +180,6 @@ export {
 } from './ShopItemActivity'
 export { ShopBidList, ShopBidItem, type ShopBidListProps, type ShopBidItemProps } from './ShopBids'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
-export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
 export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
 export { ShopAuthorizeSteps, type ShopAuthorizeStepsProps, type ShopPermission } from './ShopAuthorizeSteps'
@@ -196,6 +195,7 @@ export {
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumNameRecord,
   type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,

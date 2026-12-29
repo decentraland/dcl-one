@@ -105,14 +105,14 @@ const SAVED = { asset: tokenAsset(137, evmAddress(LAND.contractAddress), LAND.to
 let onPending = vi.fn();
 
 /** Opens the dialog over a page holding those queries, and presses Buy. */
-async function buy(land?: typeof LAND, listed = trade, { saved = false } = {}) {
+async function buy(land?: typeof LAND, listed = trade, { saved = false, openedBy, onClose = () => {} }: { saved?: boolean; openedBy?: string; onClose?: () => void } = {}) {
   onPending = vi.fn();
   const demo = buyerDemo();
   if (saved) demo.cart.add(SAVED);
   const page = (shown: typeof demo) => (
     <DemoShell demo={shown} path="/shop/lands">
       <QueryProbe />
-      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={() => {}} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
+      <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} onClose={onClose} openedBy={openedBy} loadTrade={async () => listed} land={land} onPending={onPending} watchMs={5} />
     </DemoShell>
   );
   const { rerender } = render(page(demo));
@@ -197,6 +197,35 @@ describe("LandTradeBuy", () => {
       const { cart } = await buy(LAND, trade, { saved: true });
       await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(new RegExp(shown, "i")));
       expect(cart.getSnapshot().lines).toHaveLength(1);
+    });
+
+    it("follows a sale that went out, unseen by another account that signs in, and shows it to its buyer again", async () => {
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(saleStillConfirming);
+      const onClose = vi.fn();
+      const { signIn } = await buy(LAND, trade, { openedBy: `web3:known:${BOOK.buyer.toLowerCase()}`, onClose });
+      expect(await screen.findByTestId("order-pending")).toBeInTheDocument();
+      signIn(BOOK.reseller);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      signIn(BOOK.buyer);
+      expect(screen.getByTestId("order-pending")).toBeInTheDocument();
+      signIn(BOOK.reseller);
+      vi.mocked(lookAtPurchase).mockResolvedValue("confirmed");
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("asks the wallet nothing more once another account signs in before the sale is sent", async () => {
+      let live = () => true;
+      vi.mocked(buyTradeWithMana).mockImplementationOnce(async (opts) => {
+        live = opts.review.live;
+        return new Promise<never>(() => {});
+      });
+      const { signIn } = await buy(LAND, trade, { openedBy: `web3:known:${BOOK.buyer.toLowerCase()}` });
+      expect(live()).toBe(true);
+      signIn(BOOK.reseller);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(live()).toBe(false);
     });
 
     it.each(["before the sale is sent", "while it confirms"])("another account that signs in %s keeps its own cart", async (when) => {
@@ -1274,6 +1303,24 @@ describe("LandTradeBuy while its seller lets no marketplace take it", () => {
     expect(document.body).not.toHaveTextContent("Paid with");
     expect(screen.queryByTestId("order-check-again")).toBeNull();
     expect(buyTradeWithMana).not.toHaveBeenCalled();
+  });
+
+  it("shows the notice to no other account that signs in, nor again on its own", async () => {
+    vi.mocked(tradeSellerPermission).mockResolvedValue("off");
+    const demo = buyerDemo();
+    const onClose = vi.fn();
+    const page = (account?: string) => (
+      <DemoShell demo={account ? { ...demo, host: { ...demo.host, identity: demoIdentity(account) } } : demo} path="/shop/lands">
+        <LandTradeBuy name="Parcel 1,2" tradeId="trade-1" quoted={PRICE as ManaWei} loadTrade={async () => trade} openedBy={`web3:known:${BOOK.buyer.toLowerCase()}`} onClose={onClose} />
+      </DemoShell>
+    );
+    const { rerender } = render(page());
+    expect(await screen.findByTestId("seller-permission")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(page(BOOK.reseller));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("seller-permission")).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("offers to check again when it couldn't be read, and Buy once it could", async () => {

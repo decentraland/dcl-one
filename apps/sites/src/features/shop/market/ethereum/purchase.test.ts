@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { landNetwork } from "@shop/land/contracts";
 import { latestOffChainMarketplace, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { registerBoundSender } from "@shop/market/lib/intentProvider";
-import { NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
+import { ensRegistryAbi, NAME_PRICE_WEI, registrarAbi } from "@shop/names/name";
 import { parseAbi } from "viem";
 import { RpcError } from "../lib/rpc";
 import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
@@ -924,6 +924,86 @@ describe("an email account's Ethereum purchase", () => {
         await s.refresh();
         expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "listing-ended", steps: [] } });
       });
+    });
+  });
+
+  describe("when it buys a used NAME", () => {
+    const SELLER = `0x${"b2".repeat(20)}` as const;
+    const ENS = `0x${"e5".repeat(20)}` as const;
+    const USED: EthereumPurchase = { kind: "legacy", order: { contractAddress: net.nameRegistrar, tokenId: "7", price: "5", chainId: TEST_CHAIN }, item: { name: "nacho.dcl.eth", kind: "NAME" } };
+    const [NOW_FEE, TOP_FEE] = [11_000_000_000n, 21_000_000_000n];
+
+    beforeEach(() => {
+      scriptCall(chain, LEGACY_MARKETPLACE[TEST_CHAIN]!.address, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.nameRegistrar as Hex, 5n, chain.time + 3_600n]);
+      scriptSeller(chain, net.nameRegistrar, SELLER);
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "registry", ENS);
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "domainNameHash", `0x${"d0".repeat(32)}`);
+      scriptCall(chain, ENS, ensRegistryAbi, "owner", SELLER);
+    });
+    const reviewed = async () => {
+      const s = store(USED);
+      await s.refresh();
+      return s;
+    };
+
+    it("should count taking over its ENS record in the steps and the fee, and keep the most confirmed for it", async () => {
+      const own = await (async () => {
+        scriptCall(chain, ENS, ensRegistryAbi, "owner", signer.address as Hex);
+        const s = await reviewed();
+        scriptCall(chain, ENS, ensRegistryAbi, "owner", SELLER);
+        return s.snapshot().review!;
+      })();
+      expect(own.steps).toEqual(["approve", "buy"]);
+      const s = await reviewed();
+      const review = s.snapshot().review!;
+      expect(review.steps).toEqual(["approve", "buy", "take-record"]);
+      expect([review.fee.likely - own.fee.likely, review.fee.max - own.fee.max]).toEqual([44_266n * NOW_FEE, 80_000n * TOP_FEE]);
+      expect(s.snapshot().funds).toMatchObject({ eth: { maxFee: review.fee.max } });
+      expect(s.snapshot().recordMax).toBeNull();
+      const seen: unknown[] = [];
+      s.subscribe(() => {
+        const send = s.snapshot().send;
+        if (send?.kind === "sending") seen.push(send.steps.map(({ step, state }) => `${step} ${state}`));
+      });
+      await s.confirm();
+      await settle(s);
+      expect(seen[0]).toEqual(["approve waiting", "buy waiting", "take-record waiting"]);
+      // The purchase is complete with its own steps: the record is another send.
+      expect(s.snapshot()).toMatchObject({ recordMax: 80_000n * TOP_FEE, send: { kind: "complete", steps: [{ step: "approve" }, { step: "buy" }] } });
+      expect(chain.sent).toHaveLength(2);
+    });
+
+    it("should count it when who has it can't be read", async () => {
+      scriptCall(chain, net.nameRegistrar, registrarAbi, "registry", `0x${"00".repeat(20)}`);
+      expect((await reviewed()).snapshot().review!.steps).toEqual(["approve", "buy", "take-record"]);
+    });
+
+    it("should confirm nothing for one the account has already", async () => {
+      scriptCall(chain, ENS, ensRegistryAbi, "owner", signer.address as Hex);
+      const s = await reviewed();
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot()).toMatchObject({ recordMax: null, send: { kind: "complete" } });
+    });
+
+    it("should count it in a fee that moved, and keep the new most", async () => {
+      const s = await reviewed();
+      const confirmed = s.snapshot().review!.fee.max;
+      mined = () => {
+        chain.baseFee = 50_000_000_000n;
+        return { status: 1 };
+      };
+      await s.confirm();
+      await settle(s);
+      const send = s.snapshot().send as Extract<NonNullable<ReturnType<typeof s.snapshot>["send"]>, { kind: "fee-moved" }>;
+      expect(send.steps.map(({ step }) => step)).toEqual(["approve", "buy", "take-record"]);
+      // What is left of what was confirmed: all but the approve's.
+      expect(send.confirmedMax).toBe(confirmed - 55_200n * TOP_FEE);
+      const top = 101_000_000_000n;
+      expect(send.fee.max % top).toBe(0n);
+      await s.confirmFee();
+      await settle(s);
+      expect(s.snapshot()).toMatchObject({ recordMax: 80_000n * top, send: { kind: "complete" } });
     });
   });
 

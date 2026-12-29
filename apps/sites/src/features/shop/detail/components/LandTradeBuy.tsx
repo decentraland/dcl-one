@@ -42,6 +42,7 @@ import { buyTradeWithMana } from "../../market/purchase/executeOrder";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { purchaseStopped, stoppedByReport } from "../reportedToken";
+import { useKeptFromReviewer } from "../lib/reviewer";
 import { useEstateAsShown } from "../lib/useEstateAsShown";
 import { manaNetworkOf } from "../../market/components/kit";
 import { CHECKING_MANA, ManaPaymentNote, useManaPayment } from "./ManaPayment";
@@ -70,6 +71,8 @@ type LandTradeBuyProps = {
   changed?: boolean;
   /** The token was reported as stolen: nothing more is asked for either. */
   reported?: boolean;
+  /** Who opened it (`useReviewer`): anyone else who signs in meanwhile never sees it. */
+  openedBy?: string;
   /** How often a purchase still confirming is looked at; tests shorten it. */
   watchMs?: number;
 };
@@ -88,7 +91,7 @@ export function tradeManaPrice(trade: Trade): ManaWei | null {
   return leg?.assetType === TRADE_ASSET.ERC20 ? (BigInt(leg.amount) as ManaWei) : null;
 }
 
-export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, reported = false, watchMs }: LandTradeBuyProps) {
+export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, onDone, onPending, loadTrade = fetchTrade, land, parcels, changed: listingChanged = false, reported = false, openedBy, watchMs }: LandTradeBuyProps) {
   const wallet = useShopWallet();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -97,7 +100,8 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
   const [accepted, setAccepted] = useState(false);
   // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
   // change of the order on the page, and when the dialog goes.
-  const changed = listingChanged || reported;
+  const kept = useKeptFromReviewer(openedBy, phase.kind === "working" || phase.kind === "pending" || phase.kind === "approval-pending", onClose);
+  const changed = listingChanged || reported || kept;
   const reportedNow = useRef(reported);
   reportedNow.current = reported;
   const attempts = useReviewAttempts(changed);
@@ -243,7 +247,7 @@ export default function LandTradeBuy({ name, display, tradeId, quoted, onClose, 
                     : "";
   const txUrl = confirming ? explorerTxUrl(chainId, confirming.txHash) : null;
   const switching = wallet.pendingChainId !== null;
-  if (typeof document === "undefined") return null;
+  if (typeof document === "undefined" || kept) return null;
   // Nothing to buy here any more: the same screen an email account gets (EthereumPay.tsx).
   if (estate.changed) return <ShopEthereumNotice reason="estate-changed" onClose={onClose} />;
   return createPortal(

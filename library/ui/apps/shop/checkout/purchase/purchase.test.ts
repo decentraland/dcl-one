@@ -2453,8 +2453,8 @@ describe("a relayed MANA group's approval", () => {
       expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
     });
 
-    /** A chain where the read at latest says `latest` and the one as of a block `since`, each request taking `ms` (null: it never answers). */
-    async function slowly({ latest, since, ms }: { latest: bigint; since: bigint; ms: { block: number | null; latest: number } }) {
+    /** A chain where the read at latest says `latest` and the one as of a block `since`, each request taking `ms` (null: it never answers). `late`: how much later than asked the page's waits of a second end. */
+    async function slowly({ latest, since, ms }: { latest: bigint; since: bigint; ms: { block: number | null; latest: number; late?: number } }) {
       const h = await group(() => latest, session);
       const after = <T>(wait: number | null, answer: () => T | Promise<T>) => new Promise<T>((resolve) => (wait === null ? undefined : setTimeout(() => resolve(answer()), wait)));
       sinceBlocks(h, () => 1n, () => since);
@@ -2468,6 +2468,9 @@ describe("a relayed MANA group's approval", () => {
       };
       vi.useFakeTimers();
       onTestFinished(() => void vi.useRealTimers());
+      const start = globalThis.setTimeout;
+      vi.stubGlobal("setTimeout", (run: () => void, wait?: number) => start(run, wait === 1_000 ? wait + (ms.late ?? 0) : wait));
+      onTestFinished(() => void vi.unstubAllGlobals());
       h.deps.ctx.wait = { sleep: (wait) => new Promise<void>((resolve) => setTimeout(resolve, wait)) };
       let ended: unknown = null;
       void h.run().then((r) => (ended = r));
@@ -2501,6 +2504,14 @@ describe("a relayed MANA group's approval", () => {
       expect(h.requestApproval).toHaveBeenCalledTimes(1);
       expect(h.ended()).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." } });
       expect(h.relay.posts).toEqual([]);
+    });
+
+    it("still asks for it when a busy page starts the read at latest late", async () => {
+      const h = await slowly({ latest: 0n, since: 0n, ms: { block: null, latest: 0, late: 500 } });
+      h.requestApproval.mockImplementation(async () => false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.requestApproval).toHaveBeenCalledTimes(1);
+      expect(h.ended()).toMatchObject({ status: "failed", failure: { kind: "rejected" } });
     });
 
     it("still takes what its block says when that answers before the read at latest beside it", async () => {

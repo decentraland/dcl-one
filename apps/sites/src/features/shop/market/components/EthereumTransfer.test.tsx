@@ -153,7 +153,7 @@ describe("an email account's transfer on Ethereum", () => {
     it("should ask for no wallet, and review the transfer to that address from the account's own", async () => {
       const { contract } = open();
       const review = await toReview(TO.toUpperCase().replace("0X", "0x"));
-      expect(screen.queryByText(/needs a web3 wallet/)).toBeNull();
+      expect(screen.queryByText(/isn't available from this account/)).toBeNull();
       expect(lastPurchase()).toMatchObject({ kind: "transfer", contractAddress: contract, tokenId: "66", to: TO, item: { name: "pepin.dcl.eth", kind: "NAME" } });
       expect(within(review).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
     });
@@ -166,16 +166,16 @@ describe("an email account's transfer on Ethereum", () => {
       expect(lastPurchase() ?? null).toBeNull();
     });
 
-    it("should keep the wallet's way for a collection on Ethereum that the signing guard doesn't send", async () => {
+    it("should say that it isn't available for a collection on Ethereum that the signing guard doesn't send", async () => {
       open({ category: "wearable", chainId: 1 });
-      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(await screen.findByText(/isn't available from this account/)).toBeInTheDocument();
       expect(screen.queryByPlaceholderText("0x...")).toBeNull();
     });
 
-    it("should keep the wallet's way when the capability is off", async () => {
+    it("should say that it isn't available when the capability is off", async () => {
       hook.capable = false;
       open();
-      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(await screen.findByText(/isn't available from this account/)).toBeInTheDocument();
     });
 
     it("should hold a try whose fee moved before anything went once the token is on sale, as it holds the review", async () => {
@@ -246,12 +246,12 @@ describe("an email account's transfer on Ethereum", () => {
   });
 
   describe("at its review", () => {
-    it("should show the fee and a NAME's two steps, then send both from the account with no wallet pop-up", async () => {
+    it("should show the fee and a NAME's two steps, then send both from the account", async () => {
       open();
       const review = await toReview();
       expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent("Network fee for bothabout 0.001 ETH · up to 0.003 ETH");
       expect(within(review).getByTestId("shop-transfer-steps")).toHaveTextContent("A NAME takes two transactions: first the other account gets control of it, then the NAME itself.");
-      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends both from your email account.");
+      expect(review).toHaveTextContent("Confirming here sends both from your email account.");
       fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
       expect(did.confirm).toHaveBeenCalledOnce();
     });
@@ -262,7 +262,7 @@ describe("an email account's transfer on Ethereum", () => {
       const review = await toReview();
       expect(within(review).queryByTestId("shop-transfer-steps")).toBeNull();
       expect(within(review).getByTestId("shop-transfer-fee")).toHaveTextContent(/^Network feeabout/);
-      expect(review).toHaveTextContent("No wallet pop-up: confirming here sends it from your email account.");
+      expect(review).toHaveTextContent("Confirming here sends it from your email account.");
     });
 
     it.each([

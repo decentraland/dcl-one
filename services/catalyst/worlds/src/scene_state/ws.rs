@@ -269,6 +269,7 @@ pub async fn ws_upgrade(
     let route = format!("/ws/{scene_name}");
     let paths = candidate_paths(&headers, uri.path(), &route);
     let ws = ws
+        .read_buffer_size(crate::shared::rpc::ws::READ_BUFFER_BYTES)
         .max_frame_size(state.settings.ws_max_frame_bytes)
         .max_message_size(state.settings.ws_max_frame_bytes);
     let caller_ip = crate::shared::client_ip::client_ip(&headers);

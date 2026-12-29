@@ -76,14 +76,17 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
     setChangedNow = set;
     return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} reported={opts.reported} onSent={opts.onSent} />;
   }
-  const dialog = (
-    <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
+  const dialogOf = (host: typeof demo.host) => (
+    <DemoShell demo={{ ...demo, host }} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
       <Dialog />
     </DemoShell>
   );
-  const holding = opts.item ? <ShopManaHeldContext.Provider value={true}>{dialog}</ShopManaHeldContext.Provider> : dialog;
-  const view = render(opts.strict ? <StrictMode>{holding}</StrictMode> : holding);
-  return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, line, setChanged: (next: boolean) => act(() => setChangedNow(next)) };
+  const treeOf = (host: typeof demo.host) => {
+    const holding = opts.item ? <ShopManaHeldContext.Provider value={true}>{dialogOf(host)}</ShopManaHeldContext.Provider> : dialogOf(host);
+    return opts.strict ? <StrictMode>{holding}</StrictMode> : holding;
+  };
+  const view = render(treeOf(demo.host));
+  return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, setHost: (host: Partial<typeof demo.host>) => view.rerender(treeOf({ ...demo.host, ...host })), line, setChanged: (next: boolean) => act(() => setChangedNow(next)) };
 }
 
 const holdMana = (wei: bigint) => (d: ReturnType<typeof createDemo>) => void d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
@@ -1499,7 +1502,7 @@ describe("Buy now's dialog", () => {
       await waitFor(() => expect(confirm).toBeEnabled());
       await act(async () => fireEvent.click(confirm));
       const pending = await within(screen.getByTestId("buy-modal")).findByTestId("buy-modal-pending", undefined, { timeout: 5000 });
-      expect(pending).toHaveTextContent("You cancelled the request in your wallet. Nothing was charged.");
+      expect(pending).toHaveTextContent("The request was cancelled. Nothing was charged.");
       expect(pending).not.toHaveTextContent("Your purchase is still being confirmed");
       expect(screen.getByTestId("buy-modal-check-notice")).toHaveTextContent("This browser couldn't update its record of this purchase. Check again in a moment.");
     } finally {
@@ -1645,7 +1648,7 @@ describe("Buy now's dialog", () => {
     const confirm = within(await within(dialog).findByTestId("payment-method-step")).getByRole("button", { name: "Buy" });
     await waitFor(() => expect(confirm).toBeEnabled());
     await act(async () => fireEvent.click(confirm));
-    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent("You cancelled the request in your wallet. Nothing was charged.");
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent("The request was cancelled. Nothing was charged.");
     // The credit it held is released.
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
@@ -1841,6 +1844,95 @@ describe("Buy now's dialog", () => {
     expect(held).toHaveTextContent("Your wallet switched to another account.");
     fireEvent.click(within(held).getByRole("button", { name: "Sign in with this wallet" }));
     expect(switched).toBe(1);
+  });
+
+  it("one nobody knows how it signed in, with a wallet here that isn't its own: signs in again, and reads nothing of the wallet", async () => {
+    const signIn = vi.fn();
+    renderBuy({ session: "web3", walletAccount: "0x00000000000000000000000000000000000000b2" }, { tweak: (d) => void Object.assign(d.host, { web3Usable: false, onSignIn: signIn }) });
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("buy-modal-held")).toHaveTextContent(/^Sign in again to continue\.$/);
+    expect(within(dialog).queryByRole("button", { name: /^buy$/i })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["shares no account", async () => []],
+    ["can't be read", async () => Promise.reject(new Error("locked"))],
+  ])("one nobody knows how it signed in, with a wallet here that %s: signs in again, on every way to pay, and nothing is authorized", async (_what, accounts) => {
+    const { demo } = renderBuy(
+      { session: "web3" },
+      {
+        tweak: (d) => {
+          const request = d.wallet.request.bind(d.wallet);
+          d.wallet.request = ((call: Parameters<typeof request>[0]) => (call.method === "eth_accounts" ? accounts() : request(call))) as typeof d.wallet.request;
+          Object.assign(d.host, { web3Usable: false, onSignIn: vi.fn() });
+        },
+      },
+    );
+    const dialog = await settledDialog();
+    expect(await within(dialog).findByTestId("buy-modal-sign-in")).toBeEnabled();
+    expect(within(dialog).queryByRole("button", { name: /^buy$/i })).toBeNull();
+    expect(dialog).not.toHaveTextContent(/wallet/i);
+    expect(authorizations(demo)).toHaveLength(0);
+    expect(demo.wallet.requests.filter((r) => /sign|send/i.test(r.method))).toEqual([]);
+  });
+
+  it("one nobody knows how it signed in: nothing is bought until the wallet here says it is that account, and then it is", async () => {
+    let answer!: () => void;
+    const { demo } = renderBuy(
+      { session: "web3" },
+      {
+        resume: { credits: 12 },
+        tweak: (d) => {
+          const request = d.wallet.request.bind(d.wallet);
+          const said = new Promise<void>((r) => (answer = r));
+          d.wallet.request = ((call: Parameters<typeof request>[0]) => (call.method === "eth_accounts" ? said.then(() => request(call)) : request(call))) as typeof d.wallet.request;
+          Object.assign(d.host, { web3Usable: false, onSignIn: vi.fn() });
+        },
+      },
+    );
+    const dialog = await screen.findByRole("dialog");
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    expect(authorizations(demo)).toHaveLength(0);
+    expect(within(dialog).queryByTestId("buy-modal-sign-in")).toBeNull();
+    await act(async () => answer());
+    await waitFor(() => expect(authorizations(demo)).toHaveLength(1));
+  });
+
+  it.each([
+    ["can't be read", () => Promise.reject(new Error("locked")), true],
+    ["says nothing", () => new Promise<string[]>(() => {}), false],
+  ])("one nobody knows how it signed in, whose wallet gives way to one that %s: the first one's answer isn't the second's, so the purchase queued isn't authorized", async (_what, accounts, asked) => {
+    let price!: () => void;
+    const priced = new Promise<void>((r) => (price = r));
+    const { demo, setHost } = renderBuy(
+      { session: "web3" },
+      {
+        resume: { credits: 12 },
+        tweak: (d) => {
+          const fetchOffers = d.services.fetchOffers!;
+          d.services.fetchOffers = async (...args) => {
+            await priced;
+            return fetchOffers(...args);
+          };
+          Object.assign(d.host, { web3Usable: false, onSignIn: vi.fn() });
+        },
+      },
+    );
+    await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_accounts")).toBe(true));
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    const other = { ...demo.wallet, request: (call: Parameters<typeof demo.wallet.request>[0]) => (call.method === "eth_accounts" ? accounts() : demo.wallet.request(call)) } as typeof demo.wallet;
+    setHost({ provider: () => other });
+    await act(async () => price());
+    const dialog = await settledDialog();
+    await act(async () => new Promise((r) => setTimeout(r, 100)));
+    if (asked) expect(await within(dialog).findByTestId("buy-modal-sign-in")).toBeEnabled();
+    else expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
+    expect(authorizations(demo)).toHaveLength(0);
+    // It is bought once a wallet here says that it is that account.
+    setHost({});
+    await waitFor(() => expect(authorizations(demo)).toHaveLength(1));
   });
 
   it("back from a top-up for another line, it waits for a press", async () => {

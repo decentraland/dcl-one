@@ -3,6 +3,8 @@ import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
+import { useState } from "react";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -126,6 +128,7 @@ const buyReady = (button: HTMLElement) =>
   });
 
 /** The bought parcel's page and its neighbour's, side by side; the buyer opens Buy on the first. */
+let signInAs: (account: EvmAddress, kind: "web2" | "web3") => void = () => {};
 async function openBuy(opts: { press?: boolean } = {}) {
   const wallet = fakeWallet({ chainId: 1 });
   const nfts = (url: URL) => {
@@ -137,17 +140,27 @@ async function openBuy(opts: { press?: boolean } = {}) {
   const reported = async () => (await report, { ok: true, data: { reported: report !== null } });
   const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, [`/v1/reported-tokens/1/${BOOK.land}/${BOUGHT}`]: reported });
   const host = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
-  render(
-    <ShopHarness session="web3" host={host} client={client}>
-      {/* The detail page's query client, which the dialog's balances live in. */}
-      <QueryClientProvider client={new QueryClient()}>
-        <LocationProbe />
+  const queries = new QueryClient();
+  const Page = () => {
+    const [signedIn, setSignedIn] = useState(host);
+    signInAs = (account, kind) => setSignedIn(fixtureHost(kind, account, { provider: () => wallet }));
+    return (
+      <ShopWalletProvider host={signedIn}>
         <div data-testid="bought">
           <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={wallet.address} />
         </div>
         <div data-testid="neighbour">
           <LandBranch contractAddress={BOOK.land} tokenId={NEIGHBOUR} viewer={wallet.address} />
         </div>
+      </ShopWalletProvider>
+    );
+  };
+  render(
+    <ShopHarness session="web3" host={host} client={client}>
+      {/* The detail page's query client, which the dialog's balances live in. */}
+      <QueryClientProvider client={queries}>
+        <LocationProbe />
+        <Page />
       </QueryClientProvider>
     </ShopHarness>,
   );
@@ -276,6 +289,41 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     fireEvent.click(screen.getByRole("button", { name: "Continue shopping" }));
     await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
+  });
+
+  it.each(["web2", "web3"] as const)("shows the review to nobody else once a %s account signs in, nor again on its own", async (kind) => {
+    await openBuy({ press: false });
+    const buyer = fakeWallet().address as EvmAddress;
+    act(() => signInAs(BOOK.reseller, kind));
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    act(() => signInAs(buyer, "web3"));
+    expect(await within(screen.getByTestId("bought")).findByTestId("land-buy")).toBeTruthy();
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+  });
+
+  it("follows the purchase to its end before another wallet can buy, and shows it nothing of it", async () => {
+    const executor = vi.mocked(listing === "trade" ? buyTradeWithMana : executeLegacyOrder);
+    executor.mockClear();
+    let settle!: () => void;
+    const receipt = new Promise<void>((resolve) => (settle = resolve));
+    purchaseEnds(async (opts) => {
+      opts.onSubmitted?.(SALE);
+      await receipt;
+      return SALE;
+    });
+    const before = await openBuy();
+    act(() => signInAs(BOOK.reseller, "web3"));
+    const buy = within(screen.getByTestId("bought")).getByTestId("land-buy");
+    expect(buy).toHaveAttribute("aria-busy", "true");
+    expect(buy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(buy);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => settle());
+    expect(screen.queryByTestId("order-complete")).toBeNull();
+    await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await buyReady(await within(screen.getByTestId("bought")).findByTestId("land-buy"));
+    expect(executor).toHaveBeenCalledOnce();
   });
 
   it("with the sale still confirming, keeps the notice up, then reads that LAND again once it closes, and not its neighbour", async () => {
