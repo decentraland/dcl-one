@@ -211,6 +211,9 @@ Not detected yet, since the reference would need to keep more: a run whose playe
 recording ran on (only the window's length is compared), corrections and band changes diluted by standing time
 (`corr025_pm` and `tier_pm` count it), and outside `PAUSE_CASES` a freeze of several seconds in a minority of runs
 where the reference has holes of its own (`hole300_pm` counts a hole once however long, holds are not compared).
+Nor is a speed ripple that repeats with the states (every 0.1 s, or a whole fraction of it): it cancels in the
+velocity change and the jumps, which are read over 0.1 s. M3 of `self-replica-table.py --perception` shows it, from
+a recording or a live pair.
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
 with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
 """
