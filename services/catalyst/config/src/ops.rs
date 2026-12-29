@@ -85,20 +85,29 @@ pub struct AdminConfig {
     /// and handed to that function by an asynchronous invocation
     /// (src/abgen.rs); it needs `PUBLIC_URL`, which the function reads the
     /// entity from, `ABGEN_RESULT_CDN`, which the node reads to verify each
-    /// conversion, and AWS credentials in the environment. Unset or empty,
-    /// nothing is queued or invoked.
+    /// conversion, and AWS credentials in the environment. Mutually exclusive
+    /// with ABGEN_WORKER_URL. Leave both empty to disable conversion.
     #[arg(long, env = "ABGEN_LAMBDA_FUNCTION")]
     pub abgen_lambda_function: Option<String>,
 
-    /// The `http(s)` address the function named by `ABGEN_LAMBDA_FUNCTION`
+    /// The self-hosted converter's job endpoint (HTTPS or loopback HTTP).
+    /// Requires PUBLIC_URL, ABGEN_WORKER_TOKEN and ABGEN_RESULT_CDN.
+    #[arg(long, env = "ABGEN_WORKER_URL")]
+    pub abgen_worker_url: Option<String>,
+
+    /// Dedicated job submission bearer or its _FILE setting.
+    #[arg(long, env = "ABGEN_WORKER_TOKEN", hide_env_values = true)]
+    pub abgen_worker_token: Option<String>,
+
+    /// The `http(s)` address the selected converter
     /// publishes its results to, where the node reads
     /// `manifest/<entityId>_<platform>.json` to verify a conversion. It is the
-    /// function's own store, not `ABGEN_UPSTREAM_AB_CDN` (the upstream of
+    /// converter's own store, separate from `ABGEN_UPSTREAM_AB_CDN` (the upstream of
     /// `/ab-cdn`), and must be a passive store: an address that builds on
     /// request must not be used. `/ab-cdn` also reads it, for any key its
     /// upstream answers 404 or 403 for or with no upstream, so a manifest of
     /// an entity converted only here is served and not retired. No default and
-    /// no posture sets it; required while `ABGEN_LAMBDA_FUNCTION` is set.
+    /// no posture sets it; required for either conversion backend.
     #[arg(long, env = "ABGEN_RESULT_CDN")]
     pub abgen_result_cdn: Option<String>,
 

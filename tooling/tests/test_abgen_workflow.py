@@ -27,7 +27,8 @@ class LambdaArchiveTests(unittest.TestCase):
         gate = "if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
         checks, upload = job.split(gate)
         self.assertIn("checks.aarch64-linux.lambda-tests", checks)
-        self.assertIn("smoke.py --image", checks)
+        self.assertIn("services/abgen/smoke.py --image", checks)
+        self.assertIn("services/abgen/worker_smoke.py --image", checks)
         self.assertEqual(job.count("actions/upload-artifact@"), 1)
         self.assertIn("actions/upload-artifact@", upload)
         self.assertIn("name: abgen-lambda-${{ github.sha }}", upload)
@@ -46,8 +47,11 @@ class LambdaArchiveTests(unittest.TestCase):
                 esac
             }
             python3() {
-                test "$*" = "services/abgen/smoke.py --image abgen-lambda:test"
-                return "$SMOKE"
+                case "$*" in
+                    "services/abgen/smoke.py --image abgen-lambda:test") return "$SMOKE" ;;
+                    "services/abgen/worker_smoke.py --image abgen-lambda:test") return "$WORKER" ;;
+                    *) return 1 ;;
+                esac
             }
         """
         with tempfile.TemporaryDirectory() as tmp:
@@ -55,15 +59,18 @@ class LambdaArchiveTests(unittest.TestCase):
             out.mkdir()
             archive = out / "image.tar.gz"
             checksum = out / "SHA256SUMS"
-            for arch, smoke in [("linux/amd64", 0), ("linux/arm64", 1), ("linux/arm64", 0), ("linux/arm64", 0)]:
-                with self.subTest(arch=arch, smoke=smoke):
+            for arch, smoke, worker in [
+                ("linux/amd64", 0, 0), ("linux/arm64", 1, 0), ("linux/arm64", 0, 1),
+                ("linux/arm64", 0, 0), ("linux/arm64", 0, 0),
+            ]:
+                with self.subTest(arch=arch, smoke=smoke, worker=worker):
                     data = gzip.compress(b"fixture", mtime=0)
                     archive.write_bytes(data)
                     result = subprocess.run(
                         ["bash", "-eo", "pipefail", "-c", textwrap.dedent(fixture) + verify],
-                        env=dict(os.environ, RUNNER_TEMP=tmp, ARCH=arch, SMOKE=str(smoke)),
+                        env=dict(os.environ, RUNNER_TEMP=tmp, ARCH=arch, SMOKE=str(smoke), WORKER=str(worker)),
                     )
-                    if arch != "linux/arm64" or smoke:
+                    if arch != "linux/arm64" or smoke or worker:
                         self.assertNotEqual(result.returncode, 0)
                         self.assertFalse(checksum.exists())
                     else:

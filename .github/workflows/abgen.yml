@@ -32,13 +32,14 @@ jobs:
           nix build ./services/abgen#lambdaImage -L --out-link "$RUNNER_TEMP/lambda-image"
           mkdir "$RUNNER_TEMP/abgen"
           cp -L "$RUNNER_TEMP/lambda-image" "$RUNNER_TEMP/abgen/image.tar.gz"
-      - name: Verify the archive and exercise direct invocations
+      - name: Verify the archive and exercise direct and self-hosted invocations
         run: |
           archive="$RUNNER_TEMP/abgen/image.tar.gz"
           gzip -t "$archive"
           image=$(docker load -i "$archive" | sed -n 's/^Loaded image: //p')
           test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/arm64
           python3 services/abgen/smoke.py --image "$image"
+          python3 services/abgen/worker_smoke.py --image "$image"
           cd "$RUNNER_TEMP/abgen"
           sha256sum image.tar.gz > SHA256SUMS
       - name: Retain the tested archive for deployment by commit

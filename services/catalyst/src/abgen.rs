@@ -1,10 +1,9 @@
 //! Asset-bundle conversion hand-off: every scene, wearable and emote this node
 //! published itself (a Genesis scene, a wearable or an emote with a
 //! `content.local_entities` row, and a world scene with no `mirror_source`) is
-//! handed to the external abgen function named by
-//! `ABGEN_LAMBDA_FUNCTION`, by an asynchronous Lambda invocation ([`lambda`]).
+//! handed to the configured converter via Lambda or an authenticated HTTP POST.
 //! Entities synced from other catalysts and mirrored worlds are never queued.
-//! Off while the setting is empty. A send that Lambda accepts is not a
+//! Off while neither backend is set. An accepted job is not a
 //! conversion: the node then verifies the result on the asset-bundle CDN
 //! ([`cdn`], `ABGEN_RESULT_CDN`) and sends again when none appears.
 //!
@@ -17,15 +16,15 @@
 //! Sending and counting run on a five-second tick. The
 //! every-minute reconcile also sweeps the `sent`, `converted` and `failed` rows
 //! of entities that are no longer active ([`sweep`]). The `abgen-conversion`
-//! lease holder reconciles the queue and sends requests. It claims a due row, sends the function
+//! lease holder reconciles the queue and sends requests. It claims a due row, sends the converter
 //! `{"entityId", "contentServerUrl"}` and records the answer: 202 `sent`;
-//! 408, 429, 5xx and a connection that could not be made describe the function or the
+//! 408, 429, 5xx and a connection that could not be made describe the converter or the
 //! network, and every other 4xx and a failure to obtain credentials describe the
 //! configuration (the request is the same two strings for every entity), so none
 //! is the entity's: the row stays `queued`, its attempt uncounted, and all sending
 //! pauses with a delay that doubles from [`PAUSE_BASE`] to [`MAX_PAUSE`] and starts
 //! over after the next accepted send. A timeout, or a connection that broke after it
-//! was made, may have reached the function, which may have queued the event: the row
+//! was made, may have reached the converter, which may have queued the event: the row
 //! stays `queued` and sending pauses the same way, but the attempt is counted
 //! ([`Outcome::Uncertain`]). Any other answer (a status that is neither a
 //! success, a 4xx nor a 5xx) ends the row `failed`, with the status and the error
@@ -57,7 +56,7 @@
 //! later, and a window that passed with no answer does not resend; but a result
 //! unreadable [`VERIFY_GIVE_UP`] after the send ends the row `failed`. No more
 //! than [`MAX_AWAITING`] rows await a result at once, so a large backlog is
-//! sent at the pace the function converts it, not all into its event queue, and no
+//! sent as the converter finishes work, keeping its queue bounded, and no
 //! more than [`MAX_AWAITING_PER_OWNER`] of them belong to one owner (the world's name,
 //! the deployer's address for a Genesis scene, and that address followed by
 //! [`ITEMS_OWNER_SUFFIX`] for a wearable or an emote), so one publisher's backlog cannot
@@ -65,7 +64,7 @@
 //! deployer's scenes. Wearables and emotes together hold at most [`MAX_AWAITING_ITEMS`]
 //! of the slots, so items that never get a result (below) cannot hold back every scene.
 //!
-//! The function refuses, with no manifest, an entity that a content server on its own
+//! The converter refuses, with no manifest, an entity that a content server on its own
 //! owner list also holds: that server's pipeline converts it. The invocation is
 //! asynchronous, so the node does not see the refusal and asks no other server: such a
 //! row is verified as any other. It ends `converted` when the owner's pipeline publishes
@@ -77,7 +76,7 @@
 //! send, without waiting out [`VERIFY_WINDOW`]. It is final only when no earlier send
 //! can still be running: `answered` counts the row's sends whose failure manifest was
 //! seen, and the manifest answers the current send only when every earlier send was
-//! answered so (`answered = sends - 1`). After a send ended by the window the function
+//! answered so (`answered = sends - 1`). After a send ended by the window the converter
 //! may still hold or run it, and a later failure manifest may be its, so it counts as
 //! not yet.
 //!
@@ -109,6 +108,7 @@ use crate::storage::Denylist;
 use crate::worlds::core::names::NameDenyList;
 
 mod cdn;
+mod dispatch;
 mod lambda;
 #[cfg(test)]
 mod tests;
@@ -142,7 +142,7 @@ const SWEEP_LIMIT: i64 = 100;
 const SKIPPED_RETENTION: Duration = Duration::from_secs(3600);
 /// A claimed row is due again after this: a send is bounded far below it.
 const SEND_LEASE: Duration = Duration::from_secs(300);
-/// Sends of one entity that Lambda may accept before its row ends `failed`: the
+/// Sends of one entity that the converter may accept before its row ends `failed`: the
 /// first and two more, each after a verification window with no result.
 const MAX_SENDS: i32 = 3;
 /// The first check of a send's result: Lambda may hold the event while the
@@ -177,7 +177,7 @@ const ITEMS_OWNER_SUFFIX: &str = ":items";
 /// Claims of one send whose outcome was never recorded or whose answer was lost (the worker died) before the row
 /// ends `failed` unsent.
 const MAX_ATTEMPTS: i32 = 12;
-/// The function's answer kept in `last_error`, at most.
+/// The converter's answer kept in `last_error`, at most.
 const ERROR_TEXT_CAP: usize = 8 * 1024;
 /// How long the status document is reused, so any number of callers cost one
 /// small query in that time.
@@ -186,7 +186,7 @@ const STATUS_TTL: Duration = Duration::from_secs(10);
 const STATUS_PATH: &str = "/abgen-conversion/status";
 const SENDS: CounterFamily<1> = CounterFamily::new(
     "abgen_conversion_sends_total",
-    "Asset-bundle function invocations by outcome: sent, retried (the function or the network failed; sending pauses), blocked (the configuration was refused; sending pauses) or failed; skipped counts entities held back without an invocation.",
+    "Asset-bundle submissions by outcome: sent, retried (the converter or the network failed; sending pauses), blocked (the configuration was refused; sending pauses) or failed; skipped counts entities held back without an invocation.",
     None,
     &["outcome"],
 );
@@ -198,13 +198,13 @@ const VERIFICATIONS: CounterFamily<1> = CounterFamily::new(
 );
 const AWAITING: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_awaiting_rows",
-    "Entities the asset-bundle function accepted whose result is not yet found on the CDN; reported by the process holding the job.",
+    "Entities the asset-bundle converter accepted whose result is not yet found on the CDN; reported by the process holding the job.",
     None,
     &[],
 );
 const OPEN: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_open_rows",
-    "Entities queued or being sent to the asset-bundle function; reported by the process holding the job.",
+    "Entities queued or being sent to the asset-bundle converter; reported by the process holding the job.",
     None,
     &[],
 );
@@ -359,7 +359,7 @@ pub(crate) async fn sweep(pool: &PgPool, limit: i64) -> sqlx::Result<u64> {
         .rows_affected())
 }
 
-/// Starts the conversion job when `ABGEN_LAMBDA_FUNCTION` is set. The ARN, the
+/// Starts the conversion job when one backend is set. Its destination, the
 /// credentials and `PUBLIC_URL` are checked here, so a node that cannot run
 /// the hand-off does not start. `names` and `denylist` are the node's own
 /// world name deny list and content denylist, the instances its routes consult;
@@ -373,27 +373,21 @@ pub fn start(
     denylist: Arc<Denylist>,
     published: Option<PublishedStore>,
 ) -> anyhow::Result<()> {
-    let Some(raw) = Config::non_empty(&config.admin.abgen_lambda_function) else {
+    let Some(target) = dispatch::Target::configured(config)? else {
         return Ok(());
     };
-    let function = lambda::FunctionArn::parse(&raw).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         Config::non_empty(&config.node.public_url).is_some(),
-        "ABGEN_LAMBDA_FUNCTION is set but PUBLIC_URL is not: the function reads each entity \
-         from this node's public address"
+        "asset-bundle conversion requires PUBLIC_URL"
     );
-    let results = Config::non_empty(&config.admin.abgen_result_cdn).context(
-        "ABGEN_LAMBDA_FUNCTION is set but ABGEN_RESULT_CDN is not: the node verifies each \
-         conversion at the address the function publishes its results to",
-    )?;
+    let results = Config::non_empty(&config.admin.abgen_result_cdn)
+        .context("asset-bundle conversion requires ABGEN_RESULT_CDN")?;
     let cdn = cdn::Cdn::new(&results)?;
-    let credentials = lambda::CredentialSource::from_env(&|key| std::env::var(key).ok())?;
-    let origin = function.origin();
-    let invoker = lambda::Invoker::new(function, credentials, origin)
-        .context("building the asset-bundle function client")?;
-    // The function reads from this address and accepts only content hosts on its own
-    // allowlist, by exact host match: a change of this node's public host reaches that
-    // allowlist first, or sends are accepted and the conversions fail in the function.
+    let invoker = target
+        .connect()
+        .context("building the asset-bundle converter client")?;
+    // Configure the Lambda host allowlist or the worker's exact origin before
+    // changing the public address that the converter receives.
     let own = config.node.own_url();
     let denylist_urls = config.content.denylist_urls()?;
     if !denylist.has_remote_sources(&denylist_urls) {
@@ -417,20 +411,20 @@ pub fn start(
         pause: Mutex::new(Pause::default()),
     });
     worker.spawn(jobs);
-    tracing::info!("handing locally published entities to the asset-bundle function");
+    tracing::info!("handing locally published entities to the asset-bundle converter");
     Ok(())
 }
 
 struct Worker {
     pool: PgPool,
-    invoker: lambda::Invoker,
+    invoker: dispatch::Invoker,
     /// The CDN a conversion's result is read from.
     cdn: cdn::Cdn,
     /// `ASSET_BUNDLES_DIR`'s publications, where a finished conversion is published.
     published: Option<PublishedStore>,
-    /// The content address the function receives for a Genesis scene, a wearable or an emote.
+    /// The content address the converter receives for a Genesis scene, a wearable or an emote.
     content_url: String,
-    /// The content address the function receives for a world scene.
+    /// The content address the converter receives for a world scene.
     worlds_url: String,
     /// The DAO name deny list and `BLOCKED_WORLD_NAMES`, as the worlds routes apply them.
     names: Arc<NameDenyList>,
@@ -604,7 +598,7 @@ impl Worker {
     /// Claims and sends due rows one at a time, at most [`PASS_LIMIT`], until
     /// none is due, `cancel` fires between two rows, sending is paused or a
     /// send is blocked or retryable: the row is released with its attempt uncounted (kept
-    /// counted when the request may have reached the function) and
+    /// counted when the request may have reached the converter) and
     /// all sending pauses ([`Worker::pause_sending`]). A send is bounded by the
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
@@ -715,7 +709,7 @@ impl Worker {
             }
             let label = if state == "sent" { "sent" } else { "failed" };
             SENDS.handle([label]).increment(1);
-            tracing::info!(job = JOB, entity_id = %row.entity_id, kind = %row.kind, attempts = row.attempts, state, "asset-bundle function invoked");
+            tracing::info!(job = JOB, entity_id = %row.entity_id, kind = %row.kind, attempts = row.attempts, state, "asset-bundle converter invoked");
         }
         Ok(VerifyPass::Run)
     }
@@ -746,7 +740,7 @@ impl Worker {
             job = JOB,
             reason,
             pause_secs = pause.delay.as_secs(),
-            "sending to the asset-bundle function is paused"
+            "sending to the asset-bundle converter is paused"
         );
     }
 
@@ -790,7 +784,7 @@ impl Worker {
     /// (compared case-insensitively) or it is no longer an active local scene, wearable or emote; for a
     /// world scene, every local world scene hosting it is in a world an operator
     /// blocked or one on the name deny list, or none hosts it any more. The node
-    /// would refuse the function the entity or its files, so an invocation would only
+    /// would refuse the converter the entity or its files, so an invocation would only
     /// fail. `None` sends the row.
     /// A world the owner's storage quota blocked is not held: its block
     /// ends with the owner's quota, has a grace period, and is read through
@@ -937,7 +931,7 @@ impl Worker {
         Ok(())
     }
 
-    /// Gives a claim back for a send whose request may have reached the function:
+    /// Gives a claim back for a send whose request may have reached the converter:
     /// `queued`, due now, the attempt counted, `reason` kept. Fenced as [`Worker::finish`] is.
     async fn hold(&self, row: &Claimed, reason: &str) -> sqlx::Result<()> {
         sqlx::query(
@@ -971,7 +965,7 @@ impl Worker {
     /// [`VERIFY_WINDOW`] has passed since the send: then the row is queued for
     /// another send, or ends `failed` when [`MAX_SENDS`] sends were accepted. A
     /// row the CDN did not answer for is checked again later and the pass
-    /// ends, as an unreachable function ends a send pass. Each write is
+    /// ends, as an unreachable converter ends a send pass. Each write is
     /// fenced by the `sends` count the row was read with, and every outcome
     /// moves `next_attempt_at`, so a row is never checked twice in a tick.
     async fn verify_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
@@ -1205,10 +1199,11 @@ pub(crate) async fn counts(pool: &PgPool) -> sqlx::Result<Counts> {
 /// check outside the node. Unauthenticated and read-only: no entity id, no
 /// error text. It reads the table, so any `serve` replica answers it, not only
 /// the one holding the job, and a short cache bounds the queries. Disabled,
-/// `ABGEN_LAMBDA_FUNCTION` unset, it answers `enabled: false` and zeros
+/// with neither backend set, it answers `enabled: false` and zeros
 /// without reading the table.
 pub fn status_router(config: &Config, pool: &PgPool) -> axum::Router {
-    let enabled = Config::non_empty(&config.admin.abgen_lambda_function).is_some();
+    let enabled = Config::non_empty(&config.admin.abgen_lambda_function).is_some()
+        || Config::non_empty(&config.admin.abgen_worker_url).is_some();
     status_router_for(enabled, pool.clone())
 }
 

@@ -478,7 +478,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -725,6 +725,7 @@ impl Config {
             ("RPC_UPSTREAM_BINANCE", &mut self.rpc.rpc_upstream_binance),
             ("RPC_UPSTREAM_FANTOM", &mut self.rpc.rpc_upstream_fantom),
             ("SESSION_SECRET", &mut self.admin.session_secret),
+            ("ABGEN_WORKER_TOKEN", &mut self.admin.abgen_worker_token),
             (
                 "AB_REGISTRY_ADMIN_TOKEN",
                 &mut self.admin.ab_registry_admin_token,
@@ -1436,6 +1437,7 @@ mod tests {
         "RPC_UPSTREAM_AVALANCHE",
         "RPC_UPSTREAM_BINANCE",
         "RPC_UPSTREAM_FANTOM",
+        "ABGEN_WORKER_TOKEN",
         "AB_REGISTRY_ADMIN_TOKEN",
         "TRANSLATE_BACKEND_API_KEY",
         "TRANSLATE_LLM_API_KEY",
@@ -2087,6 +2089,7 @@ mod tests {
             "RPC_UPSTREAM_MAINNET",
             "RPC_UPSTREAM_POLYGON",
             "SESSION_SECRET",
+            "ABGEN_WORKER_TOKEN",
             "AB_REGISTRY_ADMIN_TOKEN",
             "WEARABLE_VALIDATOR_CALLBACK_SECRET",
         ] {

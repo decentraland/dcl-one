@@ -20,11 +20,10 @@ The scene CLI keeps its own pinned binary.
 
 Operators should be able to host conversion wherever they run DCL One. Keep
 conversion and publication in the service, with deployment-specific dispatch
-in Catalyst. The standalone `abgen` server generates bundles on demand for
-HTTP reads. It has no asynchronous submission contract with Catalyst today.
-The proposed self-hosted backend must accept authenticated jobs, survive
-restarts and expose results for the same verification as Lambda. Keep automatic
-conversion disabled when no backend is configured.
+in Catalyst. The standalone `abgen` server generates bundles on demand for HTTP
+reads. The [self-hosted worker](2026-12-29-self-hosted-abgen.md) accepts
+authenticated asynchronous jobs and exposes results for the same verification
+as Lambda. Automatic conversion stays disabled with neither backend configured.
 
 ## Managed deployment
 

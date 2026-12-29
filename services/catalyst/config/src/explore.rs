@@ -209,7 +209,7 @@ pub struct ExploreConfig {
     /// for that request. A stored key is removed when a request names an
     /// entity on the content denylist, and by the hourly holding sweep for
     /// entities the node no longer holds or its denylist names. The
-    /// conversion job (`ABGEN_LAMBDA_FUNCTION`) publishes its finished
+    /// conversion job (Lambda or self-hosted) publishes its finished
     /// results here too.
     #[arg(long, env = "ASSET_BUNDLES_DIR", value_parser = absolute_dir)]
     pub asset_bundles_dir: Option<PathBuf>,

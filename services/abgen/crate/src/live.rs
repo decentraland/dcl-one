@@ -1608,7 +1608,16 @@ impl Proxy {
                 date: &self.date,
                 recipes: Some(&recorded_recipes),
             })?;
-        if self.space_configured() {
+        if self
+            .space
+            .as_ref()
+            .is_some_and(|store| store.is_directory())
+        {
+            self.space_put_manifest_strict(
+                &format!("{cid}_{platform}"),
+                &std::fs::read(&manifest_path)?,
+            )?;
+        } else if self.space_configured() {
             match std::fs::read(&manifest_path) {
                 Ok(mbytes) => self.space_put_manifest(&format!("{cid}_{platform}"), &mbytes),
                 Err(e) => tracing::warn!(
@@ -1933,7 +1942,11 @@ impl Proxy {
             self_weak: self_weak.clone(),
             catalyst: {
                 let mut c = CatalystClient::from_args(&cfg.catalyst_url, cfg.local_root.as_deref());
-                if let Some(wurl) = crate::worlds::content_fallback_from_env() {
+                // An operator running the directory-backed worker names the
+                // only origin it can read, including for World jobs.
+                if let Some(wurl) = crate::worlds::content_fallback_from_env()
+                    .filter(|_| !space.as_ref().is_some_and(|store| store.is_directory()))
+                {
                     tracing::info!(url = %wurl, "worlds content fallback ENABLED");
                     c = c.with_fallback_base(wurl);
                 }

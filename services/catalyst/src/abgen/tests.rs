@@ -225,7 +225,9 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
     ));
     Worker {
         pool: pool.clone(),
-        invoker: lambda::Invoker::new(function, credentials, origin.to_string()).unwrap(),
+        invoker: dispatch::Invoker::Lambda(Box::new(
+            lambda::Invoker::new(function, credentials, origin.to_string()).unwrap(),
+        )),
         cdn: cdn::Cdn::with_client(crate::http::Outbound::for_tests(), "http://127.0.0.1:1"),
         published: None,
         content_url: "https://node.example.org/content".into(),
@@ -3094,4 +3096,201 @@ async fn a_subscription_whose_session_ended_is_made_again() {
         .unwrap();
     assert!(woken().await, "the new session hears the channels");
     assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn dispatch_selects_exactly_one_backend_and_requires_worker_credentials() {
+    let arn = "arn:aws:lambda:us-east-1:000000000000:function:example";
+    let url = "http://127.0.0.1:5148/jobs";
+    let token = "test-token-0123456789abcdef-0123456789abcdef";
+    let choose = |args: &[&str]| dispatch::Target::configured(&start_config(args));
+    assert!(choose(&[]).unwrap().is_none());
+    assert!(choose(&["--abgen-worker-url", url]).is_err());
+    assert!(choose(&["--abgen-worker-token", token]).is_err());
+    assert!(
+        choose(&[
+            "--abgen-worker-url",
+            url,
+            "--abgen-worker-token",
+            token,
+            "--abgen-lambda-function",
+            arn
+        ])
+        .is_err()
+    );
+    assert!(choose(&["--abgen-worker-url", url, "--abgen-worker-token", "short"]).is_err());
+    assert!(
+        choose(&[
+            "--abgen-worker-url",
+            url,
+            "--abgen-worker-token",
+            token,
+            "--public-url",
+            "https://example.org/subpath"
+        ])
+        .is_err()
+    );
+    for bad in [
+        "http://example.org/jobs",
+        "https://user:pass@example.org/jobs",
+        "https://example.org/jobs?token=hidden",
+        "https://example.org/jobs#frag",
+    ] {
+        assert!(choose(&["--abgen-worker-url", bad, "--abgen-worker-token", token]).is_err());
+    }
+    assert!(
+        choose(&["--abgen-worker-url", url, "--abgen-worker-token", token])
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn worker_posts_the_exact_event_once_and_never_follows_redirects() {
+    use axum::http::{HeaderMap, StatusCode};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/jobs", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new()
+        .route(
+            "/jobs",
+            axum::routing::post(move |headers: HeaderMap, body: String| async move {
+                tx.send((headers, body)).unwrap();
+                (StatusCode::TEMPORARY_REDIRECT, [("location", "/other")])
+            }),
+        )
+        .route(
+            "/other",
+            axum::routing::post(|| async { StatusCode::ACCEPTED }),
+        );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let token = "test-token-0123456789abcdef-0123456789abcdef";
+    let config = start_config(&[
+        "--abgen-worker-url",
+        &endpoint,
+        "--abgen-worker-token",
+        token,
+    ]);
+    let target = dispatch::Target::configured(&config)
+        .unwrap()
+        .unwrap()
+        .connect()
+        .unwrap();
+    let body = lambda::payload(
+        "bafyexample",
+        "https://node.example.org/worlds-content-server",
+    );
+    assert!(matches!(
+        target.invoke(body.clone()).await,
+        Outcome::Failed(_)
+    ));
+    let (headers, received) = rx.recv().await.unwrap();
+    assert_eq!(received, body);
+    assert_eq!(headers["authorization"], format!("Bearer {token}"));
+    assert!(!headers.contains_key("x-amz-date"));
+    assert!(rx.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn self_hosted_responses_preserve_the_queue_retry_contract() {
+    let fake = lambda::fake::Fake::start(202).await;
+    let config = start_config(&[
+        "--abgen-worker-url",
+        &fake.origin,
+        "--abgen-worker-token",
+        "test-token-0123456789abcdef-0123456789abcdef",
+    ]);
+    let client = dispatch::Target::configured(&config)
+        .unwrap()
+        .unwrap()
+        .connect()
+        .unwrap();
+    for code in [202, 429, 503, 403, 202, 200] {
+        fake.answer(code);
+        assert_eq!(
+            client.invoke("{}".into()).await,
+            lambda::classify(code, None, "")
+        );
+    }
+    assert_eq!(fake.hits(), 6);
+}
+
+/// The normal suite runs against a passive fixture. worker_smoke.py can also
+/// run this test against a live worker and an origin serving a real model.
+#[tokio::test]
+async fn self_hosted_publication_waits_for_both_manifests() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let live = std::env::var("ABGEN_TEST_WORKER").ok();
+    let fake = lambda::fake::Fake::start(202).await;
+    let cdn = cdn::fake::Fake::start().await;
+    let (entities, endpoint, token, results) = match &live {
+        Some(base) => (
+            serde_json::from_str::<[String; 4]>(&std::env::var("ABGEN_TEST_ENTITIES").unwrap())
+                .unwrap(),
+            format!("{base}/jobs"),
+            std::env::var("ABGEN_TEST_TOKEN").unwrap(),
+            format!("{base}/results"),
+        ),
+        None => (
+            std::array::from_fn(|_| cid("bafkreitest")),
+            fake.origin.clone(),
+            "test-token-0123456789abcdef-0123456789abcdef".into(),
+            cdn.origin.clone(),
+        ),
+    };
+    let mut worker = with_cdn(worker(&pool, &fake.origin), &results);
+    let config = start_config(&[
+        "--abgen-worker-url",
+        &endpoint,
+        "--abgen-worker-token",
+        &token,
+    ]);
+    worker.invoker = dispatch::Target::configured(&config)
+        .unwrap()
+        .unwrap()
+        .connect()
+        .unwrap();
+    if live.is_some() {
+        let origin = std::env::var("ABGEN_TEST_ORIGIN").unwrap();
+        worker.content_url = format!("{origin}/content");
+        worker.worlds_url = format!("{origin}/worlds-content-server");
+    }
+    let cancel = CancellationToken::new();
+    let kinds = ["scene", "world", "wearable", "emote"];
+    for (i, (kind, entity)) in kinds.into_iter().zip(entities).enumerate() {
+        if kind == "world" {
+            world_scene(&pool, "test.dcl.eth", &entity, None).await;
+        } else {
+            deployment(&pool, kind, &entity, None).await;
+            local(&pool, &entity, false).await;
+        }
+        let added = reconcile(&pool, 10).await.unwrap();
+        assert_eq!(added.content + added.worlds, 1);
+        worker.send_due(&cancel).await.unwrap();
+        assert_eq!(row(&pool, &entity).await.0, "sent");
+        if live.is_none() {
+            assert_eq!(fake.hits(), i + 1);
+            cdn.publish(&entity, "windows", 0);
+            assert!(matches!(
+                worker.cdn.seen(&entity, now()).await,
+                Seen::Absent
+            ));
+            cdn.publish(&entity, "mac", 0);
+        }
+        for _ in 0..150 {
+            sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second' WHERE entity_id = $1")
+                .bind(&entity).execute(&pool).await.unwrap();
+            worker.verify_due(&cancel).await.unwrap();
+            if row(&pool, &entity).await.0 == "converted" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(row(&pool, &entity).await.0, "converted", "{kind}");
+    }
 }

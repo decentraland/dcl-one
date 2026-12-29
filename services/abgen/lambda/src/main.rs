@@ -13,6 +13,7 @@ mod output;
 mod ownership;
 mod runtime;
 mod satellite;
+mod worker;
 
 use anyhow::{Context, Result};
 
@@ -20,6 +21,12 @@ fn main() {
     abgen::lodgen::scenerun::run_sandbox_child_if_requested();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
+        Some("--worker") if argv.len() == 1 => {
+            if let Err(error) = worker::serve() {
+                eprintln!("worker stopped: {error:#}");
+                std::process::exit(1);
+            }
+        }
         Some("--once") => {
             let Some(path) = argv.get(1) else {
                 eprintln!("--once needs an event file path");
@@ -53,13 +60,15 @@ fn main() {
         }
         Some("-h") | Some("--help") => {
             eprintln!(
-                "usage: abgen-lambda [--once EVENT.json]\n\
+                "usage: abgen-lambda [--once EVENT.json | --worker]\n\
                  \n\
                  With no arguments, serves the AWS Lambda runtime API\n\
                  (AWS_LAMBDA_RUNTIME_API must be set — Lambda sets it).\n\
                  --once EVENT.json handles a single event locally and exits.\n\
                  \n\
-                 env: ALLOWED_CONTENT_SERVER_HOSTS (required in both modes),\n\
+                 --worker accepts HTTP jobs using ABGEN_WORKER_ORIGIN, ABGEN_WORKER_DIR,\n\
+                 ABGEN_WORKER_TOKEN (or _FILE) and ABGEN_WORKER_BIND (127.0.0.1:5148).\n\
+                 env: ALLOWED_CONTENT_SERVER_HOSTS (Lambda and --once),\n\
                  \x20    PLATFORMS (windows,mac), AB_VERSION (v49), ABGEN_CACHE_DIR,\n\
                  \x20    CONTENT_SERVER_URL, OUT_ROOT, KEEP_OUTPUT,\n\
                  \x20    ABGEN_S3_ENDPOINT, ABGEN_S3_BUCKET, ABGEN_S3_REGION,\n\
@@ -387,10 +396,21 @@ fn handle_job(cfg: &config::Config, job: &event::Job) -> Result<serde_json::Valu
         .as_deref()
         .unwrap_or(&cfg.default_content_server);
     event::validate_content_server(content_server, cfg.allowed_content_server_hosts.as_deref())?;
+    convert_validated(cfg, job, content_server, None)
+}
+
+/// Lambda checks an allowlist. The HTTP worker admits only its two configured
+/// content bases, including a literal loopback origin for a local node.
+fn convert_validated(
+    cfg: &config::Config,
+    job: &event::Job,
+    content_server: &str,
+    store: Option<std::sync::Arc<abgen::space::Space>>,
+) -> Result<serde_json::Value> {
     if let Some(refused) = check_ownership(cfg, job, content_server)? {
         return Ok(refused);
     }
-    let proxy = convert::make_proxy(cfg, content_server);
+    let proxy = convert::make_proxy_with_store(cfg, content_server, store);
 
     let mut summary = convert_asset_bundles(cfg, &proxy, job, content_server)?;
     // A scene's LODs follow its asset bundles in the same job, once those are published
