@@ -121,8 +121,14 @@ function loud(transport: ShopTransport, fake: string): ShopTransport {
   };
 }
 
-/** What the catalogue answers beyond the fixtures: nobody has saved the item, and the buyer has saved nothing. */
+/**
+ * What the catalogue answers beyond the fixtures: nobody has saved the item, the buyer has saved nothing, no item on
+ * Ethereum beside it has a copy on sale, and the item's owners, which its page may ask for while an email account's MANA
+ * is still being read (they show alone until then).
+ */
 const PAGE_READS: CatalogAnswers = {
+  "/v1/owners": { data: [], total: 0 },
+  "/v2/catalog": { data: [], total: 0 },
   "/v1/picks/stats": [],
   [`/v1/lists/${DEFAULT_LIST_ID}/picks`]: { results: [], total: 0 },
 };
@@ -157,6 +163,23 @@ const MANA_TOKEN: Record<number, string> = {
 };
 
 const address = (value: unknown) => String(value).toLowerCase();
+
+/**
+ * What a wallet's dialog on Ethereum reads before Buy to tell whether its ETH covers the network fee, as the chain answers
+ * it for a buyer holding plenty: 1 ETH, no code at its address, a 1 gwei base fee and tip, 200,000 gas a step. Undefined
+ * for any other read, and for another address's code or balance.
+ */
+function networkFee(method: string, params: unknown, buyer: string): unknown {
+  const [subject] = (params ?? []) as unknown[];
+  const own = address(subject) === address(buyer);
+  if (method === "eth_blockNumber") return "0x1312d00";
+  if (method === "eth_feeHistory") return { baseFeePerGas: ["0x3b9aca00", "0x3b9aca00"] };
+  if (method === "eth_maxPriorityFeePerGas") return "0x3b9aca00";
+  if (method === "eth_estimateGas") return "0x30d40";
+  if (method === "eth_getCode" && own) return "0x";
+  if (method === "eth_getBalance" && own) return "0xde0b6b3a7640000";
+  return undefined;
+}
 
 /** A call as the effects compare it. */
 type Call = { fn: string } & Record<string, unknown>;
@@ -331,6 +354,8 @@ export function buyWorld(scenario: BuyScenario) {
       const receipt = await demo.chain.receipt(chainId, (params as [string])[0]);
       return receipt && { status: receipt.status === "success" ? "0x1" : "0x0", transactionHash: receipt.transactionHash };
     }
+    const fee = networkFee(method, params, wallet.account);
+    if (fee !== undefined) return fee;
     console.error(`The chain has no answer for ${method} on ${chainId}`);
     throw new Error(`unsupported ${method}`);
   });

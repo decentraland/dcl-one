@@ -75,11 +75,11 @@ use serde_json::{Value, json};
 
 use super::signed::optional_signer;
 use super::wire::ApiError;
-use super::{SharedState, Source, check_upstream, unavailable};
+use super::{SharedState, Source, check_upstream, moderation, unavailable};
 use crate::auth::admin_bearer::timing_safe_eq;
 use crate::reported::{Refusal, Token};
 use crate::shared::client_ip::client_ip;
-use crate::types::{ASSET_TYPE_ERC721, ChainId};
+use crate::types::{ASSET_TYPE_ERC721, AssetId, ChainId, EvmAddress};
 
 pub(super) const WIDGET_PATH: &str = "/v1/transak/widget-url";
 pub(super) const ORDER_PATH: &str = "/v1/transak/orders/{id}";
@@ -737,9 +737,10 @@ enum NftType {
 }
 
 /// The existing tokens an NFT checkout or a contract call names, on either
-/// chain since the request need not say which; `None` when its calldata is not
-/// hex or is a sale call that does not decode.
-fn checkout_tokens(options: &WidgetOptions) -> Option<Vec<Token>> {
+/// chain since the request need not say which, and the assets it buys: the
+/// call's, or the checkout's tokens when it carries none. `None` when its
+/// calldata is not hex or is a sale call that does not decode.
+fn checkout_assets(options: &WidgetOptions) -> Option<(Vec<Token>, Vec<AssetId>)> {
     let data = options.calldata.as_deref().unwrap_or_default().trim();
     let call = hex::decode(data.strip_prefix("0x").unwrap_or(data)).ok()?;
     let target = options
@@ -748,8 +749,10 @@ fn checkout_tokens(options: &WidgetOptions) -> Option<Vec<Token>> {
         .and_then(|address| address.trim().parse().ok())
         .unwrap_or_default();
     let mut tokens = Vec::new();
+    let mut assets = Vec::new();
     for chain in [ChainId::ETHEREUM.0, ChainId::POLYGON.0] {
         tokens.extend(crate::reported::sold_tokens(chain, target, &call).ok()?);
+        assets.extend(crate::reported::settled_assets(chain, target, &call).ok()?);
         for nft in options.nft_data.iter().flatten() {
             tokens.extend(nft.token_id.iter().filter_map(|id| {
                 Token::of_asset(
@@ -761,11 +764,18 @@ fn checkout_tokens(options: &WidgetOptions) -> Option<Vec<Token>> {
             }));
         }
     }
-    Some(tokens)
+    if assets.is_empty() {
+        assets.extend(tokens.iter().map(|token| {
+            let contract = EvmAddress::new(token.contract);
+            AssetId::token(ChainId(token.chain_id), contract, token.token_id)
+        }));
+    }
+    Some((tokens, assets))
 }
 
 /// `POST /v1/transak/widget-url`. An NFT checkout or a contract call for a
-/// token reported as stolen (`crate::reported`) is a 403.
+/// token reported as stolen (`crate::reported`), or for a flagged asset
+/// (`super::moderation`), is a 403.
 pub async fn widget_url(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -783,7 +793,7 @@ pub async fn widget_url(
     ) else {
         return ApiError::bad_request("Invalid JSON body").into_response();
     };
-    let Some(tokens) = checkout_tokens(&options) else {
+    let Some((tokens, assets)) = checkout_assets(&options) else {
         return ApiError::bad_request("Invalid calldata").into_response();
     };
     if let Err(refusal) = crate::reported::refuse(&state.pool, tokens).await {
@@ -791,6 +801,9 @@ pub async fn widget_url(
             Refusal::Reported => ApiError::http(403, refusal.to_string()).into_response(),
             Refusal::Unchecked => unavailable(Source::LandAuthzIndex, &refusal.to_string()),
         };
+    }
+    if let Err(refusal) = moderation::refuse_on_pool(&state.pool, assets).await {
+        return ApiError::from(refusal).into_response();
     }
     // Last, so the server's values win over the caller's. `cyptoCurrencyList`
     // is upstream's spelling: the MANA widget sends it for parity with

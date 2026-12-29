@@ -223,6 +223,7 @@ shop = [
   "land_authz.token_name_rank",
   "land_authz.token_rank",
   "land_authz.token_right",
+  "meta.projection_revisions",
   "ops.admin_audit",
   "social.notifications",
   "social.subscriptions",
@@ -318,4 +319,5 @@ worlds = [
   "land_authz.order_long_names",
   "land_authz.rank_land_name",
 ]
+"shop.moderated_assets" = ["meta.advance_projection_revision"]
 "worlds.world_scenes" = ["explore.clear_world_removal_admin_keys"]

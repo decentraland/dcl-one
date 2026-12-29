@@ -159,9 +159,10 @@ describe("the settings page (authorizations)", () => {
       ...[ethereum.legacyMarketplace!, ethereum.bids!, ethereum.rentals!, ...ethereum.offChainMarketplaces].map(({ address }) => [1, address] as const),
       ...orderMarketplaces(137).map((address) => [137, address] as const),
       [137, getContract(ContractName.CollectionManager, 137).address] as const,
+      [137, getContract(ContractName.ThirdPartyRegistry, 137).address] as const,
       [1, LAND.nameController] as const,
     ];
-    expect(spenders).toHaveLength(16);
+    expect(spenders).toHaveLength(17);
     renderSettings({}, (demo) => spenders.forEach(([chain, spender]) => allow(demo, chain, spender)));
     await waitFor(() => expect(rows()).toHaveLength(spenders.length));
     const linked = screen.getAllByTestId("authorization").map((row) => {
@@ -191,6 +192,23 @@ describe("the settings page (authorizations)", () => {
     await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
   });
 
+  it.each([
+    ["web3", 3],
+    ["web2", 0],
+  ] as const)("lists the permissions over LAND, Estates and NAMEs of an account that holds none now, and offers only a wallet to turn them off (%s)", async (session, buttons) => {
+    const marketplace = requireContracts(CHAIN.ETHEREUM).offChainMarketplaces[0]!.address;
+    renderSettings({ session, handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => ({ data: [], total: 0 }) } }, (demo) => {
+      for (const contract of [LAND.land, LAND.estate, LAND.nameRegistrar]) approve(demo, 1, contract, marketplace);
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["All your LAND", "All your Estates", "All your NAMEs"]);
+    expect(screen.queryAllByRole("button", { name: /^Turn off/ })).toHaveLength(buttons);
+    for (const row of rows()) {
+      expect(row.includes("An email account can't turn this off here.")).toBe(buttons === 0);
+      expect(row.includes("If you turn it off")).toBe(buttons > 0);
+    }
+  });
+
   it("turns one off through the relay, says so, and leaves the focus on the page", async () => {
     const demo = renderSettings({}, (d) => allow(d, 137, MARKET));
     await press(await turnOff(/Marketplace V3 on Polygon/i));
@@ -213,7 +231,7 @@ describe("the settings page (authorizations)", () => {
     });
     await press(await turnOff(/Marketplace V3 on Polygon/i));
     expect(await screen.findByText("Confirm it in your wallet")).toHaveAttribute("role", "status");
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeDisabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toHaveAttribute("aria-disabled", "true");
     await waitFor(() => expect(demo.relay.posts).toHaveLength(0));
     await act(async () => decline());
     expect(await screen.findByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on.");
@@ -222,7 +240,7 @@ describe("the settings page (authorizations)", () => {
   });
 
   it.each([
-    ["had no ETH for it, so nothing went out", "insufficient funds for gas", "That didn't go through. Try again."],
+    ["had no ETH for it, so nothing went out", "insufficient funds for gas", "You don't have enough ETH for the network fee."],
     ["failed in a way that doesn't tell whether it went out", "Internal error", "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check."],
   ])("doesn't say it was declined, nor that it is still on, when the wallet %s", async (_, message, said) => {
     renderSettings({ walletChainId: 1 }, (d) => {
@@ -233,9 +251,74 @@ describe("the settings page (authorizations)", () => {
     });
     await press(await turnOff(/Decentraland Offers on Ethereum/));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(said);
-    expect(alert).not.toHaveTextContent(/declined|still on/);
+    expect(alert.textContent).toBe(said);
     expect(screen.queryByText(/^Turned off/)).toBeNull();
+  });
+
+  it.each([
+    ["names the coin of its network", "refuse", "You don't have enough POL for the network fee."],
+    ["says the outcome isn't known, for the relay's answer was lost", "down", "We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check."],
+  ] as const)("when the wallet can't pay the network fee, %s", async (_, relay, said) => {
+    const asked: string[] = [];
+    renderSettings({ relay }, (d) => {
+      allow(d, 137, MARKET);
+      const provider = d.host.provider!()!;
+      const request = provider.request.bind(provider);
+      provider.request = (call) => (asked.push(call.method), call.method === "eth_sendTransaction" ? Promise.reject(new Error("insufficient funds for gas * price + value")) : request(call));
+    });
+    await press(await turnOff(/Marketplace V3 on Polygon/i));
+    expect((await screen.findByRole("alert")).textContent).toBe(said);
+    expect(asked.filter((method) => method === "eth_sendTransaction")).toHaveLength(1);
+  });
+
+  it("tells apart the two permissions to pay for a publication, and which one each publication asks for", async () => {
+    renderSettings({}, (demo) => [ContractName.CollectionManager, ContractName.ThirdPartyRegistry].forEach((name) => allow(demo, 137, getContract(name, 137).address)));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(within(screen.getByRole("region", { name: "Publish" })).getAllByTestId("authorization")).toHaveLength(2);
+    expect(rows()[0]).toMatch(/Decentraland Collection Manager.*your next publication asks for it again\./);
+    expect(rows()[1]).toMatch(/Decentraland Third Party Registry.*Pays the fee when you publish linked items\.If you turn it off, your next publication of linked items asks for it again\./);
+  });
+
+  it("never says that the Shop could buy again what was listed on the first version of the original Marketplace", async () => {
+    renderSettings({}, (demo) => allow(demo, 137, orderMarketplaces(137)[1]!));
+    await turnOff(/first version/);
+    expect(rows()[0]).toContain("Paid for listings made on the first version of the original Marketplace.If you turn it off, nothing changes in the Shop: it doesn't sell those listings any more.");
+  });
+
+  it.each([
+    ["with their address when they read the same", 10n ** 18n, ["Decentraland Credits (0x4545…4545)", "Decentraland Credits (0x2323…2323)"]],
+    ["by name alone when their limits differ", 2n * 10n ** 18n, ["Decentraland Credits", "Decentraland Credits"]],
+  ])("names two Credits contracts %s", async (_, amount, holders) => {
+    const [built, current] = [`0x${"23".repeat(20)}`, `0x${"45".repeat(20)}`];
+    vi.stubEnv("VITE_SHOP_CHAIN_ID", "137");
+    vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", built);
+    window.__DCL_PUBLIC__ = { shopChainId: "137", shopCreditsManager: current };
+    renderSettings({}, (d) => (allow(d, 137, current, 10n ** 18n), allow(d, 137, built, amount)));
+    const buttons = await waitFor(() => {
+      const found = screen.getAllByRole("button", { name: /^Turn off .*Decentraland Credits/ });
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    const named = buttons.map((button) => /, (.*) on Polygon$/.exec(button.getAttribute("aria-label")!)![1]);
+    expect(named).toEqual(holders);
+    expect(rows().map((row) => /MANA(Decentraland Credits.*?) on Polygon/.exec(row)![1])).toEqual(holders);
+    expect(new Set(buttons.map((button) => button.getAttribute("aria-label"))).size).toBe(2);
+  });
+
+  it("keeps the focus on the button while it turns off, busy and deaf to a second press", async () => {
+    const demo = renderSettings({ walletChainId: 1 }, (d) => allow(d, 1, requireContracts(CHAIN.ETHEREUM).bids!.address));
+    const button = await turnOff(/Decentraland Offers on Ethereum/);
+    button.focus();
+    demo.wallet.next = "hold";
+    await press(button);
+    await screen.findByText("Confirm it in your wallet");
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    // The browser takes the focus from a disabled button.
+    expect(button).toBeEnabled();
+    await press(button);
+    expect(demo.wallet.requests.filter(({ method }) => method === "eth_sendTransaction")).toHaveLength(1);
   });
 
   it("lists the first Polygon marketplace's permission over a collection", async () => {
@@ -278,7 +361,7 @@ describe("the settings page (authorizations)", () => {
       demo.chain.receipts.set(hash, "success");
       again(demo);
       expect(await screen.findByText("Nothing is on for your MANA or the items you have.")).toBeInTheDocument();
-      expect(localStorage).toHaveLength(0);
+      expect(sentPermission(BOOK.buyer, `mana:1:${BIDS.toLowerCase()}`)).toBeNull();
       expect(demo.wallet.sent).toHaveLength(1);
     });
 
@@ -610,6 +693,63 @@ describe("the settings page (authorizations)", () => {
     await press(screen.getByRole("button", { name: "Try again" }));
     expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
     expect(screen.queryByText(/We couldn't check/)).toBeNull();
+  });
+
+  /** Read once, then opened again with that while the reads of `what` fail. */
+  async function failing(what: "the permission" | "the sales", on: boolean) {
+    let down = false;
+    const demo = createDemo({
+      session: "web3",
+      handlers: { nfts: () => ({ data: [], total: 0 }), sales: () => (down && what === "the sales" ? { status: 500, body: {} } : { data: [], total: 0 }) },
+    });
+    if (on) allow(demo, 137, MARKET);
+    const reader = demo.services.reader!;
+    const call = reader.call.bind(reader);
+    let wait: Promise<void> | null = null;
+    reader.call = async (...args) => {
+      const asked = JSON.stringify(args).includes(MARKET.slice(2));
+      if (asked) await wait;
+      if (asked && down && what === "the permission") throw new Error("down");
+      return call(...args);
+    };
+    const open = reopened(demo);
+    await (on ? turnOff(/Marketplace V3 on Polygon/i) : screen.findByText(NOTHING));
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    down = true;
+    open();
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull(), { timeout: 5000 });
+    return { up: () => (down = false), hold: () => new Promise<() => void>((held) => (wait = new Promise((done) => held(done)))) };
+  }
+
+  it("doesn't say one may be missing when the one it can't read again is listed", async () => {
+    await failing("the permission", true);
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(screen.queryByText(/We couldn't check/)).toBeNull();
+  });
+
+  it("says one may be missing when the sales can't be read again, though it read them before", async () => {
+    await failing("the sales", false);
+    expect(await screen.findByText(/We couldn't check all your permissions/)).toBeInTheDocument();
+    expect(screen.queryByText(NOTHING)).toBeNull();
+  });
+
+  it("says it is checking while it reads again one it couldn't, and that it is offline once the connection goes", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const { hold, up } = await failing("the permission", false);
+    const answer = await hold();
+    await press(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Checking your permissions…")).toBeInTheDocument();
+    await act(async () => answer());
+    // Still down: read again, now without a connection.
+    const again = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(screen.queryByText("Checking your permissions…")).toBeNull());
+    onlineManager.setOnline(false);
+    await press(again);
+    expect(await screen.findByText(OFFLINE)).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn't check/)).toBeNull();
+    up();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText(NOTHING)).toBeInTheDocument();
   });
 
   it.each([

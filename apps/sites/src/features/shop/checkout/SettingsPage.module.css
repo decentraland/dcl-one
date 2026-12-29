@@ -58,7 +58,7 @@
 
 .groupTitle {
   margin: 0 0 var(--dcl-space-8);
-  font-size: 18px;
+  font-size: var(--dcl-font-size-body-lg);
   font-weight: 700;
 }
 
@@ -136,6 +136,11 @@
   color: var(--dcl-text-secondary-on-brand);
   font-size: var(--dcl-font-size-body-md);
   line-height: 1.45;
+}
+
+/* An address, never cut by the end of a line. */
+.whole {
+  white-space: nowrap;
 }
 
 .action {

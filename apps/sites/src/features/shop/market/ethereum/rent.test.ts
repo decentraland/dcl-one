@@ -16,7 +16,8 @@ import { EthereumPurchaseStore, SETTLED_RECENT_MS } from "./purchase";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender } from "./sender";
 import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
-import { purchaseKey, type EthereumPurchase } from "./venue";
+import { keptRent, rentedDays } from "./persisted";
+import { purchaseKey, rentKey, rentTerms, spenderLabel, type EthereumPurchase } from "./venue";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400n;
@@ -315,6 +316,14 @@ describe("a rent on Ethereum", () => {
       await until(() => kept.snapshot().done !== null);
       expect(kept.snapshot()).toMatchObject({ send: null, done: { kind: "rented", steps: [{ step: "rent", state: "confirmed" }] } });
     });
+
+    it("should review the rent the page asks for once the one it followed is gone", async () => {
+      const kept = store(followed());
+      await kept.refresh();
+      kept.adopt(rent());
+      await until(() => kept.snapshot().review !== null);
+      expect(kept.snapshot().review).toMatchObject({ spender: "the Rentals contract", rent: { days: 7 } });
+    });
   });
 
   describe("when the page asks for another rent of the same LAND while a new fee waits", () => {
@@ -470,6 +479,33 @@ describe("a rent on Ethereum", () => {
     });
   });
 
+  it("should review the period chosen while an earlier rent was on its way once the network lost that one, at its nonce", async () => {
+    const TWO = [
+      { minDays: 7, maxDays: 7, pricePerDay: PER_DAY.toString() },
+      { minDays: 30, maxDays: 30, pricePerDay: (PER_DAY / 2n).toString() },
+    ];
+    allowance = 30n * PER_DAY;
+    fate = "lost";
+    const s = store(rent({}, { periods: TWO }));
+    await s.refresh();
+    const going = s.confirm();
+    // Chosen on the page while the 7 days go out: what is on its way stays the 7 days.
+    s.adopt(rent({ index: 1, days: 30 }, { periods: TWO }));
+    await going;
+    expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true, review: null });
+    const sent = raws.filter((raw) => !isApprove(raw));
+    expect(sent).toHaveLength(1);
+    fate = "mined";
+    // Try again.
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ send: null, review: { price: 15n * PER_DAY, rent: { days: 30 } } });
+    await s.confirm();
+    const rents = raws.filter((raw) => !isApprove(raw));
+    expect(rents).toHaveLength(2);
+    expect(parseTransaction(rents[1]!).nonce).toBe(parseTransaction(rents[0]!).nonce);
+    expect(s.snapshot()).toMatchObject({ done: { kind: "rented" } });
+  });
+
   it("should put the try on an edited listing in the place of a lost rent of the first, at its nonce", async () => {
     allowance = 7n * PER_DAY;
     fate = "lost";
@@ -528,6 +564,94 @@ describe("a rent on Ethereum", () => {
       const estate = rent({ fingerprint: FINGERPRINT, parcels: 2, item: { name: "Estate", kind: "Estate" } }, { contractAddress: ESTATE });
       size = 3n;
       expect(await why(estate)).toMatchObject({ review: null, send: { cause: "estate-changed" } });
+    });
+
+    it("when its lessor made the listing for another account, before anything is paid", async () => {
+      expect(await why(rent({}, { target: SOMEBODY }))).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "reserved" } });
+      expect(raws).toHaveLength(0);
+    });
+  });
+
+  it("should review a listing its lessor made for this account", async () => {
+    const s = store(rent({}, { target: account }));
+    await s.refresh();
+    expect(s.snapshot().review).toMatchObject({ spender: "the Rentals contract", steps: ["approve", "rent"] });
+  });
+
+  it("should refuse at its signing a rent whose listing expires that very second", async () => {
+    const s = store(rent({}, { expiration: Number(chain.time + 3_600n) * 1000 }));
+    await s.refresh();
+    expect(s.snapshot().review).not.toBeNull();
+    // The authorization takes exactly the hour the listing has left, by the chain's clock as the sender reads it.
+    const broadcast = chain.broadcast;
+    chain.broadcast = (raw) => {
+      if (isApprove(raw)) clock += 3_600_000;
+      return broadcast(raw);
+    };
+    await s.confirm();
+    expect(s.snapshot().send).toMatchObject({ kind: "failed", cause: "listing-ended" });
+    expect(raws.map((raw) => (isApprove(raw) ? "approve" : "rent"))).toEqual(["approve"]);
+  });
+
+  describe("the days a LAND's records give its rent", () => {
+    const key = () => rentKey(TEST_CHAIN, LAND, "7");
+    const at = (n: number, over: Record<string, unknown>) => ({ purchase: key(), step: "buy" as const, attempt: `a${n}`, hash: `0x${n.toString(16).padStart(64, "0")}` as Hex, nonce: n, maxFee: "1", sentAt: NOW + n, ...over });
+    const kept = () => keptRent(account, { chainId: TEST_CHAIN, contractAddress: LAND, tokenId: "7" }, { name: "Parcel", kind: "LAND" }, records)?.days;
+    const mined = { outcome: "success", block: "9", settledAt: NOW };
+
+    it("should follow the newest rent still on its way, not an older one", () => {
+      records.write(account, [at(1, { days: "7" }), at(2, { days: "30" })]);
+      expect(kept()).toBe(30);
+    });
+
+    it.each([
+      ["refused", { outcome: "refused" }],
+      ["reverted", { outcome: "reverted", block: "9", settledAt: NOW }],
+      ["put aside for another at its nonce", { outcome: "dropped", settledAt: NOW }],
+    ])("should not take the days of a newer try the network %s", (_, ended) => {
+      records.write(account, [at(1, { days: "7" }), at(2, { days: "30", ...ended })]);
+      expect(kept()).toBe(7);
+    });
+
+    it("should say the rent that went through lasts the days of the one mined, though a newer one was sent", () => {
+      records.write(account, [at(1, { days: "7", ...mined }), at(2, { days: "30" })]);
+      expect(rentedDays(account, key(), records)).toBe(7);
+    });
+
+    it("should take the newest one mined, not one of an earlier rental of the LAND", () => {
+      records.write(account, [at(1, { days: "1", ...mined }), at(2, { days: "7", ...mined })]);
+      expect(rentedDays(account, key(), records)).toBe(7);
+    });
+
+    it("should take the one on its way when how it ended wasn't kept, and never a refused one", () => {
+      records.write(account, [at(1, { days: "7" }), at(2, { days: "30", outcome: "refused" })]);
+      expect(rentedDays(account, key(), records)).toBe(7);
+    });
+
+    it("should say nothing when no record gives days", () => {
+      records.write(account, [at(1, { step: "approve" })]);
+      expect(rentedDays(account, key(), records)).toBeNull();
+    });
+  });
+
+  describe("what makes it another rent of the same LAND", () => {
+    const estate = (over: Partial<Rent> = {}, list: Partial<RentalListing> = {}) =>
+      rent({ fingerprint: FINGERPRINT, parcels: 2, item: { name: "Estate", kind: "Estate" }, ...over }, { contractAddress: ESTATE, ...list });
+
+    it.each<[string, Rent, Rent]>([
+      ["the Estate's fingerprint", estate(), estate({ fingerprint: `0x${"f1".repeat(32)}` as Hex })],
+      ["the listing's signature", rent(), rent({}, { signature: `0x${"cd".repeat(64)}1c` })],
+      ["the listing's nonces", rent(), rent({}, { nonces: ["0", "0", "1"] })],
+    ])("should tell apart two rents that differ only in %s", (_, one, other) => {
+      expect(rentTerms(one)).not.toBe(rentTerms(other));
+    });
+
+    it("should take an operator in capitals and in small letters for the same rent", () => {
+      expect(rentTerms(rent({ operator: SOMEBODY.toUpperCase().replace("0X", "0x") }))).toBe(rentTerms(rent({ operator: SOMEBODY })));
+    });
+
+    it("should name the Rentals contract as what a rent followed from its records authorizes", () => {
+      expect(spenderLabel({ kind: "kept", key: purchaseKey(rent(), TEST_CHAIN), item: { name: "Parcel", kind: "LAND" } })).toBe("the Rentals contract");
     });
   });
 
@@ -611,6 +735,13 @@ describe("a rent on Ethereum", () => {
       await at.refresh();
       expect(at.snapshot().review).not.toBeNull();
       expect(rentGasCeiling(RENT_PARCELS_CEILING)).toBeLessThanOrEqual(TRANSACTION_GAS_LIMIT);
+    });
+
+    it("should bound a rent to the 16,777,216 gas one transaction may take, which is 6,490 parcels", () => {
+      expect(TRANSACTION_GAS_LIMIT).toBe(16_777_216n);
+      expect(RENT_PARCELS_CEILING).toBe(6_490n);
+      expect(rentGasCeiling(RENT_PARCELS_CEILING)).toBeLessThanOrEqual(16_777_216n);
+      expect(rentGasCeiling(RENT_PARCELS_CEILING + 1n)).toBeGreaterThan(16_777_216n);
     });
 
     it("should refuse a rent the network estimates above the cap for its size, with nothing sent", async () => {

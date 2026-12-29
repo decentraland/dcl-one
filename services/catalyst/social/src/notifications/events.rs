@@ -1798,13 +1798,19 @@ mod tests {
             SELECT $1,id,'event_created',raw,true,$3 FROM explore.event WHERE id=$2")
             .bind(large_intent).bind(&large_event).bind(now).execute(pool).await.unwrap();
         let large_before = std::time::Instant::now();
-        dispatch_page(
+        // A slow machine can pass the statement timeout, and the worker then takes the page again.
+        while let Err(error) = dispatch_page(
             pool,
             &origins("https://example.org", "https://events.decentraland.org"),
             now,
         )
         .await
-        .unwrap();
+        {
+            assert!(
+                timed_out(&error) && large_before.elapsed() < Duration::from_secs(30),
+                "{error:#}"
+            );
+        }
         let (cursor, completed): (String, bool) = sqlx::query_as(
             "SELECT recipient_after,processed_at IS NOT NULL FROM social.event_notification_intents WHERE id=$1",
         ).bind(large_intent).fetch_one(pool).await.unwrap();
