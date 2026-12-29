@@ -22,6 +22,8 @@ import {
   fetchEthereumItems,
   fetchEthereumResalePrices,
   fetchItemsNotForSale,
+  fetchItemsOnSale,
+  RESOLD_OTHERWISE,
   fetchRelatedItems,
   fetchShopItems,
   fetchSuggestions,
@@ -336,8 +338,9 @@ describe("the items resold on Ethereum", () => {
   it("gives no MANA figure to a copy priced in anything else", async () => {
     const client = v2([{ ...ethereumRow("15", "Dollar Hat", 60), minListingPriceCurrency: "USD" }]);
     const page = await fetchEthereumItems({ sortBy: "newest" }, { client, creatorSales: OFF });
-    expect(page.items[0]!.resaleFromWei).toBeNull();
-    expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map());
+    // It is on sale all the same: not null, which says that no copy is.
+    expect(page.items[0]!.resaleFromWei).toBe(RESOLD_OTHERWISE);
+    expect(await fetchEthereumResalePrices([`${COLLECTION}-15`], { client, creatorSales: OFF })).toEqual(new Map([[`${COLLECTION}-15`.toLowerCase(), RESOLD_OTHERWISE]]));
   });
 
   it.each([
@@ -410,6 +413,8 @@ describe("the items not for sale on either network", () => {
   it.each([
     ["Polygon's index is", 4_000, 5, 4_000],
     ["Ethereum's index is", 5, 4_000, 4_000],
+    ["Ethereum's is the further behind", 4_000, 9_000, 9_000],
+    ["Polygon's is the further behind", 9_000, 4_000, 9_000],
     ["neither is", 5, 6, 5],
   ])("says how far behind its answers are when %s", async (_, polygon, ethereum, shown) => {
     const age = (seconds: number) => ({ freshness: { asOf: "2026-01-01T00:00:00Z", lagSeconds: seconds, complete: true } });
@@ -418,6 +423,41 @@ describe("the items not for sale on either network", () => {
       "/v2/catalog": { data: [], total: 0, ...age(ethereum) },
     });
     expect((await fetchItemsNotForSale({}, { client, creatorSales: OFF })).meta?.freshness?.lagSeconds).toBe(shown);
+  });
+
+  it("says so when one isn't whole, however little the other is behind", async () => {
+    const age = (seconds: number, complete: boolean) => ({ freshness: { asOf: "2026-01-01T00:00:00Z", lagSeconds: seconds, complete } });
+    const client = catalogClient("ok", { "/v3/catalog/items": { data: [], total: 0, ...age(4_000, true) }, "/v2/catalog": { data: [], total: 0, ...age(5, false) } });
+    expect((await fetchItemsNotForSale({}, { client, creatorSales: OFF })).meta?.freshness?.complete).toBe(false);
+  });
+
+  describe("on sale", () => {
+    const onSale = async (client: ReturnType<typeof catalogClient>, skip: number, more: Partial<Parameters<typeof fetchItemsOnSale>[0]> = {}) => {
+      const page = await fetchItemsOnSale({ first: 3, skip, creator: CREATOR, sortBy: "newest", ...more }, { client, creatorSales: OFF });
+      return { names: page.items.map((i) => i.name), total: page.total };
+    };
+    const asked = (client: ReturnType<typeof catalogClient>) => client.calls.map((c) => new URL(c.url)).map((u) => [u.searchParams.get("network"), u.searchParams.get("isOnSale"), u.searchParams.get("sortBy"), u.searchParams.get("creator")]);
+
+    it("lists Polygon's, then Ethereum's with a copy on sale, each in the order asked for", async () => {
+      const client = both();
+      expect(await onSale(client, 3, { sortBy: "cheapest" })).toEqual({ names: ["p4", "p5", "e1"], total: 8 });
+      expect(asked(client)).toEqual([["MATIC", "true", "cheapest", CREATOR], ["ETHEREUM", "true", "cheapest", CREATOR], ["ETHEREUM", "true", "cheapest", CREATOR]]);
+    });
+
+    it("puts Ethereum's in order by name itself, whatever the page, as its route can't", async () => {
+      const client = both(["Zebra", "apple", "Mango", "Banana"]);
+      expect(await onSale(client, 3, { sortBy: "name" })).toEqual({ names: ["p4", "p5", "apple"], total: 9 });
+      expect(await onSale(client, 6, { sortBy: "name" })).toEqual({ names: ["Banana", "Mango", "Zebra"], total: 9 });
+      expect(new Set(asked(client).map(([network, , sort]) => `${network} ${sort}`))).toEqual(new Set(["MATIC name", "ETHEREUM newest"]));
+      // One read a page of all of Ethereum's.
+      expect(client.calls.filter((c) => c.url.includes("/v2/catalog"))).toHaveLength(2);
+    });
+
+    it.each([{ minPriceCredits: 5 }, { maxPriceCredits: 0 }])("leaves Ethereum's out of a range, which is in Credits: %o", async (range) => {
+      const client = both();
+      expect(await onSale(client, 3, range)).toEqual({ names: ["p4", "p5"], total: 5 });
+      expect(asked(client)).toEqual([["MATIC", "true", "newest", CREATOR]]);
+    });
   });
 
   it("fails when either couldn't be read, rather than leave items out", async () => {

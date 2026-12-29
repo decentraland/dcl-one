@@ -68,6 +68,26 @@ describe("Account (upstream Marketplace AccountPage)", () => {
     expect(router.state.location.search).toBe("?assetType=item&section=wearables");
   });
 
+  it("counts what it made on Ethereum as on sale by its copies, and offers only the order what isn't for sale has", async () => {
+    const seen: string[] = [];
+    const row = (name: string, wei: string | null) => ({ id: `0xabc-${name}`, name, creator: BOOK.creator, contractAddress: "0xabc", itemId: "1", category: "wearable", rarity: "epic", network: "ETHEREUM", chainId: 1, thumbnail: "", price: "0", available: 0, isOnSale: false, minListingPrice: wei, minListingPriceCurrency: wei && "MANA" });
+    const of = (path: RegExp, rows: (url: URL) => unknown[]): FakeRoute => ({ method: "GET", path, reply: ({ url }) => (seen.push(`${url.pathname.replace("/shop-api", "")} ${url.searchParams.get("isOnSale")} ${url.searchParams.get("sortBy")}`), { body: { data: rows(url), total: rows(url).length } }) });
+    mountShop({
+      path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyOnSale=true&sortBy=cheapest`,
+      who: "web3",
+      routes: [nfts([]), of(/^\/v3\/catalog\/items$/, () => []), of(/^\/v2\/catalog$/, (url) => (url.searchParams.get("isOnSale") === "true" ? [row("Pumpkin", `60${"0".repeat(18)}`)] : [row("Nobody", null)]))],
+    });
+    expect(within(await screen.findByTestId("card")).getByTestId("card-price")).toHaveTextContent("60");
+    expect(new Set(seen)).toEqual(new Set(["/v3/catalog/items true cheapest", "/v2/catalog true cheapest"]));
+    seen.length = 0;
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    expect(await screen.findByText("Nobody")).toBeInTheDocument();
+    expect(screen.queryByText("Pumpkin")).toBeNull();
+    expect(new Set(seen)).toEqual(new Set(["/v3/catalog/items false newest", "/v2/catalog false newest"]));
+    fireEvent.click(screen.getByRole("combobox", { name: /^Sort by/ }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
+  });
+
   it("filters by a row, a rarity and the status, and clears them", async () => {
     const seen: URLSearchParams[] = [];
     const { router } = mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [nfts(seen), catalog] });
