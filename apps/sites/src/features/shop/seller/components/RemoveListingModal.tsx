@@ -298,7 +298,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       setPhase({ kind: "done", txHash, remaining: null });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       if (!recovery && verified?.length === 1) {
-        patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+        patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId, category: token.category }, { kind: "removed" });
       }
       void qc.invalidateQueries({ queryKey: ["my-assets", account] });
       void qc.invalidateQueries({ predicate: isMyLand });
