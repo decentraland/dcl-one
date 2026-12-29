@@ -20,10 +20,10 @@ describe("a request the signer refuses because the sign-in changed", () => {
 
 describe("a refusal of a reported token or a flagged item", () => {
   it.each([
-    ["reported.rs", [ERROR_COPY.reported, ERROR_COPY.reportedUnknown]],
-    ["market/moderation.rs", [ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown]],
+    ["../../../../services/catalyst/shop/src/reported.rs", [ERROR_COPY.reported, ERROR_COPY.reportedUnknown]],
+    ["../../../../services/catalyst/shop/src/market/moderation.rs", [ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown]],
   ])("is the node's own sentence in %s", (file, lines) => {
-    const source = readFileSync(join(__dirname, "../../../../services/catalyst/shop/src", file), "utf8");
+    const source = readFileSync(join(__dirname, file), "utf8");
     for (const line of lines) expect(source).toContain(`#[error("${line}")]`);
   });
 
