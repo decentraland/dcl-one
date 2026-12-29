@@ -50,6 +50,8 @@ export interface SceneRunBridge {
   /** Hot-reload: restart the scene as `reset` does, keeping the player where it is.
    * Takes `paused` and returns an id from the same sequence as `reset`. */
   reload(options?: { paused?: boolean }): number;
+  /** Ask the agent to pin the live scene instance, after the engine replaced the pinned one. */
+  repin(): void;
   disconnect(): void;
 }
 
@@ -69,6 +71,8 @@ export interface SceneRunBridgeOptions {
    * animation pause (#1421) exactly when the scene is ready.
    */
   onResetComplete?: (result: ResetResult) => void;
+  /** Called with the agent's answer to `repin`. */
+  onRepinned?: (ok: boolean) => void;
   /**
    * Called when the agent reports a runtime error in the inspected scene
    * (`scene-error`): a throw in main() or a system (#1448). The host notifies the
@@ -95,7 +99,12 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
     for (const cb of [...stoppedHandlers]) cb(next);
   };
 
-  if (options.onResetComplete || options.onSceneError || options.onSceneLogs) {
+  if (
+    options.onResetComplete ||
+    options.onRepinned ||
+    options.onSceneError ||
+    options.onSceneLogs
+  ) {
     channel.onmessage = ({ data }: { data: unknown }) => {
       if (!data || typeof data !== 'object') return;
       const env = data as Partial<BusEnvelope>;
@@ -103,6 +112,8 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
       const msg = env.msg as AgentToPage;
       if (msg.kind === 'reset-complete') {
         options.onResetComplete?.({ ok: msg.ok, id: msg.id, reloaded: msg.reloaded !== false });
+      } else if (msg.kind === 'scene-repinned') {
+        options.onRepinned?.(msg.ok);
       } else if (msg.kind === 'scene-error') {
         options.onSceneError?.(msg.message);
       } else if (msg.kind === 'scene-logs') {
@@ -146,6 +157,10 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
     markRunPending: () => setStopped(false),
     reset: options => restart('reset-scene', options),
     reload: options => restart('reload-scene', options),
+    repin: () => {
+      const envelope: BusEnvelope = { to: 'scene', msg: { kind: 'repin-scene' } };
+      channel.postMessage(envelope);
+    },
     disconnect: () => {
       stoppedHandlers.clear();
       if (channel.onmessage) channel.onmessage = null;

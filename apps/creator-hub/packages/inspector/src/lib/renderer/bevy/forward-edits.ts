@@ -1,3 +1,4 @@
+import { isPinnedSceneGone } from '@dcl/inspector-bevy-protocol';
 import type { ComponentDefinition, Entity } from '@dcl/ecs';
 import { CrdtMessageType } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
@@ -151,7 +152,7 @@ export interface ForwardEditBridgeOptions {
    * the first command. Defaults to polling the engine until its scene has settled
    * (see {@link SCENE_SETTLED_POLL_MS}).
    */
-  waitForScene?: () => Promise<void>;
+  waitForScene?: (isReleased: () => boolean) => Promise<void>;
   /**
    * Whether the scene is currently frozen (paused). Read when forwarding arms so
    * animations that loaded playing are paused to match the editor's default-frozen
@@ -180,6 +181,9 @@ export interface ForwardEditBridgeOptions {
   /** Reload the scene from its bundle, keeping the run state. Called when an entity
    * this bridge deleted in the engine is restored at the same id. */
   requestReload?: (reason: string) => void;
+  /** A command was refused because the engine replaced the pinned scene instance. It and
+   * every later command are held until a settled scene is pinned again, then sent. */
+  onSceneLost?: (command: string) => void;
 }
 
 /**
@@ -212,6 +216,9 @@ const SCENE_SETTLED_POLL_MS = 250;
  * reject every one, and a realm that loads late still needs them.
  */
 const SCENE_SETTLED_LIMIT_MS = 60_000;
+
+/** How often one command is sent again after losing its scene, before it is reported. */
+const LOST_SCENE_RETRIES = 3;
 
 /** How `ensureInstantiated` found or made an entity in the engine. */
 type Instantiation = 'known' | 'created' | 'collided' | 'failed';
@@ -257,6 +264,9 @@ export interface ForwardEditBridge {
    * animation overrides so they survive the reload. `id`: the reload that landed;
    * without one, the oldest reload still running. */
   reconcileAfterReload(id?: number): void;
+  /** Send the edits held since the scene was lost: a live one is pinned and has started.
+   * One that was playing resumes at once, so waiting to see it frozen could miss that. */
+  releaseHeldEdits(): void;
   /** Draw an entity with another model file, or with null its own again, without
    * touching the scene: an editor tool's live preview. */
   setGltfOverride(entity: Entity, src: string | null): void;
@@ -279,12 +289,12 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   let disposed = false;
   const baseSend =
     options.send ?? ((cmd: string, args: string[]) => consoleCommand(engineWindow, cmd, args));
-  const waitForSettledScene = async (): Promise<void> => {
+  const waitForSettledScene = async (isReleased: () => boolean): Promise<void> => {
     const askedAt = Date.now();
     let startingSince: number | null = null;
     let failed = false;
     let reported = false;
-    while (!disposed) {
+    while (!disposed && !isReleased()) {
       let problem: unknown;
       try {
         const stats = await baseSend('scene_stats', []);
@@ -297,7 +307,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         if (!failed) console.debug('[bevy] holding edits until the scene loads:', error);
         failed = true;
       }
-      if (disposed) return;
+      if (disposed || isReleased()) return;
       if (Date.now() - (startingSince ?? askedAt) >= SCENE_SETTLED_LIMIT_MS) {
         if (!reported) onError('scene_stats', problem);
         reported = true;
@@ -308,11 +318,35 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   };
   const waitForScene = options.waitForScene ?? waitForSettledScene;
   let sceneSettled: Promise<void> | null = null;
+  let releaseHeld = () => {};
+  const holdUntilSettled = (): Promise<void> => {
+    let released = false;
+    const release = new Promise<void>(resolve => {
+      releaseHeld = () => {
+        released = true;
+        resolve();
+      };
+    });
+    return Promise.race([waitForScene(() => released), release]);
+  };
   const sendUnlessDisposed = (cmd: string, args: string[]): Promise<string> =>
     disposed ? Promise.resolve('') : baseSend(cmd, args);
-  const send = (cmd: string, args: string[]): Promise<string> => {
-    sceneSettled ??= waitForScene();
-    return sceneSettled.then(() => sendUnlessDisposed(cmd, args));
+  const send = async (
+    cmd: string,
+    args: string[],
+    retries = LOST_SCENE_RETRIES,
+  ): Promise<string> => {
+    const settled = (sceneSettled ??= holdUntilSettled());
+    await settled;
+    try {
+      return await sendUnlessDisposed(cmd, args);
+    } catch (error) {
+      if (disposed || retries === 0 || !isPinnedSceneGone(error)) throw error;
+      // The first command refused starts a new hold; the others join it.
+      if (sceneSettled === settled) sceneSettled = null;
+      options.onSceneLost?.(cmd);
+      return send(cmd, args, retries - 1);
+    }
   };
   const onError =
     options.onError ??
@@ -1386,6 +1420,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       else reloadDeleteSerials.delete(id);
     },
     reconcileAfterReload,
+    releaseHeldEdits: () => releaseHeld(),
     setGltfOverride: (entity, src) => {
       if (src === null) {
         if (!gltfOverrides.delete(entity)) return;

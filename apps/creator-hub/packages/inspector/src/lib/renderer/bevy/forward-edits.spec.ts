@@ -136,6 +136,101 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when the engine replaced the pinned scene instance', () => {
+    const FROZEN = 'tick: 3\nstatus: blocked({"frozen"})\nbroken: false';
+    let pinned: boolean;
+    let status: string;
+    let accepted: Array<{ cmd: string; args: string[] }>;
+    let lost: string[];
+    let errors: string[];
+    let losing: ReturnType<typeof createForwardEditBridge>;
+    let ground: Entity;
+
+    const shownModels = () =>
+      accepted
+        .filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer')
+        .map(s => JSON.parse(s.args[2]).src);
+
+    const paint = async (src: string) => {
+      components.GltfContainer(ctx.engine).createOrReplace(ground, { src });
+      await ctx.engine.update(1);
+      await vi.advanceTimersByTimeAsync(300);
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, 'debug').mockImplementation(() => {});
+      pinned = true;
+      status = FROZEN;
+      accepted = [];
+      lost = [];
+      errors = [];
+      ground = ctx.engine.addEntity();
+      losing = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        send: async (cmd, args) => {
+          if (!pinned) {
+            throw new Error('active inspection scene no longer exists; use /set_scene to update');
+          }
+          if (cmd === 'scene_stats') return status;
+          accepted.push({ cmd, args });
+          return '';
+        },
+        onSceneLost: cmd => lost.push(cmd),
+        onError: label => errors.push(label),
+      });
+      await paint('ground.1.glb');
+      pinned = false;
+    });
+
+    afterEach(() => {
+      losing.disconnect();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('should hold the refused edits and send them, in order, once a scene is pinned', async () => {
+      await paint('ground.2.glb');
+      await paint('ground.3.glb');
+      expect(lost).toEqual(['scene_content']);
+      expect(shownModels()).toEqual(['ground.1.glb']);
+
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels()).toEqual(['ground.1.glb', 'ground.2.glb', 'ground.3.glb']);
+      expect(errors).toEqual([]);
+    });
+
+    it('should send them once the scene is pinned again, even if it plays already', async () => {
+      await paint('ground.2.glb');
+      status = 'tick: 9\nstatus: running\nbroken: false';
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels()).toEqual(['ground.1.glb']);
+
+      losing.releaseHeldEdits();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(shownModels()).toContain('ground.2.glb');
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(errors).toEqual([]);
+    });
+
+    it('should notice a second loss too', async () => {
+      await paint('ground.2.glb');
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      pinned = false;
+      await paint('ground.3.glb');
+      expect(lost).toHaveLength(2);
+
+      pinned = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(shownModels().at(-1)).toBe('ground.3.glb');
+    });
+  });
+
   describe('when an entity is deleted', () => {
     it('should send delete_entity', async () => {
       const entity = ctx.engine.addEntity();

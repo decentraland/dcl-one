@@ -1,3 +1,4 @@
+import { isPinnedSceneGone } from '@dcl/inspector-bevy-protocol';
 import type { Entity } from '@dcl/ecs';
 import { InputAction, PointerEventType } from '@dcl/ecs';
 
@@ -43,6 +44,7 @@ import { createHoverHintBridge } from './hover-hint-bridge';
 import { createPreviewBridge } from './preview-bridge';
 import { createSceneBaseBridge } from './scene-base-bridge';
 import { createSceneConsole } from './scene-console';
+import { createSceneRecovery } from './scene-recovery';
 import { createSceneRunBridge } from './scene-run-bridge';
 import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
@@ -264,7 +266,8 @@ export function registerBevyRenderer(): void {
         let reply: string;
         try {
           reply = await consoleCommand(liveEngineWindow, 'scene_entities', []);
-        } catch {
+        } catch (error) {
+          if (isPinnedSceneGone(error)) sceneRecovery.noteLost('scene_entities');
           return; // no scene pinned yet / query failed — keep the current floor
         }
         const max = parseMaxLiveEntityId(reply);
@@ -277,6 +280,7 @@ export function registerBevyRenderer(): void {
 
       const rewireEngineBindings = (engineWindow: typeof engine.engineWindow) => {
         forwardBridge?.disconnect();
+        sceneRecovery.reset();
         // A rebooted engine reloaded the scene: its first entity list must trigger a
         // re-read even when it matches the list from before the reboot.
         lastSceneEntities = null;
@@ -309,6 +313,7 @@ export function registerBevyRenderer(): void {
           isStopped: () => sceneRunBridge.isStopped(),
           hideCameraAttachments: isEditingWithFreeCamera,
           requestReload: reason => buildReload.requestReload(reason),
+          onSceneLost: command => sceneRecovery.noteLost(command),
         });
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged
@@ -563,7 +568,9 @@ export function registerBevyRenderer(): void {
         // for a beat) and release the Play guard (#1420: a fast Stop→Play no longer
         // lands on an unpinned scene). reconcileAfterReload re-freezes animations as
         // part of re-applying overrides.
+        onRepinned: ok => sceneRecovery.noteRepinned(ok),
         onResetComplete: ({ id, reloaded }) => {
+          sceneRecovery.noteReloadEnded(id, reloaded);
           if (!reloaded) {
             forwardBridge?.noteReloadAborted(id);
             bevy.notifyResetComplete();
@@ -599,6 +606,27 @@ export function registerBevyRenderer(): void {
           }
           // Land in the stopped/frozen state (button reads Play), without a reload.
           if (bevy.sceneRun.isRunning()) bevy.sceneRun.setRunning(false);
+        },
+      });
+      const sceneRecovery = createSceneRecovery({
+        repin: () => sceneRunBridge.repin(),
+        onRecovered: () => {
+          // The new instance runs from its initial state and froze itself, as after a reboot.
+          sceneRunBridge.markRestarted();
+          forwardBridge?.releaseHeldEdits();
+          forwardBridge?.reconcileAfterReload();
+          // The live meshes and copies were drawn on the instance that is gone.
+          toolSurface.resend();
+          entityHulls.clear();
+          sceneRunBridge.setRunning(sceneRunBridge.isRunning());
+        },
+        onFailed: () => {
+          void getSceneClient()?.pushNotification({
+            severity: 'error',
+            message: "Your edits aren't showing in the 3D view",
+            description: 'They are still saved. Close and reopen the scene to see them.',
+            duration: 0,
+          });
         },
       });
       const offSceneConsole = sceneRunBridge.onStoppedChange(sceneConsole.setStopped);
@@ -733,6 +761,7 @@ export function registerBevyRenderer(): void {
         sceneRunBridge.setRunning(false);
         const resetId =
           player === 'spawn' ? sceneRunBridge.reset({ paused }) : sceneRunBridge.reload({ paused });
+        sceneRecovery.noteReloadStarted(resetId);
         avatarHitboxes?.refresh();
         // Edits from here until reset-complete are not in the bundle it reloads.
         forwardBridge?.noteReloadStarted(resetId);
@@ -864,6 +893,7 @@ export function registerBevyRenderer(): void {
           disconnectBrokenAssets();
           avatarHitboxes?.disconnect();
           offSceneConsole();
+          sceneRecovery.reset();
           sceneRunBridge.disconnect();
           cameraBridge.disconnect();
           dropPoint.disconnect();

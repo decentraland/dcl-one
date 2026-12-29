@@ -69,6 +69,25 @@ describe('createSceneRunBridge', () => {
     });
   });
 
+  describe('when the pinned scene instance is gone', () => {
+    it('should ask the agent to pin the live one, and report its answer', () => {
+      const answers: boolean[] = [];
+      const channel = {
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+      };
+      const repinning = createSceneRunBridge({ channel, onRepinned: ok => answers.push(ok) });
+      repinning.repin();
+      expect(posted).toEqual([{ to: 'scene', msg: { kind: 'repin-scene' } }]);
+
+      channel.onmessage?.({ data: { to: 'page', msg: { kind: 'scene-repinned', ok: true } } });
+      channel.onmessage?.({ data: { to: 'page', msg: { kind: 'scene-repinned', ok: false } } });
+      expect(answers).toEqual([true, false]);
+      repinning.disconnect();
+    });
+  });
+
   describe('when a paused scene is reloaded', () => {
     beforeEach(() => {
       bridge.setRunning(true);
