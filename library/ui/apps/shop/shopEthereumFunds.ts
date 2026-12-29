@@ -120,11 +120,12 @@ export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined
 }
 
 /**
- * " · you have 0.05" after a figure, joined so that a narrow row breaks only before "you" ("Up to 0.0064 ETH ·" /
- * "you have 0.05"): the dot stays with the figure and the balance stays whole.
+ * " · you have 0.05" after a figure, with what the account has kept whole: a row breaks before "you" while the dot fits at
+ * the end of its line ("Up to 0.0064 ETH ·" / "you have 0.05"), and before the dot only where it doesn't, so a figure never
+ * parts from its unit ("Up to 0.0064 ETH" / "· you have 0.0004" beside Buy ETH).
  */
 export function youHave(held: string): string {
-  return `\u00a0· you\u00a0have\u00a0${held}`
+  return ` · you\u00a0have\u00a0${held}`
 }
 
 /** A MANA balance cut to two decimals; under a hundredth it reads "< 0.01". */
