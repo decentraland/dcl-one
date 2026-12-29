@@ -649,6 +649,21 @@ describe("without a connection, or the page", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(RETRY);
   });
 
+  it.each([
+    ["web3", RETRY],
+    ["web2", "We couldn't turn this off right now. Try again later. It's still on."],
+  ] as const)("asks for nothing by itself when the connection goes and comes back while the signature is prepared (%s)", async (session, said) => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    const demo = open({ session }, (d) => allow(d, 137, MARKET));
+    const target = await button(V3);
+    await checked();
+    const code = demo.chain.code.bind(demo.chain);
+    demo.chain.code = async (...args) => (onlineManager.setOnline(false), onlineManager.setOnline(true), code(...args));
+    await press(target);
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
+    expect([prompts(demo), demo.relay.posts]).toEqual([0, []]);
+  });
+
   it("doesn't say it didn't go through when pressed offline after one that may have", async () => {
     onTestFinished(() => onlineManager.setOnline(true));
     const demo = open({ walletChainId: 1 }, (d) => allow(d, 1, BIDS));

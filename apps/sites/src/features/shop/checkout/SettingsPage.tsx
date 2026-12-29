@@ -333,8 +333,9 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
     const unsubscribe = onlineManager.subscribe((online) => {
       connected &&= online;
     });
-    // Begun with the press, so a page that goes while it looks sends nothing.
-    const review = attempts.begin();
+    // Begun with the press, so a page that goes while it looks sends nothing. It ends with the connection too: it is read
+    // right before each request, after what is read to sign.
+    const review = liveWhile(attempts.begin(), () => connected);
     const pressedAt = Date.now();
     pressed.current = true;
     setBusy(true);
