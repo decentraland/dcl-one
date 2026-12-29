@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { CASES } from "./cases.mts";
+import { SEPOLIA_LAND } from "./contracts.mts";
+import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { onPaper, SCENARIOS, startsBlocked, useCaseOf } from "./scenarios.mts";
+import { onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Person } from "./scenarios.mts";
+import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
   it("have a number each", () => assert.equal(new Set(list.map((s) => s.uc)).size, list.length));
@@ -100,5 +103,49 @@ describe("the use cases that wait for something", () => {
   });
   it("have a window for each person who acts before the block", () => {
     for (const s of CASES.filter((c) => !startsBlocked(c))) assert.ok(s.roles.a ?? s.roles.b, s.id);
+  });
+});
+
+describe("shownAsOwner", () => {
+  const b = { name: "B", address: `0x${"bb".repeat(20)}` } as unknown as Person;
+  const land: Token = { contract: SEPOLIA_LAND, tokenId: "7" };
+  /** The Shop naming `owner`, on a site that has read who owns each LAND up to `read`. The chain is at block 100. */
+  async function shows(t: TestContext, owner: string, read: number | null | undefined, token = land) {
+    const [asked, waited] = [[] as string[], [] as string[]];
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      asked.push(new URL(url).pathname);
+      if (!url.includes("land-authz")) return Response.json({ data: [{ nft: { name: "", owner }, order: null }] });
+      return read === undefined ? new Response(null, { status: 503 }) : Response.json({ cursor: { foldedBlock: read } });
+    });
+    const wait = async (what: string, probe: () => Promise<unknown>) => {
+      waited.push(what);
+      const got = await probe();
+      if (got === undefined) throw new Error(`timed out: ${what}`);
+      return got;
+    };
+    const told = await shownAsOwner({ sites: "https://testnet.example.com", chain: { getBlockNumber: async () => 100n } } as never, { wait } as never, token, b).then(() => "shown", (e: Error) => e);
+    return { told, waited: waited.length, status: asked.filter((p) => p === "/lambdas/land-authz/status").length };
+  }
+  const other = `0x${"aa".repeat(20)}`;
+  it("takes the Shop's word as soon as it names the new owner", async (t) => assert.deepEqual(await shows(t, b.address, undefined), { told: "shown", waited: 2, status: 0 }));
+  it("waits while the site hasn't read that far, or doesn't say how far", async (t) => {
+    for (const [read, says] of [[99, /up to block 99, and B got this one by block 100/], [null, /up to no block that it says/], [undefined, /up to no block that it says/]] as const) {
+      const { told } = await shows(t, other, read);
+      assert.ok(told instanceof Waiting);
+      assert.match(told.message, says);
+    }
+  });
+  it("fails once the site has read it, and still names another", async (t) => {
+    const { told } = await shows(t, other, 100);
+    assert.ok(told instanceof Error && !(told instanceof Waiting));
+    assert.match(told.message, /to show B as the owner/);
+  });
+  it("ends at the wallet's refusal, whatever it waits for", async () => {
+    const wait = () => Promise.reject(new Held("the wallet declined"));
+    await assert.rejects(shownAsOwner({ sites: "", chain: { getBlockNumber: async () => 100n } } as never, { wait } as never, land, b), Held);
+  });
+  it("asks nothing of the LAND index for a wearable", async (t) => {
+    const { told, status } = await shows(t, other, 99, { contract: `0x${"cc".repeat(20)}`, tokenId: "7" });
+    assert.deepEqual([told instanceof Waiting, status], [false, 0]);
   });
 });

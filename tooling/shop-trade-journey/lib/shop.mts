@@ -341,12 +341,15 @@ export async function payCartWithMana(page: Page, tools: StepTools): Promise<voi
 }
 
 /** What the Shop's API answers on `path`, or undefined while it does not answer. */
-export async function shopApi<T>(sites: string, path: string): Promise<T | undefined> {
-  const res = await fetch(`${sites}/shop-api/v1/${path}`, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+async function answer<T>(url: string): Promise<T | undefined> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
   if (res?.ok) return (await res.json()) as T;
   await res?.body?.cancel();
   return undefined;
 }
+export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/shop-api/v1/${path}`);
+/** The last block whose LAND and Estate owners the site shows, or undefined while it doesn't say. */
+export const landReadTo = async (sites: string) => (await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`))?.cursor?.foldedBlock ?? undefined;
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
 type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"]; rental?: { status?: string } | null };

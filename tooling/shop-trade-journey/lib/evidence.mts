@@ -49,6 +49,8 @@ export const untraced = new WeakSet<Page>();
 
 /** The run ends here: a wallet that holds declined what the scenario would have sent. */
 export class Held extends Error {}
+/** The run ends here too, and nothing failed: the site hasn't got as far as what the step checks. The run is blocked, with this as why. */
+export class Waiting extends Error {}
 /** What a step expects its wallet to be asked, where a run that sends nothing ends: it throws unless the request is the
  * right one, and says what it was. */
 export type Stops = (asked: Asked) => string;
@@ -331,6 +333,7 @@ export class Evidence {
     } catch (e) {
       failure = e;
       record.error = plainError(e);
+      if (e instanceof Waiting) record.aside = true;
     }
     // What a page asks for until the last picture is taken is still this step's.
     await this.#settled();
@@ -375,6 +378,7 @@ export class Evidence {
       }
     } else if (stops && !unasked && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
     else if (!unasked && record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    if (failure instanceof Waiting && record.aside) this.run.blocked = record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
@@ -386,7 +390,7 @@ export class Evidence {
     await this.#price();
     this.save();
     console.log(`${this.run.uc} • ${name} … ${record.ok ? "ok" : record.stopped ? "stopped before sending" : record.aside ? "side check failed" : "FAILED"} (${duration(record.ms)})${record.detail ? ` ${maskAddresses(record.detail)}` : ""}${record.error ? `\n  ${maskAddresses(record.error.split("\n")[0]!)}` : ""}`);
-    if (failure && (onFailure === "ends" || record.stopped)) throw failure;
+    if (failure && (onFailure === "ends" || record.stopped || failure instanceof Waiting)) throw failure;
   }
 
   /** Makes the planned step called `name` the next one: what a run that broke still has to clean up. */

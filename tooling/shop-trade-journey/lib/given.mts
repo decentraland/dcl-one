@@ -9,8 +9,8 @@ import { moveToken } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { inbox, newNotice } from "./notifications.mts";
 import { AMOY, type Place } from "./places.mts";
-import { aboutNow, checkSale, holdsOffer, INDEXED_MS, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
-import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { aboutNow, checkSale, holdsOffer, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, shownAsOwner, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
+import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenUrl, type Token } from "./shop.mts";
 import { seesApproval } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { signs } from "./stops.mts";
@@ -27,7 +27,7 @@ async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string)
   const theirs = own || !other.wallet ? undefined : await free(other);
   if (!theirs) return own;
   await moveToken(c, other, theirs, x.address);
-  await s.wait(`the Shop to show that ${x.name} holds it`, async () => ((await tokenRecord(c.sites, theirs))?.owner === lower(x.address) ? true : undefined), INDEXED_MS);
+  await shownAsOwner(c, s, theirs, x);
   s.note(`${x.name} had none, so ${other.name} gave it one`);
   return theirs;
 }
