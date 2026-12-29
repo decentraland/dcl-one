@@ -167,7 +167,8 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
               </Button>
             }
           >
-            You need more ETH on Ethereum to pay the network fee. {rows.eth.detail.replace("\n", " ")}
+            You need more ETH on Ethereum to pay the network fee. <br />
+            <DetailLines text={rows.eth.detail} />
           </Alert>
           {operatorRead}
         </>
@@ -324,6 +325,19 @@ const CHECKING_AGAIN = "Checking the rental again before it is sent…";
 
 /** The ETH unit the fee is shown to (four decimals), which its dollars are worked out from. */
 const FEE_UNIT = 10n ** 14n;
+
+/** A check's detail on two lines, as the balances screen draws it: about the fee, then the most and the balance. A space
+ * before the break keeps the two apart when read out. */
+function DetailLines({ text }: { text: string }) {
+  const [first, second] = text.split("\n");
+  if (second === undefined) return <>{text}</>;
+  return (
+    <>
+      {first} <br />
+      {second}
+    </>
+  );
+}
 
 /** The network fee of the rent's steps together: about it, in dollars when there is a rate, and at most. */
 function RentFee({ fee, usd }: { fee: { likely: bigint; max: bigint }; usd: ShopEthereumUsd }) {

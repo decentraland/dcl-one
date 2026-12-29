@@ -141,6 +141,8 @@ describe("an email account's rent on Ethereum", () => {
     await rent();
     const short = await screen.findByTestId("shop-rent-eth-short");
     expect(short).toHaveTextContent("You need more ETH on Ethereum to pay the network fee.");
+    // Its detail keeps its two lines: about the fee, then the most and the balance.
+    expect(short.querySelector("br")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.click(within(short).getByRole("button", { name: "Buy ETH" }));
     expect(await screen.findByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
