@@ -27,6 +27,7 @@ use crate::chain_index::names::{
 };
 
 use super::chain_walk::{self, CURSOR_COLUMNS, ChainNet, Cursor, INDEXER_NFT};
+use super::moderation::{Position, shown};
 use super::nft_index::Catalogue;
 #[cfg(test)]
 use super::nft_index::DCL_REGISTRAR;
@@ -181,14 +182,19 @@ pub(crate) async fn check(
 /// row meets: the fold writes a block number), so each owner is probed by
 /// `(owner, 'ethereum', registrar)` on that index rather than through all its
 /// tokens on `nft_owner_idx`.
-const OWNED_NAMES_SQL: &str = "\
+fn owned_names_sql() -> String {
+    format!(
+        "\
 SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
        o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
 FROM shop.nft n \
-LEFT JOIN shop.nft_order o ON o.network = n.network AND o.contract_address = n.contract_address \
+LEFT JOIN {orders} o ON o.network = n.network AND o.contract_address = n.contract_address \
     AND o.token_id = n.token_id AND o.status = 'open' AND o.expires_at > $3 AND o.seller = n.owner \
 WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.transferred_block >= 0 \
-  AND n.ens_subdomain IS NOT NULL";
+  AND n.ens_subdomain IS NOT NULL",
+        orders = shown(Position::NftOrder)
+    )
+}
 
 fn owned_name(r: &PgRow) -> Option<OwnedName> {
     Some(OwnedName {
@@ -199,7 +205,7 @@ fn owned_name(r: &PgRow) -> Option<OwnedName> {
     })
 }
 
-/// The NAMEs `owner` holds ([`OWNED_NAMES_SQL`]), read on `conn` in one
+/// The NAMEs `owner` holds ([`owned_names_sql`]), read on `conn` in one
 /// statement with the cursor.
 async fn owned_on(
     catalogue: Catalogue,
@@ -210,8 +216,9 @@ async fn owned_on(
     let now = Utc::now();
     let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{cursor} SELECT c.*, x.name, x.name_contract, x.name_token, x.price \
-         FROM c LEFT JOIN ({OWNED_NAMES_SQL}) x ON true \
+         FROM c LEFT JOIN ({owned}) x ON true \
          ORDER BY x.sort_key",
+        owned = owned_names_sql(),
         cursor = cursor_once("$2", "$4")
     )))
     .bind(vec![owner.to_lowercase()])
@@ -268,7 +275,7 @@ async fn holders_on(
     Ok((observed, out))
 }
 
-/// The NAMEs of many owners ([`OWNED_NAMES_SQL`]) in one statement on
+/// The NAMEs of many owners ([`owned_names_sql`]) in one statement on
 /// `conn`, for a caller that checks the cursor in the same snapshot (the
 /// profiles' and outfits' composite read): owner (lowercased) -> its NAMEs
 /// in the subgraph's order; an owner holding none is absent.
@@ -279,7 +286,8 @@ pub(crate) async fn read_owned_names_of(
 ) -> Result<HashMap<String, Vec<OwnedName>>, sqlx::Error> {
     let owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
     let read = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT x.* FROM ({OWNED_NAMES_SQL}) x ORDER BY x.owner, x.sort_key"
+        "SELECT x.* FROM ({}) x ORDER BY x.owner, x.sort_key",
+        owned_names_sql()
     )))
     .bind(&owners)
     .bind(catalogue.registrar())
@@ -289,7 +297,7 @@ pub(crate) async fn read_owned_names_of(
     Ok(group_by_owner(&rows))
 }
 
-/// The NAMEs of many `owners` ([`OWNED_NAMES_SQL`]), read on `conn` in one
+/// The NAMEs of many `owners` ([`owned_names_sql`]), read on `conn` in one
 /// statement with the cursor: owner (lowercased) -> its NAMEs in the
 /// subgraph's order, every requested owner present.
 async fn owned_of_on(
@@ -304,8 +312,9 @@ async fn owned_of_on(
     owners.dedup();
     let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{cursor} SELECT c.*, x.owner, x.name, x.name_contract, x.name_token, x.price \
-         FROM c LEFT JOIN ({OWNED_NAMES_SQL}) x ON true \
+         FROM c LEFT JOIN ({owned}) x ON true \
          ORDER BY x.owner, x.sort_key",
+        owned = owned_names_sql(),
         cursor = cursor_once("$2", "$4")
     )))
     .bind(&owners)
@@ -330,7 +339,7 @@ async fn owned_of_on(
     })
 }
 
-/// [`OWNED_NAMES_SQL`] rows (in owner, then subgraph order) grouped by the
+/// [`owned_names_sql`] rows (in owner, then subgraph order) grouped by the
 /// lowercased owner; a row without a NAME is skipped.
 fn group_by_owner(rows: &[PgRow]) -> HashMap<String, Vec<OwnedName>> {
     let mut out: HashMap<String, Vec<OwnedName>> = HashMap::new();
@@ -598,7 +607,7 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
         };
         let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "EXPLAIN (COSTS OFF) {}",
-            read(OWNED_NAMES_SQL)
+            read(&owned_names_sql())
         )))
         .bind(&owners)
         .bind(DCL_REGISTRAR)
@@ -629,7 +638,7 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
                 read(statement)
             )
         };
-        let new = rows(select(OWNED_NAMES_SQL)).await;
+        let new = rows(select(&owned_names_sql())).await;
         assert_eq!(new, rows(select(OLD_OWNED_NAMES_SQL)).await);
         // Each owner holds five NAMEs (g = o + 4000k).
         assert_eq!(new.len(), 500);

@@ -1530,6 +1530,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
     );
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
+    shop::market::moderation::follow(&jobs, &market.pool);
     explore
         .live
         .set_population(Arc::new(adapters::CommsPopulation::new(
@@ -1792,6 +1793,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .with_domains(ops::admin::console::Domains {
             credits: Some(stage5_ops.credits.clone()),
             price: Some(price.clone()),
+            market: Some(market.clone()),
             comms: Some(comms_stage.gatekeeper.clone()),
             social_rpc: Some(social.rpc.clone()),
             communities: Some(social.communities.clone()),

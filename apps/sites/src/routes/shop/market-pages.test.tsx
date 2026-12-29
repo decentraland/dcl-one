@@ -1903,7 +1903,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await waitFor(() => expect(send()).toBeEnabled());
         held = 150n * 10n ** 18n;
         fireEvent.click(send());
-        expect(await screen.findByText(/Your MANA balance changed, so nothing was sent/)).toBeInTheDocument();
+        expect(await screen.findByText(/Your open offers now add up to more than your MANA, so nothing was sent/)).toBeInTheDocument();
         expect(screen.getByText(BEYOND)).toHaveTextContent("180 MANA and you have 150");
         m.untouched();
         await waitFor(() => expect(send()).toBeEnabled());
@@ -2229,7 +2229,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["this offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
-        ["all of them", 100n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+        ["all of them", 100n, "Your open offers now add up to more than your MANA, so the offer wasn't sent. Check the amounts and send the offer again."],
       ])("says that the offer wasn't sent, not that nothing was, when the press that checks it finds too little MANA for %s", async (_, left, says) => {
         let held = 1000n;
         await confirming({ balance: () => held * WHOLE });
@@ -2450,7 +2450,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["no longer covers the offer", 50n, "You don't have enough MANA for this offer. The offer wasn't sent."],
-        ["no longer covers them all", 150n, "Your MANA balance changed, so the offer wasn't sent. Check the amounts and send the offer again."],
+        ["no longer covers them all", 150n, "Your open offers now add up to more than your MANA, so the offer wasn't sent. Check the amounts and send the offer again."],
       ])("goes back to the form when the balance %s once it was authorized", async (_, left, says) => {
         let held = 1000n;
         const m = await authorized({ balance: () => held * WHOLE });
@@ -2472,7 +2472,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       it("goes back to the form, with its date, when the Shop refuses it for ending too late", async () => {
         const m = await authorized({ refuses: "the trade must expire within 730 days" });
         press("Sign offer");
-        expect(await screen.findByText(/^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/)).toBeInTheDocument();
+        expect(await screen.findByText(/^That date is too far ahead\. Choose an earlier one, or check the date and time on this device\. The offer wasn't sent\.$/)).toBeInTheDocument();
         expect(screen.getByLabelText("Expiration date")).toBeInTheDocument();
         expect(screen.queryByText(/must expire within/)).toBeNull();
         expect(m.posted).toHaveLength(0);
@@ -2776,15 +2776,17 @@ describe("Accept a bid", () => {
     ["V2", CHAIN.POLYGON, "0xA40b1d129B8906888720686f3a01921ddF37716f", "https://polygonscan.com"],
     ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "https://polygonscan.com"],
     ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "https://etherscan.io"],
-  ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (_version, chainId, contract, explorer) => {
+  ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (version, chainId, contract, explorer) => {
     // While the permission is still being read, the wallet may ask for it.
     const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId }, false, STALL);
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
     expect(await within(confirm).findByTestId("shop-accept-approval")).toHaveTextContent(
-      "If you haven't approved it, your wallet will ask you to let the Marketplace transfer all your items in this collection until you revoke that permission.",
+      "If the Marketplace isn't authorized yet, your wallet will ask you to authorize it to transfer all your items in this collection. It stays authorized until you turn that off in Settings.",
     );
-    expect(within(confirm).getByRole("link", { name: "Decentraland Marketplace (opens in a new tab)" })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
+    // Each version is authorized on its own: an earlier one is named apart from the current one.
+    const name = version === "V3" ? "Decentraland Marketplace" : `Decentraland Marketplace ${version}`;
+    expect(within(confirm).getByRole("link", { name: `${name} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
     expect(wallet.sent).toEqual([]);
   });
 

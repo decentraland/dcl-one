@@ -1189,6 +1189,65 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
     audience_room(&body, &room.room);
 }
 
+/// A World whose name the node refuses is unknown to it: its link names the scene's place.
+/// So does the link of a World whose admission can't be read.
+#[tokio::test]
+async fn a_stream_link_shows_the_title_of_a_world_unless_the_node_refuses_it() {
+    use crate::access::{AccessType, WorldAdmission};
+    let Some(pool) = scratch().await else { return };
+    let world = WorldName::parse(&format!("casttitle{}.dcl.eth", tag())).unwrap();
+    seed_world(&pool, &world).await;
+    let scene_id = format!("bafkreititle{}", tag());
+    let room = resolved_room(RealmId::World(world.clone()), &scene_id, "3,4");
+    let place_id = format!("cast-title-{}", tag());
+    seed_world_place(&pool, &place_id, &world).await;
+    sqlx::query("UPDATE explore.place SET title = 'Cast Harbour' WHERE id = $1")
+        .bind(&place_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let metadata = json!({
+        "signer": SCENE_SIGNER,
+        "sceneId": scene_id,
+        "parcel": "3,4",
+        "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
+    });
+    let scene_place = place_of(&room);
+    let unread = crate::AuthorityNotEstablished::store_unavailable(
+        "worlds.worlds",
+        &sqlx::Error::PoolTimedOut,
+    );
+    for (admission, access_type, shown) in [
+        (
+            Some(WorldAdmission::Open(AccessType::AllowList)),
+            Ok(None),
+            "Cast Harbour",
+        ),
+        (
+            Some(WorldAdmission::Unknown),
+            Ok(None),
+            scene_place.as_str(),
+        ),
+        (None, Err(unread), scene_place.as_str()),
+    ] {
+        let policy = StubPolicy {
+            admin: PermissionDecision::Allowed,
+            admission,
+            access_type,
+            ..projection_policy()
+        };
+        let h = harness_with(pool.clone(), Some(room.clone()), policy, None).await;
+        let (status, body) = h
+            .signed(KEY, "GET", "/cast/generate-stream-link", &metadata, None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{admission:?}: {body}");
+        assert_eq!(body["placeName"], shown, "{admission:?}");
+        assert_eq!(body["placeId"], scene_place.as_str());
+        let key = body["streamingKey"].as_str().unwrap();
+        assert!(body["streamLink"].as_str().unwrap().ends_with(key));
+    }
+}
+
 #[tokio::test]
 async fn stream_links_are_refused_to_non_admins_and_platform_banned_callers() {
     let Some(pool) = scratch().await else { return };

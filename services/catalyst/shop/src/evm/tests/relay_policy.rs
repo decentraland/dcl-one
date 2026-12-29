@@ -870,3 +870,52 @@ async fn relay_policy_prices_a_bid_acceptance_at_its_mana_on_every_route() {
     }
     cleanup_user(&pool, &bid_seller).await;
 }
+
+/// The acceptance of a bid on a copy of a flagged item is neither forwarded nor recorded; it is
+/// relayed once the flag is cleared.
+#[tokio::test]
+async fn relay_policy_does_not_settle_a_sale_of_a_flagged_asset() {
+    use crate::market::moderation;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            ..Settings::for_tests()
+        },
+    ));
+    let (seller, calldata) = web_bid_accept();
+    let marketplace = OFF_CHAIN_MARKETPLACES[0];
+    let sold = crate::reported::relayed_assets(
+        137,
+        marketplace.parse().unwrap(),
+        &hex::decode(calldata.trim_start_matches("0x")).unwrap(),
+    )
+    .unwrap();
+    let [asset] = &sold[..] else {
+        panic!("one token is sold: {sold:?}")
+    };
+    // The token is copy 7 of item 2^255 / 2^216.
+    let (contract, item) = (asset.contract.to_string(), (1u64 << 39).to_string());
+    moderation::tests::flag(&pool, "matic", &contract, "item", &item).await;
+    let (status, body) = post_transaction(&app, &seller, marketplace, &calldata).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["message"],
+        moderation::Refusal::Flagged.to_string(),
+        "{body}"
+    );
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(row_count(&pool, &seller).await, 0, "nothing is reserved");
+
+    moderation::tests::clear(&pool, &contract).await;
+    let (status, body) = post_transaction(&app, &seller, marketplace, &calldata).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

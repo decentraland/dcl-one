@@ -377,14 +377,19 @@ describe("an email account's transfer on Ethereum", () => {
 
       it("should read the Estate again, then its transfer, on Try again after its fingerprint couldn't be read", async () => {
         const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
-        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] }, txUrl: "https://etherscan.io/tx/0x9" });
         estateHook.fingerprint = async () => {
           throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
         };
         open({ category: "estate" });
         await toAddress();
-        // Said on the failed screen, by its Try again.
-        expect(await screen.findByText("We couldn't read this Estate's parcels.")).toBeInTheDocument();
+        // Said on the failed screen in the warning box, the only box there, above the link; reading again may work, so it says
+        // to try again. The note about the fee stays a line.
+        const unread = await screen.findByText("We couldn't read this Estate's parcels. Try again.");
+        expect(unread.closest('[data-tone="warning"]')).not.toBeNull();
+        expect(document.querySelectorAll('[data-tone="warning"]')).toHaveLength(1);
+        expect(unread.compareDocumentPosition(screen.getByRole("link", { name: /Etherscan/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.getByText("On Ethereum the fee is paid even when a step fails.").closest("[data-tone]")).toBeNull();
         // The node answers again.
         let release!: () => void;
         estateHook.fingerprint = () => new Promise((resolve) => (release = () => resolve(FINGERPRINT)));
@@ -394,6 +399,20 @@ describe("an email account's transfer on Ethereum", () => {
         release();
         await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce());
         expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+      });
+
+      it("should say why a failed transfer can't be tried again yet without saying to try again, when its Estate's parcels changed", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
+        show({ review: null, send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 10n ** 14n }] } });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError(changed);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        const why = await screen.findByText(changed);
+        expect(why.closest('[data-tone="warning"]')).not.toBeNull();
+        expect(screen.queryByText(/Try again\./)).toBeNull();
       });
 
       it("should read the Estate again, then its transfer, on Try again of a lost transfer after its fingerprint couldn't be read", async () => {
@@ -415,6 +434,34 @@ describe("an email account's transfer on Ethereum", () => {
         release();
         await waitFor(() => expect(did.refresh).toHaveBeenCalledOnce(), { timeout: 2000 });
         expect(lastPurchase()).toMatchObject({ fingerprint: FINGERPRINT });
+      });
+
+      it("should say why a lost transfer's Try again can't go yet, wait while the Estate is read again, and say it again when that read fails too", async () => {
+        const { EstateCheckError } = await vi.importActual<typeof import("./useOfferedEstate")>("./useOfferedEstate");
+        const tryAgain = vi.fn();
+        show({ review: null, send: { kind: "unconfirmed" }, tryAgain, lost: true });
+        estateHook.fingerprint = async () => {
+          throw new EstateCheckError("We couldn't read this Estate's parcels.", true);
+        };
+        open({ category: "estate" });
+        await toAddress();
+        // Reading again may work: it says to try again, in the warning box.
+        const unread = await screen.findByText("We couldn't read this Estate's parcels. Try again.");
+        expect(unread.closest('[data-tone="warning"]')).not.toBeNull();
+        const button = screen.getByRole("button", { name: "Try again" });
+        expect(button).not.toHaveAttribute("aria-busy", "true");
+        // Read again, and its parcels changed: reading again won't help, so it doesn't say to try again.
+        let fail!: () => void;
+        const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
+        estateHook.fingerprint = () => new Promise((_, reject) => (fail = () => reject(new EstateCheckError(changed))));
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toHaveAttribute("aria-busy", "true"));
+        expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull();
+        fail();
+        expect(await screen.findByText(changed)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-busy", "true");
+        expect(did.refresh).not.toHaveBeenCalled();
+        expect(tryAgain).not.toHaveBeenCalled();
       });
 
       it("should not read a transfer that went through over its done screen once its fingerprint arrives", async () => {
@@ -657,17 +704,45 @@ describe("an email account's transfer on Ethereum", () => {
       expect(did.refresh).toHaveBeenCalledOnce();
     });
 
-    it("should keep the new fee's screen, never saying that nothing was sent, once a NAME's record went before its fee rose behind another send", async () => {
+    it("should keep a card purchase of ETH open for the new fee over that notice, with its result", async () => {
+      const feeMoved = { kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 0n } as const;
+      const dialog = open({ category: "parcel" });
+      fireEvent.click(within(await toReview()).getByRole("button", { name: "Transfer" }));
+      show({ review: null, send: feeMoved });
+      dialog.rerender();
+      fireEvent.click(await screen.findByRole("button", { name: "Buy ETH" }));
+      expect(await screen.findByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+      // Another tab's send is read while the order is open: the order's screen stays until it is closed.
+      show({ review: null, send: feeMoved, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
+      dialog.rerender();
+      expect(screen.getByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
+    });
+
+    it.each([
+      ["with the ETH it needs", 10n ** 18n, FUNDS],
+      // The read behind it couldn't tell the balance, which was short before: it isn't said to be unread.
+      ["with the ETH short and its balance unread", 0n, { mana: { needed: 0n, balance: null }, eth: null }],
+    ] as const)("should keep the new fee's screen, say that another transaction goes first with its link, and read again, once a NAME's record went before its fee rose behind another send, %s", async (_, ethBalance, funds) => {
       show({
         review: null,
-        send: { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n },
+        funds,
+        send: { kind: "fee-moved", steps: [{ step: "record", state: "confirmed", fee: 10n ** 14n }, { step: "transfer", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance },
         waitsForAnother: { txUrl: "https://etherscan.io/tx/0xd", earlierTransfer: false },
+        txUrl: "https://etherscan.io/tx/0x4ec0",
       });
       open();
       await toAddress();
-      expect(await screen.findByRole("button", { name: "Confirm the new fee" })).toBeInTheDocument();
+      const wait = await screen.findByText("Another transaction from your account is on its way, so the rest can't be sent yet. Check again once it ends.");
+      expect(wait).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View on Etherscan" })).toHaveAttribute("href", "https://etherscan.io/tx/0xd");
+      expect(screen.queryByText(/couldn't read your balance/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
       expect(screen.queryByRole("dialog", { name: "Another transaction is on its way" })).toBeNull();
       expect(screen.queryByText(/Nothing was sent for this one/)).toBeNull();
+      did.refresh.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(did.refresh).toHaveBeenCalledOnce();
     });
 
     it("should not say that nothing was sent once this try's record went: what that leaves is said instead, with no new try while it waits", async () => {
