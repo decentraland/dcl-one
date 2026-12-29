@@ -91,15 +91,33 @@ test('Jump triggers and held state follow the scene action stream', async (t) =>
   await t.test('a release before a completed second tap adds the air jump once', async () => {
     await stand()
     await step(dt, [down])
-    await apexOver(24)
-    // a repeated Down while the key is held is no new press
-    await step(dt, [down])
-    const heldApex = await apexOver(17)
+    const heldApex = await apexOver(42)
     assert.ok(heldApex >= 1.9 && heldApex <= 2.1, `one held jump should reach 2 m, got ${heldApex}`)
     await step(dt, [up, down, up])
     assert.equal(inputSystem.isPressed(jump), false)
     const secondApex = await apexOver(37)
     assert.ok(secondApex > 2.5, `the new press should have used the air jump, got ${secondApex}`)
+  })
+
+  await t.test('a held Jump released and pressed again in one frame adds the air jump', async () => {
+    await stand()
+    await step(dt, [down])
+    await apexOver(42)
+    // the engine sends a frame's presses before its releases
+    await step(dt, [down, up])
+    assert.equal(inputSystem.isPressed(jump), false)
+    const secondApex = await apexOver(37)
+    assert.ok(secondApex > 2.5, `the new press should have used the air jump, got ${secondApex}`)
+  })
+
+  await t.test('a second button bound to Jump adds the air jump while the first is held', async () => {
+    await stand()
+    await step(dt, [down])
+    await apexOver(42)
+    await step(dt, [down])
+    assert.equal(inputSystem.isPressed(jump), true)
+    const secondApex = await apexOver(37)
+    assert.ok(secondApex > 2.5, `the second button should have used the air jump, got ${secondApex}`)
   })
 
   await t.test('a released tap after two jumps leaves the glider closed', async () => {

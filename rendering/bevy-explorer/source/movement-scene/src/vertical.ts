@@ -559,6 +559,7 @@ export function endEngineMove(s: VState, grounded: boolean, castGrounded: boolea
 }
 
 function applyJumpAndGravity(noGravity: boolean) {
+  const pressed = inputSystem.isPressed(InputAction.IA_JUMP);
   const running = inputSystem.isPressed(InputAction.IA_MODIFIER) && (
     inputSystem.isPressed(InputAction.IA_FORWARD) || inputSystem.isPressed(InputAction.IA_BACKWARD)
     || inputSystem.isPressed(InputAction.IA_LEFT) || inputSystem.isPressed(InputAction.IA_RIGHT)
@@ -601,20 +602,8 @@ function applyJumpAndGravity(noGravity: boolean) {
     jumpStartHeight = playerPosition.y;
   }
 
-  const jump = InputAction.IA_JUMP;
-  const down = PointerEventType.PET_DOWN;
-  const up = PointerEventType.PET_UP;
-  let pressed = prevJumpPressed;
-  let started = false;
-  // Every Jump edge since the last tick, oldest first: a tap can begin and end between two ticks.
-  for (const { button, state } of inputSystem.getInputCommands()) {
-    if (button !== jump || (state !== down && state !== up)) continue;
-    const held = state === down;
-    started ||= held && !pressed;
-    pressed = held;
-  }
-  // Schedule at most one press for the next step. Height and gliding use the final held state.
-  if (started) {
+  // a press is due on the first step after this frame, also one released before this tick
+  if (inputSystem.isTriggered(InputAction.IA_JUMP, PointerEventType.PET_DOWN)) {
     vstate.triggerT = vstate.t;
     // the frames of this tick before the current one
     vstate.pressBack = Math.max(0, tickAdvance - frameTime);
