@@ -276,6 +276,22 @@
     border-radius: 0;
   }
 
+  /* Four-digit listing ranges share a line with both three-digit page numbers. */
+  .activity[data-tab="listings"] .footer {
+    gap: var(--dcl-space-8);
+  }
+
+  .activity[data-tab="listings"] .summary {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--dcl-font-size-body-xs);
+  }
+
+  .activity[data-tab="listings"] .footer nav {
+    flex-shrink: 0;
+  }
+
   .topBar {
     min-height: 0;
   }

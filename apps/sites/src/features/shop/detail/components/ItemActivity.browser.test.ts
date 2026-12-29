@@ -85,7 +85,12 @@ it.each([1280, 390])("keeps the listing rows and pager in place while page 208 l
     return {
       heights: [...table.querySelectorAll('[data-testid="activity-placeholder"]')].map(r => Math.round(r.getBoundingClientRect().height)),
       height: Math.round(table.getBoundingClientRect().height),
-      fits: nav.scrollWidth <= nav.clientWidth && nav.getBoundingClientRect().right <= innerWidth,
+      fits: nav.scrollWidth <= nav.clientWidth && nav.getBoundingClientRect().right <= innerWidth
+        && nav.parentElement.querySelector("p").scrollWidth <= nav.parentElement.querySelector("p").clientWidth
+        && [...nav.querySelectorAll("button")].every((button) => {
+          const box = button.getBoundingClientRect();
+          return box.left >= nav.getBoundingClientRect().left && box.right <= nav.getBoundingClientRect().right;
+        }),
       total: nav.parentElement.querySelector("p").innerText,
     };
   })()`);
