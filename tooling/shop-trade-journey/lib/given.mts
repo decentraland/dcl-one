@@ -10,7 +10,7 @@ import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { inbox, newNotice } from "./notifications.mts";
 import { AMOY, type Place } from "./places.mts";
 import { aboutNow, checkSale, holdsOffer, INDEXED_MS, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
-import { buyButton, idleToken, idleTokens, listToken, makeOffer, offersOn, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
 import { seesApproval } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { signs } from "./stops.mts";
@@ -20,13 +20,9 @@ const NOTICE_MS = 60_000;
 export const people = (c: Context) => [c.a, c.b].filter((x) => x?.page);
 export const otherThan = (c: Context, x: Person) => (x.name === c.a.name ? c.b : c.a);
 
-/** For a run that sends: a token of `x`'s that nobody has an offer on either, which would be taken for one of the run's.
- * When it has none, the other one gives it one of its own. */
-async function freeToken(c: Context, s: StepTools, x: Person, contract: string): Promise<Token | undefined> {
-  const free = async (who: Person) => {
-    for (const t of await idleTokens(c.sites, contract, who.address)) if ((await offersOn(c.sites, t))?.length === 0) return t;
-    return undefined;
-  };
+/** For a run that sends: a free token of `x`'s. When it has none, the other one gives it one of its own. */
+async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string): Promise<Token | undefined> {
+  const free = (who: Person) => freeToken(c.sites, contract, who.address);
   const [own, other] = [await free(x), otherThan(c, x)];
   const theirs = own || !other.wallet ? undefined : await free(other);
   if (!theirs) return own;
@@ -41,7 +37,7 @@ export const holds = (c: Context, x: Person, got: (t: Token) => void, of?: { con
   actor: "Chain",
   async run(s) {
     const contract = of?.contract ?? lower(c.item.contract);
-    const token = await (c.gas ? freeToken(c, s, x, contract) : idleToken(c.sites, contract, x.address));
+    const token = await (c.gas ? ownOrGiven(c, s, x, contract) : idleToken(c.sites, contract, x.address));
     if (!token) throw new Error(`${x.name} holds none`);
     const owner = await c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
     if (lower(owner) !== lower(x.address)) throw new Error(`the Shop says that ${x.name} holds ${named(token)}, and the chain says someone else does`);

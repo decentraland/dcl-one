@@ -346,9 +346,11 @@ const recordOf = (row: NftRow | undefined): TokenRecord | undefined => (row?.nft
 /** One token: its name, its owner and its open order, or undefined while the Shop does not know it. */
 export const tokenRecord = async (sites: string, t: Token) => recordOf((await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`))?.data?.[0]);
 
-/** The tokens of `contract` that `owner` holds and has not put up for sale or for rent. */
+/** The tokens of `contract` that `owner` holds and has not put up for sale or for rent. It fails when the Shop doesn't say: none is
+ * something else. */
 export async function idleTokens(sites: string, contract: string, owner: string): Promise<Token[]> {
-  const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data ?? [];
+  const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data;
+  if (!rows) throw new Error("the Shop doesn't say which tokens a wallet holds");
   return rows.flatMap((r) => (!r.order && r.rental?.status !== "open" && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
 }
 export const idleToken = async (sites: string, contract: string, owner: string): Promise<Token | undefined> => (await idleTokens(sites, contract, owner))[0];
@@ -356,6 +358,15 @@ export const idleToken = async (sites: string, contract: string, owner: string):
 export type Offer = { id: string; bidder: string; price: string };
 /** The open offers on a token, or undefined while the Shop does not answer. */
 export const offersOn = async (sites: string, t: Token) => (await shopApi<{ data?: { results?: Offer[] } }>(sites, `bids?contractAddress=${t.contract}&tokenId=${t.tokenId}&status=open&limit=100`))?.data?.results;
+/** An idle token of `owner` that nobody has an offer on either, which would be taken for one of the run's. */
+export async function freeToken(sites: string, contract: string, owner: string): Promise<Token | undefined> {
+  for (const t of await idleTokens(sites, contract, owner)) {
+    const offers = await offersOn(sites, t);
+    if (!offers) throw new Error("the Shop doesn't say what is offered for a token");
+    if (!offers.length) return t;
+  }
+  return undefined;
+}
 
 export type ItemRow = { contractAddress: string; itemId: string; name: string; category: string; price: string; available: number; priceCurrency: string | null; tradeId?: string | null };
 /** The catalogue's items that `query` asks for. */

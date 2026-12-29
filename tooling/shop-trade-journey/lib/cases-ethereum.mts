@@ -13,7 +13,7 @@ import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } 
 import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { accepted, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, cancelOffer, finishSending, finishWith, idleToken, listToken, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
@@ -445,8 +445,8 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
           stops: letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA),
           asks: [letsSell(SEPOLIA_LAND, true, undefined, SEPOLIA), (asked) => accepts("offer", [{ asset: land, price: c.price }], true, SEPOLIA)(asked)],
           run: (s) => acceptOffer(c.a.page, c.sites, land, c.price, s),
-        }).slice(0, -1),
-        notified(c, c.b, "the offer accepted", accepted(() => land)),
+        }),
+        notified(c, c.b, "the offer was accepted", accepted(() => land)),
       ];
     },
   },
@@ -682,6 +682,8 @@ const AFTER_RENT = variants("UC-30", "Claim it back, or rent it again", [
       let land!: Token;
       return [
         wasRented(c, c.a, c.b, (t) => (land = t)),
+        // The batch that rented it out put this permission back to off, if that is how it was.
+        ...(c.gas ? [rentalsPermission(c, c.a, true)] : []),
         {
           name: "A signs another listing, with no fee", part: "when",
           actor: "A",
@@ -935,4 +937,9 @@ const NAMES = [
   ]),
 ];
 
-export const ON_ETHEREUM: readonly Scenario[] = [...BUY_LAND, ...LANDS, ...NAMES].map((s) => ({ ...s, on: SEPOLIA }));
+/** What a run that sends does with a LAND starts with a free one, and each rental keeps one for its days. */
+const needsLand = (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
+  ...s,
+  pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, SEPOLIA_LAND, a)) && !(await freeToken(sites, SEPOLIA_LAND, b)) ? "a LAND of A's or B's that is not on sale, for rent, rented or with an offer on it" : null),
+});
+export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needsLand), ...NAMES].map((s) => ({ ...s, on: SEPOLIA }));

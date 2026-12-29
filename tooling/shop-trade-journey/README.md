@@ -224,6 +224,9 @@ A use case that sends goes on where it stops without `--spend-gas`:
   item of someone else's collection, and a wallet with no ETH.
 - A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
   rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
+- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. All of them in
+  one batch need three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a
+  comes after them.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before it.
 
