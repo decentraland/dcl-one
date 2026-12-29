@@ -168,6 +168,13 @@ describe('when the rent dialog shows the MANA approval', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(step.onContinue).toHaveBeenCalled()
   })
+
+  it('should say what else to do in the same notice, only while it confirms', () => {
+    const { rerender } = render(<ShopRentDialog item={ITEM} step={{ ...approval(false), hint: 'Reload the page.' }} onClose={() => {}} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/you can finish your rental here\. Reload the page\.$/)
+    rerender(<ShopRentDialog item={ITEM} step={{ ...approval(true), hint: 'Reload the page.' }} onClose={() => {}} />)
+    expect(screen.getByRole('status')).toHaveTextContent(/^Your MANA approval confirmed\. Continue to pay the rent\.$/)
+  })
 })
 
 describe('when the rent dialog shows an approval the rent goes on from by itself', () => {

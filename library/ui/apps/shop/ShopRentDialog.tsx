@@ -98,6 +98,8 @@ export type ShopRentStep =
       confirmed: boolean
       /** The approval's transaction, which View transaction opens. */
       txHref?: string
+      /** Said after it while it confirms, such as what to do if the wallet cancelled it. */
+      hint?: string
       /** The rent goes on by itself once it confirms: Back is off and the dialog can't be closed meanwhile. */
       locked?: boolean
       onContinue: () => void
@@ -388,6 +390,7 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
                 {step.locked
                   ? 'Your MANA approval is still confirming. Your rental is sent as soon as it does.'
                   : 'Your MANA approval is still confirming. Once it does, you can finish your rental here.'}
+                {step.hint ? ` ${step.hint}` : null}
               </Alert>
             )}
             {step.txHref ? (
@@ -433,15 +436,16 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
         balance != null || ethBalance != null ? (
           <>
             {balance != null ? (
-              <>
+              <span>
                 MANA balance: <span className={styles.balance}>{balance}</span>
-              </>
+                {ethBalance != null ? ' ·' : null}
+              </span>
             ) : null}
-            {balance != null && ethBalance != null ? ' · ' : null}
+            {balance != null && ethBalance != null ? ' ' : null}
             {ethBalance != null ? (
-              <>
+              <span>
                 ETH balance: <span className={styles.balance}>{ethBalance}</span>
-              </>
+              </span>
             ) : null}
           </>
         ) : undefined

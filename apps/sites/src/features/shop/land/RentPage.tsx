@@ -645,16 +645,10 @@ export default function RentPage(props: RentPageProps) {
         balance: balance.data != null ? manaText(balance.data) : undefined,
         confirmed: shown.kind === "approved",
         txHref: txHash ? txHref(chainId, txHash) : undefined,
+        hint: shownPending && !nonceKnown(shownPending.txHash) ? RELOAD_IF_CANCELLED.trim() : undefined,
         onContinue: () => setPhase({ kind: "ready", account }),
         onBack: () => setPhase({ kind: "confirm" }),
       };
-      notice = notices(
-        shownPending && !nonceKnown(shownPending.txHash) ? (
-          <Alert key="reload" tone="info" role="note">
-            {RELOAD_IF_CANCELLED.trim()}
-          </Alert>
-        ) : null,
-      );
     } else if ((shown.kind === "ready" || (shown.kind === "renting" && shown.at === "rent") || (shown.kind === "outcome" && shown.at === "rent") || (shownPending && shownPending.rented)) && details && stepPeriod) {
       step = {
         kind: "rent",
