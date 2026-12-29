@@ -556,6 +556,8 @@ function halfwayLeft(
 /** Why it stopped, and what that leaves a NAME (`left`, from `halfwayLeft`), or the account's other offers, with. */
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, left: string | null): string {
   const why = whyFailed(state, charged, purpose)
+  // The title and the step's row already say that the record wasn't taken over.
+  if (left && purpose === 'take-record' && state.reason === 'reverted') return left
   if (left) return `${why} ${left}`
   const offers = leavesOffers(purpose) && state.steps.some((step) => step.cleared)
   return offers ? `${why} ${OFFERS_LEFT}` : why

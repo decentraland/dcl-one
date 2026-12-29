@@ -797,6 +797,16 @@ describe('ShopEthereumSend', () => {
       expect(onTakeRecord).toHaveBeenCalledOnce()
     })
 
+    it.each([
+      ['open', 'The NAME is still yours, but another account decides where it points.'],
+      ['reading', "The ENS record wasn't taken over."]
+    ] as const)('should say only what is left when the network turned it down, with the record %s', (record, lead) => {
+      render(<ShopEthereumSend purpose="take-record" state={{ kind: 'failed', reason: 'reverted', steps: [{ step: 'take-record', state: 'failed', fee: micro(200) }] }} record={record} onClose={noop} />)
+      expect(screen.getByRole('dialog', { name: "The ENS record wasn't taken over" })).toBeInTheDocument()
+      expect(screen.getByText(lead)).toBeInTheDocument()
+      if (record === 'open') expect(said()).not.toContain("wasn't taken over")
+    })
+
     it('should offer to read again who has it when that is not known, and say nothing while it is read', () => {
       const onCheckRecord = vi.fn()
       const { rerender } = render(<ShopEthereumSend state={bought} record="unread" onTakeRecord={noop} onCheckRecord={onCheckRecord} onClose={noop} />)
