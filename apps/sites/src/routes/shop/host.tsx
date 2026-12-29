@@ -58,13 +58,21 @@ export function useSitesShopHost(): ShopWalletHost {
   const returnTo = useRef("");
   returnTo.current = `${location.pathname}${location.search}${location.hash}`;
   const { disconnect } = auth;
+  // A sign-in is ending: the login page opens once it has, so another press meanwhile, when nobody is signed in anymore, opens nothing.
+  const ending = useRef(false);
   return useMemo<ShopWalletHost>(() => {
     const walletKind = typeof window === "undefined" ? null : currentWalletKind(identity);
-    const signIn = (opts?: { returnTo?: string }) => openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
+    const signIn = (opts?: { returnTo?: string }) => {
+      if (!ending.current) openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
+    };
     // Signing in again leaves the page: Magic's logout gets to finish first, and the visitor comes back to where they pressed.
     const signInAfresh = (opts?: { returnTo?: string }) => {
+      if (ending.current) return;
+      ending.current = true;
       const redirectTo = opts?.returnTo ?? returnTo.current;
-      void disconnect().then(() => openSignIn({ redirectTo }));
+      void disconnect()
+        .finally(() => void (ending.current = false))
+        .then(() => openSignIn({ redirectTo }));
     };
     return {
       identity,

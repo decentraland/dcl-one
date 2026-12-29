@@ -75,6 +75,32 @@ describe("signing in while an account is signed in", () => {
     expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }]]);
   });
 
+  it("waits for the same sign-out when it is pressed again, though the account is gone by then", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "managed");
+    auth.disconnect.mockImplementationOnce(() => {
+      auth.identity = null;
+      return new Promise<void>((resolve) => (auth.finish = resolve));
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/shop/cart"]}>{children}</MemoryRouter>;
+    const { result, rerender } = renderHook(() => useSitesShopHost(), { wrapper });
+    act(() => result.current.onSignIn?.());
+    rerender();
+    expect(result.current.identity).toBeNull();
+    act(() => {
+      result.current.onSignIn?.();
+      result.current.onConnectWallet?.();
+      result.current.onSwitchAccount?.();
+    });
+    expect(auth.disconnect).toHaveBeenCalledOnce();
+    expect(auth.openSignIn).not.toHaveBeenCalled();
+    await act(async () => auth.finish!());
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }]]);
+    // A page that kept the visitor (a draft to save) can send them again.
+    act(() => result.current.onSignIn?.());
+    expect(auth.openSignIn).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps where its opener asks to come back to", async () => {
     signedInAs();
     recordSignIn(ACCOUNT, "managed");
