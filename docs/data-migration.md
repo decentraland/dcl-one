@@ -765,6 +765,14 @@ With `IMPOSTERS_DIR` unset, seed the evictable cache only.
 catalyst bvimposters seed "$IMPOSTER_ZIP_OUTPUT" --store-root "$BVIMPOSTERS_STORE_ROOT"
 ```
 
+Check the default store for `v1` coverage before releasing a native client,
+serving a web client that uses the engine's default imposter source, or
+enabling a mirror that points `BVIMPOSTERS_UPSTREAM_URL` there. Check the
+node's own store for a web client using the gateway's `/bvimposters`.
+Fetch a known occupied tile by its current key at each level in use and
+verify that the ZIP contains the matching spec, floor and any declared
+volume. An archive under an older path cannot satisfy that request.
+
 Check the DCL NAME reader with a known registered World and its current
 holder. When the local catalogue index is selected, a configured subgraph
 does not take over while the index is empty. A World owner operation can
