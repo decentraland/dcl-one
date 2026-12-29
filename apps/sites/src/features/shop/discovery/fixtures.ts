@@ -55,6 +55,8 @@ const base = {
   contractAddress: COLLECTION,
   tokenId: null,
   manaWei: null,
+  isSmart: false,
+  emoteLoop: null,
 };
 
 /** A creator's USD-pegged listing of item 7 ($1.15 = 12 credits): eligible primary. */
