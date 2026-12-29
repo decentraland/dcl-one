@@ -120,6 +120,22 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                         self.assertRegex(lines[number - 1], r'^if \[ "\$(\{avail:-0\}|available)" -l[te] \S.* \]; then$')
         self.assertGreaterEqual(seen, 12)
 
+    def test_frontend_main_push_keeps_the_other_gate_requirements(self):
+        for name in ('rust', 'clippy'):
+            self.assertIn("needs.changes.outputs.rust != 'false'", jobs()[name])
+        for name in ('smoke', 'tooling', 'web', 'index-verification'):
+            self.assertNotIn('needs.changes.outputs.rust', jobs()[name].split('    steps:', 1)[0])
+        script = textwrap.dedent(re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', jobs()['gate']).group(1))
+        for failure in (None, 'CHANGES', 'RUST', 'CLIPPY', 'SMOKE', 'TOOLING', 'WEB', 'INDEX_RESULT'):
+            with self.subTest(failure=failure):
+                env = dict(os.environ, GITHUB_EVENT_NAME='push', CHANGES='success', RUST='skipped',
+                           CLIPPY='skipped', SMOKE='success', WEB='success', TOOLING='success',
+                           INDEX_REQUIRED='true', INDEX_RESULT='success')
+                if failure:
+                    env[failure] = 'failure'
+                result = subprocess.run(['bash', '-ec', script], env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, failure is None)
+
     def test_rust_caches_dependencies_only_and_smoke_keeps_a_snapshot_on_both_platforms(self):
         rust, smoke = jobs()['rust'], jobs()['smoke']
         for job in (rust, smoke):

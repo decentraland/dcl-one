@@ -84,11 +84,12 @@ jobs:
           BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: python3 tooling/index-proof/inputs.py "$BASE" HEAD >> "$GITHUB_OUTPUT"
       - name: Select the jobs
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)
         id: plan
         env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
           CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
-        run: python3 tooling/dev-ci.py plan
+        run: python3 tooling/dev-ci.py plan --base "$BASE"
       - name: Select web unit coverage
         if: github.event_name == 'pull_request'
         id: web-coverage
@@ -102,8 +103,8 @@ jobs:
   rust:
     name: Rust tests
     needs: changes
-    # Runs whatever the plan's outcome unless it found nothing to test or no input of the Rust tests; without a
-    # plan (other events, a failed plan step) it runs. PRs run on Linux; main and the ci:macos label add macOS.
+    # A missing plan keeps the Rust jobs. Main can omit them for unreferenced frontend sources.
+    # Selected jobs use Linux on PRs. Main and the ci:macos label add macOS.
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}
     strategy:
       fail-fast: false
