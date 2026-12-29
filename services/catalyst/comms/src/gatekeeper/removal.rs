@@ -23,6 +23,11 @@ use crate::shared::now_utc;
 const PAGE: i64 = 16;
 const IDENTITIES: usize = 64;
 const QUANTUM: Duration = Duration::from_secs(20);
+/// How long one claim starts reading rooms, well inside [`QUANTUM`].
+const DISCOVERY: Duration = Duration::from_secs(2);
+/// The same for a cause that names its rooms: longer than one LiveKit request may take (5 s), so
+/// a room that does not answer leaves time for the next.
+const NAMED_DISCOVERY: Duration = Duration::from_secs(7);
 const CLAIM_SECONDS: i64 = 60;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -156,11 +161,10 @@ pub(super) async fn cancel_scene(
     Ok(())
 }
 
-/// Existing cross-owner callbacks become durable only after this insert succeeds.
-pub(super) async fn operator_block(pool: &PgPool, wallet: &Address) -> Result<(), sqlx::Error> {
-    let mut connection = pool.acquire().await?;
+/// Queues `wallet`'s removal from every live room, on the transaction that blocks it.
+pub async fn operator_block(tx: &mut PgConnection, wallet: &Address) -> Result<(), sqlx::Error> {
     root(
-        &mut connection,
+        tx,
         &key(&["block", wallet.as_str()]),
         "block",
         wallet.as_str(),
@@ -410,16 +414,28 @@ async fn progress(
     Ok(())
 }
 
-async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
+/// Saves where discovery stands and keeps the claim; `false` once the claim is lost.
+async fn save_discovery(pool: &PgPool, row: &Intent) -> Result<bool> {
+    let saved = sqlx::query("UPDATE social.livekit_removal_intents SET cursor_room=$5,cursor_sid=$6,cursor_identity=$7,scope=$8 WHERE root_key=$1 AND target_key=$2 AND generation=$3 AND claim_id=$4 AND claim_until>$9")
+        .bind(&row.root_key).bind(&row.target_key).bind(row.generation).bind(row.claim_id).bind(&row.cursor_room).bind(&row.cursor_sid).bind(&row.cursor_identity).bind(&row.scope).bind(now_utc()).execute(pool).await?.rows_affected();
+    Ok(saved == 1)
+}
+
+/// Reads rooms until all are read or `limit` has passed, going on past one it cannot
+/// read. A platform ban or block names no rooms, so its `scope` keeps the unread ones; any
+/// other cause has few and starts again from its first unread room.
+async fn discover(state: &CommsState, row: &Intent, limit: Duration) -> Result<()> {
     let actor = Address::parse(&row.wallet).map_err(|_| anyhow!("invalid removal wallet"))?;
     if !authorized(state, row, &actor).await? {
         return finish(&state.pool, row).await.map_err(Into::into);
     }
-    let service = state.room_service();
-    let mut rooms: Vec<String> = if matches!(row.cause_kind.as_str(), "platform" | "block") {
-        service.list_rooms().await.map_err(sfu)?
+    let everywhere = names_no_rooms(row);
+    let named: Vec<String> = serde_json::from_value(row.scope.clone())?;
+    let (mut rooms, mut unread) = if everywhere {
+        let listed = state.room_service().list_rooms().await.map_err(sfu)?;
+        (listed, named)
     } else {
-        serde_json::from_value(row.scope.clone())?
+        (named, Vec::new())
     };
     if row.cause_kind == "scene" {
         let audiences = super::streaming::cast::audience_rooms(&state.pool, &rooms).await?;
@@ -427,40 +443,109 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     }
     rooms.sort();
     rooms.dedup();
-    let room = if !row.cursor_sid.is_empty() {
-        rooms
-            .iter()
-            .find(|room| **room == row.cursor_room)
-            .or_else(|| {
-                rooms
-                    .iter()
-                    .find(|room| room.as_str() > row.cursor_room.as_str())
-            })
-    } else {
-        rooms
-            .iter()
-            .find(|room| room.as_str() > row.cursor_room.as_str())
-    };
-    let Some(room) = room else {
-        return finish(&state.pool, row).await.map_err(Into::into);
-    };
-    let info = service.get_room_info(room).await.map_err(sfu)?;
-    let Some(info) = info else {
-        return progress(&state.pool, row, room, "", "").await;
+    rooms.retain(|room| {
+        *room > row.cursor_room || (!row.cursor_sid.is_empty() && *room == row.cursor_room)
+    });
+    let earlier: Vec<_> = unread
+        .iter()
+        .filter(|room| !rooms.contains(room))
+        .cloned()
+        .collect();
+    rooms.extend(earlier);
+
+    let mut row = row.clone();
+    let mut failure = None;
+    let started = tokio::time::Instant::now();
+    for room in rooms {
+        let held = failure.is_some() && !everywhere;
+        if started.elapsed() >= limit {
+            // Only unread rooms are left: they wait for the retry delay.
+            if held || (failure.is_some() && room <= row.cursor_room) {
+                break;
+            }
+            let (room, sid, identity) = (&row.cursor_room, &row.cursor_sid, &row.cursor_identity);
+            return progress(&state.pool, &row, room, sid, identity).await;
+        }
+        let mut page = row.clone();
+        let read = loop {
+            match read_room(state, &page, &room).await {
+                // The cursor can't move here: back to an earlier room it would read the later
+                // ones again, and past a held one it would skip it.
+                Ok(Roster::More { sid, identity })
+                    if (held || room < row.cursor_room) && started.elapsed() < limit =>
+                {
+                    page.cursor_room.clone_from(&room);
+                    page.cursor_sid = sid;
+                    page.cursor_identity = identity;
+                }
+                read => break read,
+            }
+        };
+        match read {
+            Ok(Roster::ClaimLost) => return Ok(()),
+            Ok(Roster::More { sid, identity }) if !held => {
+                return progress(&state.pool, &row, &room, &sid, &identity).await;
+            }
+            Ok(_) => unread.retain(|name| *name != room),
+            Err(error) => {
+                failure = Some(error);
+                unread.retain(|name| *name != room);
+                unread.push(room.clone());
+            }
+        }
+        if everywhere {
+            row.scope = serde_json::json!(unread);
+        } else if failure.is_some() {
+            continue;
+        }
+        if room >= row.cursor_room {
+            row.cursor_room = room;
+            row.cursor_sid.clear();
+            row.cursor_identity.clear();
+        }
+        if !save_discovery(&state.pool, &row).await? {
+            return Ok(());
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => finish(&state.pool, &row).await.map_err(Into::into),
+    }
+}
+
+fn names_no_rooms(row: &Intent) -> bool {
+    matches!(row.cause_kind.as_str(), "platform" | "block")
+}
+
+enum Roster {
+    Read,
+    /// A full page, read up to `identity`.
+    More {
+        sid: String,
+        identity: String,
+    },
+    ClaimLost,
+}
+
+/// Queues the removal of the next [`IDENTITIES`] participants of `room` the cause applies to.
+async fn read_room(state: &CommsState, row: &Intent, room: &str) -> Result<Roster> {
+    let service = state.room_service();
+    let Some(info) = service.get_room_info(room).await.map_err(sfu)? else {
+        return Ok(Roster::Read);
     };
     let sid = info
         .get("sid")
         .and_then(Value::as_str)
         .filter(|sid| !sid.is_empty())
         .ok_or_else(|| anyhow!("room instance unknown"))?;
-    let after = if row.cursor_sid == sid {
+    let after = if row.cursor_room == room && row.cursor_sid == sid {
         row.cursor_identity.as_str()
     } else {
         ""
     };
     let mut participants = match service.list_participants(room).await {
         Ok(participants) => participants,
-        Err(RoomServiceError::NotFound) => return progress(&state.pool, row, room, "", "").await,
+        Err(RoomServiceError::NotFound) => return Ok(Roster::Read),
         Err(error) => return Err(sfu(error)),
     };
     participants.sort_by(|a, b| a.identity.cmp(&b.identity));
@@ -471,7 +556,7 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
         .collect();
     for participant in &batch {
         if !current(&state.pool, row).await? {
-            return Ok(());
+            return Ok(Roster::ClaimLost);
         }
         // A Cast watcher's identity is synthetic; its token carries the wallet.
         let actor = match address_from_identity(&participant.identity) {
@@ -490,18 +575,13 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
             add_target(state, row, room, sid, &participant.identity, &actor).await?;
         }
     }
-    if batch.len() == IDENTITIES {
-        progress(
-            &state.pool,
-            row,
-            room,
-            sid,
-            &batch.last().expect("full batch").identity,
-        )
-        .await
-    } else {
-        progress(&state.pool, row, room, "", "").await
-    }
+    Ok(match batch.last() {
+        Some(last) if batch.len() == IDENTITIES => Roster::More {
+            sid: sid.to_owned(),
+            identity: last.identity.clone(),
+        },
+        _ => Roster::Read,
+    })
 }
 
 async fn remove(state: &CommsState, row: &Intent) -> Result<()> {
@@ -581,7 +661,12 @@ async fn run_one(state: &CommsState, row: &Intent) -> Result<()> {
         return Ok(());
     }
     if row.target_key.is_empty() {
-        discover(state, row).await
+        let limit = if names_no_rooms(row) {
+            DISCOVERY
+        } else {
+            NAMED_DISCOVERY
+        };
+        discover(state, row, limit).await
     } else {
         remove(state, row).await
     }
@@ -872,6 +957,8 @@ mod tests {
         remove_entered: Arc<tokio::sync::Notify>,
         removed: Vec<String>,
         reads: usize,
+        /// A room whose roster fails, and after how long.
+        unreachable: Option<(&'static str, Duration)>,
     }
 
     fn complete_sfu_removal(fixture: &mut Sfu, body: &Value) -> axum::response::Response {
@@ -941,10 +1028,18 @@ mod tests {
                         });
                         return remote.await.expect("accepted test SFU operation completes");
                     }
-                    let mut fixture = fixture.lock();
-                    fixture.reads += 1;
                     let method = uri.path().rsplit('/').next().unwrap();
                     let room = body["room"].as_str().unwrap_or("");
+                    let unreachable = fixture.lock().unreachable;
+                    if let Some((name, after)) = unreachable
+                        && method == "ListParticipants"
+                        && name == room
+                    {
+                        tokio::time::sleep(after).await;
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let mut fixture = fixture.lock();
+                    fixture.reads += 1;
                     let response = match method {
                         "CreateRoom" => {
                             assert_eq!(body["emptyTimeout"], 60);
@@ -1008,9 +1103,21 @@ mod tests {
         Address::parse(&format!("0x00000000{}", Uuid::new_v4().simple())).unwrap()
     }
 
+    async fn block(pool: &PgPool, wallet: &Address) {
+        operator_block(&mut pool.acquire().await.unwrap(), wallet)
+            .await
+            .unwrap();
+    }
+
     async fn force_due(pool: &PgPool, root_key: &str) {
         sqlx::query("UPDATE social.livekit_removal_intents SET next_attempt_at=$2 WHERE root_key=$1 AND claim_id IS NULL")
             .bind(root_key).bind(now_utc()-chrono::Duration::seconds(1)).execute(pool).await.unwrap();
+    }
+
+    /// Keeps a failed root from being claimed again until [`force_due`]: its random retry delay may already have passed.
+    async fn hold_root(pool: &PgPool, root_key: &str) {
+        sqlx::query("UPDATE social.livekit_removal_intents SET next_attempt_at=$2 WHERE root_key=$1 AND target_key='' AND claim_id IS NULL")
+            .bind(root_key).bind(now_utc()+chrono::Duration::hours(1)).execute(pool).await.unwrap();
     }
 
     async fn step(state: &CommsState, root_key: &str) -> usize {
@@ -1036,7 +1143,7 @@ mod tests {
         let actor = wallet();
         let room = Uuid::new_v4().to_string();
         let root_key = key(&["block", actor.as_str()]);
-        operator_block(&pool, &actor).await.unwrap();
+        block(&pool, &actor).await;
         fixture.lock().rooms = serde_json::json!({"rooms":"unknown"});
         assert_eq!(step(&state, &root_key).await, 1);
         force_due(&pool, &root_key).await;
@@ -1069,7 +1176,7 @@ mod tests {
         assert_eq!(step(&state, &root_key).await, 0);
         // A malformed filtered room lookup must not finish the captured target.
         fixture.lock().rooms = serde_json::json!({"rooms":null});
-        assert_eq!(step(&state, &root_key).await, 2);
+        assert_eq!(step(&state, &root_key).await, 1);
         force_due(&pool, &root_key).await;
         fixture.lock().rooms = serde_json::json!({"rooms":[{"name":room,"sid":"SID"}]});
         fixture.lock().failures = 1;
@@ -1096,7 +1203,7 @@ mod tests {
         assert_eq!(fixture.lock().removed, vec![actual]);
         assert!(!current(&pool, &abandoned).await.unwrap());
         // A confirmed protobuf empty inventory is terminal; unlike malformed data.
-        operator_block(&pool, &actor).await.unwrap();
+        block(&pool, &actor).await;
         fixture.lock().rooms = serde_json::json!({});
         assert_eq!(step(&restarted, &root_key).await, 0);
         assert!(
@@ -1110,6 +1217,184 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_claim_reads_every_room_and_retries_only_the_unread_ones() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (state, fixture, server) = sfu_fixture(pool.clone()).await;
+        let actor = wallet();
+        let root_key = key(&["block", actor.as_str()]);
+        block(&pool, &actor).await;
+        let roster = |room: &str| serde_json::json!({"participants":[{"identity":format!("{}-{room}", actor.as_str())}]});
+        {
+            let mut f = fixture.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"},{"name":"c","sid":"C"},{"name":"d","sid":"D"}]});
+            for room in ["a", "c", "d"] {
+                f.rosters.insert(room.into(), roster(room));
+            }
+            f.rosters
+                .insert("b".into(), serde_json::json!({"participants":"unknown"}));
+        }
+        assert_eq!(step(&state, &root_key).await, 1);
+        let (cursor, unread): (String, Value) = sqlx::query_as("SELECT cursor_room,scope FROM social.livekit_removal_intents WHERE root_key=$1 AND target_key=''")
+            .bind(&root_key).fetch_one(&pool).await.unwrap();
+        assert_eq!((cursor.as_str(), unread), ("d", serde_json::json!(["b"])));
+        hold_root(&pool, &root_key).await;
+        assert_eq!(step(&state, &root_key).await, 0);
+        let mut removed = fixture.lock().removed.clone();
+        removed.sort();
+        assert_eq!(
+            removed,
+            ["a", "c", "d"].map(|room| format!("{}-{room}", actor.as_str()))
+        );
+
+        fixture.lock().rosters.insert("b".into(), roster("b"));
+        for _ in 0..2 {
+            force_due(&pool, &root_key).await;
+            assert_eq!(step(&state, &root_key).await, 0);
+        }
+        assert_eq!(fixture.lock().removed.len(), 4);
+        assert!(!current_root(&pool, &root_key).await);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_earlier_unread_room_is_paged_without_moving_the_cursor_back() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (state, fixture, server) = sfu_fixture(pool.clone()).await;
+        let actor = wallet();
+        let root_key = key(&["block", actor.as_str()]);
+        block(&pool, &actor).await;
+        {
+            let mut f = fixture.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
+            f.rosters
+                .insert("a".into(), serde_json::json!({"participants":"unknown"}));
+        }
+        assert_eq!(step(&state, &root_key).await, 1);
+        let participants: Vec<_> = (0..=IDENTITIES)
+            .map(|i| serde_json::json!({"identity":format!("{}-tab-{i:03}", actor.as_str())}))
+            .collect();
+        fixture
+            .lock()
+            .rosters
+            .insert("a".into(), serde_json::json!({"participants":participants}));
+        force_due(&pool, &root_key).await;
+        let row = claim(&pool, Some(std::slice::from_ref(&root_key)))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        // Time enough for the room however slow the machine.
+        discover(&state, &row, QUANTUM).await.unwrap();
+        let left: (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE target_key=''),count(*) FILTER (WHERE room_name='a') FROM social.livekit_removal_intents WHERE root_key=$1")
+            .bind(&root_key).fetch_one(&pool).await.unwrap();
+        assert_eq!(left, (0, 65), "one claim reads the whole room");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unread_named_room_holds_the_cursor_but_not_the_later_rooms() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (state, fixture, server) = sfu_fixture(pool.clone()).await;
+        let actor = wallet();
+        let root_key = key(&["connection", "a,b", actor.as_str()]);
+        root(
+            &mut pool.acquire().await.unwrap(),
+            &root_key,
+            "connection",
+            actor.as_str(),
+            None,
+            None,
+            None,
+            &["a".to_string(), "b".to_string()],
+        )
+        .await
+        .unwrap();
+        {
+            let mut f = fixture.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
+            f.rosters
+                .insert("a".into(), serde_json::json!({"participants":"unknown"}));
+            f.rosters.insert(
+                "b".into(),
+                serde_json::json!({"participants":[{"identity":actor.as_str()}]}),
+            );
+        }
+        assert_eq!(step(&state, &root_key).await, 1);
+        hold_root(&pool, &root_key).await;
+        assert_eq!(step(&state, &root_key).await, 0);
+        assert_eq!(fixture.lock().removed, [actor.as_str()]);
+        let (cursor, scope): (String, Value) = sqlx::query_as("SELECT cursor_room,scope FROM social.livekit_removal_intents WHERE root_key=$1 AND target_key=''")
+            .bind(&root_key).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            (cursor.as_str(), scope),
+            ("", serde_json::json!(["a", "b"]))
+        );
+
+        fixture.lock().rosters.clear();
+        force_due(&pool, &root_key).await;
+        assert_eq!(step(&state, &root_key).await, 0);
+        assert!(!current_root(&pool, &root_key).await);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_named_room_that_fails_slowly_leaves_time_for_the_whole_next_room() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (state, fixture, server) = sfu_fixture(pool.clone()).await;
+        let actor = wallet();
+        let root_key = key(&["connection", "a,b", actor.as_str()]);
+        root(
+            &mut pool.acquire().await.unwrap(),
+            &root_key,
+            "connection",
+            actor.as_str(),
+            None,
+            None,
+            None,
+            &["a".to_string(), "b".to_string()],
+        )
+        .await
+        .unwrap();
+        {
+            // The wallet's identity sorts after a full page of others.
+            let mut participants: Vec<_> = (0..IDENTITIES)
+                .map(|i| serde_json::json!({"identity":format!("0x{i:040x}")}))
+                .collect();
+            participants.push(serde_json::json!({"identity":actor.as_str()}));
+            let mut f = fixture.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
+            f.rosters
+                .insert("b".into(), serde_json::json!({"participants":participants}));
+            // Just under the 5 s one LiveKit request may take.
+            f.unreachable = Some(("a", Duration::from_millis(4500)));
+        }
+        assert_eq!(step(&state, &root_key).await, 1);
+        hold_root(&pool, &root_key).await;
+        assert_eq!(step(&state, &root_key).await, 0);
+        assert_eq!(fixture.lock().removed, [actor.as_str()]);
+        assert!(current_root(&pool, &root_key).await, "room a is still due");
+        server.abort();
+    }
+
+    async fn current_root(pool: &PgPool, root_key: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM social.livekit_removal_intents WHERE root_key=$1)",
+        )
+        .bind(root_key)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
     async fn coordinator_pages_large_roster_and_backlog_without_starving_targets_or_next_room() {
         let Some(pool) = crate::db::scratch::pool(8).await else {
             return;
@@ -1117,7 +1402,7 @@ mod tests {
         let (state, fixture, server) = sfu_fixture(pool.clone()).await;
         let actor = wallet();
         let root_key = key(&["block", actor.as_str()]);
-        operator_block(&pool, &actor).await.unwrap();
+        block(&pool, &actor).await;
         let identities: Vec<_> = (0..65)
             .map(|i| format!("{}-tab-{i:03}", actor.as_str()))
             .collect();

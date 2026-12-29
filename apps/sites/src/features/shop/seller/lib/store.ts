@@ -6,26 +6,25 @@
 // STORE entity signed by the signed-in account's identity (no gas, no transaction). Only the owner edits
 // their own store: the entity's pointer is the owner's URN and the content server checks the signer.
 
-import { buildStoreMetadata, emptyStore, storeFromEntity, storeUrn, type CreatorStore, type StoreDraft, type StoreEntity } from "@shop/market/creatorStore";
+import { buildStoreMetadata, storeFromEntity, storeUrn, type CreatorStore, type StoreDraft, type StoreEntity } from "@shop/market/creatorStore";
 import { catalystBase } from "@web-core/catalyst/client";
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { buildEntity, deployEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 
-/** Upstream `fetchStore` (marketplace FETCH_STORE): the active store entity; an empty store when there is none or on error. */
+/** The active store entity; an empty store only when the account has none. Throws when the read fails, so nobody edits an empty store in its place. */
 export async function fetchStore(address: string, opts: { base?: string; fetchImpl?: typeof fetch } = {}): Promise<CreatorStore> {
   const peer = catalystBase(opts.base);
-  try {
-    const res = await (opts.fetchImpl ?? fetch)(`${peer}/content/entities/active`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pointers: [storeUrn(address)] }),
-    });
-    if (!res.ok) return emptyStore();
-    const entity = ((await res.json()) as StoreEntity[])?.[0];
-    return storeFromEntity(entity, peer);
-  } catch {
-    return emptyStore();
-  }
+  const res = await (opts.fetchImpl ?? fetch)(`${peer}/content/entities/active`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pointers: [storeUrn(address)] }),
+  });
+  if (!res.ok) throw new Error(`The store could not be read (${res.status})`);
+  const entities: unknown = await res.json();
+  if (!Array.isArray(entities)) throw new Error("The store could not be read");
+  const entity = (entities as StoreEntity[])[0];
+  if (entity && !entity.metadata) throw new Error("The store could not be read");
+  return storeFromEntity(entity, peer);
 }
 
 const templateHashCache = new Map<string, Promise<string>>();
@@ -61,7 +60,11 @@ export async function saveStore(
   const fetchImpl = opts.fetchImpl ?? fetch;
   try {
     const files = new Map<string, Uint8Array>();
-    if (draft.cover && draft.coverName) files.set(draft.coverName, new Uint8Array(await (await fetchImpl(draft.cover)).arrayBuffer()));
+    if (draft.cover && draft.coverName) {
+      const cover = await fetchImpl(draft.cover);
+      if (!cover.ok) throw new Error(`The cover could not be read (${cover.status})`);
+      files.set(draft.coverName, new Uint8Array(await cover.arrayBuffer()));
+    }
     const built = await buildEntity({
       type: "store",
       pointers: [storeUrn(address)],

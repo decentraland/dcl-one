@@ -1,5 +1,9 @@
 use anyhow::{Context, Result};
+use dcl_preview_tunnel_protocol::{DATA_HEADER_BYTES, TRUNK_MESSAGE_MAX_BYTES};
 use std::env;
+
+/// A visitor's websocket message and its frame header fit one trunk message.
+pub const WS_MESSAGE_LIMIT: usize = TRUNK_MESSAGE_MAX_BYTES - DATA_HEADER_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -23,6 +27,14 @@ pub struct Config {
     pub body_max_bytes: usize,
     /// Seconds a proxied request body may take to arrive.
     pub body_timeout_secs: u64,
+    /// Largest websocket message a visitor may send; one trunk frame carries it.
+    pub ws_message_max_bytes: usize,
+    /// Request body bytes one tunnel may hold in memory on their way to its
+    /// agent. Websocket messages have their own room, one full message for
+    /// each tunnel, so this never has to fit one.
+    pub tunnel_buffer_max_bytes: usize,
+    /// The same, across every tunnel of the relay.
+    pub total_buffer_max_bytes: usize,
 }
 
 impl Default for Config {
@@ -40,8 +52,11 @@ impl Default for Config {
             grace_secs: 120,
             ping_secs: 20,
             open_timeout_secs: 15,
-            body_max_bytes: 64 * 1024 * 1024,
+            body_max_bytes: 8 * 1024 * 1024,
             body_timeout_secs: 60,
+            ws_message_max_bytes: 1024 * 1024,
+            tunnel_buffer_max_bytes: 32 * 1024 * 1024,
+            total_buffer_max_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -58,6 +73,18 @@ impl Config {
             Some(raw) => raw.parse::<u16>().context("invalid HTTP_SERVER_PORT")?,
             None => defaults.http_port,
         };
+        let body_max_bytes = parse_or(opt("TUNNEL_BODY_MAX_BYTES"), defaults.body_max_bytes);
+        // One full-size body always fits a tunnel's budget, and one tunnel's the relay's.
+        let tunnel_buffer_max_bytes = parse_or(
+            opt("TUNNEL_BUFFER_MAX_BYTES"),
+            defaults.tunnel_buffer_max_bytes,
+        )
+        .max(body_max_bytes);
+        let total_buffer_max_bytes = parse_or(
+            opt("TUNNEL_TOTAL_BUFFER_MAX_BYTES"),
+            defaults.total_buffer_max_bytes,
+        )
+        .max(tunnel_buffer_max_bytes);
         let cfg = Config {
             http_host: opt("HTTP_SERVER_HOST").unwrap_or(defaults.http_host),
             http_port,
@@ -83,12 +110,19 @@ impl Config {
                 defaults.open_timeout_secs,
             )
             .max(1),
-            body_max_bytes: parse_or(opt("TUNNEL_BODY_MAX_BYTES"), defaults.body_max_bytes),
+            body_max_bytes,
             body_timeout_secs: parse_or(
                 opt("TUNNEL_BODY_TIMEOUT_SECS"),
                 defaults.body_timeout_secs,
             )
             .max(1),
+            ws_message_max_bytes: parse_or(
+                opt("TUNNEL_WS_MESSAGE_MAX_BYTES"),
+                defaults.ws_message_max_bytes,
+            )
+            .min(WS_MESSAGE_LIMIT),
+            tunnel_buffer_max_bytes,
+            total_buffer_max_bytes,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -254,6 +288,47 @@ mod tests {
             Config::from_lookup(&lookup(&[("TUNNEL_ALLOW_ANONYMOUS", "yes")])).is_err(),
             "only true or 1 opts in"
         );
+    }
+
+    #[test]
+    fn env_parses_the_memory_limits_and_keeps_them_consistent() {
+        let cfg = Config::from_lookup(&lookup(&[("TUNNEL_TOKENS", "t")])).unwrap();
+        assert_eq!(cfg.body_max_bytes, 8 * 1024 * 1024);
+        assert_eq!(cfg.ws_message_max_bytes, 1024 * 1024);
+        assert_eq!(cfg.tunnel_buffer_max_bytes, 32 * 1024 * 1024);
+        assert_eq!(cfg.total_buffer_max_bytes, 256 * 1024 * 1024);
+        let cfg = Config::from_lookup(&lookup(&[
+            ("TUNNEL_TOKENS", "t"),
+            ("TUNNEL_BODY_MAX_BYTES", "4096"),
+            ("TUNNEL_BUFFER_MAX_BYTES", "8192"),
+            ("TUNNEL_TOTAL_BUFFER_MAX_BYTES", "16384"),
+            ("TUNNEL_WS_MESSAGE_MAX_BYTES", "512"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            (
+                cfg.body_max_bytes,
+                cfg.tunnel_buffer_max_bytes,
+                cfg.total_buffer_max_bytes,
+                cfg.ws_message_max_bytes
+            ),
+            (4096, 8192, 16384, 512)
+        );
+        // A budget below what it must hold is raised to it; a websocket
+        // message never outgrows a trunk frame.
+        let cfg = Config::from_lookup(&lookup(&[
+            ("TUNNEL_TOKENS", "t"),
+            ("TUNNEL_BODY_MAX_BYTES", "4096"),
+            ("TUNNEL_BUFFER_MAX_BYTES", "1"),
+            ("TUNNEL_TOTAL_BUFFER_MAX_BYTES", "1"),
+            ("TUNNEL_WS_MESSAGE_MAX_BYTES", "999999999999"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            (cfg.tunnel_buffer_max_bytes, cfg.total_buffer_max_bytes),
+            (4096, 4096)
+        );
+        assert_eq!(cfg.ws_message_max_bytes, WS_MESSAGE_LIMIT);
     }
 
     fn relay(base: &str, sites: &[&str]) -> Result<()> {

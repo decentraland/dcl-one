@@ -595,7 +595,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address, 'friends_panel')} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
-            <ProfilePanel profile={session.profile} />
+            <ProfilePanel profile={session.profile} onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)} />
           </SurfaceBoundary>
           {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
           {(chrome || session.lobbyPage.open) && (

@@ -142,8 +142,11 @@ are external. Explorer images: pipeline.
   16 waiting readers make every other picture that is not stored answer 503, those the origin could serve
   included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
   wait. A drawn picture does not
-  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
-  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  age out: `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds what is kept (5 GiB under any `NODE_POSTURE`; 0, the
+  default without one, sets no bound). Whatever it is, a replaced profile's pictures go once they and
+  the replacement are 30 days old, sooner where the history prune runs. Set it on the worker as well as
+  on `serve`:
+  each process evicts only after its own writes, the worker after the
   pictures it draws and `serve` after the origin's pictures it copies. Several workers on
   one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
   which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
@@ -610,9 +613,8 @@ that producers have switched, particularly during listener downtime.
    invalid values with HTTP 400. Omit the header for an unkeyed operation.
    Credits grants take `idempotencyKey` in the JSON body instead. The grant
    handler trims surrounding whitespace, treats an empty result as unkeyed
-   and accepts up to 200 printable, non-space ASCII characters. Grants
-   reserve the case-insensitive `mana-topup:` prefix for
-   [verified MANA top-up recovery](#verified-mana-top-up-recovery).
+   and accepts up to 200 printable, non-space ASCII characters. Keys are
+   case-sensitive and identify a grant across both operator interfaces.
 4. Serialize decisions for each affected wallet, including linked wallets.
    Expect HTTP 200 with `replayed: false` on first commit or `replayed: true`
    and the original result on a duplicate. Replay never restores an old
@@ -640,28 +642,6 @@ increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.
 The observer never applies a command or logs wallet details.
-
-## Verified MANA top-up recovery
-
-Use the player's signed claim first. Only an old transfer with a 422 for a
-missing block rate qualifies for operator recovery. Pending payments need
-confirmations. Trial mode disables both claims and recovery.
-
-1. In the authenticated Credits grant handler or console grant, specify the
-   payer as recipient and set the JSON `idempotencyKey` to
-   `mana-topup:<txHash>`. The service verifies the MANA payment to the
-   configured relayer and applies the same start block and confirmation
-   rules as the claim.
-2. Confirm the whole Credit amount. The service uses the lower of the
-   current quote and the nearest recorded rates within 24 hours on either
-   side of the block. One historical side suffices. A mismatch returns
-   422 with the expected Credits, applied rate and source. Review those
-   values before resubmitting. The current quote can change. If neither
-   side is available, recovery remains unavailable. Do not retry under a
-   different key.
-3. Verify the purchase in the ledger. A player can retrieve it through the
-   signed claim. On a lost response or a 409, reconcile the original key
-   and purchase before taking further action.
 
 ## Magic account deletion
 

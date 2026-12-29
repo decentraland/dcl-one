@@ -111,6 +111,7 @@ pub mod listings;
 pub mod lists;
 pub mod mana_transfers;
 pub mod mirrors;
+pub mod moderation;
 pub mod names;
 pub mod neighbours;
 pub mod nft_index;
@@ -128,6 +129,7 @@ mod rates;
 mod read_route;
 pub mod readers;
 pub mod rentals;
+pub mod reported_tokens;
 pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
@@ -184,8 +186,13 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::chain_index::{ChainIndex, IndexSettings};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{TtlMap, json_bytes};
 use crate::shared::{cors, nul_guard};
+
+/// The heap the profiles and the by-owner answers may hold (`DATABASE.md`,
+/// "Response memo bounds").
+const PROFILE_CACHE_BYTES: usize = 128 << 20;
+const BY_OWNER_CACHE_BYTES: usize = 128 << 20;
 
 /// The explicit upstream endpoints this module reads. Each is an `Option`
 /// because every one is per-deployment infrastructure with deliberately no
@@ -741,7 +748,8 @@ pub struct MarketplaceState {
         crate::shared::cache::Coalesce<(String, owned_items::Publications), profiles::ProfileRead>,
     /// `(owner, category, includeDefinitions, publications)`: an answer
     /// read under another publication of the nft index is never served.
-    pub(crate) by_owner_cache: TtlMap<(String, String, bool, owned_items::Publications), Value>,
+    pub(crate) by_owner_cache:
+        TtlMap<(String, String, bool, owned_items::Publications), Arc<Value>>,
     pub(crate) contracts: contracts::Caches,
     /// The readers' memo, one map per freshness budget (`readers::Ttl`).
     pub readers: readers::Caches,
@@ -771,7 +779,7 @@ pub struct MarketplaceState {
     /// The owners' copies read from the nft index (`owned_items`), 30 s.
     pub(crate) owned_items: owned_items::Caches,
     /// The explorer backpack, per owner and filter set, 30 s.
-    pub(crate) explorer_cache: TtlMap<lambdas_explorer::ExplorerKey, Value>,
+    pub(crate) explorer_cache: TtlMap<lambdas_explorer::ExplorerKey, lambdas_explorer::Backpack>,
     /// The ONE EIP-1654 validator (`/lambdas/crypto/validate-signature`).
     pub(crate) eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     /// `READ_THROUGH_ENABLED`: a profile this node does not hold is asked of the sync sources.
@@ -855,9 +863,19 @@ impl MarketplaceState {
             profile_cache: TtlMap::bounded(
                 profiles::PROFILE_CACHE_TTL,
                 profiles::PROFILE_CACHE_MAX_ENTRIES,
-            ),
+            )
+            .max_bytes(PROFILE_CACHE_BYTES, |(pointer, _), profile| {
+                2 * pointer.capacity() + json_bytes(profile)
+            }),
             profile_flights: Default::default(),
-            by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000),
+            by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000).max_bytes(
+                BY_OWNER_CACHE_BYTES,
+                |(owner, category, ..), items| {
+                    2 * (owner.capacity() + category.capacity())
+                        + size_of::<Value>()
+                        + json_bytes(items)
+                },
+            ),
             contracts: contracts::Caches::default(),
             readers: readers::Caches::default(),
             sales_analytics_slots: tokio::sync::Semaphore::new(2),
@@ -1171,6 +1189,11 @@ pub fn shop_admin_router(state: SharedState) -> Router {
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
         .route("/admin/moderation/flags", get(admin::list_flags))
+        .route("/admin/moderation/assets", get(admin::list_asset_flags))
+        .route(
+            "/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+            put(admin::set_asset_flag).delete(erase(admin::clear_asset_flag)),
+        )
         .route(
             "/admin/moderation/{kind}/{hash}/flag",
             post(admin::set_flag).delete(erase(admin::clear_flag)),
@@ -1435,6 +1458,10 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/accounts", get(accounts::get_accounts))
         .route("/v1/owners", get(owners::get_owners))
         .route("/v1/owners/top", get(owners::get_top_owners))
+        .route(
+            reported_tokens::PATH,
+            get(reported_tokens::get_reported_token),
+        )
         .route("/v1/catalog", get(catalog::get_catalog_v1))
         .route("/v2/catalog", get(catalog::get_catalog_v2))
         .route("/v3/catalog/shop", get(shop::get_shop_catalog))
@@ -1548,15 +1575,35 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/indexes", get(get_index_status))
         .route("/v1/mana/transfers", get(mana_transfers::history))
         .route("/v1/admin/moderation/flags", get(admin::list_flags))
-        .route("/v1/federation/bid", post(federation::place_bid))
-        .route("/v1/federation/bid/cancel", post(federation::cancel_bid))
-        .route("/v1/federation/bid/accept", post(federation::accept_bid))
-        .route("/v1/federation/order", post(federation::create_order))
+        .route("/v1/admin/moderation/assets", get(admin::list_asset_flags))
+        .route(
+            "/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+            put(admin::set_asset_flag).delete(erase(admin::clear_asset_flag)),
+        )
+        .route(
+            "/v1/federation/bid",
+            post(federation::place_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/bid/cancel",
+            post(federation::cancel_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/bid/accept",
+            post(federation::accept_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/federation/order",
+            post(federation::create_order).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
         .route(
             "/v1/federation/order/cancel",
-            post(federation::cancel_order),
+            post(federation::cancel_order).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
         )
-        .route("/v1/federation/trade", post(federation::record_trade))
+        .route(
+            "/v1/federation/trade",
+            post(federation::record_trade).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
+        )
         .route("/v1/federation/bids", get(federation::list_bids))
         .route("/v1/federation/orders", get(federation::list_orders))
         .route("/v1/federation/trades", get(federation::list_trades))

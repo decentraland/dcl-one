@@ -187,7 +187,7 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
      commands from authorized presenters. Navigation, state, stop, overlay and video controls
      use the same presenter checks. The bot broadcasts state and publishes room metadata.
    - Track and lifetime: the SCREENSHARE VP8 track `presentation`, the last frame repeated every
-     500 ms; a session with no remote participant for 5 minutes stops.
+     500 ms; a session with no audience for 5 minutes stops (what counts is below).
    - Client composition, with `CAST_PRESENTER_PUBLIC_URL` (upstream: `PUBLIC_BASE_URL` and the
      `cast-client-composition` flag): after `overlay`, `slide {url, width, height}`,
      `presenterIdentity` (the request's, then a presenter's last `presentation:presenter:claim`) and
@@ -205,6 +205,9 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - Multipart uploads are read at most `MAX_CONCURRENT_PRESENTATIONS` at once (429 past that).
    - The idle count leaves out presentation bots and the RTMP ingress. Upstream counts every remote
      participant, so two bots in one room keep each other alive.
+   - Viewers of the Cast link keep the session too. They are in a room of their own, which the node
+     reads once a minute while the scene room is empty; after 5 more minutes without an answer the
+     session stops. Upstream counts the scene room only.
    - A bot token runs one presentation: the same token again answers 409 `This token already has a
      presentation` until the first stops. Upstream starts it, and LiveKit drops the first bot.
    - A room runs one presentation: a new bot token of the room's active Cast credential stops the

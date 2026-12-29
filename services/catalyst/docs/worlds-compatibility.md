@@ -149,8 +149,9 @@ A difference not listed here is a gap, not a decision.
   through and refuses a community fault with 401.
 - **Wallet deny list.** The mints read `DENY_LIST_URL` (or upstream's name
   `DENYLIST_JSON_URL`); `NODE_POSTURE=mirror` defaults it to
-  `https://config.decentraland.org/denylist.json`. Unset, nobody is
-  deny-listed; upstream requires it.
+  `https://config.decentraland.org/denylist.json`. The operator's own
+  entries win over it and also apply with the URL unset; upstream requires
+  the URL and has no such entries.
 - **Token claims.** The LiveKit token's `nbf` is the mint time minus the
   allowed clock skew (upstream `0`), and it carries the participant
   attribute `dcl.worldAuthorization`, the re-admission proof other
@@ -327,7 +328,8 @@ A difference not listed here is a gap, not a decision.
 - **Owner reconcile.** `worlds.owner` is rewritten from the name authority
   every `WORLDS_OWNER_RECONCILE_INTERVAL_SECS` (default 12 hours, as
   upstream) for worlds with a locally published scene, ENS worlds
-  included. A previous holder the world's access setting no longer admits
+  included. A pass that leaves most ENS or most DCL NAMEs unresolved runs again within
+  ten minutes. A previous holder the world's access setting no longer admits
   is removed from the world's live rooms, as it is when a new holder's
   publish replaces the stored owner.
 - **Grants end with the owner.** Deployment, streaming and access grants,
@@ -337,10 +339,17 @@ A difference not listed here is a gap, not a decision.
   apply, and they are deleted when the new holder is recorded: by its
   publish, its first permission edit, the owner reconcile, or the mirror's
   access copy. The access type, a shared secret and an NFT setting are
-  kept. `GET /world/{name}/permissions` leaves the previous owner's
-  grants out from the transfer on, and its deployment and streaming
-  grantees are no longer scene admins of the world's rooms or kept from
-  the new holder's scene bans. A mirror pass asks the authority for the
+  kept. `GET /world/{name}/permissions`, the two parcel routes under it
+  (`…/address/{address}/parcels`, then 404, and `POST …/parcels`) and
+  `GET /wallet/contribute` leave the previous owner's grants out from the
+  transfer on. While the authority cannot name the holder,
+  `GET /world/{name}/permissions` answers 503, and a parcel route does when
+  it has a matching grant. `/wallet/contribute` grants nothing, so it never
+  answers 503 for an unknown holder: that world stays in the list. It reads
+  the last published holder, so a transfer the index has walked and not
+  published yet still lists the world. The previous owner's deployment and
+  streaming grantees are no longer scene admins of the world's rooms or kept
+  from the new holder's scene bans. A mirror pass asks the authority for the
   holder of a mirrored world that stores an owner, so the source's
   allow-list is copied under the holder it names. While the authority
   cannot answer, a
@@ -389,6 +398,11 @@ A difference not listed here is a gap, not a decision.
   the storage allowance could not be determined right now`. Upstream answers 500 for these (400
   `Could not determine owner for world <name>` while sizing). A deploy 500
   is `{"error": "Internal Server Error"}`.
+- **A store that cannot answer is not a missing file.** A publish, or a
+  partial upload's first batch, that cannot read the stored files or their
+  moderation answers 503 with `Retry-After: 5`. The 400 that names missing
+  files, and the 202's `missing` list, name only files the store answered
+  for.
 - **Publish auth chains.** A contract-wallet (EIP-1654) chain is verified
   over `ETH_RPC_URL` when it is set, and answers 503 `The auth chain could
   not be verified right now: …` when the RPC cannot answer; upstream
@@ -527,7 +541,9 @@ A difference not listed here is a gap, not a decision.
 - **`/index`** leaves out worlds an operator disabled. It pages over worlds
   with a deployed scene, so a page holds `limit` worlds while more remain. A
   page is reused for 30 seconds (or until a mirror pass changes the scenes);
-  `lastUpdated` is its build time.
+  `lastUpdated` is its build time. A scene's title is cut at 512 characters
+  and its description at 4,096. A `runtimeVersion` that is neither `null` nor
+  a string of up to 32 characters is left out.
 - **`/status`** counts rooms and users from this node's presence, live
   (upstream: LiveKit's room listing, cached 60 seconds), answers
   `adapterType: "offline"` without `statusUrl` when no LiveKit host is set,

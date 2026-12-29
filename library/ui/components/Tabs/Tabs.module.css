@@ -178,6 +178,35 @@
     cursor: default;
   }
 
+  /* The design system's pill-text (product=web, style=filled, md): 40px, 48px on a phone, space/12 at the label's
+     sides; label/sm-caps. Selected: Neutrals/Snow with Neutrals/Shadow text; otherwise bg/hover. */
+  .pillText {
+    composes: text6c6162656c2f736d2d63617073 from '../../foundations/typography/text-styles.module.css';
+    box-sizing: border-box;
+    justify-content: center;
+    height: 40px;
+    padding: 0 var(--dcl-space-12);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-bg-hover);
+    color: var(--dcl-text-primary);
+  }
+
+  .pillText:hover:not([aria-selected='true']) {
+    background: var(--dcl-bg-pressed);
+  }
+
+  .pillText[aria-selected='true'] {
+    background: var(--dcl-neutrals-snow);
+    color: var(--dcl-neutrals-shadow);
+    cursor: default;
+  }
+
+  @media (max-width: 767.98px) {
+    .pillText {
+      height: 48px;
+    }
+  }
+
   .icon {
     display: inline-flex;
     flex: none;

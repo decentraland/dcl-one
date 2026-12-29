@@ -11,13 +11,7 @@ use super::errors::ApiError;
 use super::store::{AuditEntry, Credits};
 use super::wallet::{GrantOutcome, LEDGER_SPLIT_INSERT_WITH_AUDIT};
 use crate::jobs::Fence;
-
-#[derive(Debug, Clone)]
-pub struct GrantReplayRow {
-    pub address: String,
-    pub amount: String,
-    pub available: String,
-}
+use crate::types::UsdCents;
 
 #[derive(Debug, Clone)]
 pub struct PackAdminRow {
@@ -97,6 +91,19 @@ pub struct GrantRequest<'a> {
     pub detail: &'a JsonValue,
     /// The studio giving an operator grant: its notice reads "A gift from {studio}".
     pub studio_name: Option<&'a str>,
+}
+
+/// What an operator's revoke did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorRevoke {
+    /// The balance left.
+    pub available: String,
+    /// What was removed: less than asked when the balance held less.
+    pub applied: String,
+    /// The credits already signed for open purchases that the balance left
+    /// does not cover.
+    pub uncovered: String,
+    pub replayed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -212,24 +219,6 @@ fn en_us_amount(amount: &str) -> String {
 }
 
 impl Credits {
-    pub async fn find_grant_by_idempotency_key(
-        &self,
-        key: &str,
-    ) -> Result<Option<GrantReplayRow>, ApiError> {
-        let row = sqlx::query(
-            "SELECT address, amount::text AS amount, available::text AS available \
-             FROM credits.idempotency WHERE scope = 'grant' AND idempotency_key = $1",
-        )
-        .bind(key)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| GrantReplayRow {
-            address: r.get("address"),
-            amount: r.get("amount"),
-            available: r.get("available"),
-        }))
-    }
-
     pub async fn admin_grant_credits(
         &self,
         grant: GrantRequest<'_>,
@@ -244,10 +233,9 @@ impl Credits {
         Ok(outcome)
     }
 
-    /// A paid-bucket credit: an operator grant, a Stripe purchase, a MANA
-    /// top-up or a mock. The wallet row is upserted (an unenrolled wallet
-    /// stays `has_started_program = false`), the ledger row names the audit
-    /// row, and the idempotency snapshot lands in the same statement.
+    /// A grant, purchase or mock credits the paid balance. The wallet upsert
+    /// keeps an unenrolled wallet at `has_started_program = false`. The ledger
+    /// entry, audit link and idempotency snapshot commit together.
     pub(crate) async fn admin_grant_credits_in_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -416,17 +404,63 @@ impl Credits {
         ))
     }
 
+    /// Removes credits, down to a zero balance. A repeat under the same key
+    /// answers the first result. The wallet is never blocked here: the
+    /// operator decides that from `uncovered`.
     pub async fn admin_revoke_credits(
         &self,
         address: &str,
         amount: &str,
         reason: Option<&str>,
         actor: Option<&str>,
+        idempotency_key: Option<&str>,
         detail: &JsonValue,
-    ) -> Result<GrantOutcome, ApiError> {
+    ) -> Result<OperatorRevoke, ApiError> {
         let amount = super::money::CreditAmount::parse_positive(amount)?;
         let amount = amount.as_str();
+        let actor = actor.unwrap_or(super::store::SYSTEM_ACTOR);
         let mut tx = self.pool.begin().await?;
+
+        if let Some(key) = idempotency_key {
+            let claimed = sqlx::query(
+                "INSERT INTO credits.idempotency \
+                     (scope, idempotency_key, address, amount, available, actor) \
+                 VALUES ('revoke', $1, $2, $3::numeric, 0, $4) \
+                 ON CONFLICT (scope, idempotency_key) DO NOTHING",
+            )
+            .bind(key)
+            .bind(address)
+            .bind(amount)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            if !claimed {
+                let (available, applied, uncovered, same): (String, String, String, bool) =
+                    sqlx::query_as(
+                        "SELECT available::text, applied::text, uncovered::text, \
+                                address = $2 AND amount = $3::numeric \
+                         FROM credits.idempotency WHERE scope = 'revoke' AND idempotency_key = $1",
+                    )
+                    .bind(key)
+                    .bind(address)
+                    .bind(amount)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if !same {
+                    return Err(ApiError::conflict(
+                        "idempotency key already used for a different revoke (address/amount mismatch)",
+                    ));
+                }
+                return Ok(OperatorRevoke {
+                    available,
+                    applied,
+                    uncovered,
+                    replayed: true,
+                });
+            }
+        }
 
         let current = sqlx::query(
             "SELECT available::text AS available, earned_available::text AS earned \
@@ -444,12 +478,18 @@ impl Credits {
         let earned_before: String = current.get("earned");
 
         let row = sqlx::query(
-            "UPDATE credits.wallets \
+            "WITH held AS ( \
+               SELECT COALESCE(SUM(usd_cents), 0)::numeric / $5::numeric AS credits \
+               FROM credits.authorizations \
+               WHERE address = $1 AND status IN ('authorized', 'retired') \
+             ) \
+             UPDATE credits.wallets \
              SET available = GREATEST(available - $2::numeric, 0), \
                  earned_available = LEAST(earned_available, GREATEST(available - $2::numeric, 0)), \
                  updated_at = timezone('UTC', now()) \
              WHERE address = $1 \
              RETURNING available::text AS available, \
+                       trim_scale(GREATEST((SELECT credits FROM held) - available, 0))::text AS uncovered, \
                        ($3::numeric - GREATEST($3::numeric - $2::numeric, 0))::text AS removed, \
                        ($4::numeric - earned_available)::text AS earned_removed, \
                        GREATEST(($3::numeric - GREATEST($3::numeric - $2::numeric, 0)) \
@@ -459,9 +499,11 @@ impl Credits {
         .bind(amount)
         .bind(&available_before)
         .bind(&earned_before)
+        .bind(UsdCents::CENTS_PER_CREDIT)
         .fetch_one(&mut *tx)
         .await?;
         let available_after: String = row.get("available");
+        let uncovered: String = row.get("uncovered");
         let removed: String = row.get("removed");
         let earned_removed: String = row.get("earned_removed");
         let paid_removed: String = row.get("paid_removed");
@@ -472,6 +514,7 @@ impl Credits {
                 ("requested", JsonValue::String(amount.to_string())),
                 ("removed", JsonValue::String(removed.clone())),
                 ("amount", JsonValue::String(removed.clone())),
+                ("uncovered", JsonValue::String(uncovered.clone())),
                 ("reason", serde_json::json!(reason)),
             ],
         );
@@ -482,15 +525,29 @@ impl Credits {
             .bind(None::<&str>)
             .bind("consume")
             .bind("revoke")
-            .bind(actor.unwrap_or(super::store::SYSTEM_ACTOR))
+            .bind(actor)
             .bind(&detail)
             .execute(&mut *tx)
             .await?;
+        if let Some(key) = idempotency_key {
+            sqlx::query(
+                "UPDATE credits.idempotency \
+                 SET available = $2::numeric, applied = $3::numeric, uncovered = $4::numeric \
+                 WHERE scope = 'revoke' AND idempotency_key = $1",
+            )
+            .bind(key)
+            .bind(&available_after)
+            .bind(&removed)
+            .bind(&uncovered)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
 
-        Ok(GrantOutcome {
+        Ok(OperatorRevoke {
             available: available_after,
             applied: removed,
+            uncovered,
             replayed: false,
         })
     }

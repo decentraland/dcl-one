@@ -9,25 +9,32 @@ import { isListingForSale } from "./pricing"
  */
 describe("when deciding whether a listing is for sale", () => {
   it("should say yes to a trade", () => {
-    expect(isListingForSale({ tradeId: "tr-1" })).toBe(true)
+    expect(isListingForSale({ chainId: 137, tradeId: "tr-1" })).toBe(true)
   })
 
   it("should say yes to a store mint with stock, which has no trade", () => {
-    expect(isListingForSale({ tradeId: null, acquisition: "store", available: 48 })).toBe(true)
+    expect(isListingForSale({ chainId: 137, tradeId: null, acquisition: "store", available: 48 })).toBe(true)
   })
 
   it("should say no to a store mint that is sold out", () => {
-    expect(isListingForSale({ acquisition: "store", available: 0 })).toBe(false)
-    expect(isListingForSale({ acquisition: "store" })).toBe(false)
+    expect(isListingForSale({ chainId: 137, acquisition: "store", available: 0 })).toBe(false)
+    expect(isListingForSale({ chainId: 137, acquisition: "store" })).toBe(false)
   })
 
   it("should say no when there is neither a trade nor a mint", () => {
-    expect(isListingForSale({ tradeId: null })).toBe(false)
-    expect(isListingForSale({})).toBe(false)
+    expect(isListingForSale({ chainId: 137, tradeId: null })).toBe(false)
+    expect(isListingForSale({ chainId: 137 })).toBe(false)
   })
 
   // Stock is a mint's own concern: a TRADE carries its own uses, so a trade row is not gated on it here.
   it("should not read stock for a trade row", () => {
-    expect(isListingForSale({ tradeId: "tr-1", acquisition: "trade", available: 0 })).toBe(true)
+    expect(isListingForSale({ chainId: 137, tradeId: "tr-1", acquisition: "trade", available: 0 })).toBe(true)
+  })
+
+  it("should say no to an item on Ethereum, where only copies are sold, and yes to a copy there", () => {
+    expect(isListingForSale({ chainId: 1, tradeId: "tr-1" })).toBe(false)
+    expect(isListingForSale({ chainId: 1, acquisition: "store", available: 48 })).toBe(false)
+    expect(isListingForSale({ chainId: 1, tradeId: "tr-1", tokenId: "42" })).toBe(true)
+    expect(isListingForSale({ chainId: 1, tradeId: "tr-1", listingType: "secondary" })).toBe(true)
   })
 })

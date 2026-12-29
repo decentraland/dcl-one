@@ -3793,7 +3793,9 @@
             "name",
             "offerAccept",
             "operatorGrant",
+            "orderCancel",
             "purchase",
+            "rentalListing",
             "tradeCancel",
             "transfer",
             "unknown"
@@ -3840,7 +3842,9 @@
             "cancel",
             "grant",
             "legacy",
+            "orderCancel",
             "purchase",
+            "rental",
             "send",
             "trade",
             "transfer"

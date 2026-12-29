@@ -130,8 +130,8 @@ pub(super) fn build_routes(
     // prefix nginx used to strip; the same routes also at the paths their own
     // vhost served, so a per-vhost proxy needs no rewrite. Anything else falls
     // through to the content 404. The canonical Shop tree (`shop::router`:
-    // the market surface, the credits resources, the rentals store, the
-    // MANA top-up reads, the operator routes) is under /shop-api; the
+    // the market surface, the credits resources, the rentals store,
+    // and the operator routes) is under /shop-api; the
     // market surface alone answers again under /marketplace-api, its legacy
     // alias: its /v1/items and /v1/collections collide with the builder's at
     // the root, and the lambdas stay at the root. The economy routes answer at the root

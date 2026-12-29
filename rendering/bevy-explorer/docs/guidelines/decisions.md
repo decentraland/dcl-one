@@ -73,17 +73,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
-  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
-  reached, so Auto always means the same sky and never carries on from the hour picked.
+  override is kept for a scene. The realm's fixed time (`configurations.skybox.fixedHour` in
+  its `/about`, in seconds since midnight despite its name; a negative one means none) holds the
+  sky the same way where the scene sets no time: it locks the menu, and with the setting on a
+  time the player stops the clock at wins until the next landing on a realm that fixes one.
+  In the Unity client the realm's time cannot be overridden; here the setting covers it as it
+  covers a scene's, so that one rule says when the player may take the sky. The day cycle follows
+  UTC, a day every two hours from midnight, so that players see the same sky, in the Unity client
+  too. The clock reads it every frame instead of counting frames, which would fall behind
+  whenever a long one is cut short. A benchmark run (`--autopilot`) and the scene test runner
+  keep a cycle of their own from 10:00, so that runs compare under the same sun. The cycle keeps
+  its time while the clock is stopped or set elsewhere: turning Auto on (`/time --day-cycle`)
+  skips the sky to the time the cycle has reached, so Auto always means the same sky and never
+  carries on from the hour picked.
   `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
   Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
   scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
   sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
   exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
   that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
-  time comes after the scene's, wins only over a running clock and never locks the menu: a
-  portable follows the player everywhere, so the player's own stopped time beats it.
+  time comes after the scene's and the realm's, wins only over a running clock and never locks
+  the menu: a portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -386,6 +396,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
     engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
     the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+    While it is off, nearby speakers' tracks are unsubscribed and their nametags show no voice
+    badge; turning it on subscribes them again without a rejoin. LiveKit reports only the
+    speakers a client is subscribed to, so the HUD's speaking mark follows from the voice stream
+    without a rule of its own. A call's tracks and badges stay. unity-explorer frees its nearby
+    audio sources but leaves the tracks subscribed; unsubscribing here also stops the download.
   - A nearby voice fades on its own curve, not the scene-sound rolloff: full volume to 3 m, half
     at 8 m, silent from 16 m (`Rolloff::NearbyVoice`). Its distance is the speaker's from the
     listening player and its side is read in the camera's frame. Don't measure from the camera:
@@ -534,6 +549,96 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
+  `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
+  in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
+  camera, as in unity-explorer; all three fields apply while it plays. A stereo sound is mixed to
+  one channel first, so that what only one side holds is heard wherever the player is. Without
+  `spatial` the sound is the same everywhere in the scene and keeps its two channels. Where the two
+  clients differ:
+  - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
+    only change.
+  - A spatial player on an entity without a Transform is heard from its place in the scene, the
+    scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
+  - As every positioned sound here does, it rises on the side it is on, up to √2 when fully to that
+    side, and fades to the centre inside half a metre.
+  - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
+    a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
+    default one is silent to the user, and a camera beside it holds it at its full volume.
+  - On the web, panning needs the page's audio context, which plays a source loaded without CORS
+    as silence. A video, and an audio stream that is spatial when it is created, load with CORS
+    from the start. Don't load every stream with CORS: one whose server sends no CORS headers
+    would fall silent.
+    - A stream made spatial later is loaded again with CORS, from the same position. A paused or
+      ended one is loaded again when it next plays. The scene's audio events report that load.
+    - When the load with CORS fails, the stream plays without it, with its distance fade and no
+      panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
+      only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
+      its copy of the first load.
+    - CORS is tried again when the stream reopens after a failure.
+  - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
+- **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
+  scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
+  audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
+  two events of one entity in the same tick, which the engine keeps apart only by their values,
+  stay distinct and in order.
+- **A clip is `MS_PLAYING` once its play has started.** unity-explorer reports a clip as playing
+  from the moment it asks for the play. Here a play that was asked for and has not started reads
+  `MS_LOADING`, or stays `MS_READY` when a ready clip is played again: kira has made no instance
+  for it yet (the clip is still decoding, or there is no output device), or on the web the page
+  has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the page
+  does not report a sound's end, so the engine counts each play itself, from the start it sent
+  to the page and in real time, as the page plays it: a frame the engine was long over, and the
+  time its tab was hidden, count in full, where the engine's own time holds a frame to a quarter
+  of a second. A page whose audio is suspended still reads `MS_PLAYING`. The other states are as
+  in unity-explorer.
+- **A clip that ends tells its scene, and only a write that asks to play it plays it again.**
+  When a clip that does not loop plays to its end, the engine writes the scene's `AudioSource`
+  back with `playing` false, once, as unity-explorer does and as the Animator does for a clip
+  played once. To play the clip again, the scene asks for it:
+  - it sets `playing` after it has read the end;
+  - or it asks to seek: it sends the component again unchanged with a `currentTime`, as the
+    SDK's `playSound` does, or sends another `currentTime`;
+  - or it turns `loop` on: it asks the play to go on past its end, so a play that has just
+    ended, which the scene could not have read, starts again and loops;
+  - or it names another clip.
+
+  Any other write of the clip continues the play it found: a fade, a pitch change, `loop`
+  turned off. Such a write changes that play and never starts one, so once the clip has ended
+  it keeps its other changes and the clip stays ended. `loop` turned off lets the pass that is
+  playing run to its end, and the clip ends there: on the web the engine's clock for a looping
+  play stays within its pass, as kira's position does. This holds wherever the write lands
+  around the end:
+  - in the frame the engine sees the end, or the frame after: the clip is not played again, and
+    the end is written back over the write. A scene that writes its `AudioSource` every frame
+    is told the end like any other;
+  - after the write-back, from a tick that was running when the clip ended and so could not
+    read it: the engine tells such a write by the timestamp of its own write-back and settles
+    it before applying it, with the function the Animator's report uses
+    (`settle_stale_lww_write`). `playing` is cleared, unless the write asks to seek or turns
+    `loop` on, which is kept whole and plays. A write that names another clip is kept whole,
+    and a removal stays a removal.
+
+  The engine sends the scene the result of a settled write, so both hold the same
+  `AudioSource`. The two writes carry one timestamp, and without the result the scene would
+  keep whichever has the larger bytes: the ended clip's `playing` under a play that started, the
+  ended clip's url under a new clip that plays, or an `AudioSource` it had removed.
+
+  A write that sets `playing` again with nothing else changed and no `currentTime`, made in the
+  tick during which the clip ends, reads as the scene's own unchanged component: it does not
+  play the clip, and the scene reads `playing` false in its next tick. A scene that needs every
+  such request to sound sends a `currentTime`, as `playSound` does.
+
+  On the web one case of `loop` turned on is left. The engine tells a play that is still
+  running from its own clock, as it stood a frame earlier. A write that turns `loop` on in the
+  last frame or two of a clip can find that clock short of the end when the page has already
+  played the clip out, and so can one made in the first frame after a long one, such as the
+  frame that follows a hidden tab, when the clip ended in between. The play is then kept, the
+  page does not start a sound that ended again, and the clip reads `MS_PLAYING` in silence
+  until the scene stops it, seeks or names another clip.
+
+  `/set_component` writes at the timestamp the scene's store gives it, so it reads as a write
+  made after the end and plays the clip.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:
@@ -663,11 +768,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,
@@ -694,7 +800,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   moderator cannot delete another member's. Anyone who sees the list likes and unlikes, one
   request at a time for each announcement, and the count changes once the service answers. The
   author shows a verified mark or their #tag, and the official mark when the post comes marked
-  `isOfficial` by the social API. A post or a delete reads the first page again. Every failure is
+  `isOfficial` by the social API. A post or a delete reads the first page again. The same text sent again
+  after a failure keeps its `Idempotency-Key`, and this node's social API stores one post for it. The page
+  remembers only the last announcement that has not gone through, and only until the list's first page shows it.
+  After that, or once another text or community was sent in between, the same text gets a new key. Every failure is
   toasted with unity-explorer's four texts. A member who sees no announcements reads "No
   Announcements here yet!". A private community's announcements are not read for someone who
   isn't a member (the service refuses them); their tab stays empty. Differences: POST stays off
@@ -1544,6 +1653,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: the calendar never steps before today.** unity-explorer steps back by the days
   shown and locks the arrow only on today itself, so after the highlighted events come or go,
   or past midnight, it reaches earlier days. Here a step back stops at today.
+- **Events page: a repeating event is on each of its dates.** Upstream shows it under its next
+  date only, in the calendar and in the day view. Here each date has its card, as on the website,
+  and the detail opens on the date pressed. The reminder is the event's, so it shows on
+  every one. A day view of today also lists the events live since an earlier day, as its column.
+  The service sends ten dates of an event. The bridge scene works out the later ones of a daily or
+  weekly rule; an event with another rule keeps its ten. The read has only an end, and this node's
+  service answers it with at most 500 events, by their next start: with more before that end, the
+  ones that start last are missing.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and
@@ -2071,6 +2188,49 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Slides, stuns and long falls also travel as movement fields.** Beside the scene's clip, a
+  movement carries the slide blend and the long-fall, long-jump and stunned flags unity-explorer
+  sends (`comms/src/movement_animation.rs`). A player who sends them without a clip is drawn in
+  the long fall, slide and hard landing clips of the observer's own movement scene
+  (`avatar/src/animate/remote_stance.rs`), or in the engine's own clip when no movement scene has
+  them: the jump's, or that of the air jump the fall follows. A player who sends a clip is drawn
+  from the clip alone. Differences and limits:
+  - The slide and the stun are read from the name of the clip the movement scene plays
+    (`ClipMotion`), so a scene that moves the player with its own clips sends neither. A phase
+    published by the movement scene (#2378) would replace that reading and leave the wire and
+    the receive side as they are.
+  - The slide blend is sent as 0 or 1, not the eased value. A received blend shows the slide clip
+    from 0.6 and gives the fall back below 0.4, the movement scene's own thresholds, instead of
+    mixing the two clips.
+  - The Pulse server sends the slide blend only at its nearest tier, within 30 m by default. A
+    slide that starts farther away shows as a fall. One that starts nearer and ends farther away
+    shows until a state arrives that has the player on the ground or rising faster than 1 m/s,
+    since its end is not sent. The rise is for a jump off a landing that fell between two updates.
+    Either ends the slide at every distance: a unity-explorer player who gets stuck in mid-slide
+    is sent on the ground, and the rest of that slide shows as a fall. So does a slide down a face
+    that itself carries the player up faster than 1 m/s.
+  - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
+    without one, so it shows a slide sent to it as a fall.
+  - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's
+    threshold at its default run jump height; a scene that changes that height does not move the
+    threshold here. Neither client has a clip for it: it is drawn as a jump.
+  - The stun is sent for as long as the first two hard landing clips play, so for at least the
+    0.5 s of the first one, however short a scene makes the hard landing.
+  - A touchdown out of a long fall, a slide or an opening glider is sent when the movement scene
+    leaves that clip, a tick or two after the engine's own touchdown, and the player is sent still
+    falling until then. Both clients end a fall at the first state on the ground, so a stun sent
+    after it would not start the hard landing. A jump pressed just before the landing leaves that
+    clip without a landing clip. The landing then goes out first, with a jump count of 0, for
+    75 ms, one and a half of the Pulse server's shortest ticks, since both clients start a jump
+    when the count rises. The jump shows at least that much late, and up to about 0.2 s late when
+    the sender has just spent its burst of sends (`MovementPacer`). Players the server updates
+    less often than every tick, and any player when the network delays the landing by more than
+    the half tick, can still miss the landing between.
+  - The clips come from the startup portable that has all four, whichever scene moves the player,
+    so that remote players keep them where a scene moves the player with its own clips. Only one
+    startup portable may carry them.
+  - The clip of getting up after a hard landing is not played for a player without scene clips:
+    the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
@@ -2162,6 +2322,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   turbulence
   is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
   over its path, and the particles do not spin, so the flames' motion differs in detail.
+- **A scene's particle budget is 5000 and thins emitters by what they ask for.** Unity allows
+  1000 live particles per scene and, over it, multiplies every rate by `1000 / live - 0.2`. That
+  does not hold the budget (a scene asking for 3000 settles near 1460), swings as it settles, and
+  stops all rate emission at 5000 live, which one paused emitter can hold for ever. Here each
+  emitter asks for what its rate and bursts keep alive once it has run a lifetime, up to its
+  `max_particles`, paused emitters included (`Spawner::demand`). Its rate counts
+  `rate × lifetime`, or for a one-shot emitter `rate × min(lifetime, 1 s)`. Over 5000 in a scene,
+  emitters asking for 10 or fewer stay whole and every other one takes the same scale, so the
+  scene holds 5000 (`SceneScale`). A thinned emitter fires `scale × capped / uncapped` of its
+  rate and of each burst's count, at least one particle a burst (`Spawner::thinning`), where
+  `capped` is what it asks for up to its `max_particles` and `uncapped` the same without that
+  cap. It never fills and leaves no gap, and a one-shot emitter or one whose bursts overflow its
+  capacity keeps its share. A scene within 5000 emits as configured. The limit comes from frame
+  times on an integrated GPU (Radeon 610M, Chrome): up to 10,000 particles of 0.15 m cost
+  nothing measurable and 50,000 about 3 ms, but 1 m particles close to the camera cost about
+  5 ms per 1000. Letting Auto Graphics raise or lower `MAX_SCENE_PARTICLES` is
+  [#5666](https://github.com/decentraland/dcl-one/issues/5666).
+  ([#5369](https://github.com/decentraland/dcl-one/pull/5369))
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)

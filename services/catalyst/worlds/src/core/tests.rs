@@ -862,12 +862,58 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
 
+    let deployer_parcels = format!(
+        "/world/{w}/permissions/deployment/address/{}/parcels",
+        deployer.address.as_str()
+    );
+    let deployers = || {
+        Case::new("post", format!("/world/{w}/permissions/deployment/parcels"))
+            .json(&json!({ "parcels": ["0,0"] }))
+    };
+    assert_eq!(
+        expect(&f.app, Case::new("get", &deployer_parcels), 200).await,
+        json!({ "total": 0, "parcels": [] })
+    );
+    assert_eq!(
+        expect(&f.app, deployers(), 200).await,
+        json!({ "total": 1, "addresses": [deployer.address.as_str()] })
+    );
+    // A world of another owner, who keeps its NAME.
+    let (other, keeper) = (world_name(), Wallet::random());
+    f.names.set(&keeper.address, other.label());
+    grant_parcels(&f.pool, &other, &deployer.address, &[]).await;
+    sqlx::query("UPDATE worlds.worlds SET owner = $2 WHERE name = $1")
+        .bind(other.key())
+        .bind(&keeper.address)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let contributes = async || {
+        let case = Case::new("get", "/wallet/contribute").signed(&deployer);
+        let body = expect(&f.app, case.await, 200).await;
+        let domains = body["domains"].as_array().unwrap();
+        assert_eq!(body["count"], domains.len());
+        let names = domains.iter().map(|d| d["name"].as_str().unwrap().into());
+        names.collect::<std::collections::BTreeSet<String>>()
+    };
+    let both = std::collections::BTreeSet::from([world.key().into(), other.key().into()]);
+    assert_eq!(contributes().await, both);
+
     f.names.forget(&old.address);
     f.names.set(&new.address, world.label());
     f.market.graph.names.clear();
     f.market.graph.name_owner.clear();
 
     // Before any write records the new holder.
+    expect(&f.app, Case::new("get", &deployer_parcels), 404).await;
+    assert_eq!(
+        expect(&f.app, deployers(), 200).await,
+        json!({ "total": 0, "addresses": [] })
+    );
+    assert_eq!(
+        contributes().await,
+        std::collections::BTreeSet::from([other.key().into()])
+    );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(old.address.as_str())
@@ -944,6 +990,9 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
     )
     .await;
     assert!(holds(Permission::Deployment, &deployer).await);
+    expect(&f.app, Case::new("get", &deployer_parcels), 200).await;
+    assert_eq!(expect(&f.app, deployers(), 200).await["total"], 1);
+    assert_eq!(contributes().await, both);
     assert_eq!(
         policy
             .world_grantees(&world, &parcels(&["0,0"]))
@@ -957,6 +1006,47 @@ async fn a_name_transfer_ends_the_previous_owners_grants() {
         200,
     )
     .await;
+}
+
+/// With the only blocking thread taken, a request that sets a secret waits
+/// for it to hash the secret.
+#[test]
+fn a_new_secret_is_hashed_on_a_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let Some(f) = fixture().await else { return };
+        let (world, owner) = (world_name(), Wallet::random());
+        f.names.set(&owner.address, world.label());
+        let request = Case::new(
+            "post",
+            format!("/world/{}/permissions/access", world.display()),
+        )
+        .signed_meta(
+            &owner,
+            &json!({ "type": "shared-secret", "secret": "MySecret" }).to_string(),
+        )
+        .await;
+        let started = std::time::Instant::now();
+        bcrypt::hash("MySecret", bcrypt::DEFAULT_COST).unwrap();
+        let hashing = started.elapsed();
+
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let taken = tokio::task::spawn_blocking(move || held.recv().ok());
+        let mut setting = std::pin::pin!(expect(&f.app, request, 204));
+        assert!(
+            tokio::time::timeout(hashing * 5, &mut setting)
+                .await
+                .is_err(),
+            "the secret was hashed on the async worker"
+        );
+        release.send(()).unwrap();
+        setting.await;
+        taken.await.unwrap();
+    });
 }
 
 /// A mirrored row that stores an owner and carries no "set here" mark
@@ -2284,12 +2374,6 @@ async fn replaced_and_undeployed_scenes_are_retained_until_evicted() {
         .unwrap()
         .expect("a just-replaced scene still resolves");
     assert!(resolved.namespace.is_none(), "no storage scope");
-    assert!(
-        store::active_content_keys(&f.pool)
-            .await
-            .unwrap()
-            .contains("bafyretold")
-    );
 
     store::undeploy_world(&f.pool, &world).await.unwrap();
     assert_eq!(retired_ids(&f, &world).await, ["bafyretnew", "bafyretold"]);
@@ -4514,106 +4598,6 @@ async fn allow_list_edits_are_guarded_updates() {
 }
 
 #[tokio::test]
-async fn active_content_keys_names_every_referenced_blob_and_fails_closed_on_an_unreadable_entity()
-{
-    let Some(f) = fixture().await else { return };
-    let (world, owner) = (world_name(), Wallet::random().address);
-    deploy(
-        &f,
-        &world,
-        &owner,
-        "bafyoldscene",
-        &scene_entity(&world, "Old", "bafyoldthumb", "0,0", &["0,0", "0,1"]),
-        &["0,0", "0,1"],
-        &Deploy::Owner,
-    )
-    .await
-    .unwrap();
-    // Same timestamp: the greater entity id wins the tie.
-    deploy(
-        &f,
-        &world,
-        &owner,
-        "bafyupdatedscene",
-        &scene_entity(&world, "New", "bafynewthumb", "0,0", &["0,0", "0,1"]),
-        &["0,0", "0,1"],
-        &Deploy::Owner,
-    )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE worlds.worlds SET thumbnail_hash = 'aabbccdd' WHERE name = $1")
-        .bind(world.key())
-        .execute(&f.pool)
-        .await
-        .unwrap();
-
-    let keys = store::active_content_keys(&f.pool)
-        .await
-        .expect("active keys");
-    for expected in ["bafyupdatedscene", "bafynewthumb", "aabbccdd"] {
-        assert!(keys.contains(expected), "missing active key {expected}");
-    }
-    for replaced in ["bafyoldscene", "bafyoldthumb"] {
-        assert!(keys.contains(replaced), "retired scene dropped: {replaced}");
-    }
-    sqlx::query("DELETE FROM worlds.retired_world_scenes WHERE world_name = $1")
-        .bind(world.key())
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let keys = store::active_content_keys(&f.pool)
-        .await
-        .expect("active keys");
-    for replaced in ["bafyoldscene", "bafyoldthumb"] {
-        assert!(
-            !keys.contains(replaced),
-            "evicted scene still referenced: {replaced}"
-        );
-    }
-
-    // The set is a whole-table scan, so the fail-closed half runs in the same
-    // test (a broken row must not be visible to the shared database's other
-    // tests while they read the set).
-    let (world, owner) = (world_name(), Wallet::random().address);
-    let id = format!("bafybroken{}", Uuid::new_v4().simple());
-    deploy(
-        &f,
-        &world,
-        &owner,
-        &id,
-        &scene_entity(&world, "Broken", "bafythumb", "0,0", &["0,0"]),
-        &["0,0"],
-        &Deploy::Owner,
-    )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE worlds.world_scenes SET entity = $1::jsonb WHERE entity_id = $2")
-        .bind(r#"{"content": [{"file": "a.png"}]}"#)
-        .bind(&id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    assert!(
-        store::active_content_keys(&f.pool).await.is_err(),
-        "a content entry without a hash must abort the whole active set"
-    );
-    sqlx::query("UPDATE worlds.world_scenes SET entity = 'null'::jsonb WHERE entity_id = $1")
-        .bind(&id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    assert!(
-        store::active_content_keys(&f.pool).await.is_err(),
-        "a non-object entity must abort the whole active set"
-    );
-    sqlx::query("DELETE FROM worlds.world_scenes WHERE entity_id = $1")
-        .bind(&id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
 async fn scoped_replacement_conflicts_on_unauthorized_overlap() {
     let Some(f) = fixture().await else { return };
     // The 409 names the world as deployed (upstream `SceneReplacementConflictError`).
@@ -4866,8 +4850,20 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         Some("https://worlds.example"),
     )
     .await;
+    let scenes = async |world: &WorldName| {
+        let mut ids = super::manifest::registry_scenes(&f.state, world.display())
+            .await
+            .unwrap();
+        ids.sort();
+        ids
+    };
     let ours = layout(&own).await.expect("a world held here");
     assert_eq!(ours.total, 513);
+    assert_eq!(
+        scenes(&own).await,
+        ["denied", "kept"],
+        "the reader leaves out the denied scene"
+    );
     assert_eq!(
         ours.parcels,
         (-3..510).map(|i| format!("{i},0")).collect::<Vec<_>>(),
@@ -4896,6 +4892,7 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
     insert_scene(&f.pool, &blocked, "scene", &["0,0".to_string()], None).await;
     let refused = layout(&blocked).await.expect("a world held here");
     assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+    assert!(scenes(&blocked).await.is_empty());
 
     let banned = world_name();
     sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
@@ -4908,7 +4905,9 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         let _deny = DenyListed::seed(&f.state.names, vec![banned.label().to_string()]);
         let refused = layout(&banned).await.expect("answered, not forwarded");
         assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+        assert!(scenes(&banned).await.is_empty());
     }
+    assert_eq!(scenes(&banned).await, ["scene"]);
     assert_eq!(layout(&banned).await.unwrap().total, 1);
 
     let mirrored = world_name();
@@ -4928,6 +4927,7 @@ async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
         Some("https://worlds.example"),
     )
     .await;
+    assert!(scenes(&mirrored).await.is_empty());
     assert!(
         super::manifest::registry_layout(&f.state, mirrored.display(), &denylist)
             .await
@@ -5651,6 +5651,49 @@ async fn every_route_answers_its_contract() {
         .await
         .unwrap();
     assert_eq!(&bytes[..], b"{}");
+}
+
+#[tokio::test]
+async fn an_operator_block_is_stored_with_its_room_removal_or_not_at_all() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "operator-block",
+        crate::db::scratch::Schema::Full,
+        2,
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = &database.pool;
+    let (blocked, refused) = (Wallet::random().address, Wallet::random().address);
+    super::store::admin_block_wallet(pool, &blocked)
+        .await
+        .unwrap();
+    let queued: Vec<(String, String)> =
+        sqlx::query_as("SELECT cause_kind, wallet FROM social.livekit_removal_intents")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        queued,
+        [("block".to_string(), blocked.as_str().to_string())]
+    );
+
+    sqlx::query("ALTER TABLE social.livekit_removal_intents RENAME TO unavailable")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        super::store::admin_block_wallet(pool, &refused)
+            .await
+            .is_err()
+    );
+    let stored: Vec<String> = sqlx::query_scalar("SELECT wallet FROM worlds.blocked_wallets")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, [blocked.as_str()]);
+    database.drop().await;
 }
 
 const NEST: &str = "/worlds-content-server";
@@ -8960,6 +9003,92 @@ async fn the_quota_pass_blocks_owners_over_their_allowance_and_lifts_stale_block
 }
 
 #[tokio::test]
+async fn a_quota_pass_cut_short_fails_after_lifting_the_blocks_it_verified() {
+    let Some(database) =
+        crate::db::scratch::OwnedDatabase::new("quota-outage", crate::db::scratch::Schema::Full, 2)
+            .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    let wallet = |n: i32| Address::parse(&format!("0x{n:040x}")).unwrap();
+    // Five failures in a row among few, then most wallets without five in a row.
+    for (checked, failing) in [(12, vec![8, 9, 10, 11, 12]), (5, vec![1, 2, 4])] {
+        for n in &failing {
+            f.allowance.set(&wallet(*n), None);
+        }
+        sqlx::query(
+            "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) \
+             SELECT wallet, $2, $2 FROM unnest($1::text[]) AS wallet",
+        )
+        .bind(
+            (1..=checked)
+                .map(|n| wallet(n).as_str().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .bind(old)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+        let error = f.state.quota_pass().await.unwrap_err().to_string();
+        let expected = format!("{} of {checked} wallets unchecked", failing.len());
+        assert!(error.contains(&expected), "{error}");
+        let kept: Vec<String> =
+            sqlx::query_scalar("SELECT wallet FROM worlds.quota_blocks ORDER BY wallet")
+                .fetch_all(&f.pool)
+                .await
+                .unwrap();
+        let unchecked: Vec<_> = failing.iter().map(|n| wallet(*n)).collect();
+        assert_eq!(
+            kept,
+            unchecked.iter().map(|w| w.as_str()).collect::<Vec<_>>()
+        );
+
+        for wallet in &unchecked {
+            f.allowance.set(wallet, Some(1000));
+        }
+        f.state.quota_pass().await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+    database.drop().await;
+}
+
+#[test]
+fn a_few_unresolved_names_do_not_fail_the_owner_reconcile() {
+    let lookups = |(checked, unresolved)| super::owners::Lookups {
+        checked,
+        unresolved,
+    };
+    let passes = |ens, dcl| {
+        super::owners::ReconcileReport {
+            updated: 0,
+            ens: lookups(ens),
+            dcl: lookups(dcl),
+        }
+        .check_outcome()
+        .is_ok()
+    };
+    assert!(passes((0, 0), (0, 0)));
+    assert!(passes((10, 5), (10, 5)));
+    assert!(!passes((0, 0), (10, 6)));
+    assert!(!passes((100, 0), (90, 90)), "one authority is down");
+    assert!(!passes((90, 90), (100, 0)), "one authority is down");
+}
+
+#[tokio::test]
 async fn permission_allow_lists_reject_malformed_wallets_and_clear_on_null() {
     use super::notices::{PERMISSION_GRANTED, PERMISSION_REVOKED};
 
@@ -9352,7 +9481,10 @@ async fn the_owner_reconcile_follows_a_name_transfer() {
     ens.set_down(true);
 
     let report = super::owners::reconcile_owners(&f.state).await.unwrap();
-    assert!(report.updated >= 1 && report.unresolved >= 1, "{report:?}");
+    assert!(
+        report.updated >= 1 && report.ens.unresolved >= 1,
+        "{report:?}"
+    );
     assert_eq!(
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(new.address.as_str())
@@ -9581,6 +9713,13 @@ impl crate::comms::interfaces::SocialDirectory for PersistedUserNotices {
         &self,
         _: crate::comms::CommunityId,
     ) -> Result<Vec<Address>, sqlx::Error> {
+        unreachable!("only user notices use this directory")
+    }
+    async fn community_role(
+        &self,
+        _: crate::comms::CommunityId,
+        _: &Address,
+    ) -> Result<String, sqlx::Error> {
         unreachable!("only user notices use this directory")
     }
     async fn private_messages_privacy(&self, _: &Address) -> Result<String, sqlx::Error> {

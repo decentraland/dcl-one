@@ -541,6 +541,20 @@ async fn proxied_response(
     request: reqwest::RequestBuilder,
     headers: Vec<(String, String)>,
 ) -> (Vec<(String, String)>, reqwest::Response) {
+    let (ch, forwarded, response) = begun_response(trunk, request, headers).await;
+    trunk
+        .send(Message::Text(Control::End { ch }.encode().into()))
+        .await
+        .unwrap();
+    (forwarded, response)
+}
+
+/// The same, with the response's body still open on its channel.
+async fn begun_response(
+    trunk: &mut Socket,
+    request: reqwest::RequestBuilder,
+    headers: Vec<(String, String)>,
+) -> (u32, Vec<(String, String)>, reqwest::Response) {
     let pending = tokio::spawn(async move { request.send().await.unwrap() });
     let (ch, forwarded) = match recv_control(trunk).await {
         Control::Open { ch, headers, .. } => (ch, headers),
@@ -560,11 +574,49 @@ async fn proxied_response(
         ))
         .await
         .unwrap();
+    (ch, forwarded, pending.await.unwrap())
+}
+
+/// A response whose first frame the visitor has read and whose rest is due.
+async fn half_read_response(
+    addr: SocketAddr,
+    id: &str,
+    trunk: &mut Socket,
+) -> (u32, reqwest::Response) {
+    let request = reqwest::Client::new().get(format!("http://{addr}/t/{id}/file"));
+    let (ch, _, mut response) = begun_response(trunk, request, vec![]).await;
     trunk
-        .send(Message::Text(Control::End { ch }.encode().into()))
+        .send(Message::Binary(encode_data(ch, true, b"first").into()))
         .await
         .unwrap();
-    (forwarded, pending.await.unwrap())
+    assert_eq!(response.chunk().await.unwrap().unwrap(), "first");
+    (ch, response)
+}
+
+#[tokio::test]
+async fn a_response_the_agent_gives_up_on_fails() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (ch, mut response) = half_read_response(addr, &id, &mut trunk).await;
+    let close = Control::Close {
+        ch,
+        code: Some(1011),
+        reason: Some("local read failed".into()),
+    };
+    trunk
+        .send(Message::Text(close.encode().into()))
+        .await
+        .unwrap();
+    assert!(response.chunk().await.is_err());
+}
+
+#[tokio::test]
+async fn a_response_whose_trunk_is_lost_fails() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (_, mut response) = half_read_response(addr, &id, &mut trunk).await;
+    close_trunk(trunk).await;
+    assert!(response.chunk().await.is_err());
 }
 
 #[tokio::test]
@@ -812,4 +864,158 @@ async fn a_trickled_body_times_out_and_frees_its_slot() {
         Control::Open { .. }
     ));
     next.abort();
+}
+
+/// A body larger than one frame reaches the agent whole, in frames well under
+/// the size an agent accepts in one trunk message.
+#[tokio::test]
+async fn a_request_body_crosses_the_trunk_in_bounded_frames() {
+    let addr = spawn_service(anonymous()).await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let body: Vec<u8> = (0..300_000u32).map(|i| i.to_le_bytes()[0]).collect();
+    let pending = tokio::spawn({
+        let url = format!("http://{addr}/t/{id}/upload");
+        let body = body.clone();
+        async move { reqwest::Client::new().post(url).body(body).send().await }
+    });
+    let ch = match recv_control(&mut trunk).await {
+        Control::Open { ch, .. } => ch,
+        other => panic!("expected http open, got {other:?}"),
+    };
+    let mut received = Vec::new();
+    let mut frames = 0;
+    while received.len() < body.len() {
+        let frame = decode_data(&recv_binary(&mut trunk).await).unwrap();
+        assert_eq!(frame.ch, ch);
+        assert!(
+            frame.payload.len() <= 64 * 1024,
+            "a frame of {} bytes",
+            frame.payload.len()
+        );
+        received.extend_from_slice(&frame.payload);
+        frames += 1;
+    }
+    assert!(received == body, "the frames are the body, in order");
+    assert!(frames >= 5, "{frames} frames");
+    assert_eq!(recv_control(&mut trunk).await, Control::End { ch });
+    pending.abort();
+}
+
+async fn open_visitor_socket(addr: SocketAddr, id: &str, trunk: &mut Socket) -> (Socket, u32) {
+    let client = tokio::spawn(tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/t/{id}/mini-comms/room-1"
+    )));
+    let ch = match recv_control(trunk).await {
+        Control::Open {
+            ch,
+            kind: ChannelKind::Ws,
+            ..
+        } => ch,
+        other => panic!("expected ws open, got {other:?}"),
+    };
+    trunk
+        .send(Message::Text(
+            Control::OpenOk {
+                ch,
+                status: 101,
+                headers: None,
+                subprotocol: None,
+            }
+            .encode()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    (client.await.unwrap().unwrap().0, ch)
+}
+
+#[tokio::test]
+async fn a_websocket_message_over_the_limit_ends_its_channel_and_not_the_trunk() {
+    let addr = spawn_service(Config {
+        ws_message_max_bytes: 16,
+        ..anonymous()
+    })
+    .await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (mut socket, ch) = open_visitor_socket(addr, &id, &mut trunk).await;
+
+    socket
+        .send(Message::Binary(vec![1u8; 16].into()))
+        .await
+        .unwrap();
+    let frame = decode_data(&recv_binary(&mut trunk).await).unwrap();
+    assert_eq!((frame.ch, frame.payload.len()), (ch, 16));
+
+    socket
+        .send(Message::Binary(vec![1u8; 64].into()))
+        .await
+        .unwrap();
+    match recv_control(&mut trunk).await {
+        Control::Close { ch: closed, .. } => assert_eq!(closed, ch),
+        other => panic!("expected the channel to close, got {other:?}"),
+    }
+    let (_, response) = proxied_response(
+        &mut trunk,
+        reqwest::Client::new().get(format!("http://{addr}/t/{id}/about")),
+        vec![],
+    )
+    .await;
+    assert_eq!(response.status(), 200, "the trunk still serves the tunnel");
+}
+
+/// An agent that stops reading its trunk is dropped once a write to it has
+/// waited three ping intervals, so what is queued for it is not held for good.
+#[tokio::test]
+async fn a_trunk_that_stops_reading_is_dropped() {
+    let addr = spawn_service(Config {
+        ping_secs: 1,
+        open_timeout_secs: 1,
+        ..anonymous()
+    })
+    .await;
+    let (mut trunk, id, _, _) = connect_agent(addr, plain_hello()).await;
+    let (mut socket, _) = open_visitor_socket(addr, &id, &mut trunk).await;
+    // From here the agent keeps its trunk open and reads nothing. Far more
+    // than the connection buffers hold is sent its way, so a write stalls.
+    let flood = tokio::spawn(async move {
+        for _ in 0..64 {
+            if socket
+                .send(Message::Binary(vec![1u8; 1024 * 1024].into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        socket
+    });
+    let client = reqwest::Client::new();
+    let dropped = async {
+        loop {
+            let response = client
+                .get(format!("http://{addr}/t/{id}/about"))
+                .send()
+                .await
+                .unwrap();
+            if response.status() == 502 {
+                let text = response.text().await.unwrap();
+                assert!(text.contains("tunnel agent disconnected"), "{text}");
+                break;
+            }
+            assert_eq!(response.status(), 504, "the agent answers nothing");
+        }
+    };
+    tokio::time::timeout(HANG_GUARD, dropped)
+        .await
+        .expect("the relay kept a trunk its agent had stopped reading");
+    // The visitor's socket ends with the trunk instead of waiting on it.
+    let mut socket = tokio::time::timeout(HANG_GUARD, flood)
+        .await
+        .expect("the visitor's socket was left waiting")
+        .unwrap();
+    let closed = async { while let Some(Ok(_)) = socket.next().await {} };
+    tokio::time::timeout(HANG_GUARD, closed)
+        .await
+        .expect("the visitor's socket was left open");
+    drop(trunk);
 }

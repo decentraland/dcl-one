@@ -19,7 +19,7 @@ import { parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation,
 import { cartStampFor, touchCart } from './cartRecordFixture'
 import { sharedClaims } from './tabLocks'
 import { createShellShop, RECEIPT_AUTO_MS, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
-import type { ManaEvidence } from '../shell/shop/manaEvidence'
+import type { ManaEvidence } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -261,6 +261,44 @@ describe('a cart paid with Credits and MANA together', () => {
       const short = page(world(), { creditsCents: 230 })
       await short.open([[BOTH_A, 2], MANA_ONLY])
       expect((await short.until('method')).view).not.toHaveProperty('split')
+    })
+
+    describe('and the relay refuses a line’s MANA for its price', () => {
+      /** The offers as they are, but item `which` priced below the minimum: a kind of item only MANA pays, or either way. */
+      const low = (which: bigint, kind: 'other' | 'wearable') =>
+        ({
+          offers: () => async (queries, session) =>
+            Object.fromEntries(
+              queries.map(({ key, asset }) => {
+                const isLow = asset.token.kind === 'item' && BigInt(asset.token.itemId) === which
+                const spec = { asset, kind, sale: 'primaryMint', price: { manaWei: storePrice('wearable') }, venues: { credits: BOOK.store, mana: BOOK.store }, call: { kind: 'storeBuy' }, available: 10, belowMinimum: true } as const
+                return [key, isLow ? serverOffer(spec, session) : offerFor(asset, session)]
+              })
+            )
+        }) satisfies Partial<ShellShopServices>
+
+      it('should offer no plan that pays that line in MANA', async () => {
+        const p = page(world(), { creditsCents: 120, services: low(MANA_ONLY, 'other') })
+        await p.open([BOTH_A, MANA_ONLY])
+        expect((await p.until('failed')).view).toMatchObject({ message: 'Item 9 is priced too low to pay in MANA here. A web3 wallet that pays its own network fee can buy it on the website.' })
+      })
+
+      it('should still offer the plan that splits that line', async () => {
+        const p = page(world(), { services: low(BOTH_B, 'wearable') })
+        await p.open([BOTH_A, BOTH_B])
+        expect((await p.until('method')).view).toMatchObject({ mana: { pays: false }, split: { credits: 15 } })
+      })
+
+      it('should split that line rather than a dearer one before it, which MANA pays whole', async () => {
+        const w = world()
+        const p = page(w, { creditsCents: 100, services: low(BOTH_B, 'wearable') })
+        await p.open([BOTH_A, BOTH_B])
+        const method = await p.until('method')
+        expect(method.view).toMatchObject({ mana: { pays: false }, split: { credits: 10 } })
+        method.handlers.onPay?.('split')
+        await p.until('success')
+        expect(relayedTo(w)).toEqual([MANAGER, STORE])
+      })
     })
 
     it('says the shell takes the cart’s acknowledgements, whatever the rollout says now', async () => {

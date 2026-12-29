@@ -483,9 +483,17 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let (owner, asker, banned, invited) = (wallet(), wallet(), wallet(), wallet());
+    let (owner, asker, offline) = (wallet(), wallet(), wallet());
+    let (banned, invited) = (wallet(), wallet());
     let c = rig.community(&owner, true).await;
+    let topology = Arc::new(crate::comms::topology::Topology::default());
+    topology.set_members_for_tests([asker.address.as_str(), banned.address.as_str()]);
+    rig.state.set_topology(topology);
+    let updates = crate::rpc::pubsub::PubSub::new();
+    rig.state.set_updates(updates.clone());
+    let mut heard = [&offline, &owner].map(|w| updates.subscribe(w.address.as_str()));
     let asked = rig.request(c, &asker, "request_to_join").await;
+    rig.request(c, &offline, "request_to_join").await;
     let refused = rig.request(c, &banned, "request_to_join").await;
     let invite = rig.request(c, &invited, "invite").await;
     // Federation decisions keep the decided row; going public must not accept it.
@@ -542,6 +550,36 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     assert_eq!(status_of(cancelled).await.as_deref(), Some("cancelled"));
     assert_eq!(rig.role_of(c, &cancelled_wallet).await, None);
 
+    // the new members are told after the answer
+    for w in [&asker, &offline] {
+        let accepted = "community_request_to_join_accepted".to_string();
+        assert_eq!(
+            told(&rig, w, c).await,
+            [(accepted, json!(w.address.as_str()))]
+        );
+    }
+    assert!(notifications(&rig, &banned, c).await.is_empty());
+    let mut heard = heard.each_mut().map(|events| {
+        let mut joined: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| match event.as_ref() {
+                crate::rpc::pubsub::SocialEvent::CommunityMemberStatus(status) => {
+                    status.member.as_ref().unwrap().address.clone()
+                }
+                _ => panic!("a member's status"),
+            })
+            .collect();
+        joined.sort();
+        joined
+    });
+    let mut both = [&asker, &offline].map(|w| w.address.to_string());
+    both.sort();
+    assert_eq!(std::mem::take(&mut heard[0]), both, "its own join too");
+    assert_eq!(
+        heard[1],
+        [asker.address.to_string()],
+        "an offline member shows in nobody else's roster"
+    );
+
     // public to public accepts nothing
     let late = wallet();
     let pending = rig.request(c, &late, "request_to_join").await;
@@ -549,6 +587,106 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     assert_eq!(status, StatusCode::OK);
     assert_eq!(status_of(pending).await.as_deref(), Some("pending"));
     rig.finish();
+}
+
+/// The notices of other communities never hold an edit.
+#[tokio::test]
+async fn a_change_to_public_answers_while_other_communities_tell_their_members() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let (owner, asker) = (wallet(), wallet());
+    let c = rig.community(&owner, true).await;
+    rig.request(c, &asker, "request_to_join").await;
+    let others = super::super::communities::OPENINGS
+        .acquire_many(8)
+        .await
+        .unwrap();
+    let (status, v) = tokio::time::timeout(
+        crate::shared::test_wait::HANG_GUARD,
+        put(&rig, c, &owner, &[("privacy", b"public")]),
+    )
+    .await
+    .expect("the edit answers");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(rig.role_of(c, &asker).await.as_deref(), Some("member"));
+    assert!(notifications(&rig, &asker, c).await.is_empty());
+    drop(others);
+    assert_eq!(told(&rig, &asker, c).await.len(), 1);
+    rig.finish();
+}
+
+/// Who was banned before their turn, and everyone of a community that closed,
+/// hears nothing of the acceptance.
+#[tokio::test]
+async fn an_accepted_member_is_told_only_while_they_belong_to_an_open_community() {
+    let Some(rig) = Rig::new(Settings::for_tests()).await else {
+        return;
+    };
+    let updates = crate::rpc::pubsub::PubSub::new();
+    rig.state.set_updates(updates.clone());
+    let owner = wallet();
+    for closed in [
+        "",
+        "suspended = TRUE, suspended_at = now(), suspended_by = 'op'",
+        "active = FALSE",
+    ] {
+        let (member, banned) = (wallet(), wallet());
+        let c = rig.community(&owner, false).await;
+        for w in [&member, &banned] {
+            rig.member(c, w, "member").await;
+        }
+        let bans = format!("/v1/communities/{c}/members/{}/bans", banned.address);
+        let (status, v) = hit(&rig.app, Case::new("post", bans).signed(&owner).await).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{v}");
+        if !closed.is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE social.communities SET {closed} WHERE id = $1"
+            )))
+            .bind(c)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        }
+        let mut heard = [&member, &banned].map(|w| updates.subscribe(w.address.as_str()));
+        let accepted = [&member, &banned].map(|w| (Uuid::new_v4(), w.address.clone()));
+        super::super::requests::requests_accepted(&rig.state, c, &accepted).await;
+        let expected = usize::from(closed.is_empty());
+        assert_eq!(
+            notifications(&rig, &member, c).await.len(),
+            expected,
+            "{closed}"
+        );
+        assert_eq!(heard[0].try_recv().is_ok(), expected == 1, "{closed}");
+        let kinds = notifications(&rig, &banned, c).await;
+        assert!(
+            kinds
+                .iter()
+                .all(|(kind, _)| kind == "community_member_banned"),
+            "{closed}: {kinds:?}"
+        );
+        assert!(heard[1].try_recv().is_err(), "{closed}");
+    }
+    rig.finish();
+}
+
+/// `(type, memberAddress)` of the wallet's notifications, once there is one.
+async fn told(rig: &Rig, w: &Wallet, id: CommunityId) -> Vec<(String, Value)> {
+    let some = async {
+        loop {
+            let rows = notifications(rig, w, id).await;
+            if !rows.is_empty() {
+                break rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), some)
+        .await
+        .expect("a notification")
+        .into_iter()
+        .map(|(kind, metadata)| (kind, metadata["memberAddress"].clone()))
+        .collect()
 }
 
 #[tokio::test]

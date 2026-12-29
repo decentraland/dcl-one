@@ -611,12 +611,18 @@ async fn fetch(http: &Outbound, bucket_url: &url::Url, key: &str) -> Fetched {
                 Ok(response) => response,
                 Err(e) => {
                     failed(e.to_string());
-                    return Ok(match e {
-                        SendError::Http(ref h) if is_retryable(h) => RetryDecision::Retry {
+                    let again = match &e {
+                        SendError::Http(h) => is_retryable(h),
+                        SendError::Unresolved(_) => true,
+                        SendError::Refused(_) => false,
+                    };
+                    return Ok(if again {
+                        RetryDecision::Retry {
                             after: None,
                             rate_limited: false,
-                        },
-                        _ => RetryDecision::Done(Fetched::Failed(e.to_string())),
+                        }
+                    } else {
+                        RetryDecision::Done(Fetched::Failed(e.to_string()))
                     });
                 }
             };
