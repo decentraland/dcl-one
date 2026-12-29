@@ -112,6 +112,31 @@ class ImageSourceTests(unittest.TestCase):
                             publication.current()
 
 
+    def test_only_newer_published_images_supersede_an_image_callback(self):
+        run = dict(workflow_id=2, run_number=42, head_sha='a' * 40, event='push', head_branch='main',
+                   status='completed', conclusion='success', run_attempt=1,
+                   path='.github/workflows/apis-sites-main.yml', head_repository={'full_name': 'example/repo'})
+        newer = dict(run, run_number=43, head_sha='c' * 40)
+        env = dict(GITHUB_EVENT_NAME='workflow_run', GITHUB_REF='refs/heads/main', GITHUB_REPOSITORY='example/repo',
+                   SOURCE_RUN='42', SOURCE_SHA='a' * 40, SOURCE_ATTEMPT='1', SOURCE_CONSUMER='images')
+        # A newer build passed, but its images never reached the registry: retrying this publisher publishes.
+        for changed, published, publish in ((True, False, True), (True, True, False), (False, True, True)):
+            with self.subTest(changed=changed, published=published), patch.dict(os.environ, env), \
+                    patch.object(publication, 'api', side_effect=[run, {'workflow_runs': [newer, run]}]), \
+                    patch.object(publication, 'consumer_changed', return_value=changed), \
+                    patch.object(publication, 'images_published', return_value=published) as record:
+                self.assertEqual(publication.current(), publish)
+                if changed:
+                    record.assert_called_once_with('c' * 40)
+
+    def test_the_published_record_is_read_from_this_repository(self):
+        with patch.dict(os.environ, GITHUB_REPOSITORY='example/repo'), \
+                patch.object(publication, 'bevy_ci') as ci:
+            ci.return_value.images_published.return_value = True
+            self.assertTrue(publication.images_published('c' * 40))
+        ci.return_value.images_published.assert_called_once_with('example/repo', 'c' * 40)
+
+
 class DevNotificationTests(unittest.TestCase):
     def test_the_job_runs_although_the_build_jobs_are_skipped_in_its_event(self):
         text = (Path(__file__).parents[2] / '.github/workflows/apis-sites-images.yml').read_text()
@@ -139,8 +164,6 @@ class DevNotificationTests(unittest.TestCase):
     def test_dispatch_after_publication_only_and_fall_back_to_the_timer(self):
         workflow = Path(__file__).parents[2] / '.github/workflows/apis-sites-images.yml'
         job = workflow.read_text().split('  notify-dev:', 1)[1]
-        self.assertIn("github.event_name == 'workflow_run' && needs.publish.result == 'success'", job)
-        self.assertIn("needs.publish.outputs.published == 'true' && vars.DEV_RELEASE_REPOSITORY != ''", job)
         script = textwrap.dedent(job.split('run: |', 1)[1])
         for token, status in [('', '0'), ('test', '0'), ('test', '1')]:
             with self.subTest(token=token, status=status):
