@@ -7,7 +7,8 @@
 //
 // `submitted` is entered the moment a transaction is handed to a wallet or the relay, before any hash
 // is known: from then on the group may have been broadcast, so it is only ever watched, never re-run. A MANA
-// group whose answer was lost may send again the very payment it signed (`payment`), and nothing else.
+// group whose answer was lost, or whose transaction has no receipt, may send again the very payment it signed (`payment`),
+// and nothing else.
 // A resume re-runs idle, failed and expired groups (and authorizing ones, releasing their credits
 // first), watches submitted and pending ones, and leaves confirmed ones alone.
 
@@ -16,7 +17,10 @@ import type { CartGroup } from "./partition";
 
 export type GroupEvent =
   | { type: "authorize" }
-  | { type: "authorized"; creditIds: string[] }
+  /** `expiresAt`: when the credit stops being spendable (unix seconds). */
+  | { type: "authorized"; creditIds: string[]; expiresAt?: number }
+  /** Its credit was first seen expired unspent, its expiry proven by the chain. */
+  | { type: "creditOver" }
   | { type: "submit" }
   /** The relayed payment about to be sent, or none: the wallet sends its own transaction instead. */
   | { type: "signed"; payment: SignedPayment | null }
@@ -57,7 +61,11 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
     case "expired":
       return group.status === "authorizing";
     case "signed":
-      return group.status === "submitted" && group.txHash === null;
+      // With a transaction to follow, only that same payment going out again.
+      if (group.txHash !== null) return groupInFlight(group) && !!event.payment && event.payment.data === group.payment?.data;
+      return group.status === "submitted";
+    case "creditOver":
+      return groupInFlight(group);
     case "hash":
       return group.status === "submitted" || group.status === "pending";
     case "observed":
@@ -80,9 +88,11 @@ export function transition(group: GroupProgress, event: GroupEvent, now: number 
   const base = { ...group, updatedAt: changedAt(group, now) };
   switch (event.type) {
     case "authorize":
-      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
+      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], creditExpiresAt: undefined, creditOverAt: undefined, attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
     case "authorized":
-      return { ...base, creditIds: [...event.creditIds] };
+      return { ...base, creditIds: [...event.creditIds], creditExpiresAt: event.expiresAt };
+    case "creditOver":
+      return { ...base, creditOverAt: now };
     case "submit":
       return { ...base, status: "submitted" };
     case "signed":

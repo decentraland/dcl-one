@@ -1119,25 +1119,30 @@ pub async fn get_pointer_changes(
     })
 }
 
-/// `limit: None` returns every row (the unpaginated legacy answer). Rows come
-/// in table order, as upstream's cache is filled from an unordered `SELECT`
+/// At most `limit` rows from `offset`. Unpaged (`paged: false`) they come in
+/// table order, as upstream's cache is filled from an unordered `SELECT`
 /// at start and then in report order; this node has no report sequence, so
 /// a re-reported failure moves where the update puts its row. A page
-/// (`limit: Some`) is ordered by `failure_time, entity_id` instead: a
+/// (`paged: true`) is ordered by `failure_time, entity_id` instead: a
 /// retry's `ON CONFLICT DO UPDATE` moves a row's `ctid`, which would make
 /// `offset` paging skip and repeat rows.
+///
+/// `errorDescription` is the kind of failure the row records
+/// ([`failure_kind`](super::failed_deployments_store::failure_kind)); the
+/// recorded text stays in the table for the operator.
 pub async fn failed_deployments(
     pool: &PgPool,
     offset: i64,
-    limit: Option<i64>,
+    limit: i64,
+    paged: bool,
 ) -> Result<Vec<FailedDeploymentResponse>, sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct Row {
         entity_id: String,
         entity_type: String,
         failure_timestamp: f64,
+        reason: String,
         auth_chain: Value,
-        error_description: String,
         snapshot_hash: String,
         retry_count: i32,
         next_retry_at: f64,
@@ -1148,8 +1153,8 @@ pub async fn failed_deployments(
             entity_id,
             entity_type,
             date_part('epoch', failure_time) * 1000 AS failure_timestamp,
+            reason,
             auth_chain,
-            error_description,
             snapshot_hash,
             retry_count,
             date_part('epoch', next_retry_at) * 1000 AS next_retry_at
@@ -1157,14 +1162,14 @@ pub async fn failed_deployments(
         ORDER BY {}
         OFFSET $1 LIMIT $2
         "#,
-        if limit.is_some() {
+        if paged {
             "failure_time, entity_id"
         } else {
             "ctid"
         }
     )))
     .bind(offset.max(0))
-    .bind(limit.map(|l| l.max(0)))
+    .bind(limit.max(0))
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -1176,7 +1181,7 @@ pub async fn failed_deployments(
             // Upstream's only reason; the description says which kind.
             reason: "Deployment error".to_string(),
             auth_chain: r.auth_chain,
-            error_description: r.error_description,
+            error_description: super::failed_deployments_store::failure_kind(&r.reason).to_string(),
             // Upstream leaves the key out for a failure outside a snapshot.
             snapshot_hash: Some(r.snapshot_hash).filter(|h| !h.is_empty()),
             retry_count: r.retry_count,

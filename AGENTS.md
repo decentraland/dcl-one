@@ -179,10 +179,10 @@ Code that serves none of these deliverables is removed, not kept for reference:
   transactions from its own address, takes its offers on it, lets it transfer the token when it holds it, and on the
   rent page of a LAND listed for rent rents it to that account
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
-  item on Ethereum, takes down there a listing it signed, and on the manage page of a LAND it rents out removes its rental listing and
+  item on Ethereum, takes its own listings down there, older ones included, and on the manage page of a LAND it rents out removes its rental listing and
   claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
   one for sale, each after allowing the marketplace on its collection, and lists its LAND for rent from its manage page, after
-  allowing the Rentals contract. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. Behind
+  allowing the Rentals contract. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. An email account can only transfer a NAME it holds, or take down its listing. Behind
   `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
   takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below
@@ -275,7 +275,9 @@ The comms end-to-end tool in `services/catalyst/comms-e2e` drives the same conso
 starts `harness-util join` (`rendering/bevy-explorer/source/local-harness/presence/harness-util`)
 as its LiveKit client, so a change to either updates it in the same change: the reply of
 `/world_state`, `/pulse_state`, `/connectivity_state` or `/transport_state` (read by
-`src/explorer.rs` and `src/scenarios/explorer.rs`), a launch option it passes (`src/explorer.rs`),
+`src/explorer.rs` and `src/scenarios/explorer.rs`), the replies to
+`/player_position`, `/movement_profile` and `/foreign_movement` (`src/scenarios/explorer_replication.rs`),
+a launch option it passes (`src/explorer.rs`),
 or the `join` line protocol, its stdin commands and stdout JSON events (`src/livekit.rs`). Its
 README, "What the explorer answers", lists the replies it reads; `cargo test -p
 catalyst-comms-e2e` covers the parsers, and the explorer scenarios check them against a build.

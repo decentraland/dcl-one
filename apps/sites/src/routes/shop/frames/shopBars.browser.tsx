@@ -1,7 +1,7 @@
 // The Shop's two pinned bars in a site layout: the Sites top bar and, in the Shop's frame, its tools row with the sub
 // nav, over a catalogue with more filters than fit. `#6` has six tabs, `#signed-out` a visitor's three and one icon
-// less, `#cart` four over the cart's columns, `#cart-foot` and `#cart-empty-foot` the cart page, with
-// lines and empty, over a page foot, any other four. ShopBars.browser.test.ts measures them.
+// less, `#cart` four over the cart's columns, `#cart-foot`, `#cart-tall-foot` and `#cart-empty-foot` the
+// cart page, with lines, with a summary taller than it may be on a phone, and empty, over a page foot, any other four. ShopBars.browser.test.ts measures them.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
@@ -13,6 +13,7 @@ import topBar from "@/features/components/chrome/SitesTopBar.module.css";
 import "./shoptheme.css";
 import "./shopchrome.css";
 import "@/features/shop/checkout/cartpage.css";
+import { roomForSummary } from "@/features/shop/checkout/roomForSummary";
 
 const signedOut = location.hash === "#signed-out";
 const TABS = signedOut ? ["Overview", "Collectibles", "My items"] : ["Overview", "Collectibles", "LAND", "My items", "Holidays", "My store"].slice(0, Number(location.hash.slice(1)) || 4);
@@ -39,9 +40,9 @@ const cartPage = (
     <div className="shop-cart">
       <div className="shop-cart__band">
         <div style={{ height: 300 }} />
-        {location.hash === "#cart-foot" ? (
-          <aside className="shop-cart__side">
-            <div style={{ height: 156, flex: "none" }} />
+        {/^#cart-(tall-)?foot$/.test(location.hash) ? (
+          <aside ref={roomForSummary} className="shop-cart__side">
+            <div style={{ height: location.hash === "#cart-tall-foot" ? 2000 : 156, flex: "none" }} />
           </aside>
         ) : null}
       </div>
@@ -51,7 +52,7 @@ const cartPage = (
 
 document.body.style.margin = "0";
 createRoot(document.getElementById("root")!).render(
-  /^#cart-(empty-)?foot$/.test(location.hash) ? (
+  /^#cart-(empty-|tall-)?foot$/.test(location.hash) ? (
     cartPage
   ) : (
     <SiteLayout className={layout.root} navigation={navigation}>

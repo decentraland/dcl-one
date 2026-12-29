@@ -995,14 +995,13 @@ describe("capabilities and caches", () => {
     });
 
     it.each([
-      ["what its page read of it", { category: "emote" }, [true, false]],
-      ["nothing", null, [false, false]],
-    ])("tell the category of a token that no list holds from %s", (_, token, kept) => {
+      ["an emote", "emote", [true, false]],
+      ["one whose category isn't known", undefined, [false, false]],
+    ])("forget only the list that a token no list holds can join: %s", (_, category, kept) => {
       const qc = new QueryClient();
       const lists = [page("on_sale"), page("on_sale", 0, { category: "emote" })];
       for (const key of lists) qc.setQueryData(key, { items: [], total: 0 });
-      if (token) qc.setQueryData(["owned-token", BOOK.collection, "42", BOOK.buyer], asset("42", token));
-      patchManageCaches(qc, target, listed);
+      patchManageCaches(qc, { ...target, category }, listed);
       expect(lists.map((key) => qc.getQueryData(key) !== undefined)).toEqual(kept);
     });
 
