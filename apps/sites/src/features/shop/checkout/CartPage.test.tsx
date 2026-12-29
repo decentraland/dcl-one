@@ -528,6 +528,35 @@ describe("the cart page", () => {
     expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
   });
 
+  it("says that a payment was sent once the relay has it, whatever became of the one before it", async () => {
+    onTestFinished(marketplaceOn());
+    let answer = () => {};
+    let taken = Promise.resolve();
+    // Credits pay for the hat first, then MANA for the bundle.
+    const { demo } = renderCart({ session: "web3", lines: MIXED }, (d) => {
+      const relayed = d.services.fetchImpl!;
+      d.services.fetchImpl = (async (...args: Parameters<typeof relayed>) => (await taken, relayed(...args))) as typeof relayed;
+    });
+    await clickWhenEnabled(confirmButton);
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    expect(demo.cart.getSnapshot().checkout?.groups.map((g) => g.status)).toEqual(["confirmed", "authorizing"]);
+    const request = demo.wallet.request.bind(demo.wallet);
+    let signed = 0;
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(signed).toBe(2), { timeout: 5000 });
+    const buying = within(screen.getByTestId("cart-checkout")).getByRole("group", { name: "Buy Party Bundle" });
+    expect(buying).toHaveTextContent("Now confirm the purchase in your wallet: Party Bundle for 2 MANA.");
+    taken = new Promise<void>((resolve) => (answer = resolve));
+    await act(async () => demo.wallet.release());
+    await waitFor(() => expect(buying).toHaveTextContent("Your purchase was sent: Party Bundle for 2 MANA."));
+    await act(async () => answer());
+    expect(await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 })).toBeTruthy();
+  });
+
   it("shows each item bought on the receipt as the cart had it: its rarity's glow and its category", async () => {
     const demo = createDemo({ session: "web3", lines: [{ ...HAT_LINE, category: "wearable", wearableCategory: "mask", rarity: "epic" }] });
     render(

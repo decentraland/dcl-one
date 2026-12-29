@@ -19,7 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { groupInFlight, groupSent } from "@shop/cart/machine";
+import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -42,7 +42,7 @@ import {
   useLeaveHold,
   type DialogBalance,
 } from "../../checkout/components/CheckoutDialog";
-import { authorizationOf, PURCHASE_STEPS_TITLE, PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
+import { authorizationOf, paymentSent, PURCHASE_STEPS_TITLE, PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
@@ -626,7 +626,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {steps ? (
-          <PurchaseStepsBody steps={steps} sent={(run.kind === "working" && !!run.sent) || !!co.checkout?.groups.some(groupInFlight)} managed={co.session.kind === "web2"} />
+          <PurchaseStepsBody steps={steps} sent={(run.kind === "working" && !!run.sent) || !!co.checkout?.groups.some(paymentSent)} managed={co.session.kind === "web2"} />
         ) : phase === "processing" ? (
           <ProcessingBody text={processingText} />
         ) : null}

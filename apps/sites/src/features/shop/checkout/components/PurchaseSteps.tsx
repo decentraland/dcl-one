@@ -19,10 +19,12 @@ import {
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
 import { AllowanceUnreadError, DirectGrantInFlightError, DirectGrantRecordError, DirectGrantUnsettledError, NetworkFeeError } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { groupInFlight, groupSent } from "@shop/cart/machine";
 import type { CartGroup } from "@shop/cart/partition";
 import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
+import type { GroupProgress } from "@shop/model/purchase";
 import { shopPath } from "@shop/route-pages";
 import { manaNetworkOf } from "../../market/components/kit";
 import accessibility from "../../ShopAccessibility.module.css";
@@ -148,6 +150,12 @@ export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (give
   }
   return given && !over ? { at: "buy", asked: given, busy: true } : null;
 }
+
+/**
+ * Whether the payment is on its way: it has a hash, or its signature went to the relay. A wallet that is asked to send it
+ * may still be waiting for the buyer.
+ */
+export const paymentSent = (group: GroupProgress): boolean => groupSent(group) || (groupInFlight(group) && !!group.payment);
 
 export const PURCHASE_STEPS_TITLE = "Complete your purchase";
 

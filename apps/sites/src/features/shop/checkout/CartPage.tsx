@@ -23,7 +23,7 @@ import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
-import { authorizationOf, usePurchaseSteps } from "./components/PurchaseSteps";
+import { authorizationOf, paymentSent, usePurchaseSteps } from "./components/PurchaseSteps";
 import CartLineRow from "./components/CartLineRow";
 import { LeaveHoldReleased } from "./components/CheckoutDialog";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
@@ -291,7 +291,13 @@ function CartScreen() {
   // payment whose MANA has to be authorized), the failure once it stops, the packs when the Credits fall short.
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
   const dialogPhase: CartCheckoutPhase | null = steps
-    ? { kind: "steps", steps, sent, managed: co.session.kind === "web2", mana: co.railManaBalance as ManaWei | null }
+    ? {
+        kind: "steps",
+        steps,
+        sent: !!co.checkout?.groups.some((g) => g.keyId === steps.asked.payment && paymentSent(g)),
+        managed: co.session.kind === "web2",
+        mana: co.railManaBalance as ManaWei | null,
+      }
     : co.running
       ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: paymentUnderWay(co.checkout?.groups ?? []) }
       : failure

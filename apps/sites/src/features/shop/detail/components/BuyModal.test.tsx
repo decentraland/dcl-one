@@ -15,7 +15,7 @@ import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { stashCartTopUp, takeBuyNowReturn, takePressedCart, takeTopUpReturn } from "../../credits/returns";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
-import { batchAuthorization, relayedApproval, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
+import { batchAuthorization, relayedApproval, resaleTrade, type FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { evmAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { usdCents } from "@shop/model/money";
@@ -179,6 +179,26 @@ describe("the dialog on a resale, which only MANA pays", () => {
     cleanup();
     buyResale("web3", 10n ** 21n);
     expect(await settledDialog()).not.toHaveTextContent("network fee");
+  });
+
+  it("asks to confirm in the wallet a purchase that the wallet itself sends, until it is sent", async () => {
+    const { received } = resaleTrade();
+    const cheap = resaleTrade({ received: [{ ...received[0]!, amount: (4n * 10n ** 17n).toString() }] });
+    const { demo } = buyResale("web3", 10n ** 21n, { item: { ...RESALE, offer: (x) => cheapResale(x) }, tweak: (d) => void (d.services.resolvers = { ...d.services.resolvers!, trade: async () => cheap }) });
+    const request = demo.wallet.request.bind(demo.wallet);
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      if (args.method === "eth_sendTransaction") demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await pressBuy(await settledDialog());
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
+    const buying = screen.getByRole("group", { name: "Buy Vintage Jacket" });
+    expect(buying).toHaveTextContent("Now confirm the purchase in your wallet: Vintage Jacket for 0.8 MANA.");
+    expect(buying).toHaveTextContent("Waiting for your wallet…");
+    await act(async () => demo.wallet.release());
+    await waitFor(() => expect(buying).toHaveTextContent("Your purchase was sent: Vintage Jacket for 0.8 MANA."));
   });
 
   it("bought, it leaves the cart it was saved in before; until then it stays there, and so does the rest", async () => {
