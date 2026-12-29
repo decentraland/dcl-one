@@ -170,7 +170,9 @@ mod tests {
             .env(CHILD, &folder)
             .output()
             .unwrap();
-        assert!(child.status.success(), "{child:?}");
+        // a child whose test has another name runs none and succeeds
+        let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+        assert!(child.status.success() && ran, "{child:?}");
         assert_holds_only(folder, &[]);
     }
 
