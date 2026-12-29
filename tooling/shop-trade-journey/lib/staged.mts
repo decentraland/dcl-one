@@ -7,7 +7,7 @@ import { guarded } from "./browser.mts";
 import { signedBySite } from "./email.mts";
 import { untraced, type Stops } from "./evidence.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
-import { placeOf, SEPOLIA, type Place } from "./places.mts";
+import { isUnique, placeOf, SEPOLIA, type Place } from "./places.mts";
 import { lower, type Context, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 import { isToken, nftsAsHeld, stage } from "./stage.mts";
@@ -93,7 +93,7 @@ export async function stagedTrade(c: Context, kind: Staged["kind"], x: Person, t
 
 /** The item that a token is a copy of, and its number. A LAND, an Estate or a NAME is of none, and the site numbers it by its id. */
 const copyOf = ({ at, token }: Staged) =>
-  at.collections.some((c) => c === lower(token.contract)) ? { itemId: null, issuedId: token.tokenId } : { itemId: String(BigInt(token.tokenId) >> 216n), issuedId: String(BigInt(token.tokenId) & ((1n << 216n) - 1n)) };
+  isUnique(token.contract) ? { itemId: null, issuedId: token.tokenId } : { itemId: String(BigInt(token.tokenId) >> 216n), issuedId: String(BigInt(token.tokenId) & ((1n << 216n) - 1n)) };
 const common = (s: Staged) => ({ id: s.id, tradeId: s.id, contractAddress: s.token.contract, tokenId: s.token.tokenId, price: s.price, status: "open", network: s.at.network, chainId: s.at.chain.id, expiresAt: s.expiresAt, createdAt: s.trade.createdAt, updatedAt: s.trade.createdAt });
 const orderOf = (s: Staged) => ({ ...common(s), marketplaceAddress: s.at.marketplace, owner: s.by, buyer: "", issuedId: copyOf(s).issuedId });
 const bidOf = (s: Staged) => ({ ...common(s), bidder: s.by, seller: s.owner, fingerprint: "", itemId: copyOf(s).itemId, tradeContractAddress: s.at.marketplace });

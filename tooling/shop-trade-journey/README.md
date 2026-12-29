@@ -434,8 +434,8 @@ there with viem. It names its account only to a page that asked to connect. Only
   meta-transaction domains carry it), or names no chain at all;
 - a transaction for a chain other than the current one, or to a contract outside Amoy's trade contracts
   (MANA, the marketplaces, the bid contract, the collection store) and the token's collection, or on Sepolia outside MANA,
-  the marketplaces, the Rentals contract, the NAME sales, the LAND, Estate and NAME registries and
-  the one collection of wearables that the use cases trade on Sepolia; in the
+  the marketplaces, the Rentals contract, the NAME sales, the LAND, Estate and NAME registries and,
+  without `--spend-gas` only, the one collection of wearables that the use cases trade on Sepolia; in the
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;

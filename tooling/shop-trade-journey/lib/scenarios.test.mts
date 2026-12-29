@@ -8,7 +8,7 @@ import { LATE_MS } from "./direct.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
 import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
-import { idleTokens, type Token } from "./shop.mts";
+import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
   it("have a number each", () => assert.equal(new Set(list.map((s) => s.uc)).size, list.length));
@@ -132,16 +132,6 @@ describe("what a purchase of several items minted", () => {
     assert.throws(() => eachOf(minted(first!, first!), [first!, second!]), /minted items 1, 1, and it was of 1, 2/);
     assert.throws(() => eachOf(minted(first!), [first!, second!]), /minted items 1,/);
     assert.throws(() => eachOf(minted(first!, { ...second!, contract: "0xbb" }), [first!, second!]), /minted items/);
-  });
-});
-
-describe("idleTokens", () => {
-  it("leaves out an Estate with no parcels, and one on sale or for rent", async (t) => {
-    const owner = `0x${"aa".repeat(20)}`;
-    const row = (tokenId: string, size?: number, more = {}) => ({ nft: { tokenId, owner, ...(size === undefined ? {} : { data: { estate: { size } } }) }, order: null, ...more });
-    const data = [row("1", 0), row("2", 3), row("3"), row("4", 2, { order: { price: "1", status: "open" } }), row("5", 2, { rental: { status: "open" } })];
-    t.mock.method(globalThis, "fetch", async () => Response.json({ data }));
-    assert.deepEqual((await idleTokens("https://testnet.example.com", SEPOLIA_ESTATES, owner)).map((x) => x.tokenId), ["2", "3"]);
   });
 });
 
