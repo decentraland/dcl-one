@@ -998,7 +998,7 @@ const openReview = async (c: Context, x: Person, token: Token, s: StepTools) => 
 };
 const reviewSays = async (x: Person) => (await x.page.getByRole("dialog").first().innerText()).replace(/\s+/g, " ");
 /** Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has settled. */
-export const triesToAccept = async (x: Person, price: string, s: StepTools) => {
+const triesToAccept = async (x: Person, price: string, s: StepTools) => {
   const confirm = x.page.getByTestId("shop-accept-confirm");
   const amount = confirm.getByLabel("Enter the offer amount to confirm");
   if (await amount.isVisible()) {

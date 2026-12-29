@@ -1,14 +1,15 @@
 // The catalogue's area about an account whose wallet can't sign: it is locked, on another account, or not in this browser.
-// Its owner still sees what it can do with its token, and is told what is missing. The wallet is asked for nothing in any of them.
+// A wallet that says it locked, or that it moved to another account, ends the session. Without that, the owner still sees what
+// it can do with its token, and is told what is missing. The wallet is asked for no signature and no transaction in any of them.
 import type { Locator, Page } from "playwright-core";
 import { lockWallet, passLogin, switchAccount } from "./actor.mts";
 import { mustSay, variants, type Variant } from "./case.mts";
-import { STAGED_LISTING, STAGED_OFFER, STAGED_OWNER, triesToAccept } from "./cases-trade.mts";
+import { STAGED_LISTING, STAGED_OFFER, STAGED_OWNER } from "./cases-trade.mts";
 import { losesSigner } from "./email.mts";
 import type { StepTools } from "./evidence.mts";
 import { holds, offered, onSale, sellPermission } from "./given.mts";
 import { PAGE_MS, type Context, type Scenario, type Step } from "./scenarios.mts";
-import { appears, listToken, removeListing, tokenUrl, type Token } from "./shop.mts";
+import { appears, tokenUrl, type Token } from "./shop.mts";
 
 /** How long a page that goes somewhere else by itself is given to do it. */
 const LEAVES_MS = 5_000;
@@ -24,21 +25,15 @@ type Action = {
   on: string;
   /** Its dialog, once A can go on in it. */
   form(page: Page): Locator;
-  /** From its dialog to its end. */
-  goesOn(c: Context, s: StepTools): Promise<string>;
+  /** Its page is only for who is signed in: the Shop's first page opens in its place for anyone else. */
+  signedInOnly?: true;
 };
-/** The Shop's words when `work` ends without being done, which it has to. */
-const stopped = (work: Promise<void>): Promise<string> =>
-  work.then(() => {
-    throw new Error("the Shop says that it is done");
-  }, (e: Error) => e.message);
 const SELLS: Action = {
   what: "Sell", on: "shop-sell",
   starts: (c) => [sellPermission(c, c.a, true)],
   page: (c, token) => tokenUrl(c.sites, token),
   button: (page) => page.getByTestId("owner-resell"),
   form: (page) => page.getByTestId("shop-sell").getByLabel("Price"),
-  goesOn: (c, s) => stopped(listToken(c.a.page, c.price, s)),
 };
 const EDITS: Action = {
   what: "Edit price", on: "shop-sell", staged: STAGED_LISTING,
@@ -46,7 +41,6 @@ const EDITS: Action = {
   page: SELLS.page,
   button: (page) => page.getByTestId("owner-edit-price"),
   form: SELLS.form,
-  goesOn: (c, s) => stopped(listToken(c.a.page, "1.5", s)),
 };
 const REMOVES: Action = {
   what: "Remove listing", on: "shop-remove", staged: STAGED_LISTING,
@@ -54,7 +48,6 @@ const REMOVES: Action = {
   page: SELLS.page,
   button: (page) => page.getByTestId("owner-remove"),
   form: (page) => page.getByTestId("shop-remove"),
-  goesOn: (c, s) => stopped(removeListing(c.a.page, s)),
 };
 const ACCEPTS: Action = {
   what: "Accept", on: "shop-accept", staged: STAGED_OFFER,
@@ -62,10 +55,7 @@ const ACCEPTS: Action = {
   page: (c, token) => `${tokenUrl(c.sites, token)}/bids`,
   button: (page) => page.getByRole("button", { name: /^Accept$/ }).first(),
   form: (page) => page.getByTestId("shop-accept-confirm"),
-  async goesOn(c, s) {
-    await appears(c.a.page, s, ACCEPTS.form(c.a.page).or(c.a.page.getByTestId("shop-accept-blocked")).first());
-    return triesToAccept(c.a, c.price, s);
-  },
+  signedInOnly: true,
 };
 
 /** Opens the page that has the button of `action`, which has to be there. */
@@ -93,40 +83,58 @@ async function stillSignedIn(c: Context): Promise<void> {
   await accountButton(c.a.page).waitFor({ timeout: PAGE_MS });
 }
 
-/** With the page open, the wallet locks. */
-const locked = (v: string, title: string, role: string, action: Action): Variant => ({
-  v, title: `it is locked, and A ${title}`, roles: { a: role }, ...(action.staged ? { staged: action.staged } : {}),
+/** A is signed out where it was, or on the Shop's first page, and can't do it any more. */
+async function signedOut(c: Context, action: Action, token: Token): Promise<string> {
+  const { page } = c.a;
+  await signsInButton(page).waitFor({ timeout: PAGE_MS });
+  // Time to go somewhere else, or to ask the wallet for something, which would fail the step.
+  await page.waitForTimeout(LEAVES_MS);
+  if (await accountButton(page).isVisible()) throw new Error("the page still shows A signed in");
+  const [at, stays] = [page.url(), action.page(c, token)].map((url) => new URL(url).pathname);
+  if (at !== (action.signedInOnly ? "/shop/overview" : stays)) throw new Error(`the page goes to ${at}`);
+  if (await action.button(page).isVisible()) throw new Error(`the page still offers “${action.what}”`);
+  return "The wallet was asked for nothing";
+}
+const outAt = (c: Context, action: Action, token: () => Token): Step => ({
+  name: action.signedInOnly ? "A is signed out, and the Shop's first page opens" : `A is signed out there, and the page no longer offers “${action.what}”`, part: "then",
+  actor: "A",
+  run: () => signedOut(c, action, token()),
+});
+
+/** With the page open, the wallet locks and says so. */
+const locked = (v: string, title: string, action: Action): Variant => ({
+  v, title: `it locks ${title}`, roles: { a: "owns the item" }, ...(action.staged ? { staged: action.staged } : {}),
   steps(c) {
     let token!: Token;
     return [
       holds(c, c.a, (t) => (token = t)),
       ...action.starts(c, () => token),
       {
-        name: "A's wallet locks while the page is open", part: "given",
-        actor: "A",
-        async run() {
-          await finds(c, action, token);
-          await lockWallet(c.a);
-          return `The page still offers “${action.what}”`;
-        },
-      },
-      {
-        name: `A presses ${action.what}, goes on, and is told to unlock the wallet`, part: "then",
+        name: "A's wallet locks while the page is open", part: "when",
         actor: "A",
         async run(s) {
-          await action.button(c.a.page).click();
-          return mustSay(await action.goesOn(c, s), /Unlock it, reconnect this site and try again/);
+          await finds(c, action, token);
+          await s.shot("the page, before the wallet locks");
+          await lockWallet(c.a);
         },
       },
+      outAt(c, action, () => token),
     ];
   },
 });
 
-/** The wallet moves to B's account while the page is open. */
-const elsewhere = (v: string, title: string, role: string, action: Action): Variant => ({
-  v, title: `it is on another account, and A ${title}`, roles: { a: role }, ...(action.staged ? { staged: action.staged } : {}),
+/** With the page open, the wallet moves to B's account and says so. */
+const elsewhere = (v: string, title: string, action: Action): Variant => ({
+  v, title: `it moves to another account ${title}`, roles: { a: "owns the item" }, ...(action.staged ? { staged: action.staged } : {}),
   steps(c) {
     let token!: Token;
+    const signInOpens = async (s: StepTools) => {
+      await c.a.page.waitForURL(/\/auth\/login/, { timeout: PAGE_MS });
+      await c.a.page.getByTestId("login-page").waitFor({ timeout: PAGE_MS });
+      await s.shot("the sign-in page");
+      await c.a.page.waitForTimeout(LEAVES_MS);
+      return "The wallet was asked for nothing, or only to sign in";
+    };
     return [
       holds(c, c.a, (t) => (token = t)),
       ...action.starts(c, () => token),
@@ -137,30 +145,21 @@ const elsewhere = (v: string, title: string, role: string, action: Action): Vari
           await finds(c, action, token);
           await s.shot("the page, before switching the account");
           await switchAccount(c.a, c.b.address);
-          await c.a.page.waitForURL(/\/auth\/login/, { timeout: PAGE_MS });
-          await c.a.page.getByTestId("login-page").waitFor({ timeout: PAGE_MS });
-          return "The site opens the sign-in page, for the other account";
         },
       },
-      {
-        name: `A goes back without signing in, presses ${action.what}, and is told which account the wallet is on`, part: "then",
-        actor: "A",
-        async run(s) {
-          const { page, wallet } = c.a;
-          // The site may ask the other account to sign in once more.
-          wallet.signsIn = true;
-          await page.goto(action.page(c, token));
-          const button = action.button(page);
-          const login = page.getByTestId("login-page");
-          await button.or(login).first().waitFor({ timeout: 30_000 }).catch(() => {});
-          await page.waitForTimeout(LEAVES_MS);
-          if (await login.isVisible()) throw new Error("the site opens the sign-in page again, so there is nothing to press");
-          if (!(await button.isVisible())) throw new Error(`the page doesn't offer “${action.what}”, and shows A ${(await accountButton(page).isVisible()) ? "signed in" : "signed out"}`);
-          await button.click();
-          const [theirs, own] = [c.b.address, c.a.address].map((a) => a.slice(0, 6));
-          return toldBy(c, s, action, new RegExp(`Your wallet is on ${theirs}\\S+, but you['’]re signed in as ${own}\\S+ Switch it back, or sign in with it`, "i"), new RegExp(`^Sign in as ${theirs}`, "i"));
-        },
-      },
+      ...(action.signedInOnly ? [outAt(c, action, () => token)] : [
+        { name: "The sign-in page opens, for the other account", part: "then", actor: "A", run: signInOpens } satisfies Step,
+        {
+          name: "A goes back without signing in, and the sign-in page opens again", part: "then",
+          actor: "A",
+          async run(s) {
+            // The site may ask the other account to sign in once more.
+            c.a.wallet.signsIn = true;
+            await c.a.page.goto(action.page(c, token));
+            return signInOpens(s);
+          },
+        } satisfies Step,
+      ]),
     ];
   },
 });
@@ -256,12 +255,12 @@ const noSigner = (v: string, title: string, role: string, action: Action): Varia
 });
 
 export const CANNOT_SIGN: readonly Scenario[] = variants("UC-45", "The wallet can't sign", [
-  locked("a", "puts an item up for sale", "sells it", SELLS),
-  locked("b", "changes a price", "sells it", EDITS),
-  locked("c", "takes a listing down", "sells it", REMOVES),
-  locked("d", "accepts an offer", "accepts the offer", ACCEPTS),
-  elsewhere("e", "puts an item up for sale", "sells it", SELLS),
-  elsewhere("f", "accepts an offer", "accepts the offer", ACCEPTS),
+  locked("a", "on the page of an item that A could sell, and A is signed out", SELLS),
+  locked("b", "on the page of an item that A could change the price of, and A is signed out", EDITS),
+  locked("c", "on the page of an item that A could take off sale, and A is signed out", REMOVES),
+  locked("d", "on the offers that A could accept, and A is signed out", ACCEPTS),
+  elsewhere("e", "on the page of an item that A could sell, and the site asks to sign in", SELLS),
+  elsewhere("f", "on the offers that A could accept, and A is signed out", ACCEPTS),
   {
     v: "g", title: "it isn't in this browser, and A looks at what it can do", roles: { a: "looks at its token" }, staged: `${STAGED_LISTING} The offer is staged too.`,
     steps(c) {
