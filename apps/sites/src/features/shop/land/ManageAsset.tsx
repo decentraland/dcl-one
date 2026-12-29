@@ -296,7 +296,7 @@ export default function ManageAsset(props: ManageAssetProps) {
         </Alert>
       ) : null}
 
-      {tradesHere ? null : sendsHere ? (
+      {tradesHere || (sendsHere && !rental) ? null : sendsHere ? (
         <Alert tone="info" role="note">
           You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account.
         </Alert>
@@ -376,7 +376,7 @@ export default function ManageAsset(props: ManageAssetProps) {
                 <Button size="md" variant="secondary" disabled title={`Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.`}>
                   Transfer
                 </Button>
-              ) : (
+              ) : byEmailAccount && !sendsHere ? null : (
                 <Button size="md" variant="secondary" href={`${tokenHref}/transfer`}>
                   Transfer
                 </Button>
@@ -418,7 +418,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             </section>
           )}
 
-          {reported && !rental ? null : (
+          {(reported || (byEmailAccount && !tradesHere)) && !rental ? null : (
             <RentBox
               rental={rental}
               earlier={isRentalOpen(rental) && !sameAddress(rental?.lessor, account)}

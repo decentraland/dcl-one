@@ -263,11 +263,18 @@ describe("when an email account manages a LAND it rents out", () => {
     expect(screen.queryByTestId("shop-claim-fee")).toBeNull();
   });
 
-  it("should show only what it can do from here: nothing to list for rent or for sale", async () => {
-    manage(parcelResult());
+  it("should say what it can do with its rental from here", async () => {
+    manage(inContract(ended()));
     expect(await screen.findByRole("note")).toHaveTextContent(/^You can claim your parcel back and remove its rental listing from this account\.$/);
     expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
+  });
+
+  it("should show only what it can do from here: nothing to list for rent or for sale, and no box or notice for it", async () => {
+    manage(parcelResult());
+    expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Rent" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Sell" })).toBeNull();
     expect(screen.queryByRole("button", { name: "List for sale" })).toBeNull();
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();
