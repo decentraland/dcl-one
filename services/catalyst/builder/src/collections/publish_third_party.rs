@@ -288,7 +288,7 @@ pub async fn publish(
         .await?;
     tx.commit().await?;
     let ids: Vec<Uuid> = named.iter().map(|item| item.id).collect();
-    // Before the answer is read: no later call tells the curators.
+    // Before the answer is read: no later call sends the Slack notice.
     state.notices.send(
         &state.guarded,
         id,

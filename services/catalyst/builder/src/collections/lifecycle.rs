@@ -274,8 +274,8 @@ async fn snapshot(
 /// at or past the chain's count. A collection whose items all hold their ids
 /// answers as it is.
 /// The curators are told on Slack and on the forum as soon as the ids are
-/// kept: no later call tells them. Its items are then answered as their
-/// listing answers `listing`'s reader.
+/// kept: no later call sends the Slack notice. Its items are then answered as
+/// their listing answers `listing`'s reader.
 pub async fn publish(
     state: &SharedState,
     sync: &CollectionSync,
