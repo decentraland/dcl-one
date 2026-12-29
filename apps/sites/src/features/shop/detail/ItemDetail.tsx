@@ -60,10 +60,8 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
 import {
-  fetchClassicItemOrders,
   fetchItemMeta,
-  fetchItemResales,
-  fetchUnlistedTokenResale,
+  fetchTokenResale,
   fetchOwnedItemCount,
   fetchOwnedToken,
   fetchTokenById,
@@ -77,7 +75,7 @@ import ItemPreview, { ItemPreviewSession } from "./components/ItemPreview";
 import NotifyMe from "./components/NotifyMe";
 import { pdpText } from "@shop/detail/lib/copy";
 import PaymentPanel from "./components/PaymentPanel";
-import ItemActivity, { type ActivityTab } from "./components/ItemActivity";
+import ItemActivity, { useItemListings, type ActivityTab } from "./components/ItemActivity";
 import { LatestSales } from "./components/TradeHistory";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { railIdentity } from "./lib/railIdentity";
@@ -429,18 +427,11 @@ export default function ItemDetail() {
       ? ((itemRow && catalogNetwork(itemRow)) ?? "MATIC")
       : null;
   const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
-  const resalesQ = useShopQuery(salesKey && ["item-resales", ...salesKey], (signal) => fetchItemResales(...salesKey!, shopReads(signal)), { staleMs: 0 });
-  const classicQ = useShopQuery(salesKey && ["classic-orders", ...salesKey], (signal) => fetchClassicItemOrders(...salesKey!, shopReads(signal)), { staleMs: 0 });
-  // Which item's resales failed to be read, until they are: a retry forgets the error, and what shows meanwhile stays.
-  const salesId = salesKey ? JSON.stringify(salesKey) : null;
-  const [unreadSales, setUnreadSales] = useState<string | null>(null);
-  const unreadNow = resalesQ.error || classicQ.error ? salesId : resalesQ.data && classicQ.data ? null : unreadSales;
-  if (unreadNow !== unreadSales) setUnreadSales(unreadNow);
-  const listedResale =
-    isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
-  // With no token row only its resale names the token, and the item's list stops at its cheapest ones: past them, it is looked for alone.
-  const unlistedQ = useShopQuery(salesKey && tokenSettledEmpty && resalesQ.data && !listedResale ? ["token-resale", ...salesKey, routeTokenId!] : null, (signal) => fetchUnlistedTokenResale(...salesKey!, routeTokenId!, shopReads(signal)), { staleMs: 0 });
-  const tokenResale: UnifiedListing | null = listedResale ?? (tokenSettledEmpty ? (unlistedQ.data ?? null) : null);
+  const bookKey = tokenIsLand ? null : salesKey;
+  const listings = useItemListings(bookKey, isTokenRoute ? routeTokenId : null);
+  const resaleKey = isTokenRoute && salesKey && routeTokenId ? ([...salesKey, routeTokenId] as const) : null;
+  const resaleQ = useShopQuery(resaleKey && ["token-resale", ...resaleKey], (signal) => fetchTokenResale(...resaleKey!, shopReads(signal)), { staleMs: 0 });
+  const tokenResale: UnifiedListing | null = resaleQ.isFetching || resaleQ.error ? null : (resaleQ.data ?? null);
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
   // asset on its chain: both are passed or read by contract and ID alone.
   const shownRow = token ?? tokenResale ?? listing;
@@ -528,16 +519,18 @@ export default function ItemDetail() {
 
   // What a purchase here buys: the shown listing's or token's own asset (lib/purchaseIdentity). The offer, the cart line,
   // the cart's re-check and the purchase it settles all use it; rows that disagree refuse the sale.
+  // A published token order is independently actionable. A different trade invalidates any open review.
+  const needsResale = !!resaleKey && !token?.legacyOrder && (!!resaleQ.error || (!token && resaleQ.isFetching));
   const purchase = useMemo(
-    () => purchaseIdentity({ contractAddress, itemId: isTokenRoute ? null : routeItemId, tokenId: routeTokenId }, { listing, token, tokenResale }),
-    [contractAddress, isTokenRoute, routeItemId, routeTokenId, listing, token, tokenResale],
+    () => needsResale ? { kind: "pending" as const } : purchaseIdentity({ contractAddress, itemId: isTokenRoute ? null : routeItemId, tokenId: routeTokenId }, { listing, token, tokenResale }),
+    [contractAddress, isTokenRoute, routeItemId, routeTokenId, listing, token, tokenResale, needsResale],
   );
   const asset: AssetId | null = purchase.kind === "ready" ? purchase.asset : null;
   // While no row names the purchase, the reads that would: still out (the panel waits), settled with no row (nothing to
   // sell), or failed (the panel's failed state, whose retry reads them again).
-  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ, unlistedQ] : [])] : [listingQ];
+  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resaleQ] : [])] : [listingQ];
   // A token read out again over a cached empty answer is still reading.
-  const identityReading = identityReads.some((q) => q.isLoading) || (isTokenRoute && !token && tokenQ.isFetching);
+  const identityReading = (needsResale && resaleQ.isFetching) || identityReads.some((q) => q.isLoading) || (isTokenRoute && !token && tokenQ.isFetching);
   const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
   const unidentified = purchase.kind === "pending" && !identityReading && !identityFailed;
   // Meanwhile the panel shows those reads' state whatever the sale flag says (a direct link has no card to say it).
@@ -902,7 +895,6 @@ export default function ItemDetail() {
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
   const network = current.chainId === 1 || current.chainId === 11_155_111 ? "ethereum" : "polygon";
-  const resales = (resalesQ.data ?? []).filter((r) => r.tokenId !== routeTokenId || !isTokenRoute);
   const params2 = { contractAddress, tokenId: routeTokenId ?? "" };
 
   const onBuy = (method: PaymentMethod) => {
@@ -928,7 +920,7 @@ export default function ItemDetail() {
 
   // The item a favorite names: the page's own item (a token's from its row, never an Ethereum v1 ID's decoding).
   const favItemId = detailItemId && current.name && !["parcel", "estate"].includes(current.category) ? detailItemId : null;
-  const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
+  const hasResales = listings.total > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
   const canBuyResale = marketplace && !!pageItemId && !isLand;
   // The activity reads the item its listings are read under (saleItemId): on a token page that is the token row's item,
@@ -937,27 +929,10 @@ export default function ItemDetail() {
   const activityItemId = saleItemId;
   // The activity is anyone's (its Owners tab); its Listings and Offers only for who sees resales (`marketplace`).
   const showActivity = marketplacePublic && validContract && !isLand && !!activityItemId;
-  // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
-  // resales too.
-  const listingsRead = {
-    loaded: !!resalesQ.data && !!classicQ.data,
-    failed:
-      resalesQ.error || classicQ.error
-        ? {
-            onRetry: () => {
-              if (resalesQ.error) resalesQ.refetch();
-              if (classicQ.error) classicQ.refetch();
-            },
-          }
-        : null,
-  };
-  // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
-  const othersResale = [...resales, ...(classicQ.data ?? [])].some((r) => !sameAddress(r.seller, account));
-  // Without someone else's copy in what is read so far, the rest says whether there is one to buy.
-  const readsResales = canBuyResale && !othersResale && !listingsRead.loaded && (unreadNow === null || unreadNow !== salesId);
-  const offersResale = canBuyResale && hasResales && !readsResales;
-  // Every copy on sale is this account's own: there is none it can buy.
-  const onlyOwnResales = offersResale && !othersResale && listingsRead.loaded;
+  // Only the whole book can say that the viewer is the only seller.
+  const readsResales = canBuyResale && !hasResales && !listings.loaded && !listings.failed;
+  const offersResale = canBuyResale && hasResales;
+  const onlyOwnResales = offersResale && sameAddress(listings.soleSeller, account);
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
   // The offer dialog opens in place from the Offers tab, on a token or on an item of a Polygon collection (an item's
   // offers are only taken there); otherwise Make an offer follows bidHref, whose route says why.
@@ -1016,10 +991,8 @@ export default function ItemDetail() {
   /** Whether Notify me or a resale goes under Make offer. */
   const hasLinks = notifies || (!!buyResale && !resaleLeads);
   // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
-  // A copy can be on sale in both order books: it is still one.
-  const ownCopies = new Set([...resales, ...(classicQ.data ?? [])].map((r) => r.tokenId)).size;
   const saysOfButtons = [
-    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: ownCopies }) : null,
+    onlyOwnResales && listings.singleCopy != null ? pdpText("itemDetail.ownResales", { count: listings.singleCopy ? 1 : listings.total }) : null,
     makeOffer && picksCopy ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
   ].filter(Boolean);
   const buttonsNote =
@@ -1435,9 +1408,7 @@ export default function ItemDetail() {
           contractAddress={contractAddress}
           itemId={activityItemId!}
           tokenId={isTokenRoute ? routeTokenId : null}
-          resales={resales}
-          classic={classicQ.data ?? []}
-          listingsRead={listingsRead}
+          listings={listings}
           network={network}
           viewer={account}
           bidHref={reported || !takesOffers ? undefined : bidHref}
