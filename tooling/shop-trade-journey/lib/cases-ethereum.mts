@@ -6,7 +6,7 @@ import { passLogin, switchNetwork } from "./actor.mts";
 import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { givenBack, permitMana } from "./direct.mts";
+import { givenBack, hasLeft, permitMana } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
@@ -1102,29 +1102,18 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
     steps(c) {
       let estate: Token | undefined;
       const its = () => estate!;
-      // Who gets it on the way, until the site has told them.
-      const untold = new Set<Person>();
-      const isTold = (x: Person): Step => {
-        const step = landReceived(c, x, its);
-        return { ...step, run: async (s) => {
-          const before = c.known.size;
-          // It takes the notice first, so a later part of it may still fail.
-          return Promise.resolve(step.run(s)).finally(() => c.known.size > before && untold.delete(x));
-        } };
-      };
+      // The notices, and what A's wallet had sent, right before it leaves.
+      let [known, earlier]: [ReadonlySet<string>, readonly string[]] = [new Set(), []];
       const sends = (from: Person, to: Person) => async (s: StepTools) => {
-        const sent = () => from.wallet.sent.length + from.wallet.lost;
-        const before = sent();
-        try {
-          await opensTransfer(c, from, its(), s);
-          await sendTo(from.page, to.address, s);
-          await finishSending(from.page, s);
-        } finally {
-          if (sent() > before) untold.add(to);
-        }
+        await opensTransfer(c, from, its(), s);
+        await sendTo(from.page, to.address, s);
+        await finishSending(from.page, s);
       };
       return [
-        ownsEstate(c, c.a, (t) => (estate = t)),
+        ownsEstate(c, c.a, (t) => {
+          estate = t;
+          [known, earlier] = [new Set(c.known), [...c.a.wallet.sent]];
+        }),
         ...withParcels(c, its, [
           {
             name: "A transfers it to B's address, and pays the fee", part: "when",
@@ -1133,7 +1122,7 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
             run: sends(c.a, c.b),
           },
           ...ownedAfter(c, its, { from: c.a, to: c.b }),
-          isTold(c.b),
+          landReceived(c, c.b, its),
         ]),
         {
           name: "B sends it back to A, which the other use cases need to own one", part: "when",
@@ -1142,15 +1131,16 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
           run: sends(c.b, c.a),
         },
         ...ownedAfter(c, its, { from: c.b, to: c.a }).slice(0, 2),
-        isTold(c.a),
+        landReceived(c, c.a, its),
         ...(c.gas ? [{
           name: "A has its Estate back", part: "after", always: true,
           actor: "Chain",
           onFailure: "goes on",
           async run(s) {
             if (!estate) return "It had none to send";
-            const said = await givenBack(c, s, c.a, c.b, estate, () => untold.add(c.a));
-            if (untold.size) await siteCaughtUp(c, s, estate, c.a, untold);
+            const said = await givenBack(c, s, c.a, c.b, estate);
+            // What was still on its way when a step failed is mined by now, so the chain tells whether it left.
+            if (await hasLeft(c, c.a, estate, earlier)) await siteCaughtUp(c, s, estate, c.a, c.b, known);
             return said;
           },
         } satisfies Step] : []),

@@ -1,6 +1,6 @@
 // What the tests do on chain by themselves, from a wallet and with no page: the state a use case starts from when it sends
 // for real, and the tidying after it.
-import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, parseEventLogs, type Hex } from "viem";
 import { allSent } from "./actor.mts";
 import { CALLS, contractName } from "./asked.mts";
 import { SEPOLIA_RENTALS } from "./contracts.mts";
@@ -114,8 +114,8 @@ export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise
   call(c, x, token.contract, encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address, address, uint256)"]), args: [x.address, to, BigInt(token.tokenId)] }));
 /** Gives `x` its token back when `other` has it, however far the use case got. The owner is read once what they sent is mined, or
  * a transfer on its way would be missed. While nobody knows what became of something that `other` sent, which may be this very
- * return, it sends nothing. `sends`: told right before it sends. */
-export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Person, other: Person, token: Token, sends = () => {}): Promise<string> {
+ * return, it sends nothing. */
+export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Person, other: Person, token: Token): Promise<string> {
   const [its, others] = await Promise.all([x, other].map(async (p) => {
     const mined = await Promise.all((await allSent(p, LATE_MS)).map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
     return { last: mined.reduce((last, r) => (r && r.blockNumber > last ? r.blockNumber : last), 0n), unknown: mined.some((r) => !r) };
@@ -134,10 +134,15 @@ export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Perso
     return `${x.name} has it`;
   }
   if (others.unknown) throw new Error(`${other.name} has it, and nobody knows what became of something that it sent, which may be its return: nothing else is sent`);
-  sends();
   const { blockNumber } = await moveToken(c, other, token, x.address);
   await s.wait(`ownerOf to be ${x.name}, after ${other.name} sent it back`, async () => ((await ownerSince(blockNumber)) === x ? true : undefined), MINED_MS);
   return `${other.name} had it, and gave it back`;
+}
+/** Whether something that `x` sent, other than what it had sent `earlier`, moved its token. One that nobody can tell of may have. */
+export async function hasLeft(c: Context, x: Person, token: Token, earlier: readonly string[]): Promise<boolean> {
+  const sent = (await allSent(x, LATE_MS)).filter((hash) => !hash || !earlier.includes(hash));
+  const receipts = await Promise.all(sent.map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
+  return receipts.some((r) => !r || parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: r.logs }).some((l) => l.address.toLowerCase() === token.contract.toLowerCase() && l.args.tokenId === BigInt(token.tokenId)));
 }
 export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<unknown> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
 

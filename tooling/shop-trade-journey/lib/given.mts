@@ -28,8 +28,9 @@ async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string)
   if (!theirs) return own;
   await moveToken(c, other, theirs, x.address);
   await shownAsOwner(c, s, theirs, x);
-  const untold = await hearsOfLand(c, s, x, theirs).then(() => "", () => `, and the site hasn't told ${x.name} of it`);
-  s.note(`${x.name} had none, so ${other.name} gave it one${untold}`);
+  // Or it would come during the use case, and pass for the notice of another transfer.
+  await hearsOfLand(c, s, x, theirs);
+  s.note(`${x.name} had none, so ${other.name} gave it one`);
   return theirs;
 }
 /** A token of the harness's collection that `x` holds and isn't on sale, or one `of` another. In a run that sends nothing, one

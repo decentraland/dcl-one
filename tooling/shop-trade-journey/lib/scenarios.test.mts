@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { pad, toEventSelector, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { CASES } from "./cases.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
+import { LATE_MS } from "./direct.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { eachOf, EMOTES, hearsOfLand, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
+import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -187,48 +190,133 @@ describe("My items", () => {
   });
 });
 
-describe("an Estate that changed hands", () => {
-  const [a, b] = ["aa", "bb"].map((x, n) => ({ name: "AB"[n], key: `0x${"12"[n]!.repeat(64)}`, address: `0x${x.repeat(20)}` })) as unknown as [Person, Person];
-  const estate: Token = { contract: SEPOLIA_ESTATES, tokenId: "18" };
-  const got = (id: string, tokenId = "18") => ({ id, type: "land_transfer_received", metadata: { tokenId, category: "estate" } });
-  const waits = { wait: async (what: string, probe: () => Promise<unknown>) => {
-    for (let n = 0; n < 5; n++) {
-      const x = await probe();
-      if (x !== undefined) return x;
-    }
-    throw new Error(`timed out: ${what}`);
-  } } as never;
-  const context = (known: string[] = []) => ({ sites: "https://testnet.example.com", known: new Set(known), chain: { getBlockNumber: async () => 100n } }) as unknown as Context;
-  /** The site at `read` first, and at one more block each time that it is asked. */
-  const site = (t: TestContext, read: number, notices: object[]) => {
-    const asked: string[] = [];
-    t.mock.method(globalThis, "fetch", async (url: string | URL) => {
-      const { pathname } = new URL(url);
-      asked.push(pathname);
-      if (pathname.includes("land-authz")) return Response.json({ cursor: { foldedBlock: read++ } });
-      return Response.json(pathname.includes("notifications") ? { notifications: notices } : { data: [{ nft: { name: "", owner: a.address }, order: null }] });
+describe("an Estate that goes to B and comes back, when a step fails on the way", () => {
+  const keys = ["1", "2"].map((n) => `0x${n.repeat(64)}` as const);
+  const [A, B] = keys.map((k) => privateKeyToAccount(k).address) as [Hex, Hex];
+  /** UC-44e with an Estate that `starts` has. The site tells of each transfer once it has read it, but for those in `silent`, by
+   * their order. */
+  const play = (t: TestContext, starts: Hex, silent: number[] = []) => {
+    let block = 100;
+    let read = 100;
+    const owners: [number, Hex][] = [[0, starts]];
+    const notices: { id: string; to: Hex; block: number }[] = [];
+    const receipts = new Map<string, object>();
+    let moves = 0;
+    const moved = (from: Hex, to: Hex, hash: string) => {
+      block += 10;
+      owners.push([block, to]);
+      if (!silent.includes(moves++)) notices.push({ id: hash, to, block });
+      receipts.set(hash, { status: "success", blockNumber: BigInt(block), logs: [{ address: SEPOLIA_ESTATES, topics: [toEventSelector("Transfer(address,address,uint256)"), pad(from), pad(to), pad("0x12")], data: "0x" }] });
+    };
+    const ownerAt = (n: number) => owners.filter(([from]) => from <= n).at(-1)![1];
+    const own: string[] = [];
+    const person = (name: string, key: Hex, address: Hex) => ({
+      name, key, address, relayed: [], relay: [],
+      page: { goto: async () => { throw new Error("the page broke"); } },
+      wallet: { sent: [] as string[], lost: 0, wanted: [] as object[], reads: [], sendOwn: async () => {
+        const hash = `0x${name}own${own.push(name)}`;
+        moved(address, address === A ? B : A, hash);
+        return hash;
+      } },
     });
-    return asked;
+    const [a, b] = [person("A", keys[0]!, A), person("B", keys[1]!, B)];
+    const c = { gas: true, sites: "https://testnet.example.com", price: "1", item: {}, known: new Set<string>(), a, b, chain: {
+      chain: { id: 11155111 },
+      getBlockNumber: async () => BigInt(block),
+      waitForTransactionReceipt: async ({ hash }: { hash: string }) => receipts.get(hash) ?? Promise.reject(new Error("Timed out")),
+      readContract: async ({ functionName, blockNumber }: { functionName: string; blockNumber?: bigint }) => (functionName === "ownerOf" ? ownerAt(Number(blockNumber ?? block)) : 5n),
+    } } as unknown as Context;
+    t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.includes("land-authz")) return Response.json({ cursor: { foldedBlock: (read = Math.min(block, read + 5)) } });
+      if (url.pathname.includes("/bids")) return Response.json({ data: { results: [] } });
+      const said = JSON.stringify([...new Headers(init?.headers)]).toLowerCase();
+      const mine = notices.filter((n) => n.block <= read && said.includes(n.to.toLowerCase().slice(2)));
+      if (url.pathname.includes("notifications")) return Response.json({ notifications: mine.map(({ id }) => ({ id, type: "land_transfer_received", metadata: { tokenId: "18", category: "estate" } })) });
+      const [owner, asks] = [ownerAt(read), url.searchParams.get("owner")];
+      return Response.json({ data: asks && asks.toLowerCase() !== owner.toLowerCase() ? [] : [{ nft: { contractAddress: SEPOLIA_ESTATES, tokenId: "18", owner: owner.toLowerCase() }, order: null }] });
+    });
+    const s = { note: () => {}, shot: async () => {}, wait: async (what: string, probe: () => Promise<unknown>) => {
+      for (let n = 0; n < 12; n++) {
+        const x = await probe();
+        if (x !== undefined) return x;
+      }
+      throw new Error(`timed out: ${what}`);
+    } } as never;
+    const steps = CASES.find((x) => x.id === "UC-44e")!.steps(c);
+    const run = async (name: string | RegExp) => steps.find((x) => (typeof name === "string" ? x.name === name : name.test(x.name)))!.run(s);
+    /** Presses Transfer: the window breaks at once, and the wallet's answer comes only later, or never. */
+    const breaks = async (x: typeof a, later: boolean | "never") => {
+      const hash = `0x${x.name}late`;
+      const mined = () => {
+        x.wallet.sent.push(hash);
+        moved(x.address, x.address === A ? B : A, hash);
+      };
+      x.page.goto = async () => {
+        if (later === false) mined();
+        else x.wallet.wanted.push({ answered: later === "never" ? new Promise(() => {}) : new Promise<void>((done) => setTimeout(() => (mined(), done()), 20)) });
+        throw new Error("the page broke");
+      };
+      await assert.rejects(run(new RegExp(`^${x.name} (transfers it|sends it back)`)), /the page broke/);
+    };
+    return { a, b, c, own, run, breaks, starts: () => steps[0]!.run(s), ends: () => run("A has its Estate back"), shows: () => ownerAt(read), left: () => notices.filter((n) => !c.known.has(n.id)).length };
   };
-  it("leaves no notice of it for a later use case, and touches no other", async (t) => {
-    site(t, 100, [got("setup"), got("return"), got("other", "19")]);
-    const c = context();
-    await hearsOfLand(c, waits, a, estate);
-    assert.deepEqual([...c.known], ["setup", "return"]);
-    await assert.rejects(hearsOfLand(c, waits, a, estate), /timed out: A's notification that it got/);
+
+  it("waits for the site when B's return got out after its window broke, and sends no other", async (t) => {
+    const p = play(t, A);
+    await p.starts();
+    await p.breaks(p.a, false);
+    await p.breaks(p.b, true);
+    assert.equal(await p.ends(), "A has it");
+    assert.deepEqual([p.own, p.shows(), p.left(), p.c.known.size], [[], A, 0, 2]);
   });
-  it("asks for no notice of anything else", async (t) => {
-    const asked = site(t, 100, []);
-    await hearsOfLand(context(), waits, a, { contract: `0x${"cc".repeat(20)}`, tokenId: "1" });
-    assert.deepEqual(asked, []);
+  it("gives it back when A's transfer got out late, and takes both notices", async (t) => {
+    const p = play(t, A);
+    await p.starts();
+    await p.breaks(p.a, true);
+    assert.equal(await p.ends(), "B had it, and gave it back");
+    assert.deepEqual([p.own, p.shows(), p.left(), p.c.known.size], [["B"], A, 0, 2]);
   });
-  it("is back only once the site has read that far, even if it names the owner before", async (t) => {
-    const asked = site(t, 98, [got("return")]);
-    const c = context();
-    await siteCaughtUp(c, waits, estate, a, [a]);
-    assert.deepEqual([asked.filter((p) => p.includes("land-authz")).length, [...c.known]], [3, ["return"]]);
-    site(t, 10, [got("return")]);
-    await assert.rejects(siteCaughtUp(context(), waits, estate, a, [a, b]), /up to block 100/);
+  it("waits for no notice when it never left", async (t) => {
+    const p = play(t, A);
+    await p.starts();
+    await assert.rejects(p.run(/^A transfers it/), /the page broke/);
+    assert.equal(await p.ends(), "A has it");
+    assert.deepEqual([p.own, p.c.known.size], [[], 0]);
+  });
+  it("sends nothing more while B's return is unknown", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const p = play(t, A);
+    await p.starts();
+    await p.breaks(p.a, false);
+    await p.breaks(p.b, "never");
+    const ends = p.ends();
+    setImmediate(() => t.mock.timers.tick(LATE_MS));
+    await assert.rejects(ends, /nothing else is sent/);
+    assert.deepEqual(p.own, []);
+  });
+  it("takes the notice of an Estate that B gave first, so it can't pass for the return's", async (t) => {
+    const p = play(t, B);
+    await p.starts();
+    assert.deepEqual([p.own, p.c.known.size], [["B"], 1]);
+    await p.breaks(p.a, true);
+    await p.ends();
+    assert.deepEqual([p.own, p.left(), p.c.known.size], [["B", "B"], 0, 3]);
+  });
+  it("goes no further while the site hasn't told of that one", async (t) => {
+    const p = play(t, B, [0]);
+    await assert.rejects(async () => p.starts(), /timed out: A's notification that it got/);
+    assert.equal(await p.ends(), "It had none to send");
+  });
+  it("fails when the return's notice never comes, whoever had it at the start", async (t) => {
+    for (const [starts, silent] of [[A, 1], [B, 2]] as const) {
+      const p = play(t, starts, [silent]);
+      await p.starts();
+      await p.breaks(p.a, false);
+      await p.breaks(p.b, false);
+      await assert.rejects(async () => p.ends(), /timed out: A's notification that it got/);
+      t.mock.restoreAll();
+    }
   });
 });
 
