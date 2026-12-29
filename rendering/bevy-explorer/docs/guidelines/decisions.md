@@ -949,8 +949,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   A direct World link starts on the default realm under a separate hold. If a provider
   override would start inside a World, the deployment's own provider supplies main.
   A login change retries the original link silently once the next login has an address.
-  Welcome and consent retry their own trips, so the engine keeps those holds until the
-  host tries again.
+  The engine leaves a trip started by welcome or consent held for the host to retry.
+  Welcome remembers its destination across a ban. A desktop guest entering directly
+  after consent has no automatic retry if a ban interrupts that trip.
   A player choosing another destination replaces the link and ends those retries.
   Success or a final refusal releases the link hold, after any platform ban clears.
   A ban pauses the original link until it clears.

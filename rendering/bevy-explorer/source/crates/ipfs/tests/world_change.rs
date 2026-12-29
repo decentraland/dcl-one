@@ -31,7 +31,14 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    set_services([(Service::WorldsServer, base.as_str())]).unwrap();
+    set_services([
+        (Service::WorldsServer, base.as_str()),
+        (
+            Service::RealmProvider,
+            "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
+        ),
+    ])
+    .unwrap();
     let (paused, loading) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
     #[derive(Clone, Copy)]
@@ -165,7 +172,18 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
             });
             app.finish();
         } else if held {
-            app.insert_resource(WorldHold);
+            // ?realmProvider=.../world/club.dcl.eth without a realm. The lobby
+            // starts on the provider's /main, then a pick can be interrupted.
+            let realm = common::structs::default_home_realm();
+            assert!(ipfs::world_access::requires_admission(
+                &ipfs::map_realm_name(&realm)
+            ));
+            app.insert_resource(WorldHold).add_plugins(BootWorldPlugin {
+                realm,
+                parcel: None,
+            });
+            app.finish();
+            assert!(!app.world().contains_resource::<HeldWorldLink>());
         }
         app.update();
         app.world()

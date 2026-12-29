@@ -67,7 +67,7 @@ function realmUrl(realm: string): URL | 'none' | 'unreadable' {
 }
 
 /** Whether a realm is a world name and not a url, as the engine tells them apart
- *  (`common::trusted_realm::is_world_name`): a name is looked up on the deployment's own worlds
+ *  (`common::trusted_realm::trusts_as_world_name`): a name is looked up on the deployment's own worlds
  *  server. The one test of it in the HUD. */
 export function isWorldName(realm: string): boolean {
   return realm.endsWith('.dcl.eth') && !realm.startsWith('https://')

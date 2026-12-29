@@ -3785,12 +3785,16 @@ mod tests {
     fn a_refused_replacement_releases_a_link_but_never_a_lobby() {
         use super::*;
 
-        for link in [false, true] {
+        for (realm, link) in [
+            (None, false),
+            (Some(common::structs::default_home_realm()), false),
+            (Some("club.dcl.eth".to_owned()), true),
+        ] {
             let (mut app, _) = realm_change_test_app();
             app.insert_resource(WorldHold);
-            if link {
+            if let Some(realm) = realm {
                 app.add_plugins(BootWorldPlugin {
-                    realm: "club.dcl.eth".to_owned(),
+                    realm,
                     parcel: None,
                 });
                 app.finish();
