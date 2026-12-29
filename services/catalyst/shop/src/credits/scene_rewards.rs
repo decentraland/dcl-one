@@ -42,8 +42,9 @@
 //!    reward day, whoever held it then; holding none is `REQUIREMENT_NOT_MET`),
 //!    the program's ceiling and the
 //!    studio's balance (`BUDGET_EXHAUSTED`), the program's day cap and the
-//!    player's caps, and finally the private multi-accounting flag
-//!    (`RECIPIENT_NOT_ELIGIBLE`) immediately before the payment writes.
+//!    player's caps, and finally the private multi-accounting flag and the
+//!    operator's block on the wallet's Credits (`RECIPIENT_NOT_ELIGIBLE`)
+//!    immediately before the payment writes.
 //!
 //! Evidence the node cannot gather or that is incomplete (an index not
 //! current, a lookup that failed) is `UNAVAILABLE`: it neither proves a
