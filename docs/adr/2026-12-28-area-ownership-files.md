@@ -13,7 +13,7 @@ had to find its paragraphs among those of the others.
 
 ## Decision
 
-- Each backend area with ownership contracts has one file, `docs/ownership/<area>.md`. The
+- Ownership contracts are in one file per backend area, `docs/ownership/<area>.md`. The
   root crate's is `root.md`.
 - An area file states what the area owns, the tables and columns it shares with other areas
   by SQL, and its triggers, jobs, leases and processes. `docs/table-edges.toml` stays the
@@ -21,7 +21,8 @@ had to find its paragraphs among those of the others.
 - Root `AGENTS.md` "Ownership" keeps one line per area file, the rule that says when to read
   them, and the rules that hold in every area.
 - A contract between two areas can sit in either one's file. A search of the folder for the
-  table, trigger, job or adapter finds it.
+  table, trigger, job or adapter finds the contracts written down so far. An edge in
+  `docs/table-edges.toml` that the search misses has no written contract yet.
 
 ## Consequences
 
@@ -30,5 +31,5 @@ had to find its paragraphs among those of the others.
   changes when an area's subjects do.
 - Nothing checks that a reader opened the right file. The index line and the folder search
   are what lead there, so an index line names every subject its file covers.
-- `content`, `camera_reel` and `land_authz` have no file yet. Their contracts are in the files
-  of the areas that use their tables, until one of them needs its own.
+- `content`, `camera_reel`, `land_authz`, `price` and `chain_index` have no file yet. What is
+  written about their tables is in the files of the areas that use them.
