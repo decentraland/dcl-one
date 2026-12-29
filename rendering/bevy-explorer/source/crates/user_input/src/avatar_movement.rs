@@ -39,7 +39,7 @@ use ipfs::{
 
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
-    late_reply::{collect_late_reply, Field},
+    late_reply::{collect_late_reply, Field, ReceiveLateReply},
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::{
@@ -109,9 +109,18 @@ impl Plugin for AvatarMovementPlugin {
 
         app.add_systems(
             Update,
-            ActivePlayerComponent::<AvatarMovement>::pick_late_reply
-                .after(collect_late_reply)
+            tell_late_walk_success
+                .after(SceneSets::PostLoop)
                 .before(SceneSets::RestrictedActions),
+        );
+        app.add_systems(
+            ReceiveLateReply,
+            (
+                ActivePlayerComponent::<AvatarMovement>::pick_late_reply,
+                keep_late_walk_success,
+            )
+                .chain()
+                .after(collect_late_reply),
         );
 
         app.add_systems(
@@ -718,9 +727,9 @@ impl<C: Component + Clone + FromConfig> ActivePlayerComponent<C> {
         player: Query<&mut ActivePlayerComponent<C>, With<PrimaryUser>>,
         player_res: Res<PrimaryPlayerRes>,
         config: Res<AppConfig>,
-        mut updates: ResMut<SceneUpdates>,
+        updates: Res<SceneUpdates>,
     ) {
-        if std::mem::take(&mut updates.late.received_after_pick) {
+        if updates.late.received_after_pick {
             Self::pick_latest_frame_only_by_priority(
                 commands,
                 q,
@@ -816,6 +825,35 @@ fn movement_suppressed(
 ) -> bool {
     movement_control.avatar_physics_suppressed()
         || movement.initiated_at <= movement_control.accept_movement_after
+}
+
+/// A walk's end is set for one frame, and what waits for it (`SceneSets::RestrictedActions`) has run
+/// when a late reply brings it: keeps it for the next frame, whose own reply says nothing of it.
+fn keep_late_walk_success(
+    player: Query<Ref<ActivePlayerComponent<AvatarMovement>>, With<PrimaryUser>>,
+    mut updates: ResMut<SceneUpdates>,
+) {
+    if let Ok(movement) = player.single() {
+        if movement.is_changed() && updates.late.received_after_pick {
+            updates.late.walk_success = movement.component.walk_success;
+        }
+    }
+    updates.late.received_after_pick = false;
+}
+
+fn tell_late_walk_success(
+    mut player: Query<&mut ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
+    mut updates: ResMut<SceneUpdates>,
+) {
+    if updates.late.walk_success.is_none() {
+        return;
+    }
+    let late = updates.late.walk_success.take();
+    if let Ok(mut movement) = player.single_mut() {
+        if movement.component.walk_success.is_none() {
+            movement.component.walk_success = late;
+        }
+    }
 }
 
 /// The frame's movement step, for the reply trace.

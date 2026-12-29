@@ -11,9 +11,17 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use bevy::{input::InputSystem, prelude::*};
+use bevy::{
+    app::MainScheduleOrder,
+    ecs::schedule::{ExecutorKind, ScheduleLabel},
+    input::InputSystem,
+    prelude::*,
+};
 use bevy_console::ConsoleCommand;
-use common::{sets::SceneSets, structs::NoRenderApp};
+use common::{
+    sets::{PostUpdateSets, SceneSets},
+    structs::NoRenderApp,
+};
 use console::DoAddConsoleCommand;
 use dcl_types::{SceneId, SceneResponse, TryRecvError};
 use serde_json::json;
@@ -35,8 +43,8 @@ pub enum LateReplyMode {
     Off,
     /// Waits for it right after the scene loop.
     Wait,
-    /// Lets the systems after the loop (`SceneSets::PostLoop`) run while the scene computes, then
-    /// receives it, waiting if it is still missing.
+    /// Lets the rest of `Update` run while the scene computes, then receives it before `PostUpdate`
+    /// moves the player, waiting if it is still missing.
     Collect,
     /// As `Collect`, without the wait.
     Poll,
@@ -75,6 +83,8 @@ pub struct LateReplies {
     pub(crate) only: Option<Entity>,
     /// A reply was received after `SceneSets::PostLoop` picked the frame's movement.
     pub received_after_pick: bool,
+    /// How a walk ended, from a reply received after `SceneSets::RestrictedActions` looked for it.
+    pub walk_success: Option<bool>,
     pub trace: ReplyTrace,
 }
 
@@ -175,8 +185,9 @@ pub(crate) fn wait_after_loop(world: &mut World, schedule: &mut Schedule) {
     }
 }
 
-/// Between `SceneSets::PostLoop` and `SceneSets::RestrictedActions`: [`LateReplyMode::Collect`] and
-/// [`LateReplyMode::Poll`]. What picks the frame's movement in `PostLoop` picks again after it when
+/// Between `Update` and `PostUpdate`, where nothing else runs, so that a frame with nothing to
+/// receive waits for no other system: [`LateReplyMode::Collect`] and [`LateReplyMode::Poll`]. What
+/// picks the frame's movement in `PostLoop` picks again after it when
 /// [`LateReplies::received_after_pick`] says so.
 pub fn collect_late_reply(world: &mut World) {
     let Some(scene) = missing_reply(world) else {
@@ -196,6 +207,10 @@ pub fn collect_late_reply(world: &mut World) {
         .late
         .received_after_pick = answered;
 }
+
+/// Runs between `Update` and `PostUpdate`.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ReceiveLateReply;
 
 fn collects(updates: Res<SceneUpdates>) -> bool {
     matches!(
@@ -232,6 +247,10 @@ pub enum Field {
     Waited,
     /// `SceneSets::PostLoop` has ended.
     PostLoopEnd,
+    /// `Update` and the scene spawner have ended.
+    UpdateEnd,
+    /// The movement step starts.
+    MovementStart,
     /// The movement step ran.
     Applied,
     /// The elapsed seconds of the tick whose movement it applied.
@@ -324,13 +343,14 @@ pub(crate) struct LateReplyPlugin;
 
 impl Plugin for LateReplyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            collect_late_reply
-                .run_if(collects)
-                .after(SceneSets::PostLoop)
-                .before(SceneSets::RestrictedActions),
-        );
+        app.init_schedule(ReceiveLateReply)
+            .edit_schedule(ReceiveLateReply, |schedule| {
+                schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+            })
+            .add_systems(ReceiveLateReply, collect_late_reply.run_if(collects));
+        app.world_mut()
+            .resource_mut::<MainScheduleOrder>()
+            .insert_before(PostUpdate, ReceiveLateReply);
         if app.world().get_resource::<NoRenderApp>().is_some() {
             return;
         }
@@ -349,8 +369,18 @@ impl Plugin for LateReplyPlugin {
                     .before(SceneSets::RunLoop),
                 stamp(Field::PostLoopEnd)
                     .after(SceneSets::PostLoop)
-                    .before(collect_late_reply),
+                    .before(SceneSets::RestrictedActions),
             ),
+        )
+        .add_systems(
+            ReceiveLateReply,
+            stamp(Field::UpdateEnd).before(collect_late_reply),
+        )
+        .add_systems(
+            PostUpdate,
+            stamp(Field::MovementStart)
+                .after(PostUpdateSets::ColliderUpdate)
+                .before(PostUpdateSets::PlayerUpdate),
         )
         .add_console_command::<LateReplyCommand, _>(late_reply)
         .add_console_command::<LateReplyTraceCommand, _>(late_reply_trace);
