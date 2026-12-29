@@ -581,8 +581,9 @@ impl FaultLink {
     }
 
     /// New traffic passes and a closed port reopens. Queued packets are released at once;
-    /// packets already on a path, including those held, keep their arrival times. On UDP, packets
-    /// waiting under `Delay` or `Link` also keep their time, and later packets wait behind them.
+    /// packets already on a path, including those held, keep their arrival times. Packets waiting
+    /// under `Delay` or `Link`, and on TCP under `Path`, also keep their time, and later ones wait
+    /// behind them; on UDP, those under `Reorder` keep theirs and hold back nothing.
     /// Half-opened or orphaned flows stay as they are: a stale socket does not come back.
     pub fn restore(&self) {
         self.shared.port_closed.store(false, Ordering::SeqCst);
