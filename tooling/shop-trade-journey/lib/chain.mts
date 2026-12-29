@@ -36,7 +36,7 @@ export const mintsAfter = async (chain: ChainClient, collection: string, to: Hex
 export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string, mana: Hex): Sale | undefined {
   for (const receipt of receipts) {
     const moved = parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, token.contract)) });
-    if (!moved.some((l) => same(l.args.from, seller) && same(l.args.to, buyer) && String(l.args.tokenId) === token.tokenId)) continue;
+    if (!moved.some((l) => same(l.args.from, seller) && String(l.args.tokenId) === token.tokenId) || !moved.some((l) => same(l.args.to, buyer) && String(l.args.tokenId) === token.tokenId)) continue;
     const amounts = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, mana)) });
     const sum = (side: "from" | "to", who: string) => amounts.filter((l) => same(l.args[side], who)).reduce((total, l) => total + l.args.value, 0n);
     return { hash: receipt.transactionHash, paid: sum("from", buyer), received: sum("to", seller) };

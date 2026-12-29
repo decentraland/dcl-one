@@ -1,20 +1,20 @@
 // The catalogue's areas about what an account owns: buying a resale, selling, offers, transfers and permissions.
 import type { Locator } from "playwright-core";
 import { erc20Abi, formatEther, parseEther, type Hex } from "viem";
-import { passLogin } from "./actor.mts";
+import { passLogin, sentFromNow } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
-import { moveToken, permitOnly, sendMana } from "./direct.mts";
-import type { Stops, StepTools } from "./evidence.mts";
+import { bidsTheOldWay, listsTheOldWay, moveToken, oldBidOf, permitOnly, sendMana, unbidsTheOldWay, unlistsTheOldWay } from "./direct.mts";
+import { Held, Waiting, type Stops, type StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, otherThan, sale, sellPermission } from "./given.mts";
-import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { aboutNow, accepted, CHAIN_MS, checkSale, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay, seesAllowance, seesApproval, stage } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
-import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
+import { accepts, acceptsTheOldWay, cancels, cancelsTheOldWay, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
 const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
 const OLD_OFFERS = "an offer from before the marketplace of today, and the site has none";
@@ -24,6 +24,12 @@ export const STAGED_OWNER = "Staged: who holds the token. The email account has 
 const STAGED_RELAY = "Staged: the relay's answer. The site's own relay is never asked.";
 /** One that can't be staged, so only a run that sends can do it: `real` are its steps there. */
 const onlyForReal = (waiting: Variant, real: (c: Context) => Step[]): Variant => ({ ...waiting, sends: "both", steps: (c) => (c.gas ? real(c) : waiting.steps(c)) });
+
+/** What was made on an older contract, once the site shows it. One that doesn't read that contract has failed nothing: the use case waits. */
+const onceRead = (what: string, shown: Promise<unknown>): Promise<unknown> => shown.catch((e) => {
+  if (e instanceof Held) throw e;
+  throw new Waiting(`The site didn't show ${what} in the time that a run gives it`);
+});
 
 const [buys, sells, offers] = ["buys it", "sells it", "makes the offer"];
 
@@ -624,7 +630,33 @@ const EDIT = [
       },
     },
     { v: "c", title: "an email account", roles: { a: `${sells} with an email account` }, email: true, staged: `${STAGED_OWNER} ${STAGED_LISTING}`, steps: (c) => takesDown(c) },
-    waits("d", "a listing from before the marketplace of today", OLD_LISTINGS, "A put a token on sale long ago", "A takes it down, and its wallet pays", "It can't be bought any more", { a: sells }),
+    onlyForReal(waits("d", "a listing from before the marketplace of today", OLD_LISTINGS, "A put a token on sale long ago", "A takes it down, and its wallet pays", "It can't be bought any more", { a: sells }), (c) => {
+      let token: Token | undefined;
+      const its = () => token!;
+      return [
+        holds(c, c.a, (t) => (token = t)),
+        {
+          name: "A put it on sale on the older marketplace", part: "given",
+          actor: "Chain",
+          async run(s) {
+            await listsTheOldWay(c, c.a, its(), parseEther(c.price));
+            await onceRead("a listing on the older marketplace", listedAt(c, s, its(), parseEther(c.price)));
+            return `For ${c.price} MANA. It was made for this run, with a call to that contract: the Shop no longer makes them`;
+          },
+        },
+        {
+          name: "A takes it down, and its wallet pays", part: "when",
+          actor: "A",
+          stops: (asked) => cancelsTheOldWay(its())(asked),
+          async run(s) {
+            await ownerAction(c.a.page, c.sites, its(), "owner-remove", s);
+            await removeListing(c.a.page, s);
+          },
+        },
+        cantBuy(c, c.b, its),
+        { name: "No listing of the run is left there", part: "after", always: true, actor: "Chain", onFailure: "goes on", run: async () => (token ? unlistsTheOldWay(c, c.a, token) : "It made none") },
+      ];
+    }),
   ]),
 ];
 /** The dialog that says the relay can't send it: `x` goes on, its own wallet pays, and the dialog gets to its end. */
@@ -983,7 +1015,38 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
       ];
     },
   },
-  waits("e", "an offer from before the marketplace of today", OLD_OFFERS, "Someone made an offer on A's token long ago", "A accepts it, and its wallet pays", "The one who made it owns the token", { a: "accepts the offer" }),
+  onlyForReal(waits("e", "an offer from before the marketplace of today", OLD_OFFERS, "Someone made an offer on A's token long ago", "A accepts it, and its wallet pays", "The one who made it owns the token", { a: "accepts the offer" }), (c) => {
+    let token: Token | undefined;
+    let bid: string;
+    const its = () => token!;
+    return [
+      holds(c, c.a, (t) => (token = t)),
+      {
+        name: "B made an offer on it on the older contract", part: "given",
+        actor: "Chain",
+        async run(s) {
+          await bidsTheOldWay(c, c.b, its(), parseEther(c.price));
+          const id = await oldBidOf(c, c.b, its());
+          if (!id) throw new Error("the contract holds no offer of B's");
+          bid = id;
+          await onceRead("an offer on the older contract", holdsOffer(c, s, c.b, its(), c.price));
+          return `Of ${c.price} MANA. It was made for this run, with a call to that contract: the Shop no longer makes them`;
+        },
+      },
+      {
+        name: "A accepts it, and its wallet pays", part: "when",
+        actor: "A",
+        stops: (asked) => acceptsTheOldWay(its(), c.a.address, bid)(asked),
+        async run(s) {
+          const sent = sentFromNow(c.a);
+          await acceptOffer(c.a.page, c.sites, its(), c.price, s);
+          return checkSale(c, s, its(), sent, { from: c.a, to: c.b });
+        },
+      },
+      ...ownedAfter(c, its, { from: c.a, to: c.b }),
+      { name: "No offer of the run is left there", part: "after", always: true, actor: "Chain", onFailure: "goes on", run: async () => (token ? unbidsTheOldWay(c, c.b, token) : "It made none") },
+    ];
+  }),
 ]);
 
 /** Opens the review of the only offer on `x`'s token, from the token's offers. */

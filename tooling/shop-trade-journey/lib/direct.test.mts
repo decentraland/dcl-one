@@ -4,8 +4,8 @@ import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } f
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
-import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack } from "./direct.mts";
+import { AMOY_MANA, AMOY_OLD_BIDS, AMOY_OLD_MARKET, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { cancelCall, cancelLeftOpen, givenBack, isSet, permissionsNow, permissionsOf, permit, permitMana, permitOnly, putBack, unbidsTheOldWay, unlistsTheOldWay } from "./direct.mts";
 import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
@@ -371,5 +371,24 @@ describe("givenBack", () => {
     assert.match(String((await asks({ owners: { 0: A }, a: [{ hash: "0xout" }] }))[0]), /^fails: A has it, .*it may still move$/);
     assert.deepEqual(await asks({ owners: { 0: OTHER } }), ["fails: neither A nor B has it", 0]);
     assert.deepEqual(await asks({ owners: { 0: B }, back: false }), ["fails: gave up on ownerOf to be A, after B sent it back", 1]);
+  });
+});
+
+describe("what a run left on the older contracts", () => {
+  const token = { contract: ITEMS, tokenId: "7" };
+  const other = `0x${"dd".repeat(20)}`;
+  /** `seller`: whose the listing is. `bidders`: who has an offer. */
+  const old = (seller: string, bidders: string[]) => {
+    const { wallet, calls, c } = chain();
+    const readContract = async ({ functionName, args }: { functionName: string; args: unknown[] }) =>
+      functionName === "orderByAssetId" ? [ZEROS, seller, ITEMS, 1n, 0n] : functionName === "bidCounterByToken" ? BigInt(bidders.length) : [`0x${String(args[2]).padStart(64, "0")}`, bidders[Number(args[2])], 1n, 0n, "0x"];
+    return { c: { ...c, chain: { ...c.chain, readContract } } as unknown as Context, x: { name: "A", address: SIGNER, wallet } as unknown as Person, calls };
+  };
+  it("is taken away when it is its own, and nothing is sent for another's", async () => {
+    const own = old(SIGNER, [other, SIGNER]);
+    assert.deepEqual([await unlistsTheOldWay(own.c, own.x, token), await unbidsTheOldWay(own.c, own.x, token)], ["A took it down", "A cancelled it"]);
+    assert.deepEqual(own.calls.map((r) => r.to), [AMOY_OLD_MARKET, AMOY_OLD_BIDS]);
+    const gone = old(other, [other]);
+    assert.deepEqual([await unlistsTheOldWay(gone.c, gone.x, token), await unbidsTheOldWay(gone.c, gone.x, token), gone.calls.length], ["It is no longer there", "It is no longer there", 0]);
   });
 });

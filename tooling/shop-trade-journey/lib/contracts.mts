@@ -18,6 +18,8 @@ export const AMOY_TRADE_CONTRACTS = [
   "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d", // BidV2
   "0xe36abc9ec616c83caaa386541380829106149d68", // CollectionStore
 ];
+/** From before the marketplace of signed trades: its listings and its offers are on the chain itself. */
+export const [AMOY_OLD_MARKET, AMOY_OLD_BIDS] = [AMOY_TRADE_CONTRACTS[4]!, AMOY_TRADE_CONTRACTS[5]!];
 /** Publishes creators' collections, and takes the fee in MANA. */
 export const AMOY_COLLECTION_MANAGER = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849" as const;
 /** What a publication names: they decide the collection's address, and who can approve it. */

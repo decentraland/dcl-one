@@ -3,7 +3,7 @@
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, parseEventLogs, type Hex } from "viem";
 import { allSent } from "./actor.mts";
 import { CALLS, contractName } from "./asked.mts";
-import { SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_OLD_BIDS, AMOY_OLD_MARKET, SEPOLIA_RENTALS } from "./contracts.mts";
 import { placeOf, SEPOLIA } from "./places.mts";
 import { plainError } from "./report.mts";
 import type { StepTools } from "./evidence.mts";
@@ -143,6 +143,49 @@ export async function hasLeft(c: Context, x: Person, token: Token, earlier: read
   const sent = (await allSent(x, LATE_MS)).filter((hash) => !hash || !earlier.includes(hash));
   const receipts = await Promise.all(sent.map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
   return receipts.some((r) => !r || parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: r.logs }).some((l) => l.address.toLowerCase() === token.contract.toLowerCase() && l.args.tokenId === BigInt(token.tokenId)));
+}
+const OLD = parseAbi([
+  "function createOrder(address nftAddress, uint256 assetId, uint256 priceInWei, uint256 expiresAt)",
+  "function cancelOrder(address nftAddress, uint256 assetId)",
+  "function orderByAssetId(address nftAddress, uint256 assetId) view returns (bytes32 id, address seller, address nft, uint256 price, uint256 expiresAt)",
+  "function placeBid(address token, uint256 tokenId, uint256 price, uint256 duration)",
+  "function cancelBid(address token, uint256 tokenId)",
+  "function bidCounterByToken(address token, uint256 tokenId) view returns (uint256)",
+  "function getBidByToken(address token, uint256 tokenId, uint256 index) view returns (bytes32 id, address bidder, uint256 price, uint256 expiresAt, bytes fingerprint)",
+]);
+const DAY_S = 86_400;
+const oldArgs = (t: Token) => [t.contract as Hex, BigInt(t.tokenId)] as const;
+/** `x` puts its token on sale for a day on the older marketplace, whose listings the Shop no longer makes. */
+export async function listsTheOldWay(c: Chain, x: Sender, token: Token, wei: bigint): Promise<void> {
+  await permit(c, x, { what: "items", for: AMOY_OLD_MARKET }, true);
+  await call(c, x, AMOY_OLD_MARKET, encodeFunctionData({ abi: OLD, functionName: "createOrder", args: [...oldArgs(token), wei, BigInt(Math.floor(Date.now() / 1000) + DAY_S)] }));
+}
+/** Takes that listing down when it is still there, and says whether it had to. */
+export async function unlistsTheOldWay(c: Chain, x: Sender, token: Token): Promise<string> {
+  const [, seller] = await c.chain.readContract({ address: AMOY_OLD_MARKET as Hex, abi: OLD, functionName: "orderByAssetId", args: oldArgs(token) });
+  if (seller.toLowerCase() !== x.address.toLowerCase()) return "It is no longer there";
+  await call(c, x, AMOY_OLD_MARKET, encodeFunctionData({ abi: OLD, functionName: "cancelOrder", args: oldArgs(token) }));
+  return `${x.name} took it down`;
+}
+/** `x` offers so much for a token, for a day, on the older contract. */
+export async function bidsTheOldWay(c: Chain, x: Sender, token: Token, wei: bigint): Promise<void> {
+  await permitMana(c, x, AMOY_OLD_BIDS, wei);
+  await call(c, x, AMOY_OLD_BIDS, encodeFunctionData({ abi: OLD, functionName: "placeBid", args: [...oldArgs(token), wei, BigInt(DAY_S)] }));
+}
+/** The id of `x`'s offer there, if it has one on the token. */
+export async function oldBidOf(c: Chain, x: Pick<Sender, "address">, token: Token): Promise<Hex | undefined> {
+  const read = { address: AMOY_OLD_BIDS as Hex, abi: OLD } as const;
+  const count = await c.chain.readContract({ ...read, functionName: "bidCounterByToken", args: oldArgs(token) });
+  for (let n = 0n; n < count; n++) {
+    const [id, bidder] = await c.chain.readContract({ ...read, functionName: "getBidByToken", args: [...oldArgs(token), n] });
+    if (bidder.toLowerCase() === x.address.toLowerCase()) return id;
+  }
+  return undefined;
+}
+export async function unbidsTheOldWay(c: Chain, x: Sender, token: Token): Promise<string> {
+  if (!(await oldBidOf(c, x, token))) return "It is no longer there";
+  await call(c, x, AMOY_OLD_BIDS, encodeFunctionData({ abi: OLD, functionName: "cancelBid", args: oldArgs(token) }));
+  return `${x.name} cancelled it`;
 }
 export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<unknown> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
 

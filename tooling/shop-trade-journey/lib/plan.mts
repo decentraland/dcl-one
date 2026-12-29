@@ -18,6 +18,7 @@ const GAS = {
   "relayed: pay with Credits": [520_000, 620_000, false], "relayed: pay for two with Credits": [740_000, 860_000, false], "pay with Credits": [480_000, 580_000, false],
   "allow MANA": [46_000, 60_000, false], "allow items": [47_000, 60_000, false], "disallow": [30_000, 50_000, false], "cancel": [72_000, 100_000, false], "transfer": [80_000, 120_000, false],
   "take a LAND's listing or offer": [350_000, 500_000, false], "transfer a LAND": [130_000, 220_000, false],
+  "list the old way": [130_000, 200_000, false], "offer the old way": [190_000, 260_000, false], "take an old offer": [200_000, 300_000, false],
   "rent": [350_000, 500_000, false], "take a rental down": [55_000, 80_000, false], "claim": [140_000, 230_000, false],
 } as const satisfies Record<string, readonly [number, number, boolean]>;
 type Gas = keyof typeof GAS;
@@ -383,6 +384,13 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   }),
   "UC-15a": listedBy("A", (p) => p.cancels("A")),
   "UC-15b": listedBy("A", (p) => p.cancels("A", { relay: false })),
+  "UC-15d": (p) => {
+    p.has("A");
+    p.send("setup", "A", "Lets the older marketplace sell its items", "allow items");
+    p.send("setup", "A", "Puts a token on sale on the older marketplace for 1 MANA", "list the old way");
+    p.send("use case", "A", "Takes that listing down", "cancel");
+    p.send("cleanup", "A", "Stops letting the older marketplace sell its items", "disallow");
+  },
   "UC-16a": (p) => {
     p.has("B");
     p.given("A", "market", false);
@@ -407,6 +415,13 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "B", "Accepts A's offer of 1 MANA", "take a listing or an offer");
     p.sold("B");
   }),
+  "UC-18e": (p) => {
+    p.has("A");
+    p.send("setup", "B", "Lets the older bids contract take 1 MANA", "allow MANA");
+    p.send("setup", "B", "Offers 1 MANA for A's token on the older bids contract", "offer the old way");
+    p.send("use case", "A", "Accepts that offer", "take an old offer");
+    p.sold("A");
+  },
   "UC-19a": offeredBy("B", listedBy("A", undefined, "2")),
   "UC-19b": offeredBy("B", (p) => {
     p.given("A", "items", true);

@@ -57,6 +57,7 @@ export const CALLS = parseAbi([
   "function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)",
   "function accept(Trade[] trades)",
   "function cancelSignature(Trade[] trades)",
+  "function cancelOrder(address nftAddress, uint256 assetId)",
   "function buy(ItemToBuy[] items)",
   "function useCredits(UseCreditsArgs args)",
   "function createCollection(address _forwarder, address _factory, bytes32 _salt, string _name, string _symbol, string _baseURI, address _creator, (string rarity, uint256 price, address beneficiary, string metadata)[] _items)",
@@ -125,6 +126,8 @@ function callWords(contract: unknown, call: Asked["call"], at: Place): string {
       return `to accept ${counted((first as unknown[]).length, "signed trade")}: ${(first as { sent: unknown; received: unknown }[]).map((t) => `${told(assets(t.received, at))} for ${told(assets(t.sent, at))}`).join("; ")}`;
     case "cancelSignature":
       return `to cancel ${counted((first as unknown[]).length, "signed trade")}`;
+    case "cancelOrder":
+      return `to take down the listing of ${tokenWords(first, second as bigint)} on ${contractName(contract)}`;
     case "buy": {
       const items = first as { ids: readonly bigint[]; prices: readonly bigint[] }[];
       return `to buy ${counted(items.reduce((sum, i) => sum + i.ids.length, 0), "new item")} for ${formatEther(items.flatMap((i) => i.prices).reduce((sum, p) => sum + p, 0n))} MANA`;
