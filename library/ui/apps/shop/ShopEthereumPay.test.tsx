@@ -639,7 +639,7 @@ describe('ShopEthereumSend', () => {
     rerender(<ShopEthereumSend state={short} onConfirmFee={onConfirmFee} onBuyEth={noop} ethOnItsWay onCheckAgain={onCheckAgain} busy onClose={noop} />)
     expect(screen.queryByText(/We couldn't read your balance again/)).toBeNull()
     expect(screen.getByText('You need more ETH for the new fee.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check again' })).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByRole('button', { name: 'Confirm the new fee' })).toBeNull()
     // Enough ETH as last read: the new fee can be confirmed, which reads the fee again anyway.
     rerender(<ShopEthereumSend state={{ ...short, ethBalance: micro(21000) }} onConfirmFee={onConfirmFee} onCheckAgain={onCheckAgain} onClose={noop} />)
@@ -1034,6 +1034,36 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(screen.queryByText(/We couldn't read this Estate's parcels/)).toBeNull()
   })
 
+  it("should wait on a failed screen's Check again while it reads again whether the other send ended", () => {
+    const onCheckAgain = vi.fn()
+    const behind = { kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [{ step: 'record', state: 'confirmed', fee: micro(100) }, { step: 'transfer', state: 'waiting' }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={behind} txUrl="https://etherscan.io/tx/0xe" waits onCheckAgain={onCheckAgain} onClose={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    rerender(<ShopEthereumSend purpose="transfer" state={behind} txUrl="https://etherscan.io/tx/0xe" waits busy onCheckAgain={onCheckAgain} onClose={noop} />)
+    const button = screen.getByRole('button', { name: 'Check again' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(button)
+    expect(onCheckAgain).toHaveBeenCalledOnce()
+    expect(screen.getByRole('link', { name: /View on Etherscan/ })).toHaveAttribute('href', 'https://etherscan.io/tx/0xe')
+  })
+
+  it('should say in a warning box that another transaction goes first when a failed transfer waits for it, unless its lead says so', () => {
+    const WAIT = "Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends."
+    const reverted = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(100) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0xe" waits onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByText(WAIT).closest('[data-tone="warning"]')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    // Refused for that transaction: the lead already says it goes first.
+    const behind = { kind: 'failed', reason: 'rejected', cause: 'another-pending', steps: [{ step: 'transfer', state: 'waiting' }] } as const
+    rerender(<ShopEthereumSend purpose="transfer" state={behind} txUrl="https://etherscan.io/tx/0xe" waits onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getAllByText(/Another transaction from your account is on its way/)).toHaveLength(1)
+    expect(screen.queryByText(WAIT)).toBeNull()
+    // Waiting for nobody: a new try is offered, and nothing is said about another transaction.
+    rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} onClose={noop} />)
+    expect(screen.queryByText(WAIT)).toBeNull()
+  })
+
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {
     const onTryAgain = vi.fn()
     const { rerender } = render(
@@ -1049,6 +1079,67 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     // With no new try, no note: it is about that try.
     rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} retryNote="We couldn't read this Estate's parcels." onClose={noop} />)
     expect(screen.queryByText("We couldn't read this Estate's parcels.")).toBeNull()
+  })
+
+  it("should say why no new try can go, in the warning box, and offer only Done, on a failed transfer and a lost one", () => {
+    const why = 'This Estate has no parcels, so there is no land to transfer.'
+    const failed = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={failed} txUrl="https://etherscan.io/tx/0x9" whyNoNewTry={why} onClose={noop} />)
+    expect(screen.getByText(why).closest('[data-tone="warning"]')).not.toBeNull()
+    // Besides the title bar's close.
+    expect(screen.getAllByRole('button').flatMap((button) => (button.textContent ? [button.textContent] : []))).toEqual(['Done'])
+    rerender(<ShopEthereumSend purpose="transfer" state={{ kind: 'unconfirmed' }} txUrl="https://etherscan.io/tx/0x9" whyNoNewTry={why} onClose={noop} />)
+    // It still says the network lost it, not that it can still go through.
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent("Ethereum doesn't have your transfer anymore, so it probably won't go through.")
+    expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent('It can still go through')
+    expect(screen.getByText(why).closest('[data-tone="warning"]')).not.toBeNull()
+    // Besides the title bar's close.
+    expect(screen.getAllByRole('button').flatMap((button) => (button.textContent ? [button.textContent] : []))).toEqual(['Done'])
+  })
+
+  it('should wait on a failed transfer\'s Try again while what a new try reads first is read', () => {
+    const onRetry = vi.fn()
+    const failed = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
+    const { rerender } = render(<ShopEthereumSend purpose="transfer" state={failed} onRetry={onRetry} busy onClose={noop} />)
+    const button = screen.getByRole('button', { name: 'Try again' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(button)
+    expect(onRetry).not.toHaveBeenCalled()
+    rerender(<ShopEthereumSend purpose="transfer" state={failed} onRetry={onRetry} onClose={noop} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['a refusal', 'cannot-receive', "The contract at that address can't receive this, so nothing more was sent."],
+    ['no reason', undefined, 'Nothing more was sent.'],
+  ] as const)('should say nothing more was sent, read again after a step was turned down, with %s', (_, cause, says) => {
+    const state = {
+      kind: 'failed',
+      reason: 'rejected',
+      ...(cause ? { cause } : {}),
+      steps: [
+        { step: 'record', state: 'confirmed', fee: micro(900) },
+        { step: 'transfer', state: 'failed', fee: micro(1600) }
+      ]
+    } as const
+    render(<ShopEthereumSend purpose="transfer" state={state} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent(says)
+    expect(screen.getByRole('status')).not.toHaveTextContent('the transfer wasn')
+  })
+
+  it("should say nothing more was sent, with an earlier transfer still out, read again after a step was turned down", () => {
+    const state = {
+      kind: 'failed',
+      reason: 'rejected',
+      cause: 'cannot-receive',
+      steps: [
+        { step: 'record', state: 'confirmed', fee: micro(900) },
+        { step: 'transfer', state: 'failed', fee: micro(1600) }
+      ]
+    } as const
+    render(<ShopEthereumSend purpose="transfer" state={state} stillOut={['0xabc']} onClose={noop} />)
+    expect(screen.getByRole('status')).toHaveTextContent("The contract at that address can't receive this, so nothing more was sent. What you sent before to 0xabc can still go through.")
   })
 
   it('should offer to dismiss a purchase Ethereum no longer knows when nothing is on sale to try again', () => {

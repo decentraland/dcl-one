@@ -387,13 +387,17 @@ export class EthereumPurchaseStore {
   }
 
   /**
-   * The steps of the try on screen that Ethereum confirmed, the rest as not sent, when one was: a failure read again keeps
-   * them, so it never says that nothing was sent or charged after a NAME's record, or an approval, went.
+   * The steps of the try on screen that reached Ethereum, the rest as not sent, when one did: a failure read again keeps
+   * them, so it never says that nothing was sent or charged after a NAME's record or an approval went, a step was turned
+   * down (its fee paid), or an authorization was cleared and not replaced. A try the network lost shows no steps: they are
+   * the ones its records gave (`fromRecords`), as it was tried again over them, and what it sent that never landed wasn't
+   * sent: an approval lost after its reset landed leaves the authorization cleared, at the reset's fee.
    */
   private confirmedOnScreen(): ShopEthereumSentStep[] {
     const send = this.view.send;
-    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : [];
-    return steps.some((step) => step.state === "confirmed") ? steps.map((step) => (step.state === "confirmed" ? step : { step: step.step, state: "waiting" as const })) : [];
+    const steps = send?.kind === "failed" || send?.kind === "fee-moved" ? send.steps : send?.kind === "unconfirmed" ? this.screenSteps(false, true) : [];
+    const went = (step: ShopEthereumSentStep) => step.state === "confirmed" || step.state === "failed" || step.cleared === true;
+    return steps.some(went) ? steps.map((step) => (went(step) ? step : { step: step.step, state: "waiting" as const })) : [];
   }
 
   /** A refusal because another send went first, read again with no answer: it isn't known to wait any more, so it only stopped. */
@@ -788,21 +792,24 @@ export class EthereumPurchaseStore {
    * The steps as the screens show them: a reset and its approve are one approve step, on its way from the reset's
    * broadcast until the approve is mined (a reset that landed with nothing sent after it is waiting), at their two fees.
    * `cleared`: the reset landed and no approve has replaced what it took away. `goesOn`: the steps left are still being sent.
+   * `lost`: the try the network lost, whose steps that were sent and never landed count as not sent.
    */
-  private screenSteps(goesOn = this.view.mustStayOpen): ShopEthereumSentStep[] {
+  private screenSteps(goesOn = this.view.mustStayOpen, lost = false): ShopEthereumSentStep[] {
+    const at = (s: Step): ShopEthereumSentStep["state"] => (lost && s.state === "sent" ? "waiting" : s.state);
     const reset = this.steps.find((s) => s.step === "reset");
     const shown: ShopEthereumSentStep[] = [];
     for (const s of this.steps) {
       if (s.step === "reset") continue;
       if (s.step === "approve" && reset) {
         const fees = [reset.fee, s.fee].filter((fee): fee is bigint => fee !== undefined);
+        const resetAt = at(reset);
         const state: ShopEthereumSentStep["state"] =
-          s.state !== "waiting" ? s.state : reset.state === "failed" ? "failed" : reset.state === "sent" || (reset.state === "confirmed" && goesOn) ? "sent" : "waiting";
-        const cleared = reset.state === "confirmed" && (state === "waiting" || state === "failed");
+          at(s) !== "waiting" ? at(s) : resetAt === "failed" ? "failed" : resetAt === "sent" || (resetAt === "confirmed" && goesOn) ? "sent" : "waiting";
+        const cleared = resetAt === "confirmed" && (state === "waiting" || state === "failed");
         shown.push({ step: "approve", state, ...(fees.length > 0 ? { fee: fees.reduce((a, b) => a + b, 0n) } : {}), ...(cleared ? { cleared } : {}) });
         continue;
       }
-      shown.push({ step: screenStep(this.purchase, s.step), state: s.state, ...(s.fee !== undefined ? { fee: s.fee } : {}) });
+      shown.push({ step: screenStep(this.purchase, s.step), state: at(s), ...(s.fee !== undefined ? { fee: s.fee } : {}) });
     }
     return shown;
   }

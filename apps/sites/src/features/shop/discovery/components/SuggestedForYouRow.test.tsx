@@ -6,11 +6,12 @@ import "../../test-setup";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { catalogClient, catalogRow, PRIMARY_WEARABLE, ShopHarness } from "../fixtures";
+import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
+import { catalogClient, catalogRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness } from "../fixtures";
 import { cartInputFor } from "./AssetCard";
 import SuggestedForYouRow, { RAIL_SIZE, useSuggestedForYou } from "./SuggestedForYouRow";
 import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
+import type { EvmAddress } from "@shop/model/address";
 import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 
 const ON = { "dapps-shop-suggested-for-you": true };
@@ -72,6 +73,33 @@ describe("useSuggestedForYou on the item page", () => {
     const { reads } = mount(next);
     await settle();
     expect(reads().map((u) => u.searchParams.get("seeds"))).toEqual([pageKey]);
+  });
+});
+
+describe("useSuggestedForYou when the visitor changes account", () => {
+  function Kept() {
+    const { result } = useSuggestedForYou(RAIL_SIZE);
+    return <span data-testid="rows">{String(result?.data.length ?? "none")}</span>;
+  }
+
+  it("never shows the last account's suggestions while the new one's are read", async () => {
+    let reads = 0;
+    const client = catalogClient("ok", {
+      "/v3/catalog/suggested": () => (reads++ === 0 ? { data: rows, personalized: true, algorithm: "fixture" } : new Promise(() => {})),
+    });
+    const hosts = { first: fixtureHost("web3"), second: fixtureHost("web3", "0x00000000000000000000000000000000000000a2" as EvmAddress) };
+    const page = (visitor: keyof typeof hosts) => (
+      <ShopHarness session="web3" client={client} remoteFlags={ON}>
+        <ShopWalletProvider host={hosts[visitor]}>
+          <Kept />
+        </ShopWalletProvider>
+      </ShopHarness>
+    );
+    const view = render(page("first"));
+    await waitFor(() => expect(screen.getByTestId("rows").textContent).toBe("3"));
+    view.rerender(page("second"));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.getByTestId("rows").textContent).toBe("none");
   });
 });
 

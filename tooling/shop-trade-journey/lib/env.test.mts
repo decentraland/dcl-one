@@ -59,5 +59,6 @@ describe("taggedInbox", () => {
   it("tags the address, and refuses one with a tag, or none", () => {
     assert.equal(taggedInbox("tests@example.com", "creator"), "tests+creator@example.com");
     for (const wrong of [undefined, "", "tests", "tests+a@example.com", "Tests <tests@example.com>"]) assert.throws(() => taggedInbox(wrong, "creator"), /with no \+tag/);
+    assert.throws(() => taggedInbox("tests@example.com", "a@b"), /small letters/);
   });
 });
