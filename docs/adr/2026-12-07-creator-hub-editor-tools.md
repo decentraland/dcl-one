@@ -92,11 +92,14 @@ terrain is its first tool.
    from it on a plain colour, in its own place, by a fixed light: no scene around it, no
    landscape, sea, sky, avatars, fog or scene post-processing, and no effect at the edge of the
    scene's parcels. The system scene (grid, handles) and the editor's own meshes stay in view,
-   and the system scene's raycasts pass through what is not shown, while the scene is pinned
-   (`/set_scene`), as the editor's always is. Texture cameras keep drawing what they drew, by
-   the fixed light and without the lamps out of view. Nothing in the scene's data changes. The
-   view is one render layer that the entity's parts gain beside the layers they have, so one
-   rule leaves everything else out, and `off` takes the layer away again. The command answers
+   the pointer passes through what is not shown, and so do the system scene's raycasts while the
+   scene is pinned (`/set_scene`), as the editor's always is. Texture cameras keep drawing the
+   same things, by the fixed light, without the scene's lamps, and with the entity whole at the
+   edge of the scene's parcels. Nothing in the scene's data changes. The view is one render layer
+   that the entity's parts gain beside the layers they have, so one rule leaves everything else
+   out. A lamp in view has that layer only: a lamp takes shadows from every mesh it shares a layer
+   with, so it would otherwise show the shadows of what is out of view. `off` gives each part its
+   own layers back. The command answers
    once every model under the entity has loaded or failed and that frame has been presented, or
    at the timeout, with the number of models, failed ones and ones still loading. `off` answers
    once the scene has been presented again, or at once when nothing is shown alone, so a caller

@@ -39,7 +39,7 @@ impl<K: Send + Sync + 'static> Waits<K> {
 
     /// Waits for `key` until `timeout_ms` from `now` (`DEFAULT_WAIT_MS` unless given,
     /// `MAX_WAIT_MS` at most), answering through `responder`. While `MAX_WAITS` are pending the
-    /// refusal is its answer.
+    /// refusal is its answer, and this is false.
     pub(crate) fn push(
         &mut self,
         key: K,
@@ -47,12 +47,12 @@ impl<K: Send + Sync + 'static> Waits<K> {
         now: f64,
         pending: &mut PendingConsoleResponses,
         responder: Option<ConsoleResponder>,
-    ) {
+    ) -> bool {
         let (sender, receiver) = oneshot::channel();
         pending.push_oneshot(receiver, |answer| answer, responder);
         if self.0.len() >= MAX_WAITS {
             let _ = sender.send(Err(format!("{MAX_WAITS} waits already")));
-            return;
+            return false;
         }
         let ms = timeout_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS);
         self.0.push(Wait {
@@ -60,6 +60,7 @@ impl<K: Send + Sync + 'static> Waits<K> {
             deadline: now + ms as f64 / 1000.0,
             sender,
         });
+        true
     }
 
     /// Answers each wait `check` has an answer for (`None` while it may still come), and
@@ -126,10 +127,10 @@ mod tests {
         let mut waits = Waits::<u32>::default();
         let mut pending = PendingConsoleResponses::default();
         for key in 0..MAX_WAITS as u32 {
-            waits.push(key, Some(u64::MAX), 0.0, &mut pending, None);
+            assert!(waits.push(key, Some(u64::MAX), 0.0, &mut pending, None));
         }
         // a wait past the bound is answered with its refusal at once, not kept
-        waits.push(0, None, 0.0, &mut pending, None);
+        assert!(!waits.push(0, None, 0.0, &mut pending, None));
         assert_eq!(waits.0.len(), MAX_WAITS);
         assert!(waits
             .0

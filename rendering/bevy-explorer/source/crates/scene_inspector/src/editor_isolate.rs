@@ -4,12 +4,14 @@
 //!
 //! The entity is marked `Isolated`, and the mark spreads over its descendants, those that arrive
 //! later included. A marked entity in a layer of the main camera gains `ISOLATED_RENDERLAYER`
-//! beside the layers it has, and its meshes are drawn whole outside the scene's bounds. The main
+//! beside the layers it has, and its meshes are drawn whole outside the scene's bounds. A marked
+//! lamp has that layer only, or what is out of view would still cast shadows in its light. The main
 //! camera then draws and hears that layer only, so everything else goes with one rule: the scene,
 //! the landscape, the sky, avatars, lamps and positioned sounds. What the main camera did not draw
 //! before stays out, such as a part in a camera layer of its scene. The system scene and the
-//! editor's own meshes are marked too. The light is a fixed one (`IsolatedView`), and raycasts of
-//! the system scene pass through what is not shown, while a scene is pinned (`/set_scene`).
+//! editor's own meshes are marked too. The light is a fixed one (`IsolatedView`). The pointer passes
+//! through what is not shown, and so do raycasts of the system scene while a scene is pinned
+//! (`/set_scene`).
 //! Nothing in the scene's data changes, and `off` takes away what the mark added.
 //!
 //! A light is applied the frame after it is made (`SceneGlobalLight`), so the command only asks:
@@ -33,7 +35,7 @@ use bevy::{
     prelude::*,
     render::{mesh::MeshTag, view::RenderLayers},
 };
-use bevy_console::{ConsoleCommand, ConsoleSet};
+use bevy_console::ConsoleCommand;
 use common::{
     sets::SceneSets,
     structs::{IsolatedView, PrimaryCamera, SceneGlobalLight, ISOLATED_RENDERLAYER},
@@ -47,7 +49,7 @@ use scene_runner::{
     update_scene::raycast_result::SuperUserRaycastScene,
     update_world::{
         gltf_container::{GltfAssetFailed, GltfDefinition, GltfProcessed},
-        lights::update_directional_light,
+        lights::LightEntity,
     },
     util::settle::PRESENT_FRAMES,
     SceneEntity,
@@ -87,10 +89,9 @@ impl Plugin for EditorIsolatePlugin {
         )
         .add_systems(
             Update,
-            // the light read here is the one applied on this frame, not the one made on it
+            // the light is made in `PostLoop`: the one read here is applied on this frame
             change_view
-                .after(ConsoleSet::Commands)
-                .before(update_directional_light)
+                .in_set(SceneSets::Init)
                 .run_if(|isolation: Res<Isolation>| isolation.asked.is_some()),
         )
         .add_systems(
@@ -125,6 +126,10 @@ struct EditorIsolateCommand {
 /// all their descendants.
 #[derive(Component, Clone, PartialEq)]
 struct Isolated;
+
+/// The layers a lamp in view had before.
+#[derive(Component, Debug, PartialEq)]
+struct LampLayers(RenderLayers);
 
 /// What is shown alone, and what the main camera had before.
 #[derive(Resource, Default)]
@@ -223,17 +228,21 @@ fn editor_isolate_cmd(
             }
         };
 
-        isolation.round += 1;
-        waits.push(
+        let round = isolation.round + 1;
+        let waiting = waits.push(
             IsolateWait {
                 root: shown.as_ref().map(|shown| shown.root),
-                round: isolation.round,
+                round,
             },
             cmd.timeout_ms,
             time.elapsed_secs_f64(),
             &mut pending,
             input.take_responder(),
         );
+        if !waiting {
+            continue;
+        }
+        isolation.round = round;
         view.asked = shown.is_some();
         isolation.asked = Some(shown);
     }
@@ -295,9 +304,17 @@ fn mark_editor_roots(
     }
 }
 
+/// `layers` without the one of an isolated view.
+fn own_layers(layers: &RenderLayers) -> RenderLayers {
+    ISOLATED_RENDERLAYER
+        .iter()
+        .fold(layers.clone(), |own, layer| own.without(layer))
+}
+
 /// Adds the layer to what is marked and in the main camera's layers, and the mesh tag, again
-/// whenever another system wrote them. A camera's layers are what it draws, not where it is: a
-/// texture camera under a marked entity keeps its own.
+/// whenever another system wrote them. A lamp keeps no other layer: it takes shadows from every
+/// mesh it shares one with. A camera's layers are what it draws, not where it is: a texture camera
+/// under a marked entity keeps its own.
 fn show_marked(
     mut commands: Commands,
     isolation: Res<Isolation>,
@@ -306,9 +323,11 @@ fn show_marked(
         (
             With<Isolated>,
             Without<Camera>,
-            Or<(Added<Isolated>, Changed<RenderLayers>)>,
+            // a glTF's node becomes a lamp after it is marked
+            Or<(Added<Isolated>, Changed<RenderLayers>, Added<LightEntity>)>,
         ),
     >,
+    lamps: Query<(), With<LightEntity>>,
     mut removed_layers: RemovedComponents<RenderLayers>,
     marked: Query<(), (With<Isolated>, Without<Camera>, Without<RenderLayers>)>,
     mut meshes: Query<
@@ -323,7 +342,17 @@ fn show_marked(
     let camera = isolation.camera.as_ref();
     let camera_layers = camera.map(|c| c.layers.clone()).unwrap_or_default();
     let mut show = |entity: Entity, layers: RenderLayers| {
-        if layers.intersects(&camera_layers) && !layers.intersects(&ISOLATED_RENDERLAYER) {
+        let own = own_layers(&layers);
+        let seen = own.intersects(&camera_layers);
+        if lamps.contains(entity) {
+            if seen {
+                commands
+                    .entity(entity)
+                    .try_insert((ISOLATED_RENDERLAYER, LampLayers(own)));
+            } else if !layers.intersects(&ISOLATED_RENDERLAYER) {
+                commands.entity(entity).try_remove::<LampLayers>();
+            }
+        } else if seen && !layers.intersects(&ISOLATED_RENDERLAYER) {
             commands
                 .entity(entity)
                 .try_insert(layers.union(&ISOLATED_RENDERLAYER));
@@ -348,16 +377,16 @@ fn show_marked(
 fn hide_unmarked(
     mut commands: Commands,
     mut unmarked: RemovedComponents<Isolated>,
-    layers: Query<&RenderLayers, Without<Isolated>>,
+    layers: Query<(&RenderLayers, Option<&LampLayers>), Without<Isolated>>,
     mut meshes: Query<(&mut MeshTag, &mut Mesh3d), (With<SceneBoundMesh>, Without<Isolated>)>,
 ) {
     for entity in unmarked.read() {
-        if let Ok(layers) = layers.get(entity) {
-            let mut rest = layers.clone();
-            for layer in ISOLATED_RENDERLAYER.iter() {
-                rest = rest.without(layer);
-            }
-            commands.entity(entity).try_insert(rest);
+        if let Ok((layers, lamp)) = layers.get(entity) {
+            let before = lamp.map_or_else(|| own_layers(layers), |lamp| lamp.0.clone());
+            commands
+                .entity(entity)
+                .try_insert(before)
+                .try_remove::<LampLayers>();
         }
         if let Ok((mut tag, mut mesh)) = meshes.get_mut(entity) {
             tag.0 &= !SCENE_MATERIAL_NO_BOUNDS_MESH_TAG;
@@ -366,7 +395,7 @@ fn hide_unmarked(
     }
 }
 
-/// Tells the system scene's raycasts which entities are in view.
+/// Tells the pointer and the system scene's raycasts which entities are in view.
 fn filter_raycasts(
     view: Res<IsolatedView>,
     isolation: Res<Isolation>,
@@ -491,6 +520,10 @@ fn answer_isolate_waits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_console::{ConsoleCommandEntered, PrintConsoleLine};
+    use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+
+    use crate::active_scene::ActiveInspectionScene;
 
     fn app() -> App {
         let mut app = App::new();
@@ -534,10 +567,10 @@ mod tests {
     fn each_part_keeps_its_own_layers_and_gets_them_back() {
         let mut app = app();
         let root = app.world_mut().spawn_empty().id();
-        // a lamp lights a second layer; a part of a scene's camera layer has its own source, and
-        // only the texture camera of that layer draws it
-        let lamp = RenderLayers::default().with(1);
-        let light = app.world_mut().spawn((lamp.clone(), ChildOf(root))).id();
+        // an avatar's part has a second layer; a part of a scene's camera layer has its own source,
+        // and only the texture camera of that layer draws it
+        let two = RenderLayers::default().with(1);
+        let double = app.world_mut().spawn((two.clone(), ChildOf(root))).id();
         let filmed = RenderLayers::layer(20);
         let part = app
             .world_mut()
@@ -560,7 +593,7 @@ mod tests {
             layers(&app, root),
             ISOLATED_RENDERLAYER.union(&RenderLayers::default())
         );
-        assert_eq!(layers(&app, light), lamp.union(&ISOLATED_RENDERLAYER));
+        assert_eq!(layers(&app, double), two.union(&ISOLATED_RENDERLAYER));
         assert_eq!(layers(&app, part), filmed);
         assert_eq!(layers(&app, inside), filmed);
         assert_eq!(layers(&app, filming), filmed);
@@ -569,9 +602,49 @@ mod tests {
 
         unmark(&mut app, root);
         assert_eq!(layers(&app, root), RenderLayers::default());
-        assert_eq!(layers(&app, light), lamp);
+        assert_eq!(layers(&app, double), two);
         assert_eq!(layers(&app, part), filmed);
         assert_eq!(layers(&app, inside), filmed);
+    }
+
+    #[test]
+    fn a_lamp_in_view_takes_no_shadow_from_what_is_out_of_view() {
+        let lamp = || LightEntity {
+            scene: Entity::PLACEHOLDER,
+            enabled: true,
+            shadows_enabled: true,
+            range: 10.0,
+        };
+        let mut app = app();
+        let two = RenderLayers::default().with(1);
+        let root = app.world_mut().spawn((lamp(), two.clone())).id();
+        let filming = RenderLayers::layer(20);
+        let filmed = app
+            .world_mut()
+            .spawn((lamp(), Propagate(filming.clone()), ChildOf(root)))
+            .id();
+        // a glTF's node, before its light is read
+        let node = app.world_mut().spawn(ChildOf(root)).id();
+        let hidden = app.world_mut().spawn_empty().id();
+
+        mark(&mut app, root);
+        assert_eq!(layers(&app, root), ISOLATED_RENDERLAYER);
+        assert!(!layers(&app, root).intersects(&layers(&app, hidden)));
+        assert_eq!(layers(&app, filmed), filming);
+        app.world_mut().entity_mut(node).insert(lamp());
+        app.update();
+        assert_eq!(layers(&app, node), ISOLATED_RENDERLAYER);
+        // its own layers change while it is in view
+        let three = two.clone().with(2);
+        app.world_mut().entity_mut(root).insert(three.clone());
+        app.update();
+        assert_eq!(layers(&app, root), ISOLATED_RENDERLAYER);
+
+        unmark(&mut app, root);
+        assert_eq!(layers(&app, root), three);
+        assert_eq!(layers(&app, node), RenderLayers::default());
+        assert_eq!(layers(&app, filmed), filming);
+        assert!(app.world().get::<LampLayers>(root).is_none());
     }
 
     #[test]
@@ -679,6 +752,49 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_command_changes_nothing() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<ActiveInspectionScene>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<IsolatedView>()
+            .init_resource::<Isolation>()
+            .init_resource::<PendingConsoleResponses>()
+            .init_resource::<Waits<IsolateWait>>()
+            .add_systems(Update, editor_isolate_cmd);
+        let off = |app: &mut App| {
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/editor_isolate".into(),
+                args: vec![OFF.into()],
+                responder: None,
+            });
+            app.update();
+            let isolation = app.world().resource::<Isolation>();
+            let asked = app.world().resource::<IsolatedView>().asked;
+            (isolation.round, isolation.asked.is_some(), asked)
+        };
+        app.world_mut().resource_mut::<IsolatedView>().asked = true;
+        assert_eq!(off(&mut app), (1, true, false));
+
+        let world = app.world_mut();
+        world.resource_mut::<IsolatedView>().asked = true;
+        world.resource_mut::<Isolation>().asked = None;
+        world.resource_scope(|world, mut waits: Mut<Waits<IsolateWait>>| {
+            let mut pending = world.resource_mut::<PendingConsoleResponses>();
+            let wait = || IsolateWait {
+                root: None,
+                round: 0,
+            };
+            while waits.push(wait(), None, 0.0, &mut pending, None) {}
+        });
+        assert_eq!(off(&mut app), (1, false, true));
+    }
+
+    #[test]
     fn off_answers_once_the_world_has_been_presented() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -693,7 +809,7 @@ mod tests {
         app.world_mut()
             .resource_scope(|world, mut waits: Mut<Waits<IsolateWait>>| {
                 let mut pending = world.resource_mut::<PendingConsoleResponses>();
-                waits.push(off, None, 0.0, &mut pending, None);
+                assert!(waits.push(off, None, 0.0, &mut pending, None));
             });
         let waiting = |app: &App| !app.world().resource::<Waits<IsolateWait>>().is_empty();
         for _ in 0..PRESENT_FRAMES {

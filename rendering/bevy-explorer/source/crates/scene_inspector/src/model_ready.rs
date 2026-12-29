@@ -64,17 +64,19 @@ fn model_ready_cmd(
         match parse_entity_id(&cmd.entity)
             .and_then(|entity| Ok((entity, resolver.resolve_entity()?)))
         {
-            Ok((entity, scene)) => waits.push(
-                ModelWait {
-                    scene,
-                    entity,
-                    src: cmd.src,
-                },
-                cmd.timeout_ms,
-                time.elapsed_secs_f64(),
-                &mut pending,
-                input.take_responder(),
-            ),
+            Ok((entity, scene)) => {
+                waits.push(
+                    ModelWait {
+                        scene,
+                        entity,
+                        src: cmd.src,
+                    },
+                    cmd.timeout_ms,
+                    time.elapsed_secs_f64(),
+                    &mut pending,
+                    input.take_responder(),
+                );
+            }
             Err(e) => input.reply_failed(e),
         }
     }
@@ -89,7 +91,9 @@ pub(crate) enum ModelState {
 }
 
 /// The state of a container whose `GltfDefinition` `changed` since the last look, with or without
-/// `GltfProcessed` and `GltfAssetFailed`.
+/// `GltfProcessed` and `GltfAssetFailed`. A model that is repaired after it failed to load
+/// (`retry_repaired_gltfs`) is `Failed` until then: whether a repair will come is not known here,
+/// and none does for the local files of a scene being edited.
 pub(crate) fn model_state(changed: bool, processed: bool, failed: bool) -> ModelState {
     if changed {
         // the value may not have been acted on yet: the processed model could still be the
