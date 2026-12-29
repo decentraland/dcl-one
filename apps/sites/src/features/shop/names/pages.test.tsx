@@ -305,12 +305,12 @@ describe("NAME registration search", () => {
   });
 
   /** The page with no offer source of its own: it asks the node's quote route, which gives the NAME `answer()`. */
-  const askingTheNode = (answer: () => object) => {
+  const askingTheNode = (answer: () => object | Promise<object>) => {
     onTestFinished(marketplaceOn());
     const session = { kind: "web3", wallet: BUYER as EvmAddress } as const;
     const client = stubClient({
       "POST /shop-api/v1/credit-quotes": { body: { items: [], amounts: ["500"] } },
-      "POST /shop-api/v1/purchase-offers": () => ({ body: { offers: [answer()] } }),
+      "POST /shop-api/v1/purchase-offers": async () => ({ body: { offers: [await answer()] } }),
     });
     render(
       <ShopHarness session="web3" account={BUYER} path="/shop/names" route="/shop/names">
@@ -328,16 +328,21 @@ describe("NAME registration search", () => {
     ["it refuses it for another reason", { error: "payment_rule_refused", message: "the quote is not positive", refusal: { code: "nonPositiveQuote" } }],
     ["it can't read who has it", { error: "Service Unavailable", message: "the NAME registry cannot answer yet", refusal: { code: "incomplete" } }],
   ])("never says that a NAME is taken when the server says that %s: TRY AGAIN checks it again", async (_, refusal) => {
-    let answer: object = { index: 0, ...refusal };
+    let answer: object | Promise<object> = { index: 0, ...refusal };
     const { free } = askingTheNode(() => answer);
     expect(await screen.findByText("We couldn’t check whether this NAME is available. Try again in a moment.")).toBeInTheDocument();
     expect(screen.queryByText(/is taken/)).toBeNull();
     expect(screen.queryByRole("link", { name: "Make offer" })).toBeNull();
     expect(screen.getByTestId("names-claim")).toBeDisabled();
-    answer = free;
+    let settle!: (offer: object) => void;
+    answer = new Promise<object>((resolve) => (settle = resolve));
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Nacho is available!")).toBeInTheDocument();
+    // While it checks again the failure is gone, so nobody reads it as the new answer.
+    expect(await screen.findByText("Checking availability…")).toBeInTheDocument();
     expect(screen.queryByText(/We couldn’t check/)).toBeNull();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    await act(async () => settle(free));
+    expect(await screen.findByText("Nacho is available!")).toBeInTheDocument();
     expect(screen.getByTestId("names-claim")).toBeEnabled();
   });
 
