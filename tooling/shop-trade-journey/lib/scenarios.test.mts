@@ -7,8 +7,8 @@ import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import { LATE_MS } from "./direct.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
-import type { Token } from "./shop.mts";
+import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
+import { idleTokens, type Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
   it("have a number each", () => assert.equal(new Set(list.map((s) => s.uc)).size, list.length));
@@ -131,6 +131,16 @@ describe("what a purchase of several items minted", () => {
   });
 });
 
+describe("idleTokens", () => {
+  it("leaves out an Estate with no parcels, and one on sale or for rent", async (t) => {
+    const owner = `0x${"aa".repeat(20)}`;
+    const row = (tokenId: string, size?: number, more = {}) => ({ nft: { tokenId, owner, ...(size === undefined ? {} : { data: { estate: { size } } }) }, order: null, ...more });
+    const data = [row("1", 0), row("2", 3), row("3"), row("4", 2, { order: { price: "1", status: "open" } }), row("5", 2, { rental: { status: "open" } })];
+    t.mock.method(globalThis, "fetch", async () => Response.json({ data }));
+    assert.deepEqual((await idleTokens("https://testnet.example.com", SEPOLIA_ESTATES, owner)).map((x) => x.tokenId), ["2", "3"]);
+  });
+});
+
 describe("shownAsOwner", () => {
   const b = { name: "B", address: `0x${"bb".repeat(20)}` } as unknown as Person;
   const land: Token = { contract: SEPOLIA_LAND, tokenId: "7" };
@@ -168,6 +178,12 @@ describe("shownAsOwner", () => {
   it("ends at the wallet's refusal, whatever it waits for", async () => {
     const wait = () => Promise.reject(new Held("the wallet declined"));
     await assert.rejects(shownAsOwner({ sites: "", chain: { getBlockNumber: async () => 100n } } as never, { wait } as never, land, b), Held);
+  });
+  it("waits for the site after a LAND comes back too, and is blocked while it is behind", async (t) => {
+    t.mock.method(globalThis, "fetch", async (url: string) => (url.includes("land-authz") ? Response.json({ cursor: { foldedBlock: 99 } }) : Response.json({ data: [{ nft: { name: "", owner: b.address }, order: null }] })));
+    const wait = async (what: string, probe: () => Promise<unknown>) => (await probe()) ?? Promise.reject(new Error(`timed out: ${what}`));
+    const caughtUp = siteCaughtUp({ sites: "https://testnet.example.com", chain: { getBlockNumber: async () => 100n } } as never, { wait } as never, land, b, b, new Set());
+    await assert.rejects(caughtUp, (e: Error) => e instanceof Waiting && /up to block 99, and B got this one by block 100/.test(e.message));
   });
   it("asks nothing of the LAND index for a wearable", async (t) => {
     const { told, status } = await shows(t, other, 99, { contract: `0x${"cc".repeat(20)}`, tokenId: "7" });

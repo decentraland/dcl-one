@@ -411,6 +411,18 @@ export class Evidence {
     planned.splice(steps.length, 0, ...planned.splice(at, 1));
   }
 
+  /** Takes each of these steps, all that a run that broke still has to do. Each says in the report why it failed, and keeps none
+   * after it from being taken. */
+  async cleanUp(steps: readonly { name: string; actor: string; run: (tools: StepTools) => Promise<string | void>; onFailure?: OnFailure }[]): Promise<void> {
+    for (const { name, actor, run, onFailure } of steps) {
+      this.goTo(name);
+      const taken = this.run.steps.length;
+      await this.step(name, actor, run, onFailure).catch((e) => {
+        if (this.run.steps.length === taken) throw e;
+      });
+    }
+  }
+
   /** Closes the windows, which is when Playwright finishes their videos, and lets `finish` add up the run. */
   async close(finish: (run: RunRecord) => void | Promise<void>): Promise<void> {
     for (const a of this.#actors) {

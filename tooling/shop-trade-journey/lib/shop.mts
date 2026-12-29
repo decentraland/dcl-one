@@ -361,18 +361,18 @@ export const shopApi = <T,>(sites: string, path: string) => answer<T>(`${sites}/
 export const landReadTo = async (sites: string) => (await answer<{ cursor?: { foldedBlock?: number | null } | null }>(`${sites}/lambdas/land-authz/status`))?.cursor?.foldedBlock ?? undefined;
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
-type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"]; rental?: { status?: string } | null };
+type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string; data?: { estate?: { size?: number } } }; order?: TokenRecord["order"]; rental?: { status?: string } | null };
 const recordOf = (row: NftRow | undefined): TokenRecord | undefined => (row?.nft?.owner ? { name: row.nft.name ?? "", owner: row.nft.owner.toLowerCase(), order: row.order ?? null } : undefined);
 
 /** One token: its name, its owner and its open order, or undefined while the Shop does not know it. */
 export const tokenRecord = async (sites: string, t: Token) => recordOf((await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`))?.data?.[0]);
 
-/** The tokens of `contract` that `owner` holds and has not put up for sale or for rent. It fails when the Shop doesn't say: none is
- * something else. */
+/** The tokens of `contract` that `owner` holds and has not put up for sale or for rent, but for an Estate with no parcels, which the
+ * Shop doesn't sell or rent. It fails when the Shop doesn't say: none is something else. */
 export async function idleTokens(sites: string, contract: string, owner: string): Promise<Token[]> {
   const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data;
   if (!rows) throw new Error("the Shop doesn't say which tokens a wallet holds");
-  return rows.flatMap((r) => (!r.order && r.rental?.status !== "open" && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
+  return rows.flatMap((r) => (!r.order && r.rental?.status !== "open" && r.nft?.data?.estate?.size !== 0 && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
 }
 export const idleToken = async (sites: string, contract: string, owner: string): Promise<Token | undefined> => (await idleTokens(sites, contract, owner))[0];
 

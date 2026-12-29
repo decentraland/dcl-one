@@ -99,6 +99,19 @@ describe("Evidence", () => {
     assert.deepEqual(await waited("waiting", async () => {}), ["blocked", "read up to block 7", 2]);
     assert.deepEqual(await waited("waiting-failed", () => Promise.reject(new Error("no sale"))), ["failed", "read up to block 7", 2]);
   });
+  it("takes every step that a run that broke still has to do, whatever the ones before did", async () => {
+    const evidence = new Evidence(newFolder(join(root, "clean-up")), record(["one", "two", "gives back", "cancels", "closes"]), priced(0), 0.2);
+    await assert.rejects(evidence.step("one", "A", () => Promise.reject(new Error("no sale"))), /no sale/);
+    const taken: string[] = [];
+    const does = (name: string, e?: Error) => ({ name, actor: "A", onFailure: "goes on" as const, run: async () => {
+      taken.push(name);
+      if (e) throw e;
+    } });
+    await evidence.cleanUp([does("gives back", new Waiting("read up to block 7")), does("cancels", new Error("no answer")), does("closes")]);
+    assert.deepEqual(taken, ["gives back", "cancels", "closes"]);
+    assert.deepEqual(evidence.run.steps.map((s) => [s.name, s.ok]), [["one", false], ["gives back", false], ["cancels", false], ["closes", true]]);
+    await assert.rejects(evidence.cleanUp([does("unknown")]), /is not planned/);
+  });
   /** Two windows whose dialogs show what `shows` says, and that count their pictures. */
   const filmed = async (folder: string, shows: Record<string, string | null>) => {
     const run = record(["one"]);

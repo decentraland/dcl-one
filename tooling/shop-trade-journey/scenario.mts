@@ -205,10 +205,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     } catch (e) {
       // A step has already said why, in the log and in the report.
       if (run.steps.every((s) => s.ok)) console.error(`  ${maskAddresses(plainError(e))}`);
-      for (const step of steps.filter((x) => x.always && !run.steps.some((s) => s.name === x.name))) {
-        evidence.goTo(step.name);
-        await evidence.step(step.name, step.actor, step.run, step.onFailure);
-      }
+      await evidence.cleanUp(steps.filter((x) => x.always && !run.steps.some((s) => s.name === x.name)));
     } finally {
       // A window that closes takes the relay's answers with it.
       if (o.gas) await Promise.all(people.map((x) => allSent(x, LATE_MS)));

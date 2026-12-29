@@ -103,7 +103,7 @@ async function estatesOff(sites: string): Promise<string | null> {
   const { result, error } = (await res.json()) as { result?: string; error?: { message?: string } };
   if (result && result !== "0x") return null;
   if (error && !/revert/i.test(error.message ?? "")) throw new Error(`Sepolia's RPC answers: ${error.message}`);
-  return "Sepolia's Estate registry, which has no fingerprint V2 yet: the Shop needs it to sell an Estate";
+  return ESTATE;
 }
 /** An Estate goes with its parcels: how many it has before `steps`, and the same after them. */
 const withParcels = (c: Context, estate: () => Token, steps: Step[]): Step[] => {
