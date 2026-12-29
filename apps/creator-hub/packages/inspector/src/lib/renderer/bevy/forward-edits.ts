@@ -1541,6 +1541,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       restore.add(entity);
     }
     for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
+      if (isStaged(entity)) continue;
       if (!restore.has(entity) && !awaitingReload.has(entity)) instantiated.add(entity);
     }
     parkingSpot = null;

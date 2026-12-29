@@ -11,6 +11,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 function openViewport(engine: { isBroken?: boolean } = {}) {
   const context = new BevySceneContext();
   const parents = new Map<number, number>();
+  const created: number[] = [];
   const sent: string[] = [];
   const bridge = createForwardEditBridge({
     context,
@@ -19,6 +20,7 @@ function openViewport(engine: { isBroken?: boolean } = {}) {
     send: async (command, args) => {
       sent.push([command, ...args.slice(0, command === 'editor_isolate' ? 1 : 2)].join(' '));
       if (command === 'crdt_snapshot') return '{}';
+      if (command === 'new_entity') created.push(Number(args[args.indexOf('--ids') + 1]));
       if (command === 'editor_isolate' && engine.isBroken) throw new Error('no such entity');
       if (command === 'set_component' && args[1] === 'Transform') {
         const { parent } = JSON.parse(args[2]);
@@ -44,6 +46,7 @@ function openViewport(engine: { isBroken?: boolean } = {}) {
     context,
     bridge,
     parents,
+    created,
     sent,
     add,
     update,
@@ -205,6 +208,34 @@ describe('the viewport while a blueprint is open', () => {
       await bridge.showStage(tower);
       expect([gate, tower].map(entity => parents.get(entity))).toEqual([PARKED, 0]);
       expect(sent.at(-1)).toBe(`editor_isolate ${tower}`);
+    });
+
+    it('should bring them in when the scene was loaded again more than once', async () => {
+      const { bridge, parents, created, sent, gate } = await openAndLeave();
+      created.length = 0;
+      bridge.reconcileAfterReload();
+      await settle();
+      bridge.reconcileAfterReload();
+      await settle();
+      expect([...created, ...getStaged(sent)]).toEqual([]);
+
+      await bridge.showStage(gate);
+      expect(created).toEqual([PARKED, gate]);
+      expect(parents.get(gate)).toBe(0);
+      expect(sent.at(-1)).toBe(`editor_isolate ${gate}`);
+    });
+
+    it('should bring in one that was opened before the scene was loaded again and never shown', async () => {
+      const { bridge, parents, created, sent, stage, update } = openViewport();
+      const gate = stage();
+      await update();
+      bridge.reconcileAfterReload();
+      await settle();
+      expect([...created, ...getStaged(sent)]).toEqual([]);
+
+      await bridge.showStage(gate);
+      expect(created).toEqual([PARKED, gate]);
+      expect(parents.get(gate)).toBe(0);
     });
   });
 });
