@@ -68,7 +68,7 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
   if (done) screen = null;
   else if (action && nothingSent && view.historyBlocked) screen = <ShopEthereumNotice forOffers reason="history" onRetry={() => void view.refresh()} onClose={onClose} />;
   // Another send of the same token goes first (`nonceFor`).
-  else if (action && nothingSent && view.waitsForAnother) screen = <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} onClose={onClose} />;
+  else if (action && nothingSent && view.waitsForAnother) screen = <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} busy={view.busy} onClose={onClose} />;
   else if (funding.dialog) screen = funding.dialog;
   else if (view.send)
     screen = (

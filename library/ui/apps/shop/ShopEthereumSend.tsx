@@ -171,7 +171,7 @@ export type ShopEthereumSendProps = {
   retryNote?: string
   /**
    * `failed` that a new try could otherwise send, or `unconfirmed` once Ethereum no longer knows the transaction: why no new
-   * try can go (an Estate with no parcels, or whose parcels changed). The screen says so in the warning box and offers only
+   * try can go (an Estate with no parcels). The screen says so in the warning box and offers only
    * Done, with no `onRetry` or `onTryAgain`.
    */
   whyNoNewTry?: string
@@ -374,7 +374,7 @@ const EARLIER_RENT = "This is the rental you sent earlier. What you chose now wa
 const EARLIER_RENT_REPLACEABLE = 'This is the rental you sent earlier. To rent what you chose now, try again.'
 
 /** `charged`: the MANA authorization went through, and stays. */
-const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent." } as const
+const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent.", after: 'Nothing more was sent.' } as const
 
 const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
 
@@ -405,13 +405,19 @@ const TRIES_LEFT =
 /** The same for an offer's acceptance: the earlier tries were for this item, this offer's or another's. */
 const ACCEPT_TRIES = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
 
+/** The same after a step of this acceptance was turned down: that step cost its fee, and nothing went after it. */
+const ACCEPT_TRIES_AFTER = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none of them does, you can accept this offer once another transaction from your account goes through.'
+
 /** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
 function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
-  if (purpose === 'accept' && state.reason === 'rejected' && state.cause === 'too-many-tries') return ACCEPT_TRIES
+  // A step turned down earlier went, and its fee is spent: the steps list says so, and the lead says nothing more went.
+  const turnedDown = state.steps.some((step) => step.state === 'failed')
+  if (purpose === 'accept' && state.reason === 'rejected' && state.cause === 'too-many-tries') return turnedDown ? ACCEPT_TRIES_AFTER : ACCEPT_TRIES
   const why = failedBecause(state, charged, purpose)
   if (state.reason !== 'rejected') return why
   if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
-  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause]) return `${FOR_RENT[state.cause]} ${rentSaysApprovalStays(state, purpose) ? RENT_UNSENT.charged : RENT_UNSENT.free}`
+  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause])
+    return `${FOR_RENT[state.cause]} ${turnedDown ? RENT_UNSENT.after : rentSaysApprovalStays(state, purpose) ? RENT_UNSENT.charged : RENT_UNSENT.free}`
   // The page's Estate is the one that changed: a new try from it would meet the same parcels.
   return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }
@@ -799,7 +805,8 @@ function Body({
         ) : (
           <>
             {onCheckAgain ? (
-              <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+              // A read under way shows so, and takes no second click.
+              <Button size="lg" className={dialog.wide} onClick={onCheckAgain} loading={busy}>
                 Check again
               </Button>
             ) : null}

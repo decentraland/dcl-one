@@ -72,7 +72,7 @@ function OwnOffers({ account, env }: { account: string; env?: EthereumPurchaseEn
       {!shown ? null : view.historyBlocked && nothingSent ? (
         <ShopEthereumNotice forOffers reason="history" onRetry={() => void refresh()} onClose={close} />
       ) : view.waitsForAnother && nothingSent ? (
-        <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void refresh()} onClose={close} />
+        <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void refresh()} busy={view.busy} onClose={close} />
       ) : funding.dialog ? (
         funding.dialog
       ) : view.send ? (

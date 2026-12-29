@@ -143,6 +143,20 @@ it('should say of an acceptance that met too many lost tries that they were for 
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
 })
 
+it('should say that nothing more was sent, and not that nothing was charged, once a step of the acceptance was turned down before too many lost tries stopped it', () => {
+  render(
+    <ShopEthereumSend
+      purpose="accept"
+      state={{ kind: 'failed', reason: 'rejected', cause: 'too-many-tries', steps: [{ step: 'allow', state: 'failed', fee: 10n ** 14n }, { step: 'accept', state: 'waiting' }] }}
+      onClose={noop}
+    />
+  )
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none of them does, you can accept this offer once another transaction from your account goes through.'
+  )
+  expect(screen.getByRole('status')).not.toHaveTextContent(/Nothing was charged|nothing was sent/)
+})
+
 describe('ShopOffersUnauthorized', () => {
   it('should offer to authorize them, or to see where that stands once sent', () => {
     const onOpen = vi.fn()
@@ -742,5 +756,17 @@ describe('ShopEthereumSend for a rent', () => {
   it('should say it of a rental only', () => {
     render(<ShopEthereumSend purpose="purchase" state={{ kind: 'sending', steps: [{ step: 'buy', state: 'sent' }] }} earlier onClose={noop} />)
     expect(screen.getByTestId('ethereum-send')).not.toHaveTextContent('sent earlier')
+  })
+
+  it('should say that nothing more was sent, and not that the rental was unsent, once a step was turned down before it stopped', () => {
+    render(
+      <ShopEthereumSend
+        purpose="rent"
+        state={{ kind: 'failed', reason: 'rejected', cause: 'sold', steps: [{ step: 'approve', state: 'failed', fee: 10n ** 14n }, { step: 'rent', state: 'waiting' }] }}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Someone else rented it first. Nothing more was sent.')
+    expect(screen.getByRole('status')).not.toHaveTextContent(/wasn't sent|authorization stays/)
   })
 })

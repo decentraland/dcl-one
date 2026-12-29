@@ -153,7 +153,7 @@ describe("an email account's rent on Ethereum", () => {
 
     it("should say it waits for another transaction, with its link and Check again, once it is read again behind one", async () => {
       show({ review: null, send: FEE_MOVED, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false } });
-      open();
+      const page = open();
       await rent();
       const notice = await screen.findByRole("dialog", { name: "Another transaction is on its way" });
       expect(notice).toHaveTextContent("You can rent this once it ends. Nothing was sent for this one.");
@@ -161,6 +161,12 @@ describe("an email account's rent on Ethereum", () => {
       expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
       fireEvent.click(within(notice).getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalled();
+      // While that read is under way the store keeps the wait: the notice stays, its Check again busy.
+      show({ review: null, funds: "checking", send: FEE_MOVED, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, busy: true });
+      page.rerender();
+      const reading = screen.getByRole("dialog", { name: "Another transaction is on its way" });
+      expect(within(reading).getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
     });
 
     it("should keep a card purchase of ETH open for the new fee over that notice", async () => {

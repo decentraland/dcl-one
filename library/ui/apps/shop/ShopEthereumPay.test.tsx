@@ -1019,6 +1019,14 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     expect(onCheckAgain).toHaveBeenCalledOnce()
   })
 
+  it('should show the Check again of one that may still go through busy while that read is under way', () => {
+    const { rerender } = render(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={noop} onClose={noop} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).not.toHaveAttribute('aria-busy', 'true')
+    rerender(<ShopEthereumSend state={{ kind: 'unconfirmed' }} onCheckAgain={noop} busy onClose={noop} />)
+    expect(screen.getByRole('button', { name: 'Check again' })).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByTestId('ethereum-send')).toHaveTextContent('It can still go through')
+  })
+
   it("should say in the failed screen's one warning box, above the link, what a new try reads first, leaving the fee's note a line", () => {
     const state = { kind: 'failed', reason: 'reverted', steps: [{ step: 'transfer', state: 'failed', fee: micro(1600) }] } as const
     const { rerender } = render(
@@ -1062,6 +1070,10 @@ describe('a purchase on Ethereum that cannot go straight on', () => {
     // Waiting for nobody: a new try is offered, and nothing is said about another transaction.
     rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onRetry={noop} onClose={noop} />)
     expect(screen.queryByText(WAIT)).toBeNull()
+    // Read again with no other send known: Check again alone says nothing about another transaction.
+    rerender(<ShopEthereumSend purpose="transfer" state={reverted} txUrl="https://etherscan.io/tx/0x9" onCheckAgain={noop} onClose={noop} />)
+    expect(screen.queryByText(WAIT)).toBeNull()
+    expect(screen.queryByText(/Another transaction from your account/)).toBeNull()
   })
 
   it('should say in a warning box what a new try of a lost transfer reads first, and wait on Try again while it is read', () => {

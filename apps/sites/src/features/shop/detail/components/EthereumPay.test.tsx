@@ -425,13 +425,17 @@ describe("EthereumPay", () => {
       ["as it is sent", { kind: "failed", reason: "rejected", steps: [{ step: "buy", state: "waiting" }] }],
     ])("should say so %s, with nothing to confirm, and look again when asked", (_when, send) => {
       show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false } });
-      mount();
+      const page = mount();
       expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xb");
       expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "waits");
       expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
       did.refresh.mockClear();
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       expect(did.refresh).toHaveBeenCalledOnce();
+      // That read under way: its Check again shows so.
+      show({ funds: "checking", review: null, send: send as EthereumPurchaseView["send"], waitsForAnother: { txUrl: "https://etherscan.io/tx/0xb", earlierTransfer: false }, busy: true });
+      page.update();
+      expect(screen.getByRole("button", { name: "Check again" })).toHaveAttribute("aria-busy", "true");
     });
 
     it("should still say what a step of this one cost", () => {

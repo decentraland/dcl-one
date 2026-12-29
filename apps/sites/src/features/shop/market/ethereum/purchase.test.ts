@@ -377,6 +377,9 @@ describe("an email account's Ethereum purchase", () => {
       await s.confirm();
       await settle(s);
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }, { step: "register", state: "waiting" }] });
+      // The reset landed and nothing replaced what it took away: the approve step says so, at the reset's fee.
+      const [approve] = (s.snapshot().send as { steps: { cleared?: boolean; fee?: bigint }[] }).steps;
+      expect(approve).toMatchObject({ cleared: true, fee: expect.any(BigInt) });
       expect(chain.sent).toHaveLength(1);
       await s.confirmFee();
       await settle(s);

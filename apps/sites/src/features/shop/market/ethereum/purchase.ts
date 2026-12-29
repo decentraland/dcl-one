@@ -218,6 +218,9 @@ export type PurchaseDeps = {
 
 export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false, mustStayOpen: false, busy: false };
 
+/** What a read says of the other send it waits for, where the token went and what a try left, before it answers. */
+const UNREAD_LEFT = { waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false } satisfies Partial<PurchaseView>;
+
 /** How a purchase that isn't bought ends; undefined for one that is, and for an offer's approval. A rent followed from its records after a reload ends rented too. */
 const doneKindOf = (purchase: EthereumPurchase): Done["kind"] | undefined =>
   purchase.kind === "cancel" ? "cancelled" : purchase.kind === "transfer" ? "transferred" : isRent(purchase) ? "rented" : purchase.kind === "action" ? actionDone(purchase.action) : undefined;
@@ -367,7 +370,11 @@ export class EthereumPurchaseStore {
       if (found) return;
       if (kept) return this.unsure();
     }
-    this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, halfway: false });
+    // A failed try or a new fee read again keeps saying what the last read found until this one answers, even to a dialog
+    // opened again meanwhile: the other send it waits for, where the token went, and what the try left. Any other screen
+    // starts from none of it.
+    const keeps = this.view.send?.kind === "failed" || this.view.send?.kind === "fee-moved";
+    this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), ...(keeps ? {} : UNREAD_LEFT) });
     const result = await this.latestPlan();
     this.plan = result.kind === "plan" ? result.plan : null;
     const wentTo = result.kind === "ended" && result.cause === "moved" ? await this.whereItWent() : null;
@@ -375,14 +382,15 @@ export class EthereumPurchaseStore {
     // what a NAME left halfway leaves are read again for it, so that it keeps saying them.
     const left = result.kind === "ended" || result.kind === "behind" || result.kind === "unknown" ? { stillOut: this.stillOut(), ...(await this.halfway()) } : null;
     if (!mine()) return;
-    this.set({ wentTo });
+    // What this read found takes the place of what was kept, in the same write as the screen it lands on.
+    const found = { ...UNREAD_LEFT, wentTo };
     // Its recipient got it, and has passed it on since.
-    if (wentTo !== null && wentTo === this.recipient()) this.set({ funds: result.funds, review: null, send: null, done: { kind: "transferred", steps: sent } });
-    else if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
-    else if (result.kind === "ended") this.set({ funds: result.funds, review: null, ...left, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: this.confirmedOnScreen() } });
-    else if (result.kind === "done") this.set({ funds: result.funds, review: null, send: null, done: { kind: doneKindOf(this.purchase) ?? "approved", steps: sent } });
-    else if (result.kind === "behind") this.set({ funds: result.funds, review: null, waitsForAnother: { hash: result.another, earlierTransfer: result.earlierTransfer }, ...left });
-    else this.set({ funds: result.funds, review: null, waitsForAnother: null, ...left, ...this.withoutAnotherPending() });
+    if (wentTo !== null && wentTo === this.recipient()) this.set({ ...found, funds: result.funds, review: null, send: null, done: { kind: "transferred", steps: sent } });
+    else if (result.kind === "plan") this.set({ ...found, funds: result.funds, review: result.plan.review, send: null });
+    else if (result.kind === "ended") this.set({ ...found, funds: result.funds, review: null, ...left, send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: this.confirmedOnScreen() } });
+    else if (result.kind === "done") this.set({ ...found, funds: result.funds, review: null, send: null, done: { kind: doneKindOf(this.purchase) ?? "approved", steps: sent } });
+    else if (result.kind === "behind") this.set({ ...found, funds: result.funds, review: null, waitsForAnother: { hash: result.another, earlierTransfer: result.earlierTransfer }, ...left });
+    else this.set({ ...found, funds: result.funds, review: null, waitsForAnother: null, ...left, ...this.withoutAnotherPending() });
     this.set({ busy: false });
   }
 

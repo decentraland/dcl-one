@@ -254,7 +254,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   // Nothing was sent: with a step gone through, the failed screen says what it cost.
   const nothingSent = view.send?.kind === "failed" && view.send.steps.every((step) => step.state === "waiting");
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
-  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} onClose={onClose} />;
+  if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} busy={view.busy} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
   if (view.send)
     return (
