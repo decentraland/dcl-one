@@ -1096,6 +1096,21 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(onSignIn).toHaveBeenCalled();
   });
 
+  it("says that the LAND couldn't be loaded, and loads it on a press", async () => {
+    let down = true;
+    const client = stubClient({ "GET /shop-api/v1/nfts": () => (down ? { status: 500, body: {} } : { body: { data: [parcelResult()], total: 1 } }) });
+    render(
+      <ShopHarness session="web3" account={OWNER} path={`/shop/token/${NET.land}/1/manage`} route={route}>
+        <ManageAsset client={client} loadTiles={tiles} />
+      </ShopHarness>,
+    );
+    expect(await screen.findByText("This asset could not be loaded.")).toBeInTheDocument();
+    expect(tone("This asset could not be loaded.")).toBe("error");
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "List for rent" })).toBeInTheDocument();
+  });
+
   it("explains the index outage", async () => {
     const client = stubClient({ "GET /shop-api/v1/nfts": nfts([], 503) });
     render(
