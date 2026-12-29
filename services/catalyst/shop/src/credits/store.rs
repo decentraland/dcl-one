@@ -124,13 +124,13 @@ impl Credits {
     pub(super) async fn claim_blocked_on<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         address: &str,
-    ) -> Result<bool, ApiError> {
-        Ok(sqlx::query_scalar(
+    ) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM credits.wallets WHERE address=$1 AND is_blocked_for_claiming) \
              OR EXISTS(SELECT 1 FROM credits.wallet_flags WHERE address=$1)",
         )
         .bind(address)
         .fetch_one(executor)
-        .await?)
+        .await
     }
 }

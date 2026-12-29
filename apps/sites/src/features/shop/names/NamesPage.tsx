@@ -219,7 +219,7 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
           status.kind === "available" ? (
             <>
               <span>{value} is available!</span>
-              {bothMethods ? <span> Pay with Credits, or with MANA from your wallet.</span> : null}
+              {bothMethods ? <span> Pay with Credits, or with MANA.</span> : null}
             </>
           ) : null
         }

@@ -29,7 +29,7 @@ import {
   freshId,
   scatterKey,
 } from './state';
-import type { Shared, SaveWhat } from './shared';
+import type { Shared } from './shared';
 
 /** The terrain session's brush strokes: applying the brush frame by frame and saving the result. */
 export function installStroke(shared: Shared): void {
@@ -246,7 +246,9 @@ export function installStroke(shared: Shared): void {
     shared.frameScatter.clear();
     const tooWide = shared.strokeTooWide;
     shared.strokeTooWide = null;
-    if (parcels.length === 0) {
+    const edit = shared.heldEdit;
+    shared.heldEdit = null;
+    if (parcels.length === 0 || !edit || !shared.field) {
       if (tooWide && (shared.strokeMode === 'scatter' || shared.strokeMode === 'biome')) {
         shared.setState({
           hint: `${tooWide.name} is too wide to stand here: a copy must stay inside the scene, and this one reaches ${tooWide.reach.toFixed(1)} m from its middle. Paint nearer the middle of the scene or lower its smallest size.`,
@@ -259,34 +261,22 @@ export function installStroke(shared: Shared): void {
     const grass = shared.strokeMode === 'scatter' && shared.state.brush.scatterMode === 'grass';
     const releasedAt = perfNow();
     const biome = shared.strokeMode === 'biome';
-    const scatterModels = new Map<string, Set<number>>();
-    for (const { parcel, index } of pairs) {
-      const key = parcelKey(parcel);
-      scatterModels.set(key, (scatterModels.get(key) ?? new Set()).add(index));
-    }
-    const liveKeys = pairs
-      .map(
-        ({ parcel, index }) =>
-          shared.settings.scatter[index] && scatterKey(parcel, shared.settings.scatter[index].id),
-      )
-      .filter((key): key is string => !!key && shared.liveScatter.has(key));
-    const what: SaveWhat = keepsGround
+    const copies = keepsGround && !grass && !shared.strokeLocks;
+    edit.what = keepsGround
       ? {
           ground: false,
           source: grass || shared.strokeLocks,
           water: false,
-          scatter: !grass && !shared.strokeLocks,
-          ...(!grass && !shared.strokeLocks ? { scatterModels } : {}),
+          scatter: copies,
+          ...(copies ? { scatterModels: new Map() } : {}),
         }
       : {};
-    // Frozen now: the creator may start the next stroke before this one is saved.
-    const snapshot =
-      shared.field && shared.root !== null ? shared.snapshotSave(parcels, what) : undefined;
-    void shared.enqueue(async () => {
-      const saved = await shared.saveParcels(parcels, what, snapshot);
-      if (shared.modelPreview() && !keepsGround) shared.modelDirty.clear();
-      await shared.commit(saved);
-      if (liveKeys.length > 0) shared.handOverScatter(liveKeys);
+    edit.parcels = new Map(parcels.map(parcel => [parcelKey(parcel), parcel]));
+    edit.pairs = pairs;
+    void shared.saveEdit(edit, async ({ pairs }) => {
+      shared.handOverScatter(
+        pairs.map(({ parcel, index }) => scatterKey(parcel, shared.settings.scatter[index]?.id)),
+      );
       if (keepsGround) shared.showLists();
       else if (shared.modelPreview()) await shared.endModelPreview();
       else shared.handOver(parcels);
@@ -357,13 +347,15 @@ export function installStroke(shared: Shared): void {
       return;
     }
     shared.setState({ rampStart: null });
+    const edit = shared.beginEdit();
     const parcels = applyRamp(shared.field, start, point, shared.state.brush.radius * 2);
     shared.touch(parcels);
     if (parcels.length === 0) return;
     if (!shared.modelPreview()) shared.drawPreview(parcels);
-    void shared.enqueue(async () => {
-      await shared.commit(await shared.saveParcels(parcels));
-      if (!shared.modelPreview()) shared.handOver(parcels);
+    edit.parcels = new Map(parcels.map(parcel => [parcelKey(parcel), parcel]));
+    void shared.saveEdit(edit, async () => {
+      if (shared.modelPreview()) await shared.endModelPreview();
+      else shared.handOver(parcels);
     });
   };
 

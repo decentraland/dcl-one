@@ -234,6 +234,11 @@ export type Events = {
     targetContent: string;
     error: string;
   };
+  /** The scene is live: uploaded, and its asset bundles converted. */
+  'Execute Scene Deployment Succeeded': {
+    project_id: string | null;
+    is_world: boolean;
+  };
   'Execute Scene Deployment Failed': {
     project_id: string | null;
     is_world: boolean | null;

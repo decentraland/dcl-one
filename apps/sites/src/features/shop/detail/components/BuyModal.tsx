@@ -415,9 +415,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // since a top-up is only a notice, so a wallet gone in the meantime is still said. Too little MANA for the one price has
   // its own line.
   const reason = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined && !(manaShort && b.kind === "manaHeld")) ?? null) : null;
-  // An email account whose sign-in can't sign: signing in again takes the place of Buy. A listing that changed can't be
-  // bought from here even so, and its notice is all there is to say.
-  const signedOff = reason?.kind === "reconnect" && co.session.kind === "web2";
+  // A sign-in that can't sign here (an email account's, or one nobody recorded): signing in again takes the place of Buy.
+  // A listing that changed can't be bought from here even so, and its notice is all there is to say.
+  const signedOff = !!reason && (co.wallet.signInUnknown ? HELD[reason.kind]?.action !== undefined : reason.kind === "reconnect" && co.session.kind === "web2");
   const held = signedOff && changed ? null : reason;
   const signInAgain = signedOff && !changed ? co.wallet.host?.onSignIn : undefined;
   const pay = () => {
@@ -693,16 +693,19 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   );
 }
 
-/** Why Buy waits, and the way back when it is the wallet: sign in with the wallet's account, or connect it again. */
+/** Why Buy waits, and the way back when it is what signs: sign in again, with the wallet's account, or connect the wallet. */
 function HeldText({ block, wallet, web3 }: { block: Blocker; wallet: ReturnType<typeof useCheckout>["wallet"]; web3: boolean }) {
   const how = HELD[block.kind] ?? {};
   const host = wallet.host;
   const action =
-    how.action === "signInWithWallet" && host?.onSwitchAccount
-      ? { label: TEXT.switchAccount, run: host.onSwitchAccount }
-      : how.action === "connectWallet" && web3 && host?.onConnectWallet
-        ? { label: TEXT.connectWallet, run: host.onConnectWallet }
-        : null;
+    // One nobody recorded signs in again with the dialog's own button.
+    wallet.signInUnknown
+      ? null
+      : how.action === "signInWithWallet" && host?.onSwitchAccount
+        ? { label: TEXT.switchAccount, run: host.onSwitchAccount }
+        : how.action === "connectWallet" && web3 && host?.onConnectWallet
+          ? { label: TEXT.connectWallet, run: host.onConnectWallet }
+          : null;
   return (
     <>
       {how.text ?? block.text}

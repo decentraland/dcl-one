@@ -709,6 +709,7 @@ pub struct ShopListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
     pub creator: String,
@@ -808,6 +809,7 @@ pub struct UnifiedListing {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     /// `None` is "not an emote", `false` is "plays once"; the key always reaches the wire.
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
@@ -853,6 +855,7 @@ pub struct UnifiedItem {
     pub rarity: String,
     pub category: String,
     pub wearable_category: Option<String>,
+    pub is_smart: bool,
     pub emote_loop: Option<bool>,
     #[cfg_attr(feature = "ts", ts(type = "\"male\" | \"female\" | \"unisex\" | null"))]
     pub gender: Option<String>,
@@ -1045,6 +1048,7 @@ pub async fn shop_listings(
                 rarity: l.rarity,
                 category: l.category,
                 wearable_category: l.wearable_category,
+                is_smart: l.is_smart,
                 gender: l.gender,
                 creator: l.creator,
                 seller: l.seller,
@@ -2859,6 +2863,7 @@ mod tests {
             rarity: "common".into(),
             category: "wearable".into(),
             wearable_category: None,
+            is_smart: false,
             emote_loop: None,
             gender: None,
             creator: String::new(),

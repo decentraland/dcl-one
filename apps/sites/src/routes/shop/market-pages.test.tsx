@@ -1170,11 +1170,11 @@ describe("Transfer", () => {
     expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
   });
 
-  it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it needs a web3 wallet, with no form", async () => {
+  it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it isn't available, with no form", async () => {
     const wallet = fakeWallet();
     const name = nftRow({ tokenId: "105312", name: "nacho", category: "ens", owner: wallet.address });
     mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([name])] });
-    expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("Transferring nacho.dcl.eth needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-transfer-blocked")).toHaveTextContent("Transferring nacho.dcl.eth isn't available from this account.");
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 });
@@ -1365,7 +1365,7 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     // The wallet is asked for each of the two on its own press.
     expect(dialog).toHaveAccessibleName("Complete your offer");
-    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
+    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. No MANA is charged now.");
     expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
     const upTo = within(dialog).getByText(/^Up to/);
     expect(upTo).toHaveTextContent(/Up to 2\.5 MANA\. You can change it anytime/);
@@ -2280,7 +2280,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         const before = reads;
         const request = vi.spyOn(navigator.locks, "request").mockImplementation((async (_name: string, _options: LockOptions, run: LockGrantedCallback<unknown>) => run(null)) as never);
         fireEvent.click(send());
-        expect(await screen.findByText(/Another of your offers is still being sent, so this one wasn't sent/)).toHaveTextContent("waiting for you in your wallet");
+        expect(await screen.findByText(/Another of your offers is still being sent, so this one wasn't sent/)).toHaveTextContent("still waiting for you to confirm it");
         expect(reads).toBe(before);
         m.untouched();
         request.mockRestore();
@@ -2326,7 +2326,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       });
 
       it("says that an email account's sign-in ended, and not that it changed, when that is why its wallet refuses", async () => {
-        const ENDED = "Your wallet sign-in has ended. Sign in again.";
+        const ENDED = "Your sign-in has ended. Sign in again.";
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
         act(() => m.setHost({ walletKind: "managed" }));
         const request = m.wallet.request.bind(m.wallet);
@@ -2352,7 +2352,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
+        expect(await screen.findByText("You didn't sign the offer, so it wasn't sent. The authorization stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
         // Reported as the user's own decline, not as an unknown failure.
@@ -2431,7 +2431,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
 
       it.each([
         ["Authorize", "MetaTransaction", /declined|cancelled|rejected/i, 0],
-        ["Sign offer", "Trade", "You declined the offer in your wallet, so it wasn't sent. The authorization stays.", 1],
+        ["Sign offer", "Trade", "You didn't sign the offer, so it wasn't sent. The authorization stays.", 1],
       ] as const)("stays on its step when the wallet declines %s, and goes on with the next press", async (step, primaryType, says, out) => {
         const m = await start();
         const request = m.wallet.request.bind(m.wallet);
@@ -3074,7 +3074,7 @@ describe("Accept a bid", () => {
     const price = formatMana(bidPrice(legacy)!, { group: true });
     fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The request was cancelled.");
     cleanup();
     open();
     fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));

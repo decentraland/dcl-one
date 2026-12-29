@@ -20,7 +20,7 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   item on Ethereum, takes its own listings down there, older ones included, and on the manage page of a LAND it rents out removes its rental listing and
   claims the LAND back. With `dapps-shop-email-trading` on too, it accepts a signed offer on a token it holds there and lists
   one for sale, each after allowing the marketplace on its collection, and lists its LAND for rent from its manage page, after
-  allowing the Rentals contract. Used NAMEs stay out: a buyer needs an ENS record reclaim that the Shop doesn't send yet. An email account can only transfer a NAME it holds, or take down its listing. Behind
+  allowing the Rentals contract. It buys a used NAME too, and then takes over the NAME's ENS record, which says who decides where it points; the NAME's page offers any owner that step while another account has the record. An email account makes no offers on NAMEs and doesn't list its own for sale. Behind
   `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price,
   takes it down and accepts an offer on it, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
   in the page's in-app signer, an exception to the eligibility rule below
@@ -48,10 +48,14 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   in dollars (USD-pegged MANA), which only a creator's item order may be. A web2 account may pay such a line too
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it
   settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental, a price under the
-  relay's minimum), it is asked for a web3 wallet, except for a token on sale on Ethereum, on its own page behind
-  `dapps-shop-ethereum-by-email`, as above. A resale is bought from its own page: the web cart takes none, and one saved
-  before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its page
-  says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
+  relay's minimum), the page shows that account its price and no Buy, except for a token on sale on Ethereum, on its own
+  page behind `dapps-shop-ethereum-by-email`, as above. An email account has no wallet to connect or switch to: no text,
+  tooltip, disabled button or error it is shown names one. What it can't do isn't offered to it, or says that it isn't
+  available from this account (`apps/sites/test/unit/email-account-copy.ts` reads what every Sites test that mounts the
+  Shop's wallet provider shows one). An account whose way of signing in nobody recorded (`ShopWalletState.signInUnknown`)
+  may be an email account: it is told to sign in again, never about the wallet that is there. A resale is bought from its own page: the web cart takes none, and
+  one saved before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its
+  page says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
   in-world Shop sells neither.
 - The eligibility rule in root `AGENTS.md` (backend and settlement decide, never a hidden button) has one
   exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.

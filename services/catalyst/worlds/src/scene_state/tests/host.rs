@@ -1366,6 +1366,248 @@ async fn only_an_admitted_client_loads_a_scene_and_only_one_that_opts_in() {
     assert!(h.state.scenes.get(other.key()).is_none());
 }
 
+/// The close frame the host ends the socket with within 5 s (`Some(None)`
+/// for a close without one, or a socket that just ended), draining relayed
+/// frames on the way; `None` when the socket stays open.
+async fn close_of(ws: &mut Ws) -> Option<Option<(u16, String)>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Ok(Some(Ok(WsMessage::Close(frame)))) => {
+                return Some(frame.map(|f| (u16::from(f.code), f.reason.to_string())));
+            }
+            Ok(None) | Ok(Some(Err(_))) => return Some(None),
+            Ok(Some(Ok(_))) => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+fn replaced() -> Option<Option<(u16, String)>> {
+    let (code, reason) = crate::scene_state::ws::REPLACED;
+    Some(Some((code, reason.to_string())))
+}
+
+/// Relayed frames may arrive within 300 ms; a close must not.
+async fn stays_open(ws: &mut Ws) {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    while let Ok(frame) = tokio::time::timeout_at(deadline, ws.next()).await {
+        assert!(
+            matches!(frame, Some(Ok(WsMessage::Binary(_)))),
+            "the socket stays open: {frame:?}"
+        );
+    }
+}
+
+/// Joins as soon as the host has a range to give: a departed client's is
+/// free once its socket stopped and, under the JS runtime, the scene thread
+/// reclaimed it.
+async fn join_when_room(addr: std::net::SocketAddr, world: &WorldName, key: &str) -> (Ws, Vec<u8>) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(joined) = join(addr, world, key, "{}").await {
+            return joined;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no room within 5 s");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The entity range an Init frame grants: `(start, size)`.
+fn init_range(init: &[u8]) -> (u32, u32) {
+    let word = |at: usize| u32::from_be_bytes(*init[at..].first_chunk::<4>().unwrap());
+    (word(1), word(5))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wallet_opening_more_sockets_keeps_its_newest_ones() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyReconnect",
+        "",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+
+    let (mut first, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (mut other, _) = join(addr, &world, STRANGER_KEY, "{}").await.unwrap();
+    let mut kept = Vec::new();
+    for _ in 0..crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS {
+        kept.push(join(addr, &world, VISITOR_KEY, "{}").await.unwrap());
+    }
+    assert_eq!(
+        close_of(&mut first).await,
+        replaced(),
+        "its oldest socket is closed, and told why"
+    );
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    assert!(
+        crate::shared::test_wait::until(async || {
+            scene.client_count() == 1 + crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS
+        })
+        .await
+    );
+    for (ws, _) in &mut kept {
+        stays_open(ws).await;
+    }
+
+    // Any other host close carries no code.
+    assert_eq!(scene.kick_all(), 3);
+    assert_eq!(close_of(&mut other).await, Some(None));
+}
+
+/// A socket that is replaced while a write to it is stalled, with frames of
+/// its own not yet read by the host: the host reads none of them, and they
+/// never reach the range's next holder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_socket_writes_nothing_once_its_range_is_reissued() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyPending",
+        "",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+    let crdt = |msg: CrdtMessage| {
+        WsMessage::Binary(encode_message(MessageType::Crdt, &encode_batch(&[msg])).into())
+    };
+
+    let (mut first, init) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (start, _) = init_range(&init);
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    let first_client = scene.client(0).expect("the first client");
+    assert_eq!(first_client.start, start);
+
+    // `first` reads nothing while a neighbour's writes are relayed to it:
+    // more than the connection buffers, so the host's write to it stalls.
+    let (mut writer, init) = join(addr, &world, STRANGER_KEY, "{}").await.unwrap();
+    let (writer_start, _) = init_range(&init);
+    const FRAMES: u32 = 120;
+    for timestamp in 1..=FRAMES {
+        let frame = crdt(CrdtMessage::Put {
+            entity: writer_start,
+            component_id: 7,
+            timestamp,
+            data: vec![0; 200 * 1024],
+        });
+        writer.send(frame).await.unwrap();
+    }
+    let relayed = async || {
+        decode_batch(&scene.snapshot()).iter().any(
+            |m| matches!(m, CrdtMessage::Put { entity, timestamp, .. } if *entity == writer_start && *timestamp == FRAMES),
+        )
+    };
+    assert!(crate::shared::test_wait::until(relayed).await);
+    let queued = || first_client.tx.max_capacity() - first_client.tx.capacity();
+    // The last relayed frame is queued just after it shows in the snapshot.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stalled = queued();
+    assert!(stalled > 0, "frames wait behind the stalled write");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(queued(), stalled, "the write to `first` is stalled");
+
+    // Frames of its own the host has not read yet.
+    for offset in 1..=8 {
+        let frame = crdt(put(start + offset, &[9]));
+        first.send(frame).await.unwrap();
+    }
+    let mut newer = Vec::new();
+    for _ in 0..crate::scene_state::scene::MAX_CONNECTIONS_PER_ADDRESS {
+        newer.push(join(addr, &world, VISITOR_KEY, "{}").await.unwrap());
+    }
+    assert!(first_client.cancel.is_cancelled(), "replaced");
+    assert!(
+        crate::shared::test_wait::until(async || Arc::strong_count(&first_client) == 1).await,
+        "its socket's task stops without finishing the write"
+    );
+
+    let (key, _) = fresh_key();
+    let (_next, init) = join(addr, &world, &key, "{}").await.unwrap();
+    assert_eq!(init_range(&init).0, start, "the range is reissued");
+    // `first` reads again, which would let a write still stalled go on. What
+    // was on its way arrives; the host may have dropped the connection with
+    // the rest unsent, so this reads until nothing more comes. The close
+    // code is checked where nothing stalls.
+    let quiet = Duration::from_millis(500);
+    while let Ok(Some(Ok(_))) = tokio::time::timeout(quiet, first.next()).await {}
+    let in_range = |m: &CrdtMessage| matches!(m, CrdtMessage::Put { entity, .. } if (start..writer_start).contains(entity));
+    assert!(
+        !decode_batch(&scene.snapshot()).iter().any(in_range),
+        "nothing `first` had pending was written"
+    );
+}
+
+/// On a full scene under the JS runtime, a wallet at its cap that opens one
+/// more socket is refused and keeps the two it has; once there is room, the
+/// new socket replaces its oldest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_scene_refuses_one_more_socket_without_closing_the_wallets_others() {
+    let Some(h) = host(true).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyFull",
+        "module.exports.onUpdate = function (dt) {};",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    let addr = serve(h.state.clone()).await;
+    let slots = crate::scene_state::runtime::ServerTransportConfig::default().max_client_slots();
+    let slots = usize::try_from(slots).unwrap();
+
+    let (mut first, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let (mut second, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    let mut others = Vec::new();
+    for _ in 2..slots {
+        let (key, _) = fresh_key();
+        others.push(join(addr, &world, &key, "{}").await.expect("a free range"));
+    }
+    let scene = h.state.scenes.get(world.key()).expect("hosted");
+    assert_eq!(scene.client_count(), slots);
+
+    assert!(
+        join(addr, &world, VISITOR_KEY, "{}").await.is_none(),
+        "no range is left for a third socket"
+    );
+    stays_open(&mut first).await;
+    stays_open(&mut second).await;
+    assert!(crate::shared::test_wait::until(async || scene.client_count() == slots).await);
+
+    drop(others.pop());
+    let (mut third, _) = join_when_room(addr, &world, VISITOR_KEY).await;
+    assert_eq!(close_of(&mut first).await, replaced());
+    stays_open(&mut second).await;
+    stays_open(&mut third).await;
+    assert!(crate::shared::test_wait::until(async || scene.client_count() == slots - 1).await);
+
+    // The replaced socket's range comes back once the scene reclaimed it.
+    let (key, _) = fresh_key();
+    let (_late, init) = join_when_room(addr, &world, &key).await;
+    assert!(init_range(&init).1 > 0);
+    assert_eq!(scene.client_count(), slots);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sweep_unloads_scenes_left_without_clients() {
     let Some(h) = host_tuned(false, None, |raw| raw.idle_unload_secs = 1).await else {
