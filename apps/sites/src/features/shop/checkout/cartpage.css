@@ -12,11 +12,6 @@
   flex-direction: column;
   width: 100%;
   min-width: 0;
-  /* As upstream's .page: the page fills the first viewport below the nav, so the footer of a short (empty)
-     cart sits below the fold. */
-  min-height: calc(100vh - var(--shop-nav-h, 92px));
-  /* Upstream's page main ends 80px below the cross-sell (shop@3a322cf9 `main.page`). */
-  padding-bottom: 80px;
   color: #fcfcfc;
 }
 
@@ -260,7 +255,8 @@
   width: 100%;
   max-width: calc(1510px + 2 * var(--shop-gutter, 54px));
   margin: 0 auto;
-  padding: 32px var(--shop-gutter, 54px) 24px;
+  /* The page ends 80px below the row, and at the band when there is none. */
+  padding: 32px var(--shop-gutter, 54px) 104px;
 }
 
 .shop-cart__upsell section {
@@ -290,9 +286,13 @@
     display: none;
   }
 
-  /* Room for the fixed summary bar (188px), plus upstream's mobile `main.page` bottom padding (56px). */
-  .shop-cart {
+  /* Room for the fixed summary bar after the footer, so the bar covers neither at the end of the page. */
+  .shop-chrome:has(.shop-cart__side) {
     padding-bottom: 244px;
+  }
+
+  .shop-cart__upsell {
+    padding-bottom: 80px;
   }
 
   .shop-cart__band {

@@ -10,8 +10,8 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { Button, useShopQuery, ShopGlyph as Icon, GeneralLeftArrow } from "@dcl/one-ui";
 import Rail from "../discovery/components/Rail";
 import SuggestedForYouRow, { RAIL_SIZE as CART_RAIL_SIZE, useSuggestedForYou } from "../discovery/components/SuggestedForYouRow";
-import { fetchCatalogByIds, fetchListings } from "@shop/discovery/api";
-import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { fetchCatalogByIds, fetchRelatedItems, fetchShopItems } from "@shop/discovery/api";
+import { catalogNetwork, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 
 import FittingRoom from "../detail/components/FittingRoom";
@@ -31,6 +31,7 @@ import CheckoutGroups from "./components/CheckoutGroups";
 import { unanswered, UNANSWERED_TEXT } from "./unanswered";
 import { ShopFlowBanner as FlowBanner } from "@dcl/one-ui";
 import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
+import type { CartLine } from "@shop/model/purchase";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
@@ -48,7 +49,10 @@ function lineItemKey(line: { asset: { contract: string; token: { kind: string; i
   return line.asset.token.kind === "item" && line.asset.token.itemId ? `${line.asset.contract.toLowerCase()}-${line.asset.token.itemId}` : null;
 }
 
-function CartUpsell({ exclude }: { exclude: string[] }) {
+/** How many items the fallback row asks for: some may be in the cart already, and are left out. */
+const UPSELL_READ = 24;
+
+function CartUpsell({ lines, exclude }: { lines: CartLine[]; exclude: string[] }) {
   const personal = useSuggestedForYou(CART_RAIL_SIZE, { exclude });
   const personalHidden = suggestedHiddenReason({
     enabled: personal.enabled,
@@ -58,26 +62,36 @@ function CartUpsell({ exclude }: { exclude: string[] }) {
     personalized: personal.result?.personalized,
     rowCount: personal.result?.data?.length ?? 0,
   });
+  // The personal read runs again whenever the cart changes: until it answers, the row on screen stays.
+  const [fallback, setFallback] = useState(false);
+  if (!personal.isLoading && fallback !== (personalHidden !== null)) setFallback(!fallback);
   // Without the Marketplace (market/access.tsx) the upsell is creators' primary sales only, never a resale.
   const marketplace = useMarketplace("mana");
+  // The last item added, as the page opened: a card of the row added to the cart leaves the row, and the rest stay put.
+  const [anchor] = useState(() => lines.flatMap(({ asset: { chainId, contract, token } }) => (token.kind === "item" ? [{ chainId, contract, itemId: token.itemId }] : [])).at(-1));
   const generic = useShopQuery(
-    personalHidden !== null ? ["upsell-listings", marketplace ? "all" : "primary"] : null,
-    (signal) => fetchListings({ first: 40, listingType: listingTypeFor(marketplace) }, shopReads(signal)),
+    fallback ? ["cart-upsell", anchor ?? null, marketplace ? "all" : "primary"] : null,
+    async (signal) => {
+      const reads = shopReads(signal);
+      const listingType = listingTypeFor(marketplace);
+      const related = anchor ? await fetchRelatedItems(anchor.contract, anchor.itemId, { first: UPSELL_READ, listingType, network: catalogNetwork(anchor) }, reads) : [];
+      return related.length > 0 ? related : (await fetchShopItems({ first: UPSELL_READ, listingType, onSale: true }, reads)).items;
+    },
     { staleMs: 60_000 },
   );
-  const skip = new Set(exclude);
-  const upsell = (generic.data?.items ?? []).filter((i) => !(i.itemId && skip.has(`${i.contractAddress.toLowerCase()}-${i.itemId}`))).slice(0, CART_RAIL_SIZE);
-  if (personalHidden === null) {
+  if (!fallback) {
     return (
       <div className="shop-cart__upsell" data-testid="cart-personal-upsell">
         <SuggestedForYouRow exclude={exclude} title="Goes with your cart" first={CART_RAIL_SIZE} />
       </div>
     );
   }
-  if (upsell.length === 0) return null;
+  const skip = new Set(exclude);
+  const upsell = (generic.data ?? []).filter((i) => !(i.itemId && skip.has(`${i.contractAddress.toLowerCase()}-${i.itemId}`))).slice(0, CART_RAIL_SIZE);
+  if (upsell.length === 0 && !generic.isLoading) return null;
   return (
     <div className="shop-cart__upsell">
-      <Rail title="You might also like" items={upsell} source="related" testId="carousel" variant="collection" />
+      <Rail title="You might also like" items={upsell} loading={generic.isLoading} source="related" testId="carousel" variant="collection" />
     </div>
   );
 }
@@ -437,7 +451,7 @@ function CartScreen() {
         </div>
       </div>
 
-      <CartUpsell exclude={exclude} />
+      <CartUpsell lines={co.lines} exclude={exclude} />
 
       {fitting ? <FittingRoom items={fitting} onClose={() => setFitting(null)} /> : null}
 
