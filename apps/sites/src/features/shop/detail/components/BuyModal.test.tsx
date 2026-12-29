@@ -1639,6 +1639,27 @@ describe("Buy now's dialog", () => {
     expect(onSignIn).toHaveBeenCalledWith();
   });
 
+  it.each([
+    ["changed", { changed: true }, "This listing changed."],
+    ["was reported", { reported: true }, "This item was reported as stolen."],
+  ])("an email account that can't sign, on a listing that %s: only the listing's notice, on both screens", async (_, given, notice) => {
+    const onSignIn = vi.fn();
+    renderBuy({ session: "web2", noSigner: true }, { ...given, tweak: (d) => (d.host.onSignIn = onSignIn) });
+    const dialog = await settledDialog();
+    expect(within(dialog).getByTestId("purchase-changed")).toHaveTextContent(notice);
+    expect(within(dialog).queryByTestId("buy-modal-held")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
+    cleanup();
+    renderBuy({ session: "web2", noSigner: true }, { ...given, tweak: (d) => { holdMana(10n ** 21n)(d); d.host.onSignIn = onSignIn; } });
+    const step = await within(await settledDialog()).findByTestId("payment-method-step");
+    expect(await within(step).findByTestId("purchase-changed")).toHaveTextContent(notice);
+    await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeDisabled());
+    expect(within(step).queryByTestId("buy-modal-held")).toBeNull();
+    expect(within(step).queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+
   it("back from a top-up at a higher price with the wallet gone: both the new price and why Buy waits are said", async () => {
     renderBuy({ session: "web3", noSigner: true }, { resume: { credits: 10 } });
     const dialog = await settledDialog();
