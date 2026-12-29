@@ -291,7 +291,7 @@ describe('bevy-realm supervision', () => {
       it('should spawn a fresh realm', async () => {
         await expect(start(path)).resolves.toEqual({
           url: 'http://localhost:8004',
-          wsUrl: 'ws://localhost:8004/data-layer?token=746f6b656e',
+          wsUrl: 'ws://127.0.0.1:8004/data-layer?token=746f6b656e',
         });
       });
     });
@@ -448,7 +448,7 @@ describe('bevy-realm restarts', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer?token=746f6b656e',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           },
         ]);
       });
@@ -477,7 +477,7 @@ describe('bevy-realm restarts', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer?token=746f6b656e',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           },
         ]);
       });
@@ -669,7 +669,7 @@ describe('bevy-realm restarts', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer?token=746f6b656e',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           });
         });
       });
@@ -876,7 +876,7 @@ describe('bevy-realm restarts', () => {
     it('should give the server and the inspector the same data-layer token', () => {
       const token = vi.mocked(run).mock.calls[0][2]!.env!.DATA_LAYER_TOKEN;
       expect(token).toBe('746f6b656e');
-      expect(realm.wsUrl).toBe(`ws://localhost:8004/data-layer?token=${token}`);
+      expect(realm.wsUrl).toBe(`ws://127.0.0.1:8004/data-layer?token=${token}`);
     });
   });
 });
@@ -998,7 +998,7 @@ describe('bevy-realm dependency changes', () => {
             kind: 'restarted',
             path,
             url: 'http://localhost:8005',
-            wsUrl: 'ws://localhost:8005/data-layer?token=746f6b656e',
+            wsUrl: 'ws://127.0.0.1:8005/data-layer?token=746f6b656e',
           },
         ]);
       });
