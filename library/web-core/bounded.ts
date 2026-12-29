@@ -19,10 +19,11 @@ export function bounded<T>(read: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * Reads that share `totalMs` in all, so a node that stops answering holds what waits on them for that long, not for every
- * try. `capped` waits at most `readMs` and what is left, and at least a millisecond. `whole` waits its whole `readMs`
+ * Reads that share `totalMs` in all, so a node that stops answering holds what waits on them for about that long, not for
+ * every try. `capped` waits at most `readMs` and what is left, and at least a millisecond. `whole` waits its whole `readMs`
  * whatever is left, for a read that one already answered depends on, so a slow but working node isn't cut short there;
- * it is charged all the same. `spent()` says the time is gone.
+ * it is charged all the same, and can run one `readMs` past `totalMs`: the most it holds is about `totalMs + readMs`, plus
+ * the caller's gaps. `spent()` says the time is gone.
  */
 export function readBudget(totalMs: number, readMs: number) {
   let left = totalMs;

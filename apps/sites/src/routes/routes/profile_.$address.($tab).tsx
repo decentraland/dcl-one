@@ -1,3 +1,4 @@
+import type { SitesLocaleHandle } from "@dcl/one-ui";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
 
 import { profileLoader } from "../lib/profile-loader.server";
@@ -9,7 +10,10 @@ export const loader = ({ request, context, params }: Route.LoaderArgs) => profil
 export const clientLoader = profileClientLoader;
 export const meta = profileMeta;
 export const ErrorBoundary = ProfileErrorBoundary;
-export const handle = { agentMarkdown: "profileDetail" } satisfies AgentMarkdownHandle;
+export const handle = {
+  agentMarkdown: "profileDetail",
+  sitesLocalized: true,
+} satisfies AgentMarkdownHandle & SitesLocaleHandle;
 
 export default function ProfileAddress({ loaderData }: Route.ComponentProps) {
   return <ProfileRoute loaderData={loaderData} />;

@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-"""Pin the launcher only after the platform archives agree on a version: the four required
-ones, plus Linux ARM64 when it was built (it is not required until its lane has passed on main
-once; without it, or when it could not be published, the launcher does not name it)."""
+"""Validate the engine and sidecar packages before pinning them in the launcher."""
 import argparse
 import json
 import re
 from pathlib import Path
 import tarfile
 
-# Not required until its packaging lane has passed on main once.
+# The launcher omits Linux ARM64 when the package was not built or published.
 OPTIONAL = ('linux-arm64',)
+
+
+def validate_binaries(info, members):
+    # The caller has checked the package name against the supported platforms.
+    _, os_name, cpu = info['name'].rsplit('-', 2)
+    if info.get('os') != [os_name] or info.get('cpu') != [cpu]:
+        raise ValueError(f"Platform metadata does not match {info['name']}")
+    suffix = '.exe' if os_name == 'win32' else ''
+    for binary in ('headless', 'dcl_deno_ipc'):
+        path = f'package/bin/{binary}{suffix}'
+        matches = [m for m in members if m.name == path]
+        if len(matches) != 1 or not matches[0].isfile() or not matches[0].size:
+            raise ValueError(f"Missing or invalid {path} in {info['name']}")
+        if os_name != 'win32' and not matches[0].mode & 0o100:
+            raise ValueError(f"{path} is not executable in {info['name']}")
 
 
 def pin_launcher(archives, launcher, revision, unpublished=()):
@@ -26,13 +39,15 @@ def pin_launcher(archives, launcher, revision, unpublished=()):
     versions = {}
     for path in sorted(archives.glob('*.tgz')):
         with tarfile.open(path, 'r:gz') as archive:
-            members = [m for m in archive.getmembers() if m.name == 'package/package.json']
-            if len(members) != 1 or not members[0].isfile() or members[0].size > 1024 * 1024:
+            members = archive.getmembers()
+            manifests = [m for m in members if m.name == 'package/package.json']
+            if len(manifests) != 1 or not manifests[0].isfile() or manifests[0].size > 1024 * 1024:
                 raise ValueError(f'Invalid package manifest: {path.name}')
-            info = json.load(archive.extractfile(members[0]))
+            info = json.load(archive.extractfile(manifests[0]))
         name, version = info['name'], info['version']
         if name not in expected | optional or name in versions or not isinstance(version, str) or not version:
             raise ValueError(f'Unexpected or duplicate platform package: {name}')
+        validate_binaries(info, members)
         versions[name] = version
     if not expected <= set(versions) or len(set(versions.values())) != 1:
         raise ValueError('The four required platform packages must exist, all with the same version')

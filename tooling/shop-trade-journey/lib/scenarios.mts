@@ -1,0 +1,641 @@
+// The Shop's scenarios: what A and B do in each, and how each result is checked on chain and in the Shop. scenario.mts signs
+// both in, funds them and records the evidence. Each one brings what it needs, so an earlier run's leftovers change nothing.
+import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type Hex } from "viem";
+import { sentFromNow, type Actor } from "./actor.mts";
+import { issued, manaSpentAt, mintsIn, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
+import { AMOY_MANA } from "./contracts.mts";
+import { creditsOf, mockCardProblem, readCreditsProblem } from "./credits.mts";
+import type { Asks, OnFailure, Stops, StepTools } from "./evidence.mts";
+import type { AmoyClient } from "./funding.mts";
+import { inbox, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
+import { duration, type Part, type UseCase } from "./report.mts";
+import { readsAfter, watchRpc } from "./rpc.mts";
+import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, listToken, makeOffer, offersOn, ownerAction, payCartWithMana, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Token } from "./shop.mts";
+import { signedPost } from "./signed.mts";
+import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
+
+export const CHAIN_MS = 2 * 60_000;
+export const INDEXED_MS = 5 * 60_000;
+export const PAGE_MS = 60_000;
+/** A notification of a sale waits for the chain's index; one of an offer comes at once. */
+const NOTICE_MS = 5 * 60_000;
+const STRAY_MS = 30_000;
+/** How soon the top bar should show a purchase, and how long it is watched to tell when it did. */
+const BAR_MS = 30_000;
+const BAR_WATCH_MS = 60_000;
+export const CART_ITEMS = 3;
+
+export type Person = Actor & { key: Hex; address: Hex };
+/** `gas`: its wallets send, so what a use case starts from is really there. `known`: the notifications A and B already had,
+ * and then each one the scenario has accounted for. */
+export type Context = { gas: boolean; a: Person; b: Person; known: Set<string>; sites: string; amoy: AmoyClient; item: Item; price: string; topup: string };
+export type Step = {
+  name: string;
+  part: Part;
+  actor: string;
+  onFailure?: OnFailure;
+  /** What its wallet is asked in it, where a run that sends nothing ends. */
+  stops?: Stops;
+  /** All that its wallet is asked in it when it sends, if that isn't `stops` alone. */
+  asks?: Asks;
+  /** Nothing can run it yet: the scenario ends before it, blocked. */
+  blocked?: true;
+  /** It cleans up after the others, so it runs even when one of them ended the scenario. */
+  always?: true;
+  run(s: StepTools): Promise<string | void>;
+};
+export type Scenario = {
+  id: string;
+  /** The use case's number, which stays its own when others come or go. */
+  uc: string;
+  title: string;
+  /** What each of them does. One with no role gets no window. */
+  roles: { a?: string; b?: string };
+  /** Who starts without having signed in. */
+  signedOut?: ("a" | "b")[];
+  /** A is an account made for the run, with nothing in it. */
+  newcomer?: boolean;
+  /** What it waits for. Its steps go as far as they can without it. */
+  blocked?: string;
+  /** What it leaves out or stands in for, on its report. */
+  note?: string;
+  /** What it stands in for only in a run that sends nothing. */
+  staged?: string;
+  /** It has something to send, so it runs with `--spend-gas` too: by itself, or with the other wallet's window open as well,
+   * to do for real what is staged otherwise. */
+  sends?: "alone" | "both";
+  /** Results the testnets' site is known not to give. */
+  missing?: UseCase["missing"];
+  /** The MANA each wallet must hold before it, for items and offers at `price`. */
+  needs?(price: bigint): { a?: bigint; b?: bigint };
+  /**
+   * The permissions A and B have given the Shop when it starts: none, so it asks for each one, or the ones the scenario
+   * before it left on. Without it, either will do.
+   */
+  permissions?: "none" | "given";
+  /** Why it can't run on this site yet, or null. */
+  pending?(sites: string): Promise<string | null>;
+  steps(c: Context): Step[];
+};
+
+export const lower = (x: string) => x.toLowerCase();
+const mana = (wei: bigint) => `${formatEther(wei)} MANA`;
+
+/** The `count` units that the purchase `buy` makes mints to A, and what it took out of A's MANA. */
+export async function purchase(c: Context, s: StepTools, count: number, buy: () => Promise<void>, who = c.a, contract = c.item.contract): Promise<{ minted: Minted[]; spent: bigint }> {
+  const sent = sentFromNow(who);
+  await buy();
+  const minted = await s.wait("the mint's receipt", async () => {
+    const found = mintsIn(await succeeded(c.amoy, sent()), contract, who.address);
+    return found.length ? found : undefined;
+  }, CHAIN_MS);
+  if (minted.length !== count) throw new Error(`the purchase minted ${minted.length} tokens to ${who.name}, not ${count}`);
+  await s.wait(`the Shop to know ${who.name} owns ${count === 1 ? "the token" : "every token"}`, async () => {
+    const records = await Promise.all(minted.map((t) => tokenRecord(c.sites, t)));
+    return records.every((r) => r?.owner === lower(who.address)) ? true : undefined;
+  }, INDEXED_MS);
+  const { spent } = await s.wait(`${who.name}'s balance at the purchase's block`, () => manaSpentAt(c.amoy, who.address, minted[0]!.block), CHAIN_MS);
+  return { minted, spent };
+}
+
+type Buy = () => Promise<void>;
+/** `x`'s top bar through a purchase in MANA: `during` watches it while the purchase is made, and `step`, right after it, judges. */
+export function topBar(c: Context, x: Person): { during(buy: Buy): Promise<void>; step: Step } {
+  let bar: ReturnType<typeof watchBar>;
+  let rpc: ReturnType<typeof watchRpc>;
+  const balanceOf = { abi: erc20Abi, functionName: "balanceOf", args: [x.address] } as const;
+  let done = 0;
+  return {
+    async during(buy) {
+      bar = watchBar(x.page);
+      rpc = watchRpc(x.page);
+      await buy();
+      done = Date.now();
+    },
+    step: {
+      name: `The top bar shows ${x.name}'s new MANA without a reload`, part: "then",
+      actor: x.name,
+      onFailure: "aside",
+      async run(s) {
+        const wanted = inBar(await c.amoy.readContract({ address: AMOY_MANA, ...balanceOf }));
+        while (barAfter(bar.seen, done, wanted).ms === undefined && Date.now() < done + BAR_WATCH_MS) await x.page.waitForTimeout(500);
+        bar.stop();
+        rpc.stop();
+        const data = lower(encodeFunctionData(balanceOf));
+        readsAfter(rpc.asked, done, (r) => r.to === AMOY_MANA && r.data === data, mana).forEach(s.note);
+        return barVerdict(barAfter(bar.seen, done, wanted), wanted, BAR_MS, Date.now() - done);
+      },
+    },
+  };
+}
+
+export async function buyOne(c: Context, s: StepTools, method: Method, during = (buy: Buy) => buy(), who = c.a, item = c.item): Promise<{ token: Minted; amount: string; detail: string }> {
+  const price = parseEther(c.price);
+  const asked = await priceOf(c.sites, item);
+  if (asked !== price) throw new Error(`the item is on sale for ${asked === undefined ? "an unknown price" : mana(asked)}, not for ${c.price} MANA`);
+  let amount!: string;
+  const { minted: [token], spent } = await purchase(c, s, 1, () => during(async () => void (amount = await buyItem(who.page, c.sites, item, method, s))), who, item.contract);
+  if (token!.itemId !== item.itemId) throw new Error(`the purchase minted item ${token!.itemId}, not ${item.itemId}`);
+  if (spent !== (method === "credits" ? 0n : price)) throw new Error(`the purchase was made with ${method === "credits" ? "Credits" : `a price of ${c.price} MANA`}, and ${who.name}'s MANA went down by ${formatEther(spent)}`);
+  return { token: token!, amount, detail: `Paid ${method === "credits" ? `${amount} Credits` : mana(spent)} for token ${issued(token!)}` };
+}
+
+/** A token of the collection that A already holds, or a new one: the scenarios about offers and listings start from it. */
+const hasToken = (c: Context, got: (t: Token) => void): Step => ({
+  name: "A has a token to trade", part: "given",
+  actor: "A",
+  async run(s) {
+    const held = await idleToken(c.sites, c.item.contract, c.a.address);
+    if (held && (await offersOn(c.sites, held))?.length === 0) {
+      got(held);
+      await c.a.page.goto(tokenUrl(c.sites, held));
+      await c.a.page.getByTestId("owner-resell").waitFor({ timeout: PAGE_MS });
+      return `A already holds token ${issued(held)}, which isn't for sale`;
+    }
+    const { token, detail } = await buyOne(c, s, "mana");
+    got(token);
+    return detail;
+  },
+});
+
+/** The Shop's API offering `token` at `wei`, or at nothing. */
+export const listedAt = (c: Context, s: StepTools, token: Token, wei: bigint | null) =>
+  s.wait(wei === null ? "the Shop to stop offering it" : `the Shop to offer it for ${mana(wei)}`, async () => {
+    const now = await tokenRecord(c.sites, token);
+    if (!now) return undefined;
+    return (wei === null ? now.order === null : now.order?.status === "open" && now.order.price === String(wei)) ? true : undefined;
+  }, INDEXED_MS);
+
+const listStep = (c: Context, token: () => Token, asked?: (s: StepTools) => string): Step => ({
+  name: "A puts it up for sale", part: "when",
+  actor: "A",
+  async run(s) {
+    await ownerAction(c.a.page, c.sites, token(), "owner-resell", s);
+    await listToken(c.a.page, c.price, s);
+    await listedAt(c, s, token(), parseEther(c.price));
+    return `On sale for ${c.price} MANA${asked ? `, ${asked(s)}` : ""}`;
+  },
+});
+
+export type Sides = { from: Person; to: Person };
+/** Who sells and who buys, when nothing else is said. */
+const sides = (c: Context): Sides => ({ from: c.a, to: c.b });
+/** The sale in `sent`'s receipts: the buyer paid exactly the price, and the seller received its share of it. */
+export async function checkSale(c: Context, s: StepTools, token: Token, sent: () => Hex[], { from, to } = sides(c)): Promise<string> {
+  const sale = await s.wait("the sale's receipt", async () => saleIn(await succeeded(c.amoy, sent()), token, from.address, to.address), CHAIN_MS);
+  const price = parseEther(c.price);
+  if (sale.paid !== price) throw new Error(`${to.name} paid ${mana(sale.paid)}, not ${c.price}`);
+  // The Marketplace's fee and the creator's royalty come out of the price.
+  if (sale.received <= 0n || sale.received > price) throw new Error(`${from.name} received ${mana(sale.received)} of a price of ${c.price}`);
+  return `${to.name} paid ${mana(sale.paid)} and ${from.name} received ${formatEther(sale.received)}`;
+}
+
+/** Ownership after a sale or a transfer: on chain, in the Shop's data, on the token's page for both, and in the new owner's items. */
+export const ownedAfter = (c: Context, token: () => Token, { from, to } = sides(c)): Step[] => [
+  {
+    name: `${to.name} owns it on chain`, part: "then",
+    actor: "Chain",
+    async run(s) {
+      const { contract, tokenId } = token();
+      await s.wait(`ownerOf to be ${to.name}`, async () => {
+        const owner = await c.amoy.readContract({ address: contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(tokenId)] }).catch(() => undefined);
+        return owner && lower(owner) === lower(to.address) ? true : undefined;
+      }, CHAIN_MS);
+      return `ownerOf token ${issued(token())} is ${to.name}`;
+    },
+  },
+  {
+    name: `The Shop shows ${to.name} as its owner, with nothing on sale`, part: "then",
+    actor: "A and B",
+    async run(s) {
+      await s.wait(`the Shop to show ${to.name} as the owner`, async () => {
+        const now = await tokenRecord(c.sites, token());
+        return now?.owner === lower(to.address) && now.order === null ? true : undefined;
+      }, INDEXED_MS);
+      await Promise.all([c.a, c.b].map((x) => x.page.goto(tokenUrl(c.sites, token()))));
+      await Promise.all([to.page.getByTestId("owner-resell").waitFor({ timeout: PAGE_MS }), notForSale(from)]);
+    },
+  },
+  {
+    name: `${to.name} sees it in My items`, part: "then",
+    actor: to.name,
+    run: (s) => inMyItems(c, s, to, [token()]),
+  },
+];
+
+/** The token's page, open in `x`'s window, as someone who can't buy it sees it. */
+export async function notForSale(x: Person): Promise<void> {
+  await x.page.getByTestId("detail-not-for-sale").waitFor({ timeout: PAGE_MS });
+  if (await buyButton(x.page).isVisible()) throw new Error(`the token's page still offers ${x.name} to buy it`);
+}
+
+export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
+  const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
+  await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
+    await x.page.goto(`${c.sites}/shop/my-items`);
+    return Promise.all(tiles.map((t) => t.waitFor({ timeout: 20_000 }))).then(() => true as const, () => undefined);
+  }, INDEXED_MS);
+  await tiles[0]!.scrollIntoViewIfNeeded();
+}
+
+const bellOf = (x: Person) => x.page.getByRole("button", { name: /^Notifications(,|$)/ }).first();
+export const panelOf = (x: Person) => x.page.getByRole("dialog", { name: "Notifications" });
+/** Opens the bell, and returns the list the page itself read. */
+export async function opensBell(c: Context, x: Person, s: StepTools): Promise<(Notice & { read: boolean })[]> {
+  const listed = x.page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/notifications/notifications" && r.ok(), { timeout: PAGE_MS });
+  // Handled below; a page that fails first would leave it unheard.
+  listed.catch(() => {});
+  await x.page.goto(`${c.sites}/shop`);
+  const { notifications } = (await (await listed).json()) as { notifications: (Notice & { read: boolean })[] };
+  await bellOf(x).waitFor({ timeout: PAGE_MS });
+  await s.shot("the bell, before opening it");
+  await bellOf(x).click();
+  await appears(x.page, s, panelOf(x));
+  return notifications;
+}
+
+/** The notification `x` gets: from the site's API, with how long it took, and then in the bell's panel. */
+export const notified = (c: Context, x: Person, what: string, expected: () => Expected): Step => ({
+  name: `${x.name} is notified: ${what}`, part: "then",
+  actor: x.name,
+  onFailure: "goes on",
+  async run(s) {
+    const notice = await s.wait("the notification", async () => newNotice(await inbox(x.key, c.sites).catch(() => []), c.known, expected()), NOTICE_MS);
+    c.known.add(notice.id);
+    const place = (await opensBell(c, x, s)).findIndex((n) => n.id === notice.id);
+    if (place < 0) throw new Error("the page's own list doesn't have the notification");
+    // By its place in that list: an earlier one can read the same.
+    const row = panelOf(x).getByRole("listitem").nth(place);
+    await row.waitFor({ timeout: PAGE_MS });
+    const words = (await row.innerText()).replace(/\s+/g, " ");
+    if (!words.includes(notice.metadata.title ?? "") || !words.includes(notice.metadata.description ?? "")) throw new Error(`the panel shows “${words}” in its place`);
+    await row.scrollIntoViewIfNeeded();
+    const after = storedAfter(notice);
+    return `“${notice.metadata.title}: ${notice.metadata.description}”, stored ${after < 1000 ? "at once" : `${duration(after)} after the event`}`;
+  },
+});
+export const sold = (token: () => Token) => (): Expected => ({ type: "item_sold", about: (n) => linksTo(n, token()) });
+
+export const accepted = (token: () => Token) => (): Expected => ({ type: "bid_accepted", about: (n) => linksTo(n, token()) });
+
+/** After every scenario: neither A nor B was told of anything the scenario didn't expect. */
+export const nothingElse = (c: Context): Step => ({
+  name: "Nobody gets any other notification", part: "then",
+  actor: "A and B",
+  onFailure: "goes on",
+  async run(s) {
+    // One about a sale comes when the chain's index gets to it, so a stray one would be late too.
+    await new Promise((done) => setTimeout(done, STRAY_MS));
+    const inboxes = await s.wait("both inboxes", () => Promise.all([c.a, c.b].map(async (x) => ({ x, notices: await inbox(x.key, c.sites) }))).catch(() => undefined), PAGE_MS);
+    const extra = inboxes.flatMap(({ x, notices }) => notices.filter((n) => !c.known.has(n.id)).map((n) => `${x.name} got “${n.metadata.title}: ${n.metadata.description}” (${n.type})`));
+    if (extra.length) throw new Error(extra.join("; "));
+    return `Read ${duration(STRAY_MS)} after the step before`;
+  },
+});
+
+export const givenBy = (c: Context, x: Person) => permissionsOn(c.amoy, x.address, c.item.contract as Hex);
+
+/** Turns off in the Shop's Settings every permission `x` gave, until the chain holds none. `stuck`: the ones the page went on showing. */
+export async function turnOff(c: Context, s: StepTools, x: Person): Promise<{ told: string; stuck: string[] }> {
+  const { off, stuck } = await turnOffPermissions(x.page, c.sites, (await givenBy(c, x)).length, s);
+  await s.wait("the chain to hold none of them", async () => ((await givenBy(c, x).catch(() => null))?.length === 0 ? true : undefined), CHAIN_MS);
+  return { told: off.length ? `Turned off ${off.length}: ${off.join("; ")}` : "None was on", stuck };
+}
+
+/** After the scenarios that use them, so the next one is asked for each permission again. */
+export const permissionsOff = (c: Context, x: Person): Step => ({
+  name: `${x.name} turns off their permissions in Settings`, part: "after",
+  actor: x.name,
+  onFailure: "aside",
+  async run(s) {
+    const { told, stuck } = await turnOff(c, s, x);
+    if (stuck.length) throw new Error(`the page went on showing ${stuck.length} of them as on, until a reload: ${stuck.join("; ")}. The chain holds none`);
+    return told;
+  },
+});
+
+/** The permissions a scenario says it starts with, as the chain has them. */
+export function permissionsAtStart(c: Context, wanted: Scenario["permissions"]): Step[] {
+  if (wanted === "none") {
+    return [{
+      name: "A and B have given the Shop no permission", part: "given",
+      actor: "A and B",
+      async run(s) {
+        // A run that stopped halfway can have left some on.
+        for (const x of [c.a, c.b]) if ((await givenBy(c, x)).length) s.note(`${x.name} had some on. ${(await turnOff(c, s, x)).told}`);
+      },
+    }];
+  }
+  if (wanted !== "given") return [];
+  return [{
+    name: "A and B already gave the Shop their permissions", part: "given",
+    actor: "A and B",
+    async run() {
+      const [a, b] = await Promise.all([c.a, c.b].map((x) => givenBy(c, x)));
+      const count = (list: string[], what: string) => list.filter((p) => p.startsWith(what)).length;
+      const has = `A: MANA for ${count(a!, "MANA")} contracts and its items for ${count(a!, "items")}. B: MANA for ${count(b!, "MANA")}.`;
+      if (!count(a!, "MANA") || !count(a!, "items") || !count(b!, "MANA")) throw new Error(`run it right after the scenario that gives them. ${has}`);
+      return has;
+    },
+  }];
+}
+
+/** The Shop's API holding an open offer of `x`'s on `token` for `price` MANA. */
+export const holdsOffer = (c: Context, s: StepTools, x: Person, token: Token, price: string) =>
+  s.wait(`the Shop to hold ${x.name}'s offer`, async () => ((await offersOn(c.sites, token))?.some((o) => lower(o.bidder) === lower(x.address) && o.price === String(parseEther(price))) ? true : undefined), INDEXED_MS);
+/** The owner's notification of an offer of `price` made after `from`. It names no token: it is told by its price and its time. */
+export const offerOf = (price: string, from: number): Expected => ({ type: "bid_received", about: (n) => n.metadata.price === String(parseEther(price)) && Number(n.timestamp) >= from });
+export const offerNotice = (c: Context, owner: Person, price: string, from: () => number): Step =>
+  notified(c, owner, "an offer on the token", () => offerOf(price, from()));
+/** Now, for the site's clock, which can differ a little from this one. */
+export const aboutNow = () => Date.now() - 10_000;
+/** B's offer on the token, and A's notification of it. */
+function offerSteps(c: Context, token: () => Token): Step[] {
+  let from = 0;
+  return [
+    {
+      name: "B makes an offer on it", part: "when",
+      actor: "B",
+      async run(s) {
+        from = aboutNow();
+        await makeOffer(c.b.page, c.sites, token(), c.price, s);
+        await holdsOffer(c, s, c.b, token(), c.price);
+        return `B offers ${c.price} MANA`;
+      },
+    },
+    offerNotice(c, c.a, c.price, () => from),
+  ];
+}
+
+export const noOffersLeft = (c: Context, s: StepTools, token: Token) =>
+  s.wait("the Shop to hold no open offer on it", async () => ((await offersOn(c.sites, token))?.length === 0 ? true : undefined), INDEXED_MS);
+
+/** The creator is none of the run's wallets, so its bell isn't read. */
+export const CREATOR_NOTICE = [{ what: "The item's creator is notified: an item sold", why: "The site tells creators of these sales on Polygon's mainnet only" }];
+
+/** `first`: the wallets have given no permission yet, so each action asks for one. The other time none may. */
+const resale = (first: boolean): Scenario => ({
+  id: first ? "resale-mana" : "resale-mana-again",
+  uc: first ? "J-01" : "J-02",
+  title: first ? "Resale paid in MANA, first time: the Shop asks for each permission" : "Resale paid in MANA, already authorized: no permission asked",
+  roles: { a: "buys from the creator, then sells", b: "buys from A" },
+  permissions: first ? "none" : "given",
+  missing: CREATOR_NOTICE,
+  needs: (price) => ({ a: price, b: price }),
+  steps(c) {
+    let token!: Token;
+    const asked = (s: StepTools) => {
+      if (s.permissions() !== (first ? 1 : 0)) throw new Error(`the Shop asked for ${s.permissions()} permissions, not ${first ? "one" : "none"}`);
+      return first ? "after giving a permission" : "with no permission asked";
+    };
+    const [bought, resold] = [topBar(c, c.a), topBar(c, c.b)];
+    return [
+      {
+        name: "A buys an item from its creator", part: "when",
+        actor: "A",
+        async run(s) {
+          const { token: minted, detail } = await buyOne(c, s, "mana", bought.during);
+          token = minted;
+          return `${detail}, ${asked(s)}`;
+        },
+      },
+      bought.step,
+      listStep(c, () => token, asked),
+      {
+        name: "B buys it from the token's page", part: "when",
+        actor: "B",
+        async run(s) {
+          const sent = sentFromNow(c.b);
+          await resold.during(() => buyTokenWithMana(c.b.page, c.sites, token, c.price, s));
+          return `${await checkSale(c, s, token, sent)}, ${asked(s)}`;
+        },
+      },
+      resold.step,
+      ...ownedAfter(c, () => token),
+      notified(c, c.a, "the token sold", sold(() => token)),
+    ];
+  },
+});
+
+const credits: Scenario = {
+  id: "credits-purchase",
+  uc: "J-03",
+  title: "Item bought from its creator with Credits",
+  roles: { a: "buys with Credits", b: "watches" },
+  missing: CREATOR_NOTICE,
+  pending: async (sites) => (await readCreditsProblem(sites)) ?? (await mockCardProblem(sites)),
+  steps(c) {
+    let before = 0;
+    let bought!: Awaited<ReturnType<typeof buyOne>>;
+    const balance = () => creditsOf(c.a.key, c.a.address, c.sites);
+    return [
+      {
+        name: "A has test Credits", part: "given",
+        actor: "A",
+        async run(s) {
+          before = await balance();
+          if (before < Number(c.topup) / 2) {
+            await signedPost(c.a.key, `${c.sites}/credits/topup/mock-card`, { credits: c.topup });
+            s.note(`The mock card gave A ${c.topup} Credits`);
+            before = await balance();
+          }
+          await c.a.page.goto(itemUrl(c.sites, c.item));
+          return `A holds ${before} Credits`;
+        },
+      },
+      {
+        name: "A buys an item from its creator with Credits", part: "when",
+        actor: "A",
+        async run(s) {
+          bought = await buyOne(c, s, "credits");
+          return bought.detail;
+        },
+      },
+      {
+        name: "A's Credits went down by the price", part: "then",
+        actor: "A",
+        async run(s) {
+          const price = Number(bought.amount.match(/\d[\d.,]*/)?.[0]?.replace(/,/g, ""));
+          const now = await s.wait("A's Credits to go down", async () => {
+            const left = await balance().catch(() => before);
+            return left < before ? { left } : undefined;
+          }, INDEXED_MS);
+          if (!(Math.abs(before - now.left - price) <= 0.01)) throw new Error(`A's Credits went from ${before} to ${now.left}, and the price was ${price}`);
+          return `From ${before} to ${now.left}`;
+        },
+      },
+      { name: "A sees it in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, [bought.token]) },
+    ];
+  },
+};
+
+const offerAccepted: Scenario = {
+  id: "offer-accepted",
+  uc: "J-07",
+  title: "Offer accepted",
+  roles: { a: "owns the token and accepts", b: "makes the offer" },
+  needs: (price) => ({ a: price, b: price }),
+  steps(c) {
+    let token!: Token;
+    return [
+      hasToken(c, (t) => (token = t)),
+      ...offerSteps(c, () => token),
+      {
+        name: "A accepts the offer", part: "when",
+        actor: "A",
+        async run(s) {
+          const sent = sentFromNow(c.a);
+          await acceptOffer(c.a.page, c.sites, token, c.price, s);
+          return checkSale(c, s, token, sent);
+        },
+      },
+      ...ownedAfter(c, () => token),
+      notified(c, c.a, "the token sold", sold(() => token)),
+      notified(c, c.b, "the offer was accepted", accepted(() => token)),
+      { name: "No offer is left on it", part: "then", actor: "Shop", run: (s) => noOffersLeft(c, s, token).then(() => undefined) },
+    ];
+  },
+};
+
+const offerCancelled: Scenario = {
+  id: "offer-cancelled",
+  uc: "J-05",
+  title: "Offer cancelled by its bidder",
+  note: "The Shop has no way for an owner to reject an offer: they can only leave it or archive it. This scenario stands in for a rejection, with the bidder cancelling.",
+  roles: { a: "owns the token", b: "makes the offer and cancels it" },
+  needs: (price) => ({ a: price, b: price }),
+  steps(c) {
+    let token!: Token;
+    return [
+      hasToken(c, (t) => (token = t)),
+      ...offerSteps(c, () => token),
+      {
+        name: "B cancels the offer", part: "when",
+        actor: "B",
+        async run(s) {
+          await cancelOffer(c.b.page, c.sites, token, s);
+          await noOffersLeft(c, s, token);
+        },
+      },
+      {
+        name: "A has no offer to accept, and still owns the token", part: "then",
+        actor: "A",
+        async run(s) {
+          await c.a.page.goto(`${tokenUrl(c.sites, token)}/bids`);
+          await c.a.page.getByTestId("shop-empty").waitFor({ timeout: PAGE_MS });
+          if (await c.a.page.getByRole("button", { name: /^Accept$/ }).count()) throw new Error("the token's offers still let A accept one");
+          const owner = await c.amoy.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
+          if (lower(owner) !== lower(c.a.address)) throw new Error("A no longer owns the token");
+          return `ownerOf token ${issued(token)} is A`;
+        },
+      },
+    ];
+  },
+};
+
+const listingChanged: Scenario = {
+  id: "listing-changed",
+  uc: "J-06",
+  title: "Listing repriced, then taken down",
+  roles: { a: "sells, changes the price and takes it down", b: "looks at the token" },
+  needs: (price) => ({ a: price }),
+  steps(c) {
+    let token!: Token;
+    const higher = formatEther(parseEther(c.price) * 2n);
+    return [
+      hasToken(c, (t) => (token = t)),
+      listStep(c, () => token),
+      {
+        name: "A changes the price", part: "when",
+        actor: "A",
+        async run(s) {
+          await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
+          await listToken(c.a.page, higher, s);
+          await listedAt(c, s, token, parseEther(higher));
+          return `From ${c.price} to ${higher} MANA`;
+        },
+      },
+      {
+        name: "B sees the new price", part: "then",
+        actor: "B",
+        async run() {
+          await c.b.page.goto(tokenUrl(c.sites, token));
+          await buyButton(c.b.page).waitFor({ timeout: PAGE_MS });
+          const shown = (await c.b.page.getByTestId("item-price").first().innerText()).replace(/\s+/g, " ").trim();
+          if (shown.match(/\d[\d.,]*/)?.[0] !== higher) throw new Error(`the token's page shows a price of “${shown}”, not ${higher} MANA`);
+        },
+      },
+      {
+        name: "A takes it down", part: "when",
+        actor: "A",
+        async run(s) {
+          await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
+          await removeListing(c.a.page, s);
+          await listedAt(c, s, token, null);
+        },
+      },
+      {
+        name: "B can no longer buy it", part: "then",
+        actor: "B",
+        async run() {
+          await c.b.page.goto(tokenUrl(c.sites, token));
+          await notForSale(c.b);
+        },
+      },
+    ];
+  },
+};
+
+const cart: Scenario = {
+  id: "cart",
+  uc: "J-04",
+  title: `Cart with ${CART_ITEMS} items, paid at once`,
+  roles: { a: "fills the cart and pays", b: "watches" },
+  permissions: "none",
+  missing: CREATOR_NOTICE,
+  needs: (price) => ({ a: price * BigInt(CART_ITEMS) }),
+  steps(c) {
+    let items!: Item[];
+    let minted!: Minted[];
+    const paid = topBar(c, c.a);
+    return [
+      {
+        name: `A puts ${CART_ITEMS} items in the cart`, part: "when",
+        actor: "A",
+        async run(s) {
+          items = await itemsAt(c.sites, c.item.contract, parseEther(c.price), CART_ITEMS);
+          await fillCart(c.a.page, c.sites, items, s);
+          return `Items ${items.map((i) => i.itemId).join(", ")} of the collection`;
+        },
+      },
+      {
+        name: "A pays for all of them at once", part: "when",
+        actor: "A",
+        async run(s) {
+          const bought = await purchase(c, s, CART_ITEMS, () => paid.during(() => payCartWithMana(c.a.page, s)));
+          minted = bought.minted;
+          const total = parseEther(c.price) * BigInt(CART_ITEMS);
+          if (new Set(minted.map((t) => t.hash)).size !== 1) throw new Error("the cart was paid in more than one transaction");
+          if (minted.map((t) => t.itemId).sort().join() !== items.map((i) => i.itemId).sort().join()) throw new Error(`the purchase minted items ${minted.map((t) => t.itemId).join(", ")}, not the cart's`);
+          if (bought.spent !== total) throw new Error(`A paid ${mana(bought.spent)}, not ${formatEther(total)}`);
+          return `Paid ${mana(bought.spent)} in one transaction`;
+        },
+      },
+      paid.step,
+      { name: "A sees them in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, minted) },
+    ];
+  },
+};
+
+/** The steps of a scenario to read, which need no open window. `gas`: the ones of a run that sends. */
+export const onPaper = ({ steps }: Scenario, gas = false): Step[] => steps({ gas, a: { name: "A" }, b: { name: "B" }, price: "1", item: {} } as Context);
+/** Whether not even its first step can run yet. */
+export const startsBlocked = (scenario: Scenario, gas = false): boolean => onPaper(scenario, gas)[0]?.blocked ?? false;
+/** The use case of a scenario that did not run. */
+export const useCaseOf = (scenario: Scenario, gas = false): UseCase => {
+  const { uc, title, missing } = scenario;
+  return { uc, title, ...(missing ? { missing } : {}), planned: onPaper(scenario, gas).map(({ name, part }) => ({ name, part })) };
+};
+
+/** In the order `all` runs them: the resale again right after the first, and the cart leaves A the tokens that the last three trade with. */
+export const SCENARIOS: readonly Scenario[] = [resale(true), resale(false), credits, cart, offerCancelled, listingChanged, offerAccepted];

@@ -339,7 +339,7 @@ pub async fn picks_stats(
         "SELECT items_to_find.item_id AS item_id, COUNT(DISTINCT p.user_address)::int8 AS count, \
                 CASE WHEN $2::text IS NULL THEN CAST(NULL AS boolean) ELSE COALESCE(BOOL_OR(p.user_address = $2), false) END AS picked_by_user \
          FROM (SELECT unnest($1::text[]) AS item_id) items_to_find \
-         LEFT JOIN shop.picks p ON p.item_id = items_to_find.item_id \
+         LEFT JOIN shop.picks p ON p.item_id = lower(items_to_find.item_id) \
          GROUP BY items_to_find.item_id",
     )
     .bind(item_ids)
@@ -573,7 +573,8 @@ async fn lists_inner(
     let p = Params::new(pairs);
     let sort_by = parse_sort_by(p.get_string("sortBy", None).as_deref())?;
     let sort_direction = parse_sort_direction(p.get_string("sortDirection", None).as_deref())?;
-    let item_id = p.get_string("itemId", None);
+    // The rows hold lower case, as in `pick_inner`.
+    let item_id = p.get_string("itemId", None).map(|id| id.to_lowercase());
     let q = p.get_string("q", None);
     let (results, total) = get_lists_rows(
         &state.pool,
@@ -781,6 +782,8 @@ async fn pick_inner(
     if !item_exists(state, item_id).await? {
         return Err(PicksError::ItemNotFound(item_id.to_string()));
     }
+    // The signature above covers the path as sent; the rows hold lower case.
+    let item_id = item_id.to_lowercase();
     let (pick_ids, unpick_ids) = if picked_for.is_empty() && unpicked_from.is_empty() {
         (
             vec![get_or_create_default_list(&state.pool, &user).await?],
@@ -790,7 +793,7 @@ async fn pick_inner(
         (picked_for, unpicked_from)
     };
     let picked_by_user =
-        pick_and_unpick_in_bulk(&state.pool, item_id, &user, &pick_ids, &unpick_ids).await?;
+        pick_and_unpick_in_bulk(&state.pool, &item_id, &user, &pick_ids, &unpick_ids).await?;
     state.catalog_cache.invalidate();
     Ok(ok(serde_json::json!({ "pickedByUser": picked_by_user })))
 }
@@ -816,7 +819,7 @@ pub async fn unpick_everywhere(
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = unpick_everywhere_rows(&state.pool, &item_id, &user).await {
+    if let Err(e) = unpick_everywhere_rows(&state.pool, &item_id.to_lowercase(), &user).await {
         return e.into_response();
     }
     state.catalog_cache.invalidate();

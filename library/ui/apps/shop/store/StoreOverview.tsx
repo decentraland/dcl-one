@@ -7,7 +7,7 @@ import { GeneralExternalLink } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
 import { usdOfSale, type RateBook, type StoreCurrency } from '../../../../shop/market/manaUsd'
-import { weiOf, type SaleRow } from '../../../../shop/market/sales'
+import { saleNetwork, weiOf, type SaleRow } from '../../../../shop/market/sales'
 import { bestSellers, type Delta } from '../../../../shop/market/storeMetrics'
 import type { RangeKey } from '../../../../shop/market/storeRange'
 import type { StoreCollection, StoreStats } from '../../../../shop/market/storeStats'
@@ -255,7 +255,7 @@ export function StoreBestSellers({
               </td>
               <td data-money>
                 <StoreMoney>
-                  <StoreAmount wei={entry.earnedWei} usd={itemUsd.get(entry.key.toLowerCase()) ?? null} />
+                  <StoreAmount wei={entry.earnedWei} usd={itemUsd.get(entry.key.toLowerCase()) ?? null} network={saleNetwork(entry.network)} />
                 </StoreMoney>
               </td>
             </tr>
@@ -377,7 +377,7 @@ export function StoreRecentSales({
                 <td data-dim>{collection?.name ?? '—'}</td>
                 <td data-money>
                   <StoreMoney>
-                    <StoreAmount wei={weiOf(row.price)} usd={usdOfSale(row, rateBook)} />
+                    <StoreAmount wei={weiOf(row.price)} usd={usdOfSale(row, rateBook)} network={saleNetwork(row.network)} />
                   </StoreMoney>
                 </td>
                 <td>

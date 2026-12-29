@@ -361,11 +361,15 @@ describe('the session’s invites and requests', () => {
     expect(h.driver.sentOf('getCommunityMemberSection')).toEqual([{ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 1 }])
     act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4 }))
     expect(h.session().communities.pendingCount).toBe(4)
-    act(() => h.driver.emit(invites({ failed: ['invites'] })))
+    act(() => h.driver.emit(invites({ failed: ['invites'], partial: true })))
     expect(await screen.findByText(INVITES_LOAD_ERROR.invites)).toBeInTheDocument()
     expect(h.session().communities.invites?.invites).toEqual([])
-    // the full read sets the counter too
-    expect(h.session().communities.pendingCount).toBe(0)
+    // a list that could not be read leaves the counter as it was; a full read sets it
+    expect(h.session().communities.pendingCount).toBe(4)
+    act(() => h.driver.emit(invites({ invites: [community({ id: 'c3' })], partial: true })))
+    expect(h.session().communities.pendingCount).toBe(4)
+    act(() => h.driver.emit(invites({ invites: [community({ id: 'c3' })], failed: ['requestsSent'] })))
+    expect(h.session().communities.pendingCount).toBe(1)
     act(() => h.driver.emit({ kind: 'communityInviteSent', id: 'c8', address: '0xa', ok: true }))
     expect(await screen.findByText(INVITE_SENT)).toBeInTheDocument()
   })
@@ -374,8 +378,12 @@ describe('the session’s invites and requests', () => {
     const h = renderSession()
     await enterAsGuest(h)
     expect(h.session().communities.requestsReceived).toEqual({})
-    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c8: 3, c9: 0 } }))
-    expect(h.session().communities.requestsReceived).toEqual({ c8: 3, c9: 0 })
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c7: 1, c8: 3 } }))
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c8: 4, c9: 0 } }))
+    expect(h.session().communities.requestsReceived).toEqual({ c8: 4, c9: 0 })
+    // a count that failed leaves what is known
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', received: { c8: 3 } }))
+    expect(h.session().communities).toMatchObject({ pendingCount: 4, requestsReceived: { c8: 3, c9: 0 } })
     // the section lists only the communities with requests
     act(() => h.driver.emit(invites({ requestsReceived: [{ community: community({ id: 'c9', role: 'owner' }), requests: [person(1)], total: 1 }] })))
     expect(h.session().communities.requestsReceived).toEqual({ c9: 1 })

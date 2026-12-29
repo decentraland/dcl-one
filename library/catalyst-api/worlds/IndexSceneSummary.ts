@@ -10,7 +10,7 @@ title: string, description: string,
  */
 thumbnail?: string, pointers: Array<string>, 
 /**
- * Absent when the metadata has no such key; an explicit `null` is kept.
+ * Absent when the metadata has no such key, or neither a short string nor `null` in it.
  */
 runtimeVersion?: string | null, 
 /**

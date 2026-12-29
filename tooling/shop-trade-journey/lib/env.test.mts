@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { journeyEnv, parseDiscount, parseEnvFile, parseItem, parseToken, parseTopup } from "./env.mts";
+import { journeyEnv, parseDiscount, parseEnvFile, parseItem, parseToken, parseTopup, taggedInbox } from "./env.mts";
 
 describe("parseEnvFile", () => {
   it("reads KEY=value lines, skipping comments and export, stripping quotes", () => {
@@ -52,5 +52,12 @@ describe("parseTopup", () => {
     assert.equal(parseTopup(" 25.5 "), "25.5");
     assert.equal(parseTopup("10000"), "10000");
     for (const bad of ["0", "10001", "1.234", "-5", "1e3", "lots"]) assert.throws(() => parseTopup(bad), /E2E_TOPUP/, bad);
+  });
+});
+
+describe("taggedInbox", () => {
+  it("tags the address, and refuses one with a tag, or none", () => {
+    assert.equal(taggedInbox("tests@example.com", "creator"), "tests+creator@example.com");
+    for (const wrong of [undefined, "", "tests", "tests+a@example.com", "Tests <tests@example.com>"]) assert.throws(() => taggedInbox(wrong, "creator"), /with no \+tag/);
   });
 });

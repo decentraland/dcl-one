@@ -20,6 +20,7 @@ use crate::interfaces::{
 use crate::{Address, PermissionDecision};
 
 use crate::gatekeeper::errors::ApiError;
+use crate::gatekeeper::room_metadata::{AdminRole, end_admin_role_on};
 
 pub const PLATFORM_BANNED_MSG: &str = "Access denied, platform-banned user";
 pub const SCENE_BANNED_MSG: &str = "User is banned from this scene";
@@ -90,6 +91,19 @@ fn scene_admin_id(place_id: &str, admin: &str) -> Uuid {
 fn scene_source(place_id: &str, version: NaiveDateTime) -> String {
     serde_json::to_string(&(place_id, version.and_utc().timestamp_micros()))
         .expect("scene source identity contains a string and integer")
+}
+
+/// Whether `admin`'s grant on `place_id` is active, also for a transaction.
+pub(in crate::gatekeeper) async fn holds_grant(
+    db: impl sqlx::PgExecutor<'_>,
+    place_id: &str,
+    admin: &Address,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
+        .bind(place_id)
+        .bind(admin)
+        .fetch_one(db)
+        .await
 }
 
 #[derive(Clone)]
@@ -193,11 +207,13 @@ impl Moderation {
         Ok(scene_admin_id(place_id, admin.as_str()))
     }
 
+    /// Ends the grant and, with it, the presenter role it carried.
     pub async fn remove_admin(
         &self,
         place_id: &str,
         admin: &Address,
         lobby: Option<&str>,
+        role: Option<&AdminRole<'_>>,
     ) -> Result<u64, ApiError> {
         let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
         let at = super::lobby::prepare(&mut tx, lobby).await?;
@@ -211,6 +227,11 @@ impl Moderation {
         .execute(&mut *tx)
         .await?;
         super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), false, at).await?;
+        if let Some(role) = role
+            && res.rows_affected() > 0
+        {
+            end_admin_role_on(&mut tx, role, admin).await?;
+        }
         tx.commit().await?;
         Ok(res.rows_affected())
     }
@@ -233,13 +254,7 @@ impl Moderation {
 
     /// A database fault is an undetermined authority, not "not an admin".
     pub async fn admin_decision(&self, place_id: &str, admin: &Address) -> PermissionDecision {
-        let found: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
-                .bind(place_id)
-                .bind(admin)
-                .fetch_one(&self.pool)
-                .await;
-        match found {
+        match holds_grant(&self.pool, place_id, admin).await {
             Ok(true) => PermissionDecision::Allowed,
             Ok(false) => {
                 PermissionDecision::refused("signer is not an owner or admin of this scene")
@@ -282,6 +297,8 @@ impl Moderation {
         Ok((rows.into_iter().map(|(addr, _)| addr).collect(), total))
     }
 
+    /// A repeated ban takes the new author and time and asks for the removal
+    /// again; the player gets one notice until an unban.
     pub async fn scene_ban(
         &self,
         place_id: &str,
@@ -293,22 +310,25 @@ impl Moderation {
     ) -> Result<(), ApiError> {
         let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
         let at = super::lobby::prepare(&mut txn, lobby).await?;
-        let version:NaiveDateTime=sqlx::query_scalar("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at")
+        let (version, inserted): (NaiveDateTime, bool) = sqlx::query_as("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at, (xmax = 0)")
             .bind(place_id).bind(banned).bind(banned_by).bind(at).fetch_one(&mut *txn).await?;
         super::super::removal::scene(&mut txn, place_id, banned.as_str(), version, rooms).await?;
-        self.social()?
-            .notify_moderation_notification(
-                &mut txn,
-                &ModerationNotification {
-                    source_id: scene_source(place_id, version),
-                    recipient: banned.clone(),
-                    occurred_at: version,
-                    event: Notice::UserBannedFromScene {
-                        place_title: place_title.into(),
+        let social = self.social()?;
+        if inserted {
+            social
+                .notify_moderation_notification(
+                    &mut txn,
+                    &ModerationNotification {
+                        source_id: scene_source(place_id, version),
+                        recipient: banned.clone(),
+                        occurred_at: version,
+                        event: Notice::UserBannedFromScene {
+                            place_title: place_title.into(),
+                        },
                     },
-                },
-            )
-            .await?;
+                )
+                .await?;
+        }
         super::lobby::apply(
             &mut txn,
             lobby,

@@ -18,6 +18,8 @@
     "library/ui/package.json",
     "library/shop/**",
     "library/web-core/**",
+    "rendering/bevy-explorer/source/crates/collectibles/src/base_wearables.rs",
+    "rendering/bevy-explorer/source/crates/collectibles/src/emotes.rs",
     ".github/workflows/creator-hub-*",
     ".github/actions/creator-hub-*/**",
     "tooling/creator-hub-ci.py",

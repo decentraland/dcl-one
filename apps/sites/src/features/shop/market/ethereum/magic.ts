@@ -4,10 +4,12 @@
 // Decentraland's RPC for Magic: Magic's frame refuses the RPCs it doesn't allow. That client is not the one Sites signs in
 // with or signs Polygon's typed data with, and it never logs out: a sign-out through either of those ends Magic's session,
 // which this one then finds before it signs.
-// Only `eth_signTransaction` is asked, with every field of the transaction the Shop built, so Magic chooses no nonce, fee
-// or RPC and sends nothing: the Shop checks the signed bytes and broadcasts them itself (`sender.ts`). Before each
-// signature the client must still be logged in as the account, on the chain it was made for. A client that this page
-// forgot (another account signed in, a sign-out) answers nothing more: what it signs late is dropped.
+// A step asks only `eth_signTransaction`, with every field of the transaction the Shop built, so Magic chooses no
+// nonce, fee or RPC and sends nothing: the Shop checks the signed bytes and broadcasts them itself (`sender.ts`). An
+// offer asks only `eth_signTypedData_v4`, for the order the Shop built and its offer signer checks
+// (`magicSignTypedData`). Before each signature, a step's or an offer's, the client must still be logged in as the
+// account, on the chain it was made for. A client that this page forgot (another account signed in, a sign-out) answers
+// nothing more: what it signs late is dropped.
 import type { Hex } from "viem";
 
 import { magicAccountState, magicClient, type MagicClient } from "@/data/lib/auth/magic-session";
@@ -68,11 +70,11 @@ function chainIdOf(answer: unknown): number {
 
 /** The client must still be logged in as `account`, on `chainId`. */
 async function prove(client: MagicClient, account: string, chainId: EthereumChainId): Promise<void> {
-  // Only Magic's plain answer that the account isn't logged in ends the sign-in, and only a login answer of exactly `true`
-  // proves it (`magicAccountState`). An answer that says neither refuses as the wallet's failure, and a read that failed
-  // stays as it came.
+  // Only Magic's plain answer that the account isn't logged in (none is, or another is) ends the sign-in, and only a login
+  // answer of exactly `true` proves it (`magicAccountState`). An answer that says neither refuses as the wallet's failure,
+  // and a read that failed stays as it came.
   const state = await magicAccountState(client, account);
-  if (state === "ended") throw new SignInEndedError("Magic's sign-in for this account ended.");
+  if (state === "ended" || state === "another") throw new SignInEndedError("Magic's sign-in for this account ended.");
   if (state !== "current") throw unavailable("Magic's answer about this account's login couldn't be read.");
   if (chainIdOf(await client.rpcProvider.request({ method: "eth_chainId" })) !== chainId) throw unavailable("Magic answered for another chain.");
 }

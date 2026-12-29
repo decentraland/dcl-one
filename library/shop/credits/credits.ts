@@ -168,10 +168,11 @@ export type SignedSession = { walletKind: "web3" | "web2" };
 /** Keep the existing source on the wire for nodes that predate the optional surface detail. */
 export type CreditSurface = "website" | "client" | "mobile" | "in_world";
 
-export function creditOrigin(surface: CreditSurface) {
-  if (surface === "mobile") return { source: "website", shopSurface: surface } as const;
-  if (surface === "in_world") return { source: "client", shopSurface: surface } as const;
-  return { source: surface } as const;
+export function creditOrigin(surface: CreditSurface, shopCheckout?: CreditLineRequest["shopCheckout"]) {
+  const checkout = shopCheckout ? { shopCheckout } : {};
+  if (surface === "mobile") return { source: "website", shopSurface: surface, ...checkout } as const;
+  if (surface === "in_world") return { source: "client", shopSurface: surface, ...checkout } as const;
+  return { source: surface, ...checkout } as const;
 }
 
 /**
@@ -195,12 +196,13 @@ export async function authorizeUsdCreditGroup(
    * refused before anything is signed.
    */
   named?: NamedAuthorization,
+  shopCheckout?: CreditLineRequest["shopCheckout"],
 ): Promise<CreditBatchAuthorization> {
   assertReviewLive(review);
   if (named) assertOperationId(named.operationId);
   const beforeSend = named ? lastCheck(named, review) : undefined;
   return client.authorizations.authorizeGroup(
-    { items: lines, ...creditOrigin(source), ...(named ? { operationId: named.operationId } : {}) },
+    { items: lines, ...creditOrigin(source, shopCheckout), ...(named ? { operationId: named.operationId } : {}) },
     { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
   );
 }
@@ -241,6 +243,7 @@ export async function authorizeUsdCredit(
     creditsCents?: number;
     session?: SignedSession;
     source?: CreditSurface;
+    shopCheckout?: CreditLineRequest["shopCheckout"];
     /** The purchase the request names, and the caller's last check before it is sent (authorizeUsdCreditGroup's `named`). */
     named?: NamedAuthorization;
   } = {},
@@ -258,7 +261,7 @@ export async function authorizeUsdCredit(
     ...(opts.item ?? {}),
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
     ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
-    ...creditOrigin(opts.source ?? "website"),
+    ...creditOrigin(opts.source ?? "website", opts.shopCheckout),
     ...(opts.named ? { operationId: opts.named.operationId } : {}),
   }, signed);
 }
@@ -372,7 +375,7 @@ export async function fetchUserCreditOrders(
   address: string,
   opts: { first?: number; skip?: number } = {},
   client: ShopClient,
-): Promise<{ items: CreditOrder[]; total: number; payouts: Payout[] }> {
+): Promise<{ items: CreditOrder[]; total: number; returned: number; payouts: Payout[] }> {
   const json =
     obj(
       await client.credits.creditOrders<unknown>(address, {
@@ -380,10 +383,11 @@ export async function fetchUserCreditOrders(
         ...(opts.skip != null ? { offset: opts.skip } : {}),
       }),
     ) ?? {};
-  const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
+  const rows = Array.isArray(json.orders) ? json.orders : [];
+  const items = rows.map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
   const earnings = obj(json.earnings);
   const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
-  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), returned: rows.length, payouts };
 }
 
 /** The buyer walked away from a pack checkout. Best-effort and silent: the server expires it anyway. */

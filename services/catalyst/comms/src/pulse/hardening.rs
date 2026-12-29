@@ -72,6 +72,32 @@ impl DisconnectReason {
     pub fn code(self) -> u32 {
         self as u32
     }
+
+    /// The `reason` label of the disconnect series: the variant name in snake case.
+    pub fn label(self) -> &'static str {
+        match self {
+            DisconnectReason::Graceful => "graceful",
+            DisconnectReason::AuthTimeout => "auth_timeout",
+            DisconnectReason::AuthFailed => "auth_failed",
+            DisconnectReason::DuplicateSession => "duplicate_session",
+            DisconnectReason::Banned => "banned",
+            DisconnectReason::ServerFull => "server_full",
+            DisconnectReason::PreAuthIpLimitExhausted => "pre_auth_ip_limit_exhausted",
+            DisconnectReason::PreAuthBudgetExhausted => "pre_auth_budget_exhausted",
+            DisconnectReason::InputRateExceeded => "input_rate_exceeded",
+            DisconnectReason::DiscreteEventRateExceeded => "discrete_event_rate_exceeded",
+            DisconnectReason::InvalidInputField => "invalid_input_field",
+            DisconnectReason::InvalidEmoteField => "invalid_emote_field",
+            DisconnectReason::InvalidTeleportField => "invalid_teleport_field",
+            DisconnectReason::HandshakeReplayRejected => "handshake_replay_rejected",
+            DisconnectReason::InvalidHandshakeField => "invalid_handshake_field",
+            DisconnectReason::PacketCorrupted => "packet_corrupted",
+            DisconnectReason::IpConnectionLimitExceeded => "ip_connection_limit_exceeded",
+            DisconnectReason::SceneListenerIpLimitExceeded => "scene_listener_ip_limit_exceeded",
+            DisconnectReason::InvalidSceneListenerField => "invalid_scene_listener_field",
+            DisconnectReason::SceneListenerGrantRejected => "scene_listener_grant_rejected",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1943,7 +1969,13 @@ mod tests {
         // A refused journal is left as found, its unfinished last line included.
         let torn = b"not a replay record\nS\t17000";
         std::fs::write(&path.0, torn).unwrap();
-        assert!(HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).is_err());
+        // The first open took the lock; a sibling test's forked child can still hold a copy.
+        assert_eq!(
+            HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED)
+                .err()
+                .map(|error| error.kind()),
+            Some(std::io::ErrorKind::InvalidData)
+        );
         assert_eq!(std::fs::read(&path.0).unwrap(), torn);
     }
 
@@ -2110,8 +2142,9 @@ mod tests {
         for contents in ["", "S\t1700000000000\t0xabc\t1700000000000\n"] {
             std::fs::write(dir.journal(), contents).unwrap();
             for initialize in [false, true] {
-                let unverified =
-                    HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, initialize, SIGNED);
+                let unverified = HandshakeReplayPolicy::retained_after_restart(
+                    SKEW, 4, &dir.0, initialize, SIGNED,
+                );
                 assert_eq!(
                     unverified.err().map(|error| error.kind()),
                     Some(std::io::ErrorKind::InvalidData),
@@ -2193,9 +2226,15 @@ mod tests {
             Some(std::io::ErrorKind::NotFound)
         );
         {
-            let mut first =
-                HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, true, SIGNED - 3 * SKEW)
-                    .unwrap();
+            // The refused open above took the lock; a forked child can still hold a copy.
+            let mut first = HandshakeReplayPolicy::retained_after_restart(
+                SKEW,
+                4,
+                &dir.0,
+                true,
+                SIGNED - 3 * SKEW,
+            )
+            .unwrap();
             assert_eq!(
                 first.try_admit(SIGNED, None, "0xabc", &SIGNED.to_string()),
                 Ok(())

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
@@ -142,6 +142,141 @@ describe('ChatView working indicator', () => {
         ],
       });
       expect(screen.queryByRole('status')).toBeNull();
+    });
+  });
+});
+
+describe('ChatView transcript scrolling', () => {
+  const HEIGHT = 1000;
+  const reply = (text: string): AiMessage => ({
+    id: 't1',
+    role: 'assistant',
+    parts: [{ kind: 'text', text }],
+    done: false,
+  });
+  let view: ReturnType<typeof renderChat>;
+  let transcript: HTMLElement;
+
+  beforeAll(() => {
+    setCurrentLocale('en', flatten(en));
+  });
+
+  beforeEach(() => {
+    view = renderChat({ busy: true, messages: [userMessage, reply('One')] });
+    transcript = screen.getByText('One').closest<HTMLElement>('[class*="transcript"]')!;
+    Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT, configurable: true });
+    Object.defineProperty(transcript, 'clientHeight', { value: 200, configurable: true });
+    view.update({ busy: true, messages: [userMessage, reply('One more')] });
+  });
+
+  afterEach(cleanup);
+
+  it('should follow a reply as it is written', () => {
+    view.update({ busy: true, messages: [userMessage, reply('One two')] });
+    expect(transcript.scrollTop).toBe(HEIGHT);
+  });
+
+  describe('when the user scrolls up slowly', () => {
+    const END = HEIGHT - 200;
+
+    it('should stop following within a few pixels of the end', () => {
+      transcript.scrollTop = END - 10;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(END - 10);
+    });
+
+    it('should stop following even if the reply grows before the scroll event', () => {
+      transcript.scrollTop = END - 10;
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(END - 10);
+    });
+
+    it('should follow again once they scroll back down to the end', () => {
+      transcript.scrollTop = END - 100;
+      fireEvent.scroll(transcript);
+      transcript.scrollTop = END - 5;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+  });
+
+  describe('when the panel grows and moves the end up', () => {
+    it('should keep following when the reply grows before the scroll event', () => {
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      Object.defineProperty(transcript, 'scrollHeight', { value: HEIGHT + 20 });
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT + 20);
+    });
+
+    it('should follow again when it brings a user who scrolled up a little to the end', () => {
+      transcript.scrollTop = HEIGHT - 200 - 10;
+      fireEvent.scroll(transcript);
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+
+    it('should keep following', () => {
+      Object.defineProperty(transcript, 'clientHeight', { value: 300 });
+      transcript.scrollTop = HEIGHT - 300;
+      fireEvent.scroll(transcript);
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+  });
+
+  describe('when the user scrolled up', () => {
+    beforeEach(() => {
+      transcript.scrollTop = 100;
+      fireEvent.scroll(transcript);
+    });
+
+    it('should stay where they are reading', () => {
+      view.update({ busy: true, messages: [userMessage, reply('One two')] });
+      expect(transcript.scrollTop).toBe(100);
+    });
+
+    it('should go back to the end when they send another message', () => {
+      view.update({
+        busy: true,
+        messages: [userMessage, reply('One'), { ...userMessage, id: 'u-2' }],
+      });
+      expect(transcript.scrollTop).toBe(HEIGHT);
+    });
+
+    describe('and the assistant asks a question', () => {
+      const asking = (answer?: string): AiMessage => {
+        const message = reply('One');
+        const prompt = {
+          id: 'q1',
+          question: 'Which door?',
+          options: [{ label: 'Wooden' }, { label: 'Metal' }],
+          multiSelect: false,
+          allowOther: false,
+          answer,
+        };
+        return { ...message, parts: [...message.parts, { kind: 'prompt', prompt }] };
+      };
+
+      beforeEach(() => {
+        view.update({ busy: true, messages: [userMessage, asking()] });
+      });
+
+      it('should go back to the end to show it', () => {
+        expect(transcript.scrollTop).toBe(HEIGHT);
+      });
+
+      it('should stay where they are reading if they scroll up again', () => {
+        transcript.scrollTop = 100;
+        fireEvent.scroll(transcript);
+        view.update({ busy: true, messages: [userMessage, asking('Wooden')] });
+        expect(transcript.scrollTop).toBe(100);
+      });
     });
   });
 });

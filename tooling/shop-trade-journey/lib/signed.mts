@@ -30,11 +30,21 @@ export async function signedHeaders(key: Hex, method: string, path: string, now 
   return headers;
 }
 
+async function answered<T>(what: string, res: Response): Promise<T> {
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${what} answered ${res.status}: ${text.slice(0, 300)}`);
+  return JSON.parse(text) as T;
+}
+
 /** POSTs JSON to `url` signed as the key's wallet; throws with the server's answer unless it is 2xx. */
 export async function signedPost<T>(key: Hex, url: string, body: unknown): Promise<T> {
   const headers = await signedHeaders(key, "post", new URL(url).pathname);
-  const res = await fetch(url, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`POST ${new URL(url).pathname} answered ${res.status}: ${text.slice(0, 300)}`);
-  return JSON.parse(text) as T;
+  const res = await fetch(url, { method: "POST", redirect: "error", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+  return answered(`POST ${new URL(url).pathname}`, res);
+}
+
+/** GETs `url` signed as the key's wallet; throws with the server's answer unless it is 2xx. */
+export async function signedGet<T>(key: Hex, url: string): Promise<T> {
+  const { pathname } = new URL(url);
+  return answered(`GET ${pathname}`, await fetch(url, { redirect: "error", headers: await signedHeaders(key, "get", pathname), signal: AbortSignal.timeout(20_000) }));
 }

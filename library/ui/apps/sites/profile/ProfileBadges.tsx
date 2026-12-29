@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import styles from './ProfileBadges.module.css'
+import { profileCopy, type ProfileCopy } from './profile-copy'
 
 export type ProfileBadgeItem = {
   id: string
@@ -24,6 +25,8 @@ type ProfileBadgesProps = {
    * read as "no badges". The caller passes it only when there is no data to show.
    */
   errorText?: string
+  /** The heading, loading and count text; English unless given, so other callers keep their text. */
+  copy?: Pick<ProfileCopy, 'badges' | 'loadingBadges' | 'badgeCount'>
 }
 
 /** The widest the tip gets, padding included: the 240px it had before the dark-bold surface. */
@@ -67,19 +70,25 @@ function Badge({ badge }: { badge: ProfileBadgeItem }) {
 const LOADING_BADGES = 5
 
 /** The member's badges, each with its name, tier, blurb and unlock date on hover or focus. */
-export function ProfileBadges({ badges, loading, emptyText, errorText }: ProfileBadgesProps) {
+export function ProfileBadges({
+  badges,
+  loading,
+  emptyText,
+  errorText,
+  copy = profileCopy.en
+}: ProfileBadgesProps) {
   const listed = !loading && !errorText && badges.length > 0
   return (
     <div className={styles.root}>
-      <h2 className={styles.title}>Badges</h2>
+      <h2 className={styles.title}>{copy.badges}</h2>
       {/* One live region, always mounted, so a screen reader hears how the loading ended. */}
       <p className={listed || loading ? styles.loaded : styles.empty} role="status">
         {loading
-          ? 'Loading badges…'
+          ? copy.loadingBadges
           : errorText
             ? errorText
             : badges.length > 0
-              ? `${badges.length} ${badges.length === 1 ? 'badge' : 'badges'}`
+              ? copy.badgeCount(badges.length)
               : emptyText}
       </p>
       {loading ? (

@@ -20,6 +20,8 @@ vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original)
 }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => auth.state }));
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+
 import type { ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
@@ -54,7 +56,7 @@ function profile(over: Partial<ProfileVM> = {}): ProfileVM {
   return { ...emptyProfile(A), name: "Billyjuice", nameColor: "#ff8362", ...over };
 }
 
-function show(vm: ProfileVM = profile(), { own = false } = {}) {
+function show(vm: ProfileVM = profile(), { own = false, locale }: { own?: boolean; locale?: SitesLocale } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="creations" onTab={vi.fn()}>
@@ -62,11 +64,8 @@ function show(vm: ProfileVM = profile(), { own = false } = {}) {
     </ProfileShell> }],
     { initialEntries: [`/profile/${A}/creations`] },
   );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const app = <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>;
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{app}</SitesLocaleContext.Provider> : app);
   return { client, router };
 }
 
@@ -96,6 +95,11 @@ describe("ProfileCreationsScreen", () => {
       hat = card("Hat 0");
     });
 
+    it("should place the Creations grid directly inside the selected category panel", () => {
+      expect(link.closest("[data-creations]")).not.toBeNull();
+      expect(link.closest("ul")?.parentElement).toBe(screen.getByRole("tabpanel", { name: "Wearables" }));
+    });
+
     it("should link each card to its Shop item", () => {
       expect(link.getAttribute("href")).toBe("/shop/item/0xabc/0");
     });
@@ -112,8 +116,8 @@ describe("ProfileCreationsScreen", () => {
       expect(within(hat).getByRole("heading", { level: 3, name: "Hat 0" })).toBeTruthy();
     });
 
-    it("should show the creator in the profile's own name colour", () => {
-      expect(within(hat).getByText("Billyjuice").style.getPropertyValue("--creator-color")).toBe("#ff8362");
+    it("should leave the creator in the card’s primary text color", () => {
+      expect(within(hat).getByText("Billyjuice").style.getPropertyValue("--creator-color")).toBe("");
     });
 
     it("should show the rarity and the MANA price", () => {
@@ -572,6 +576,20 @@ describe("ProfileCreationsScreen", () => {
     it("should stop at the catalogue's total", () => {
       expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     });
+  });
+
+  it("announces the next page and its failure in Spanish", async () => {
+    const first = Array.from({ length: PROFILE_COLLECTIBLES_PAGE }, (_, n) => creation(n));
+    let fail!: (error: Error) => void;
+    net.fetchProfileCreations
+      .mockResolvedValueOnce(page(first, first.length + 1))
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    show(profile(), { locale: "es" });
+    await user.click(await screen.findByRole("button", { name: "Cargar más" }));
+    expect(await screen.findByText("Cargando más creaciones")).toBeTruthy();
+    fail(new Error("503"));
+    expect(await screen.findByText("No se pudieron cargar más creaciones.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reintentar" })).toBeTruthy();
   });
 
   describe("when Load more is clicked and the next page is loading", () => {

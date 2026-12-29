@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000
+Subject: Hold a glTF file in one buffer while it loads
+Date: 2026-12-22T01:07:57+00:00
+
+---
+diff --git a/crates/bevy_asset/src/io/mod.rs b/crates/bevy_asset/src/io/mod.rs
+index 9f2128016c4b79544252866817a72549c6425c8e..29b9c62f46ae9eeccb9841c0c4ce8ef6abfe9b99 100644
+--- a/crates/bevy_asset/src/io/mod.rs
++++ b/crates/bevy_asset/src/io/mod.rs
+@@ -698,6 +698,12 @@ impl Reader for VecReader {
+         StackFuture::from(async {
+             if self.bytes_read >= self.bytes.len() {
+                 Ok(0)
++            } else if self.bytes_read == 0 && buf.is_empty() {
++                // Hand the bytes over: a copy would hold the file twice until the load ends.
++                *buf = core::mem::take(&mut self.bytes);
++                // An asset that keeps them must not keep the spare capacity of the read too.
++                buf.shrink_to_fit();
++                Ok(buf.len())
+             } else {
+                 buf.extend_from_slice(&self.bytes[self.bytes_read..]);
+                 let n = self.bytes.len() - self.bytes_read;
+@@ -803,3 +809,47 @@ impl Stream for EmptyPathStream {
+         Poll::Ready(None)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{AsyncSeekForwardExt, Reader, VecReader};
++    use alloc::vec::Vec;
++    use futures_lite::future::block_on;
++
++    #[test]
++    fn vec_reader_hands_its_bytes_over_to_an_empty_target() {
++        let bytes = Vec::from([1, 2, 3, 4]);
++        let buffer = bytes.as_ptr();
++        let mut reader = VecReader::new(bytes);
++        let mut target = Vec::new();
++        assert_eq!(block_on(reader.read_to_end(&mut target)).unwrap(), 4);
++        assert_eq!(target, [1, 2, 3, 4]);
++        assert_eq!(target.as_ptr(), buffer);
++        assert_eq!(block_on(reader.read_to_end(&mut target)).unwrap(), 0);
++        assert_eq!(target, [1, 2, 3, 4]);
++    }
++
++    #[test]
++    fn vec_reader_hands_over_no_spare_capacity() {
++        let mut bytes = Vec::with_capacity(64);
++        bytes.extend([1, 2, 3, 4]);
++        let mut target = Vec::new();
++        block_on(VecReader::new(bytes).read_to_end(&mut target)).unwrap();
++        assert_eq!(target, [1, 2, 3, 4]);
++        assert_eq!(target.capacity(), 4);
++    }
++
++    #[test]
++    fn vec_reader_appends_to_a_target_and_reads_from_its_position() {
++        let mut target = Vec::from([9]);
++        let mut reader = VecReader::new(Vec::from([1, 2, 3, 4]));
++        assert_eq!(block_on(reader.read_to_end(&mut target)).unwrap(), 4);
++        assert_eq!(target, [9, 1, 2, 3, 4]);
++
++        let mut target = Vec::new();
++        let mut reader = VecReader::new(Vec::from([1, 2, 3, 4]));
++        block_on(reader.seek_forward(3)).unwrap();
++        assert_eq!(block_on(reader.read_to_end(&mut target)).unwrap(), 1);
++        assert_eq!(target, [4]);
++    }
++}
+diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
+index ba1d64963f1280adb208b929e057e822cdaa915d..b158800476db50f350014113a23063e7ba26e5ff 100644
+--- a/crates/bevy_gltf/src/loader/mod.rs
++++ b/crates/bevy_gltf/src/loader/mod.rs
+@@ -307,7 +307,7 @@ impl AssetLoader for GltfLoader {
+         let mut bytes = Vec::new();
+         reader.read_to_end(&mut bytes).await?;
+ 
+-        load_gltf(self, &bytes, load_context, settings).await
++        load_gltf(self, bytes, load_context, settings).await
+     }
+ 
+     fn extensions(&self) -> &[&str] {
+@@ -328,11 +328,20 @@ impl AssetLoader for GltfLoader {
+ ///   cannot decode, and the load fails with an error naming the extension. The host repairs
+ ///   such a file by decoding those primitives and reloads it; a file that only lists the
+ ///   extension has nothing to decode, so its accessors stay zero-filled.
+-fn parse_gltf(bytes: &[u8]) -> Result<gltf::Gltf, GltfError> {
++/// - The BIN chunk keeps the file's buffer. A copy would hold a large file twice.
++fn parse_gltf(mut bytes: Vec<u8>) -> Result<gltf::Gltf, GltfError> {
+     use gltf::json::validation::Error;
++    /// The file header and the header of each chunk before the BIN chunk's data.
++    const GLB_HEADERS: usize = 12 + 8 + 8;
+     const HANDLED_REQUIRED: [&str; 2] = ["EXT_texture_webp", "KHR_mesh_quantization"];
+-    let gltf = match gltf::Gltf::from_slice(bytes) {
+-        Ok(gltf) => gltf,
++    let glb = bytes
++        .starts_with(b"glTF")
++        .then(|| gltf::Glb::from_slice(&bytes))
++        .transpose()?;
++    let json = glb.as_ref().map_or(bytes.as_slice(), |glb| &glb.json);
++    let root = || gltf::json::deserialize::from_slice(json).map_err(gltf::Error::from);
++    let document = match gltf::Document::from_json(root()?) {
++        Ok(document) => document,
+         Err(gltf::Error::Validation(errors))
+             if errors.iter().all(|(path, error)| {
+                 matches!(error, Error::Unsupported)
+@@ -342,14 +351,13 @@ fn parse_gltf(bytes: &[u8]) -> Result<gltf::Gltf, GltfError> {
+                         .any(|ext| path.0.ends_with(&format!(" = \"{ext}\"")))
+             }) =>
+         {
+-            gltf::Gltf::from_slice_without_validation(bytes)?
++            gltf::Document::from_json_without_validation(root()?)
+         }
+         Err(e) => return Err(e.into()),
+     };
+     const DRACO: &str = "KHR_draco_mesh_compression";
+-    if gltf.document.extensions_used().any(|ext| ext == DRACO) {
+-        if let Some(accessor) = gltf
+-            .document
++    if document.extensions_used().any(|ext| ext == DRACO) {
++        if let Some(accessor) = document
+             .meshes()
+             .flat_map(|mesh| mesh.primitives())
+             .filter(|primitive| primitive.extension_value(DRACO).is_some())
+@@ -362,7 +370,16 @@ fn parse_gltf(bytes: &[u8]) -> Result<gltf::Gltf, GltfError> {
+             return Err(GltfError::DracoCompressed(accessor.index()));
+         }
+     }
+-    Ok(gltf)
++    let bin = glb.and_then(|glb| {
++        let start = GLB_HEADERS + glb.json.len();
++        glb.bin.map(|bin| start..start + bin.len())
++    });
++    let blob = bin.map(|bin| {
++        bytes.truncate(bin.end);
++        bytes.drain(..bin.start);
++        bytes
++    });
++    Ok(gltf::Gltf { document, blob })
+ }
+ 
+ /// The node an animation channel animates, or why the channel is skipped. The gltf crate
+@@ -511,9 +528,9 @@ fn animated_node<'a>(
+ }
+ 
+ /// Loads an entire glTF file.
+-async fn load_gltf<'a, 'b, 'c>(
++async fn load_gltf<'b, 'c>(
+     loader: &GltfLoader,
+-    bytes: &'a [u8],
++    bytes: Vec<u8>,
+     load_context: &'b mut LoadContext<'c>,
+     settings: &'b GltfLoaderSettings,
+ ) -> Result<Gltf, GltfError> {
+@@ -2826,12 +2843,12 @@ mod test {
+         let draco = r#"["KHR_draco_mesh_compression"]"#;
+         let compressed =
+             r#"{ "KHR_draco_mesh_compression": { "bufferView": 0, "attributes": { "POSITION": 0 } } }"#;
+-        assert!(super::parse_gltf(json("[]", "{}").as_bytes()).is_ok());
++        assert!(super::parse_gltf(json("[]", "{}").into_bytes()).is_ok());
+         assert!(
+-            super::parse_gltf(json(draco, "{}").as_bytes()).is_ok(),
++            super::parse_gltf(json(draco, "{}").into_bytes()).is_ok(),
+             "draco listed, no primitive compressed"
+         );
+-        let error = super::parse_gltf(json(draco, compressed).as_bytes())
++        let error = super::parse_gltf(json(draco, compressed).into_bytes())
+             .err()
+             .expect("a draco primitive's accessor without data fails");
+         assert!(
+@@ -3183,7 +3200,7 @@ mod test {
+ 
+     /// `json` parsed as the loader parses it, then through `prefer_extension_sources`.
+     fn parse_basisu(json: &str) -> gltf::Gltf {
+-        super::prefer_extension_sources(super::parse_gltf(json.as_bytes()).unwrap())
++        super::prefer_extension_sources(super::parse_gltf(json.as_bytes().to_vec()).unwrap())
+     }
+ 
+     /// The image index texture `texture` samples.
+@@ -3378,7 +3395,8 @@ mod test {
+                     {"source": 0, "sampler": 1}
+                 ],
+                 "materials": [{"normalTexture": {"index": 2}}]
+-            }"#,
++            }"#
++            .to_vec(),
+         )
+         .unwrap();
+         let linear_textures = super::get_linear_textures(&gltf.document);
+@@ -3414,4 +3432,32 @@ mod test {
+             assert_eq!(path(plain, texture), Path::new("models/tex.png"));
+         }
+     }
++
++    // the chunk's data moves inside the file's buffer: no allocation holds it a second time
++    #[test]
++    fn the_bin_chunk_keeps_the_files_buffer() {
++        let glb = |bin: Option<&'static [u8]>| {
++            gltf::binary::Glb {
++                header: gltf::binary::Header {
++                    magic: *b"glTF",
++                    version: 2,
++                    length: 0,
++                },
++                json: br#"{"asset":{"version":"2.0"}}"#.as_slice().into(),
++                bin: bin.map(Into::into),
++            }
++            .to_vec()
++            .unwrap()
++        };
++        let bytes = glb(Some(&[1, 2, 3, 4, 5, 6, 7, 8]));
++        let buffer = bytes.as_ptr();
++        let blob = super::parse_gltf(bytes).unwrap().blob.unwrap();
++        assert_eq!(blob, [1, 2, 3, 4, 5, 6, 7, 8]);
++        assert_eq!(blob.as_ptr(), buffer);
++
++        assert!(super::parse_gltf(glb(None)).unwrap().blob.is_none());
++        let mut truncated = glb(Some(&[1, 2, 3, 4]));
++        truncated.pop();
++        assert!(super::parse_gltf(truncated).is_err());
++    }
+ }

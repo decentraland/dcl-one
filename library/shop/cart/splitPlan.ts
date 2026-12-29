@@ -1,9 +1,13 @@
 // How Credits and MANA pay one cart together: which lines Credits pay whole (K), which one line, if any, Credits and MANA
-// pay together (S), and which lines MANA pays (M). Deterministic and in cart order; it is not the best split, only a stable
-// one. The host runs the parts and works out S's MANA amounts from the sale's exact price; this module only places lines.
+// pay together (S), and which lines MANA pays (M). Deterministic and in cart order, except that lines MANA can't pay whole
+// (below) are placed first, the cheapest first; it is not the best split, only a stable one. The host runs the parts and
+// works out S's MANA amounts from the sale's exact price; this module only places lines.
 //
 // A line's cost in Credits is what partitionCart charges for it: each unit's quote up to the next whole credit, times its
 // units. S's Credits part is the whole credits left, against the line's unit quote as quoted (not rounded up).
+//
+// The host sends every part through the relay, so a line below the relay's minimum price is never in M: Credits pay it
+// whole or, as S, a part of it.
 
 import {
   addCents,
@@ -17,6 +21,7 @@ import {
 } from "../model/money";
 import { offerQuote } from "../model/purchase";
 import { hasWallet, type PaymentMethod, type Session } from "../model/settlement";
+import { belowRelayMinimum } from "../payment/rule";
 import { lineUnits, partitionCart, type CartGroup, type LineRefusal, type PricedLine } from "./partition";
 
 export type CartSplitLine = {
@@ -43,7 +48,7 @@ export type CartSplitRefusal =
   /** Only a session with a web3 wallet pays MANA, so only it can have a split. */
   | { reason: "noWallet" }
   | { reason: "duplicateLine"; lineId: string }
-  /** Neither Credits nor MANA can pay this line: the cart has no split. */
+  /** Neither Credits nor MANA can pay this line, or not with the Credits left for it: the cart has no split. */
   | { reason: "noMethod"; lineId: string }
   /** The lines only Credits can pay cost more than the balance. */
   | { reason: "creditsShort"; required: UsdCents; balance: UsdCents }
@@ -117,7 +122,16 @@ export function planCartSplit(priced: PricedLine[], session: Session, balances: 
   const lanes = priced.map((entry) => {
     const byCredits = alone(entry, "credits", session);
     const byMana = alone(entry, "mana", session);
-    return { entry, cost: byCredits.charged, manaPays: byMana.pays, overflow: byCredits.overflow || byMana.overflow };
+    const quote = entry.offer ? offerQuote(entry.offer, "credits") : null;
+    const canSplit = byMana.pays && lineUnits(entry.line) === 1 && entry.offer?.splittable === true && quote?.method === "credits";
+    return {
+      entry,
+      cost: byCredits.charged,
+      manaPays: byMana.pays && !(entry.offer && belowRelayMinimum(entry.offer)),
+      /** The price it is split against: null where it cannot be (several units, a price the node does not split). */
+      splitAt: canSplit ? quote.quoted : null,
+      overflow: byCredits.overflow || byMana.overflow,
+    };
   });
   const none = lanes.find((l) => l.cost === null && !l.manaPays);
   if (none) return no(none.overflow ? { reason: "overflow" } : { reason: "noMethod", lineId: none.entry.line.id });
@@ -126,17 +140,19 @@ export function planCartSplit(priced: PricedLine[], session: Session, balances: 
   const given = balances.creditsBalance;
   const balance = Number.isSafeInteger(given) && given > 0 ? given : ZERO_CENTS;
   let required: UsdCents | null = ZERO_CENTS;
-  for (const { cost, manaPays } of lanes) {
-    if (cost !== null && !manaPays && required !== null) required = addCents(required, cost);
+  for (const { cost, manaPays, splitAt } of lanes) {
+    if (cost !== null && !manaPays && splitAt === null && required !== null) required = addCents(required, cost);
   }
   if (required === null) return no({ reason: "overflow" });
   if (required > balance) return no({ reason: "creditsShort", required, balance });
   let left = subCents(balance, required)!;
 
-  const credits: PricedLine[] = [];
+  const paidWhole = new Set<PricedLine>();
   const mana: PricedLine[] = [];
   let split: CartSplitLine | null = null;
-  // Then, in cart order: a line whose cost fits what is left goes to Credits. The first that does not fit and can be split
+  // Then the lines MANA can pay only a part of, the cheapest first: at most one of them is split, the dearest.
+  const partly = lanes.filter((l) => !l.manaPays && l.splitAt !== null).sort((a, b) => a.cost! - b.cost!);
+  // Then the others, in cart order: a line whose cost fits what is left goes to Credits. The first that does not fit and can be split
   // takes the whole credits left, and MANA pays every line after it. One that cannot be split (several units, a price the
   // node does not split) goes to MANA, and the walk goes on.
   // The walk does not count a Credits group's units, on purpose. A line the balance covers goes to Credits even if its group
@@ -144,31 +160,28 @@ export function planCartSplit(priced: PricedLine[], session: Session, balances: 
   // unasked. So the result is not monotonic in the balance: more Credits can mean no plan where fewer would send that line to
   // MANA and give one. The in-world cart never meets this: it holds at most `MAX_PURCHASE_UNITS` units (`cart/lines.ts`),
   // the same 30.
-  for (const { entry, cost, manaPays } of lanes) {
-    if (cost !== null && !manaPays) {
-      credits.push(entry);
+  for (const { entry, cost, manaPays, splitAt } of [...partly, ...lanes.filter((l) => !partly.includes(l))]) {
+    if (!manaPays && splitAt === null) {
+      paidWhole.add(entry);
       continue;
     }
-    if (cost === null || split) {
-      mana.push(entry);
-      continue;
-    }
-    if (cost <= left) {
-      credits.push(entry);
-      left = subCents(left, cost)!;
-      continue;
-    }
-    const quote = entry.offer ? offerQuote(entry.offer, "credits") : null;
-    if (lineUnits(entry.line) === 1 && entry.offer?.splittable === true && quote?.method === "credits") {
-      const leg = splitLeg(left, quote.quoted);
+    if (cost !== null && !split) {
+      if (cost <= left) {
+        paidWhole.add(entry);
+        left = subCents(left, cost)!;
+        continue;
+      }
+      const leg = splitAt === null ? null : splitLeg(left, splitAt);
       if (leg !== null) {
-        split = { lineId: entry.line.id, legCents: leg, priceCents: quote.quoted };
+        split = { lineId: entry.line.id, legCents: leg, priceCents: splitAt! };
         left = subCents(left, leg)!;
         continue;
       }
     }
+    if (!manaPays) return no({ reason: "noMethod", lineId: entry.line.id });
     mana.push(entry);
   }
+  const credits = priced.filter((entry) => paidWhole.has(entry));
 
   if (credits.length === 0 && !split) return no({ reason: "noCreditsPart" });
   if (mana.length === 0 && !split) return no({ reason: "noManaPart" });

@@ -81,7 +81,6 @@ chain_index = [
   "shop.third_party_registry_event",
 ]
 comms = [
-  "content.active_pointers",
   "content.deployments",
   "explore.place",
   "explore.place_indexed",
@@ -146,6 +145,7 @@ explore = [
   "land_authz.index_cursor",
   "land_authz.token_right",
   "meta.projection_revisions",
+  "ops.abgen_conversion",
   "ops.asset_bundle_manifests",
   "ops.file_publications",
   "ops.imposter_bakes",
@@ -186,7 +186,6 @@ root = [
   "content.snapshots",
   "explore.mirror_state",
   "explore.place_visit_totals",
-  "explore_api.mirror_passes",
   "land_authz.index_cursor",
   "shop.chain_cursor",
   "shop.mirror_state",
@@ -216,17 +215,15 @@ shared = [
   "social.user_bans",
 ]
 shop = [
-  "camera_reel.photo_events",
   "content.active_pointers",
   "content.deployments",
-  "explore.event",
-  "explore.mirror_state",
   "land_authz.authz_event",
   "land_authz.estate_land",
   "land_authz.index_cursor",
   "land_authz.token_name_rank",
   "land_authz.token_rank",
   "land_authz.token_right",
+  "meta.projection_revisions",
   "ops.admin_audit",
   "social.notifications",
   "social.subscriptions",
@@ -276,14 +273,14 @@ worlds = [
 [upward]
 "builder -> shop" = "reads: the Polygon catalogue and its mirror state, for a collection's chain state (AGENTS.md, builder)"
 "chain_index -> shop" = "keeps: the chain indexes write the catalogue, committee, third-party and curation repair tables that shop and builder read"
-"comms -> social" = "keeps: the gatekeeper's room, webhook, island, moderation, report, stream, voice and World password admission tables live in the social schema; it also locks social.communities for a community voice chat"
+"comms -> social" = "keeps: the gatekeeper's room, webhook, island, moderation, report, stream, voice and World password admission tables live in the social schema; it also locks social.communities for a community voice chat and reads there whether the community is still open"
 "comms -> worlds" = "reads: the world row an admission locks and the world scene a stream key binds to"
 "content -> social" = "triggers: each insert of a profile deployment runs Social's function that queues its profile image job, while a profile-images worker was seen in the last seven days (AGENTS.md, social)"
 "content -> worlds" = "reads: a legacy thumbnail hash's blob, to serve it from /contents"
 "explore -> root" = "reads: the presence archive's latest visitors and occupancy for place visits; keeps: the file publication ledger of the asset-bundle and imposter mounts (ADR 2026-11-24 node volume layout)"
-"explore -> shop" = "reads: a collection item's name and image, for the OpenSea metadata resolver"
+"explore -> shop" = "reads: a collection item's name, image and supplies, for the OpenSea metadata resolver"
 "explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (AGENTS.md, explore); triggers: each write of a local event runs Social's community ranking functions"
-"explore -> worlds" = "reads: world scenes and their identities for place identities, and whether this node hosts a world"
+"explore -> worlds" = "reads: world scenes and their identities for place identities, whether this node hosts a world, the names of the worlds it holds, and the world row that an operator's decision on a scene locks"
 "jobs -> root" = "keeps: the job lease fence row a fenced transaction checks"
 "land_authz -> shop" = "reads: LAND data names, to rank tokens by name; triggers: writes to its right and event tables run Shop's account listing capture, and a truncate of its right, event, estate or cursor table runs Shop's reset guard"
 "message_router -> social" = "reads: a community's members and state, for a packet's audience (AGENTS.md, comms)"
@@ -322,4 +319,5 @@ worlds = [
   "land_authz.order_long_names",
   "land_authz.rank_land_name",
 ]
+"shop.moderated_assets" = ["meta.advance_projection_revision"]
 "worlds.world_scenes" = ["explore.clear_world_removal_admin_keys"]

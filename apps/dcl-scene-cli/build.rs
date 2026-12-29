@@ -1,6 +1,8 @@
 use std::io::Result;
 use std::path::{Path, PathBuf};
 
+#[path = "src/pinned_download.rs"]
+mod pinned_download;
 #[path = "src/play_embed_select.rs"]
 mod play_embed_select;
 
@@ -509,12 +511,7 @@ fn fetch_pinned_abgen(lock: &AbgenLock) -> Result<PathBuf> {
         lock.version,
         cache.display()
     );
-    let status = std::process::Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "--retry-delay", "2", "-o"])
-        .arg(&archive)
-        .arg(&url)
-        .status();
-    match status {
+    match pinned_download::download(&url, &archive) {
         Ok(s) if s.success() => {}
         other => {
             let _ = std::fs::remove_file(&archive);
@@ -646,12 +643,7 @@ fn fetch_pinned_basisu(lock: &ReleaseLock, name: &str, sha: &str) -> Result<Path
         lock.version,
         cache.display()
     );
-    let status = std::process::Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "--retry-delay", "2", "-o"])
-        .arg(&part)
-        .arg(&url)
-        .status();
-    match status {
+    match pinned_download::download(&url, &part) {
         Ok(s) if s.success() => {}
         other => {
             let _ = std::fs::remove_file(&part);
@@ -806,12 +798,7 @@ fn fetch_pinned_livekit(lock: &ReleaseLock, asset: &str, bin_name: &str) -> Resu
         lock.version,
         cache.display()
     );
-    let status = std::process::Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "--retry-delay", "2", "-o"])
-        .arg(&archive)
-        .arg(&url)
-        .status();
-    match status {
+    match pinned_download::download(&url, &archive) {
         Ok(s) if s.success() => {}
         other => {
             let _ = std::fs::remove_file(&archive);

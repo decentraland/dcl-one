@@ -186,11 +186,13 @@ push replaces that pull request's running run. Image and headless publishers run
 main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
 matrix and artifacts before publishing. The launcher takes its version from the platform packages
 it pins (the four required ones, and Linux ARM64 when it was built and published), never the
-callback run ID. The Linux ARM64 headless lane, package and image,
-is optional until it has passed on main once: when it fails, the four other packages and the
-AMD64 headless image still publish, without ARM64. Seven places declare that and must change
-together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
-`consumer_source` (`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
+callback run ID. The Linux ARM64 headless package and image are optional until the lane passes
+on main once. A missing ARM64 package or a failed ARM64 publish still lets the four required
+packages ship. If the build supplies an invalid ARM64 archive, validation stops the entire
+npm release before any platform package is published. The AMD64 headless image can still
+publish independently. When ARM64 becomes required, update all seven declarations together.
+These include `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in `consumer_source`
+(`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
 `OPTIONAL_PLATFORMS` in `tooling/image-publish.py`, `continue-on-error` in
 `bevy-explorer-headless-build.yml`, the `linux-arm64` publish in `bevy-explorer-headless.yml`, and
 the `headless-arm64` gate and the two `continue-on-error` lines in `bevy-explorer-images.yml`. The
