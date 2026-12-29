@@ -634,6 +634,11 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
         .await;
     let eth_token = fx.token(1, 1).await;
     fx.own_nft("ethereum", ETH, &eth_token, HOLDER).await;
+    fx.sql(&format!(
+        "UPDATE shop.nft SET wearable_id = '1', issued_id = 1 \
+         WHERE network = 'ethereum' AND contract_address = '{ETH}' AND token_id = {eth_token}"
+    ))
+    .await;
     let eth_nft = fx
         .nft_order(
             "ethereum",

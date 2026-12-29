@@ -627,6 +627,26 @@ pub(super) async fn backed_resale(
     .unwrap();
 }
 
+/// An Ethereum collection resale with the wearable name and serial from its Issue.
+pub(super) async fn backed_ethereum_wearable(
+    pool: &PgPool,
+    contract: &str,
+    token: &str,
+    wearable: &str,
+) {
+    backed_resale(pool, "ethereum", 1, contract, token).await;
+    sqlx::query(
+        "UPDATE shop.nft SET wearable_id = $3, issued_id = $2::text::numeric \
+         WHERE network = 'ethereum' AND contract_address = $1 AND token_id = $2::text::numeric",
+    )
+    .bind(contract)
+    .bind(token)
+    .bind(wearable)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// An open primary listing of `item` at `contract` on `network` (`ETHEREUM`
 /// or `MATIC`), signed by the item's creator there, for `price` wei of
 /// USD-pegged MANA. Returns the trade's id.

@@ -1612,7 +1612,7 @@ mod tests {
         let pk_pred = "(i.network, i.contract_address, i.item_id) IN (SELECT k.network, k.contract_address, k.item_id::numeric FROM unnest($4::text[], $5::text[], $6::text[]) AS k(network, contract_address, item_id))";
         assert_eq!(
             sql.matches(pk_pred).count(),
-            3,
+            4,
             "every branch pushes the PK filter into shop.items: {sql}"
         );
         assert!(
@@ -1639,7 +1639,7 @@ mod tests {
         )
         .sql;
         for q in [&empty, &malformed] {
-            assert_eq!(q.matches(" AND FALSE").count(), 3, "{q}");
+            assert_eq!(q.matches(" AND FALSE").count(), 4, "{q}");
             assert!(!q.contains("k.item_id::numeric"), "{q}");
         }
     }
