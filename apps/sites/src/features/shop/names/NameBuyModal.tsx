@@ -845,7 +845,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             </div>
           )}
           {phase === "success" ? (
-            <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+            // A NAME lands on Ethereum, whose index shows it in My Items only minutes later.
+            <p className={styles.doneText}>Your purchase was successful! {name} is on its way to your wallet and shows in My Items in a few minutes.</p>
           ) : phase === "approval-pending" ? (
             <p className={styles.doneText} role="status">
               {APPROVAL_STILL_PENDING} You can also close this and buy it later.
