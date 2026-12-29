@@ -43,7 +43,7 @@ const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 120n * 
 const acts = () => ({ refresh: vi.fn(), confirm: vi.fn(), confirmFee: vi.fn() });
 let did: ReturnType<typeof acts>;
 const show = (over: Partial<EthereumPurchaseView> = {}) => {
-  hook.view = { funds: FUNDS, review: REVIEW, usd: undefined, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
+  hook.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 
 const LISTING: NonNullable<Props["listing"]> = { tradeId: null, chainId: 1, contractAddress: net.land, tokenId: "42", price: (120n * MANA) as ManaWei, quoted: (120n * MANA) as ManaWei, orderId: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[1]!.address };
@@ -126,6 +126,12 @@ describe("EthereumPay", () => {
     expect(did.confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Authorize and buy" }));
     expect(did.confirm).toHaveBeenCalledOnce();
+  });
+
+  it("should show the network fee in USD too on its checks once ETH/USD is known", () => {
+    show({ usd: { mana: null, eth: { rate: 340_012_345_678n, decimals: 8 } } });
+    mount();
+    expect(screen.getByText("ETH for the network fee").closest("li")).toHaveTextContent(/About [\d.]+ ETH \(≈ \$[\d,.]+\) Up to [\d.]+ ETH · you have/);
   });
 
   it("should read the balances again after buying MANA", () => {

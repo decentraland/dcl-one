@@ -4,7 +4,7 @@ The visual language for the two UIs in this repo: the **`@dcl/inspector`** web U
 
 **Scope: two systems, one boundary.** Creator Hub renders the inspector inside an `<iframe>`, and no token crosses that boundary. Inspector code uses only the `vars.css` tokens documented in most of this file. Creator Hub renderer code uses only the ui3 atoms and the tokens in `theme.css` and `ui3-bridge.css` ([Creator Hub (renderer)](#creator-hub-renderer)). Don't import renderer tokens into the inspector, and don't apply `vars.css` to Creator Hub.
 
-**The UI moves to `library/ui`.** The components the inspector and Creator Hub share with other apps move to dcl-one's [`library/ui`](../../../library/ui) and are imported from `@dcl/one-ui` ([ADR](../../../docs/adr/2026-11-24-library-ui-single-source.md)). Today the renderer and the inspector use the atoms in `packages/creator-hub/renderer/src/atoms` and token names follow ui3's ([Token naming](#token-naming)). Until a component moves, this file documents the current inspector and Creator Hub, and Figma still wins where it draws.
+**The UI moves to `library/ui`.** The components the inspector and Creator Hub share with other apps move to dcl-one's [`library/ui`](../../../library/ui) and are imported from `@dcl/one-ui` ([ADR](../../../docs/adr/2026-11-24-library-ui-single-source.md)). Today the renderer takes the tooltip and the LAND maps from it, and the inspector the icons and the tooltip; the rest uses the atoms in `packages/creator-hub/renderer/src/atoms`. Token names follow ui3's ([Token naming](#token-naming)). Until a component moves, this file documents the current inspector and Creator Hub, and Figma still wins where it draws.
 
 **Not our brand kit.** Anthropic brand assets (Poppins/Lora, orange `#d97757`, etc.) and the `brand-guidelines` skill do **not** apply to this codebase. The inspector's brand is Decentraland: pink `--primary-main #ff2d55`, the cyan UI-Designer accent, and Inter.
 
@@ -671,7 +671,7 @@ Read October 28, 2026 from the Icons page (`20450:15495`). Three frames, `Genera
 
 #### The icon library (code)
 
-**Code: not built.** `main` has no icon library: no `@dcl/inspector/icons`, no `createIconSet`, no `Icons/figma` modules and no `pnpm run generate:icons`. Each surface draws its own glyphs (`react-icons`, the Material drawings of `/@/atoms/icons-material` and a few hand-made SVGs), so no surface shows the Figma set as drawn: drift. The rules, the steps and the decisions below are the user's design for a library, and nothing in code follows them yet.
+**Code: not built.** `main` has no icon library: no `@dcl/inspector/icons`, no `createIconSet`, no `Icons/figma` modules and no `pnpm run generate:icons`. The inspector takes some of its icons from `@dcl/one-ui`. Every other glyph is the surface's own (`react-icons`, the Material drawings of `/@/atoms/icons-material` and a few hand-made SVGs), so no surface shows the whole Figma set as drawn: drift. The rules, the steps and the decisions below are the user's design for a library, and nothing in code follows them yet.
 
 The design: one library, exported from `@dcl/inspector` (`packages/inspector/src/components/Icons/figma/`, entry `src/icons.ts`); The package exports a builder, `createIconSet(createSvgIcon)` (`@dcl/inspector/icons`); each world binds it with its own factory in its own module, and call sites import from that module: `packages/inspector/src/components/Icons/figma` in the inspector, `/@/components/Icons/figma` (`packages/creator-hub/renderer/src/components/Icons/figma/`) in Creator Hub. It follows MUI's icon API, with Figma's values.
 
@@ -691,7 +691,7 @@ The design: one library, exported from `@dcl/inspector` (`packages/inspector/src
 
 1. Export the main component **at its frame** (Copy as SVG on the component, or the MCP's per-icon SVG): a 24 × 24 or 16 × 16 root, never cropped to the glyph. If the export comes back as an inner group (`list-all`, `custom-item-outline`, `layout-warning`, `magnet`, `Collapse/ExpandHorizontally` do), re-wrap it at the offsets the design context gives.
 2. Save it in `components/Icons/figma/svg/` as `<CodeName>.svg`, or `<CodeName>.small.svg` for the small drawing of a symbol already in the library. Leave the colours as exported: the generator turns White and Snow into `currentColor` (never inside a `<mask>`) and keeps any other colour.
-3. Run `npm run generate:icons` in `packages/inspector` and commit the SVG with the regenerated module.
+3. Run `pnpm run generate:icons` in `packages/inspector` and commit the SVG with the regenerated module.
 4. Use it: `import { Edit } from '…/components/Icons/figma'` in the inspector, `import { Edit } from '/@/components/Icons/figma'` in Creator Hub (after `make build-inspector`), aliased where the name clashes (`Edit as EditIcon`), with the box the board draws. `fontSize` picks the drawing and the box; where a board draws an off-step box, CSS `font-size` resizes the box without changing the drawing: the Viewport Toolbar's kebab is `<Kebab fontSize="inherit" />` in a 16px context (the large drawing at 16), AddVariant's is `<Variable fontSize="small" />` in a 12px box (the compact drawing at 18 × ⅔).
 5. A glyph Figma doesn't draw is a gap for design, not a reason to borrow another icon.
 
@@ -2454,7 +2454,7 @@ Set `21028:16819`, 2 variants (`Off` `21028:16827`, `On` `21028:16820`). Size 33
 
 ### Devices (UI Editor — PropertiesSubsections)
 
-Set `21028:16830`, 2 variants (`Off` `21028:16836`, `On` `21028:16831`). Size 332 × 143; `Off` is Fixed 292 × Hug 20, `On` Fixed 292 × Hug 45. Read October 27, 2026. Code: main · the device-variant section of `PropertyPanel` (platform variants are a recognised construct — see CLAUDE.md) · Creator Hub none.
+Set `21028:16830`, 2 variants (`Off` `21028:16836`, `On` `21028:16831`). Size 332 × 143; `Off` is Fixed 292 × Hug 20, `On` Fixed 292 × Hug 45. Read October 27, 2026. Code: main · the device-variant section of `PropertyPanel` (platform variants are a recognised construct — see `docs/inspector-gotchas.md`) · Creator Hub none.
 
 Figma draws the Desktop / Mobile pair as `ToggleLabel` chips (20 tall, 6px radius, Blue Dark 3 when selected), not as the 16 × 16 `ViewModeToggle` set. The `PropertyPanel` Device Variants row follows this set as drawn; `ViewModeToggle` governs only the canvas's own device pair and the HUD / safe-area toggles.
 
@@ -2475,7 +2475,7 @@ Figma draws the Desktop / Mobile pair as `ToggleLabel` chips (20 tall, 6px radiu
 
 Set `21028:16839`, 4 variants (`Property 1` = Paint `21028:16840`, Image `21028:16857`, Avatar `21028:16877`, None `21028:16890`). Size 332 × 307. Read October 27, 2026. Code: main · inspector `PropertyPanel/FillField` (Colour / Image / Avatar) · Creator Hub none.
 
-Fill 290, padding L / R 10: Paint vertical Hug 52 gap 6; Image vertical Hug 111 gap 12 (adds scale type and image source); Avatar Hug 52 gap 6 (user id); None horizontal Hug 20 gap 10. **No video variant — the react-ecs authoring type has none** (see CLAUDE.md). Figma's mode control draws five cells, Video among them, in all four variants; the code offers Colour, Image and Avatar.
+Fill 290, padding L / R 10: Paint vertical Hug 52 gap 6; Image vertical Hug 111 gap 12 (adds scale type and image source); Avatar Hug 52 gap 6 (user id); None horizontal Hug 20 gap 10. **No video variant — the react-ecs authoring type has none** (see `docs/inspector-gotchas.md`). Figma's mode control draws five cells, Video among them, in all four variants; the code offers Colour, Image and Avatar.
 
 | Part | Fill | Border | Radius | Text | Glyph | Padding / gap / size | Inspector token |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -4082,7 +4082,7 @@ Code that doesn't follow Figma or these conventions yet. Every row is open: no P
 | Tokens | Tokens with no consumers: `--dcl-dark`, `--dcl-hover` (Creator Hub); `--borderWidth-strong` (no ui3 equivalent, so it keeps its name) | token files | the token-naming work | open |
 | Button-Contained-Text (Buttons) | 17 raw ui2 `contained` primary buttons in 14 Creator Hub files hover to ui2's `palette.primary.dark` | Creator Hub | the `packages/ui` work (ui2 theme) | open |
 | Slider (Slider) | Creator Hub's `RangeField` is exported but never imported | `packages/creator-hub/renderer/src/components/RangeField/` | Creator Hub specialist | open |
-| AccordionEntry (Accordion) | Creator Hub's hand-rolled `SettingsAccordion` (13px title, `--mui-palette-divider` top rule) is not an AccordionEntry instance: its board is App Settings → Experimental / Custom `21176:30197`, a local `ConnectDropdown` frame (`H6 Semi` 16, leading chevron, no row, no rule). It stays hand-rolled (CLAUDE.md → "The settings Accordion is hand-rolled on purpose") | `Modals/AppSettings/Tabs/AiTab` | Creator Hub specialist, after a Match pass | open |
+| AccordionEntry (Accordion) | Creator Hub's hand-rolled `SettingsAccordion` (13px title, `--mui-palette-divider` top rule) is not an AccordionEntry instance: its board is App Settings → Experimental / Custom `21176:30197`, a local `ConnectDropdown` frame (`H6 Semi` 16, leading chevron, no row, no rule). It stays hand-rolled ([Conventions](#conventions)) | `Modals/AppSettings/Tabs/AiTab` | Creator Hub specialist, after a Match pass | open |
 | Scene-Card (Cards) | Creator Hub's empty-workspace Scenes card (`.no-scenes-card`) is a fixed 768px card while its column is capped at `calc(100% - 256px - 64px)`, so it overlaps the Tutorials column below a 1224px window | `SceneList/styles.css`, `Tutorials/styles.css` | Creator Hub specialist, after a Match pass | open |
 
 ### Figma-side defects (for design)

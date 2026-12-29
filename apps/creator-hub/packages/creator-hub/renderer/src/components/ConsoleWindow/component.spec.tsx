@@ -10,11 +10,16 @@ import { ConsoleWindow } from './component';
 
 const mocks = vi.hoisted(() => ({
   pushLines: undefined as ((data: string | string[]) => void) | undefined,
+  pushScene: undefined as ((output: { logs: string[]; newRun: boolean }) => void) | undefined,
 }));
 
 vi.mock('#preload', () => ({
   consoleWindow: {
     onConsoleMirrorState: () => ({ cleanup: () => {} }),
+    onConsoleSceneLogs: (cb: (output: { logs: string[]; newRun: boolean }) => void) => {
+      mocks.pushScene = cb;
+      return { cleanup: () => {} };
+    },
     closeConsoleWindow: vi.fn(),
   },
   editor: {
@@ -76,6 +81,29 @@ describe('ConsoleWindow', () => {
 
     it('should style the coloured text', () => {
       expect(screen.getByText('red').style.color).toBe('#cd3131');
+    });
+  });
+
+  describe('when a scene played inside the editor logs', () => {
+    beforeEach(async () => {
+      act(() => mocks.pushLines?.('bundle saved'));
+      act(() => mocks.pushScene?.({ logs: ['[Scene] first run'], newRun: true }));
+      await screen.findByText('[Scene] first run');
+    });
+
+    it('should replace only the scene lines when a new run starts', async () => {
+      act(() => mocks.pushScene?.({ logs: ['[Scene] second run'], newRun: true }));
+      await screen.findByText('[Scene] second run');
+      expect(screen.queryByText('[Scene] first run')).toBeNull();
+      expect(screen.getByText('bundle saved')).toBeTruthy();
+    });
+
+    it('should keep the preview output when the scene logs past the cap', async () => {
+      const logs = Array.from({ length: 1001 }, (_, i) => `[Scene] line ${i}`);
+      act(() => mocks.pushScene?.({ logs, newRun: true }));
+      await screen.findByText('[Scene] line 1000');
+      expect(screen.queryByText('[Scene] line 0')).toBeNull();
+      expect(screen.getByText('bundle saved')).toBeTruthy();
     });
   });
 });
