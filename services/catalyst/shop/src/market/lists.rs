@@ -940,8 +940,9 @@ pub struct ListOut {
 /// Upstream `getListQuery`: the list when the caller owns it, when it is the
 /// shared default list (unless `consider_default` is off, as a grant needs
 /// an owner) or when the ACL grants the caller (or everyone) the required
-/// permission; the picks counted are the caller's and the owner's; the
-/// default list's `updated_at` is its newest pick. `None` = not found or
+/// permission; the items counted are the ones the caller or the owner picked,
+/// each once however many wallets the list is shared with (upstream counted it
+/// once per grant); the default list's `updated_at` is its newest pick. `None` = not found or
 /// not accessible: the two are one 404, so a private list is not probed.
 pub async fn get_list(
     pool: &PgPool,
@@ -955,7 +956,7 @@ pub async fn get_list(
     }
     let user = user.map(|u| u.to_lowercase()).unwrap_or_default();
     let updated_at = if is_default_list(list_id) {
-        "(EXTRACT(EPOCH FROM MAX(p.created_at)) * 1000)::int8"
+        "(EXTRACT(EPOCH FROM picked.newest) * 1000)::int8"
     } else {
         "(EXTRACT(EPOCH FROM l.updated_at) * 1000)::int8"
     };
@@ -978,13 +979,20 @@ pub async fn get_list(
     let sql = format!(
         "SELECT l.id::text AS id, l.name, l.description, l.user_address, \
                 (EXTRACT(EPOCH FROM l.created_at) * 1000)::int8 AS created_at, {updated_at} AS updated_at, \
-                a.permission AS permission, COUNT(p.item_id)::int8 AS items_count, COUNT(a.permission) = 0 AS is_private, \
-                (ARRAY_REMOVE(ARRAY_AGG(p.item_id ORDER BY p.created_at), NULL))[:4] AS preview \
+                a.permission AS permission, picked.items_count, COUNT(a.permission) = 0 AS is_private, \
+                COALESCE(picked.preview, ARRAY[]::text[]) AS preview \
          FROM shop.lists l \
-         LEFT JOIN shop.picks p ON l.id = p.list_id AND (p.user_address = $2 OR p.user_address = l.user_address) \
+         CROSS JOIN LATERAL ( \
+             SELECT count(*) AS items_count, max(newest) AS newest, \
+                    (ARRAY_AGG(item_id ORDER BY oldest, item_id))[:4] AS preview \
+             FROM (SELECT p.item_id, min(p.created_at) AS oldest, max(p.created_at) AS newest FROM shop.picks p \
+                   WHERE p.list_id = l.id AND (p.user_address = $2 OR p.user_address = l.user_address) \
+                   GROUP BY p.item_id) items \
+         ) picked \
          LEFT JOIN shop.list_acl a ON l.id = a.list_id \
          WHERE l.id = $1::uuid AND (l.user_address = $2{default_arm}{grant_arm}) \
-         GROUP BY l.id, a.permission ORDER BY a.permission ASC LIMIT 1"
+         GROUP BY l.id, a.permission, picked.items_count, picked.newest, picked.preview \
+         ORDER BY a.permission ASC LIMIT 1"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(list_id)

@@ -2934,6 +2934,39 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         assert_eq!(total, 0);
     }
 
+    // A list counts and previews each item once: whatever its grants, and picked by its owner and the caller.
+    grant(&pool, &shared, "edit", &format!("0x{:e>40}", &t[..20])).await;
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        std::slice::from_ref(&shared),
+        &[],
+    )
+    .await
+    .unwrap();
+    for viewer in [Some(wallet_a.as_str()), Some(wallet_b.as_str()), None] {
+        let list = lists::get_list(&pool, &shared, viewer, Some(lists::Permission::View), true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(list.items_count, Some(2), "{viewer:?}");
+        let mut preview = list.preview_of_item_ids.unwrap();
+        preview.sort();
+        let mut both = vec![item_x.clone(), item_y.clone()];
+        both.sort();
+        assert_eq!(preview, both, "{viewer:?}");
+    }
+    lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_a,
+        &[],
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap();
+
     // The routes: signed picks and lists.
     let signer = sf::address();
     let (status, body) = call(
