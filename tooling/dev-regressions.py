@@ -614,11 +614,30 @@ def external_targets():
     return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
 
 
+def inventory_targets(required=()):
+    # Split presence checks only in the CI matrix. A standalone shard still checks everything.
+    shared = external_targets()
+    extra = {(name, "test") for name in required} - shared
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not os.environ.get(EXTERNAL_SHARD):
+        return shared | extra
+    external_shard(os.environ)  # Validate both settings before slicing.
+    index, total = map(int, (os.environ.get("CATALYST_TEST_SHARD") or "1/1").split("/"))
+    if total != 6:
+        return shared | extra
+    pinned = {(name, kind) for name, kind, _ in EXTERNAL}
+    selected = pinned.copy()
+    # Sort independently of the build output. Removing a mandatory executable must still
+    # make its owner fail. Manifest-only additions cannot move owners between the two phases.
+    for group in (shared - pinned, extra):
+        selected.update(sorted(group, key=lambda item: (item[1], item[0]))[index - 1::total])
+    return selected
+
+
 def provisioned_selection():
     arguments = SELECTION.split()
     if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") != "1/1":
         # A later workspace-wide --lib would rebuild every skipped test harness.
-        needed = {f"{kind}/{name}" for name, kind in external_targets()} | {"lib/dcl_auth"}
+        needed = {f"{kind}/{name}" for name, kind in inventory_targets()} | {"lib/dcl_auth"}
         extra = run([sys.executable, str(ROOT / "tooling/catalyst-test-targets.py"),
                      "exclude", *arguments, "--", *sorted(needed)], ROOT / "services/catalyst")
         arguments.extend(extra.splitlines())
@@ -632,7 +651,7 @@ def check_external():
                              stderr=subprocess.STDOUT, check=True, timeout=10)
     print(version.stdout, flush=True)
     # Preserve the broad runner's feature graph; choose targets from this exact build.
-    selected = external_targets()
+    selected = inventory_targets()
     filters = ["--lib"]
     for name, kind in sorted(selected):
         if kind != "lib":
@@ -643,6 +662,8 @@ def check_external():
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
     for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
+        if (target, kind) not in selected:
+            continue
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
@@ -720,10 +741,17 @@ def check_auth_stress():
     run_external(targets["dcl_auth"], AUTH_STRESS, show_output=True)
 
 
+def check_regression_inventory(required):
+    selected = inventory_targets(required)
+    owned = {name: tests for name, tests in required.items() if (name, "test") in selected}
+    # Even an empty inventory must build this shard's normal binaries.
+    verify_targets(owned, regression_targets(owned))
+
+
 def regression_targets(required):
     if (os.environ.get("CATALYST_TEST_SHARD") or "1/1") == "1/1":
         return compiled_targets(SELECTION.split(), ROOT / "services/catalyst", selected=required, kind="test")
-    names = set(required) | {name for name, kind in external_targets() if kind == "test"}
+    names = set(required) | {name for name, kind in inventory_targets() if kind == "test"}
     with tempfile.TemporaryDirectory() as temporary:
         inventory = Path(temporary) / "artifacts.jsonl"
         subprocess.run([str(ROOT / "tooling/catalyst-test.sh"), "--write-inventory", str(inventory),
@@ -763,8 +791,7 @@ def main():
         for target, names in manifest["unix"].items():
             required[target] += names
     # Match the runtime selection so Cargo reuses the same feature graph and binaries.
-    targets = regression_targets(required)
-    verify_targets(required, targets)
+    check_regression_inventory(required)
     vendor_targets = compiled_targets(["--manifest-path", "library/vendor/rusty_enet/Cargo.toml", "--lib"], ROOT)
     require("rusty_enet" in vendor_targets, "missing vendor lib target")
     check_executable(manifest["vendor"], vendor_targets["rusty_enet"], "vendored ENet deterministic suite", manifest["vendor_ignored"])
