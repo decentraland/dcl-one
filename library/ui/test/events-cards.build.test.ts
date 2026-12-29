@@ -1268,10 +1268,11 @@ describe('when the Events cards page opens on a touch screen', () => {
     await session.send('Emulation.clearDeviceMetricsOverride')
   })
 
-  it('scrolls vertically and swipes between days on a 390px phone', async () => {
+  it('tracks touch, settles and scrolls between days on a 390px phone', async () => {
+    const errors = session.runtimeErrors.length
     await session.send('Emulation.setDeviceMetricsOverride', {
       width: 390,
-      height: 800,
+      height: 844,
       deviceScaleFactor: 1,
       mobile: true
     })
@@ -1281,35 +1282,86 @@ describe('when the Events cards page opens on a touch screen', () => {
     const date = () =>
       evaluate(`document.querySelector('[data-calendar] nav li span')?.textContent`)
     await expect.poll(date).toBe('Today')
-    await evaluate('document.fonts.ready')
-    const swipe = async (selector: string, dx: number, dy: number) => {
-      await evaluate(
-        `document.querySelector('[data-calendar] ${selector}').scrollIntoView({block:'center'})`
-      )
-      const box = await rect('[data-calendar] ' + selector)
-      const x = box.x + box.width / 2
-      const y = box.y + box.height / 2
-      const start = await evaluate<number>('scrollY')
-      for (let i = 0; i <= 6; i++)
+    await evaluate(`document.fonts.ready`)
+    const list = '[data-calendar] ul[aria-label="Events for Today"]'
+    await evaluate(`document.querySelector('${list}').scrollIntoView({block:'start'})`)
+    const position = async () => (await rect(list)).x
+    const origin = await position()
+    const drag = async (dx: number, dy = 0) => {
+      for (let i = 0; i <= 6; i++) {
         await session.send('Input.dispatchTouchEvent', {
           type: i ? 'touchMove' : 'touchStart',
-          touchPoints: [{ x: x + (dx * i) / 6, y: y + (dy * i) / 6 }]
+          touchPoints: [{ x: 200 + (dx * i) / 6, y: 250 + (dy * i) / 6 }]
         })
-      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-      return start
+      }
     }
-    expect(
-      await evaluate(
+    const release = () =>
+      session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    const action = () =>
+      evaluate(
         `getComputedStyle(document.querySelector('[data-calendar] nav').parentElement).touchAction`
       )
-    ).toBe('pan-y pinch-zoom')
-    const start = await swipe('article', 15, -140)
+    expect(await action()).toBe('pan-y pinch-zoom')
+    await drag(-130, 10)
+    await expect.poll(position).toBeCloseTo(origin - 130, 0)
+    const next = '[data-calendar] ul[aria-label="Events for Tomorrow"]'
+    expect((await rect(next)).x).toBeCloseTo(origin - 130 + 360, 0)
+    await release()
+    await expect.poll(date).toBe('Tomorrow')
+    const middle = await evaluate<number>(`(() => {
+      const incoming = document.querySelector('${next}')
+      const animation = incoming.closest('[data-swipe]').getAnimations({subtree:true}).find(a => a.effect.getTiming().duration === 400)
+      animation.pause()
+      animation.currentTime = 200
+      const x = incoming.getBoundingClientRect().x
+      animation.play()
+      return x
+    })()`)
+    // CSS ease is 80.24% through the remaining travel at half time.
+    expect(middle).toBeCloseTo(origin + (360 - 130) * (1 - 0.8024), 0)
+    const settled = () => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`)
+    await expect.poll(settled).toBe(0)
+    expect((await rect(next)).x).toBeCloseTo(origin, 0)
+    // A second gesture interrupts the first slide. Friday has no cards.
+    await drag(130)
+    await release()
+    await expect.poll(date).toBe('Today')
+    await drag(-120)
+    await release()
+    await expect.poll(date).toBe('Tomorrow')
+    await drag(-120)
+    await release()
+    await expect.poll(date).toBe('Friday')
+    await expect.poll(settled).toBe(0)
+    expect(await evaluate(`document.querySelector('[data-calendar] p').textContent`)).toBe(
+      'No events this day.'
+    )
+    const previous = () => evaluate(`document.querySelector('[data-calendar] nav button').click()`)
+    await previous()
+    await expect.poll(date).toBe('Tomorrow')
+    expect(await settled()).toBe(1)
+    await expect.poll(settled).toBe(0)
+    await previous()
+    await expect.poll(date).toBe('Today')
+    await expect.poll(settled).toBe(0)
+    await evaluate(`document.querySelector('${list}').scrollIntoView({block:'start'})`)
+    await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.8 })
+    try {
+      await expect.poll(action).toBe('auto')
+      await drag(-120)
+      await release()
+      await expect.poll(() => evaluate('visualViewport.offsetLeft')).toBeGreaterThan(0)
+      expect(await date()).toBe('Today')
+    } finally {
+      await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+    }
+    await expect.poll(action).toBe('pan-y pinch-zoom')
+    const start = await evaluate<number>('scrollY')
+    await drag(15, -140)
+    await release()
     await expect.poll(() => evaluate('scrollY')).toBeGreaterThan(start + 30)
     expect(await date()).toBe('Today')
-    await swipe('article', -130, 10)
-    await expect.poll(date).toBe('Tomorrow')
-    await swipe('p', 120, 0)
-    await expect.poll(date).toBe('Today')
+    expect(session.runtimeErrors.slice(errors)).toEqual([])
   })
 
   it.each([360, 390, 1024])(

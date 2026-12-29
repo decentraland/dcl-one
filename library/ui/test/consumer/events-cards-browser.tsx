@@ -78,27 +78,34 @@ const day = {
   ]
 }
 
+const tomorrow = {
+  ...day,
+  key: 'tomorrow',
+  label: 'Tomorrow',
+  fullLabel: 'Tomorrow',
+  isToday: false,
+  cards: day.cards
+    .slice(1, 6)
+    .map((card, i) => ({ ...card, id: 'next-' + i, title: 'Tomorrow event ' + (i + 1) }))
+}
+const dates = [
+  day,
+  tomorrow,
+  { ...tomorrow, key: 'friday', label: 'Friday', fullLabel: 'Friday', cards: [] }
+]
+
 function Calendar() {
-  const [tomorrow, setTomorrow] = useState(false)
+  const [offset, setOffset] = useState(0)
   return (
     <AllEvents
-      days={[
-        tomorrow
-          ? {
-              ...day,
-              key: 'tomorrow',
-              label: 'Tomorrow',
-              fullLabel: 'Tomorrow',
-              isToday: false,
-              cards: []
-            }
-          : day
-      ]}
+      days={[dates[offset]!]}
+      previousDay={dates[offset - 1]}
+      nextDay={dates[offset + 1]}
       layout={window.innerWidth < 768 ? 'list' : 'columns'}
-      canGoBack={tomorrow}
-      canGoForward={!tomorrow}
-      onPrevious={() => setTomorrow(false)}
-      onNext={() => setTomorrow(true)}
+      canGoBack={offset > 0}
+      canGoForward={offset < dates.length - 1}
+      onPrevious={() => setOffset(offset - 1)}
+      onNext={() => setOffset(offset + 1)}
     />
   )
 }

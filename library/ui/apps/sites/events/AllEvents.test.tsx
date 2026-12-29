@@ -390,12 +390,12 @@ describe('swiping a single day', () => {
     expect(onNext).not.toHaveBeenCalled()
   })
 
-  it('cancels a swipe if the layout widens before release', () => {
-    let matches = true
-    vi.stubGlobal('matchMedia', () => ({ matches }))
-    const { onNext } = setup({ layout: 'responsive' })
+  it('cancels a swipe if zoom starts before release', () => {
+    const viewport = Object.assign(new EventTarget(), { scale: 1 })
+    vi.stubGlobal('visualViewport', viewport)
+    const { onNext } = setup()
     touch(bar(), 'pointerdown', 200)
-    matches = false
+    viewport.scale = 2
     touch(bar(), 'pointerup', 100)
     expect(onNext).not.toHaveBeenCalled()
   })
@@ -408,18 +408,105 @@ describe('swiping a single day', () => {
     expect(document.querySelector('[data-direction]')).toBeNull()
   })
 
-  it.each([
-    ['responsive', 767, 1],
-    ['responsive', 768, 0],
-    ['columns', 390, 0]
-  ] as const)('pages only a single visible day in %s at %ipx', (layout, width, count) => {
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(max-width: 767px)' && width < 768
-    }))
+  it.each(['responsive', 'columns'] as const)('waits for the measured list in %s', (layout) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
     const { onNext } = setup({ layout })
     swipe(bar(), -80)
-    expect(onNext).toHaveBeenCalledTimes(count)
+    expect(onNext).not.toHaveBeenCalled()
   })
+
+  it('leaves the zoomed viewport free to pan', () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { scale: 1.5 }))
+    const { onNext } = setup()
+    expect(bar().parentElement).not.toHaveAttribute('data-swipe')
+    swipe(bar(), -90)
+    expect(onNext).not.toHaveBeenCalled()
+  })
+
+  const next = {
+    ...DAY,
+    key: 'tomorrow',
+    fullLabel: 'Tomorrow',
+    cards: [{ ...card(), live: false }]
+  }
+  it.each(['release', 'pointercancel', 'second touch'] as const)(
+    'follows a short drag and returns on %s',
+    (reason) => {
+      const { onNext } = setup({ nextDay: next })
+      expect(screen.queryByText('Poker Night')).toBeNull()
+      touch(bar(), 'pointerdown', 200)
+      touch(bar(), 'pointermove', 159)
+      const preview = screen.getByText('Poker Night').closest('[inert]')
+      expect(preview).toHaveAttribute('aria-hidden', 'true')
+      expect(preview?.parentElement?.style.transform).toBe('translateX(-41px)')
+      if (reason === 'second touch') touch(bar(), 'pointerdown', 100, 0, 2)
+      else touch(bar(), reason === 'release' ? 'pointerup' : 'pointercancel', 159)
+      expect(screen.queryByText('Poker Night')).toBeNull()
+      expect(onNext).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'uses the same motion for arrows unless reduced motion is requested (%s)',
+    (reduced) => {
+      vi.stubGlobal('matchMedia', () => ({ matches: reduced }))
+      const props = {
+        layout: 'list' as const,
+        canGoBack: false,
+        onPrevious: vi.fn(),
+        onNext: vi.fn()
+      }
+      const { rerender } = mount({ ...props, nextDay: next })
+      const track = screen.getByText('No events this day.').parentElement!.parentElement!
+      const animate = vi.fn(() => ({ cancel: vi.fn() }))
+      Object.defineProperty(track, 'animate', { value: animate })
+      Object.defineProperty(track, 'offsetWidth', { value: 390 })
+      fireEvent.click(screen.getByRole('button', { name: 'Navigate to next dates' }))
+      expect(props.onNext).toHaveBeenCalledOnce()
+      rerender(<AllEvents {...props} days={[next]} canGoBack />)
+      if (reduced) {
+        expect(animate).not.toHaveBeenCalled()
+        expect(document.querySelector('[inert]')).toBeNull()
+      } else {
+        expect(animate).toHaveBeenCalledWith(
+          [{ transform: 'translateX(390px)' }, { transform: 'translateX(0)' }],
+          { duration: 400, easing: 'ease' }
+        )
+      }
+    }
+  )
+
+  it('blocks a compatibility click after a short horizontal drag', () => {
+    const { onNext } = setup({ nextDay: next })
+    const target = screen.getByRole('button', { name: 'Navigate to next dates' })
+    touch(target, 'pointerdown', 200)
+    touch(target, 'pointermove', 194)
+    touch(target, 'pointerup', 194)
+    fireEvent.click(target, { detail: 1 })
+    expect(onNext).not.toHaveBeenCalled()
+  })
+
+  it('ignores vertical movement and a pull beyond the first day', () => {
+    setup({ nextDay: next, canGoBack: false })
+    touch(bar(), 'pointerdown', 200)
+    touch(bar(), 'pointermove', 120, 100)
+    expect(screen.queryByText('Poker Night')).toBeNull()
+    touch(bar(), 'pointermove', 290)
+    expect(document.querySelector('[inert]')).toBeNull()
+  })
+
+  it.each(['loading', 'unavailable'] as const)(
+    'never previews an empty list while %s',
+    (status) => {
+      const { onNext } = setup({ status, nextDay: next })
+      touch(bar(), 'pointerdown', 200)
+      touch(bar(), 'pointermove', 100)
+      expect(screen.queryByText('No events this day.')).toBeNull()
+      expect(screen.queryByText('Poker Night')).toBeNull()
+      touch(bar(), 'pointerup', 100)
+      expect(onNext).toHaveBeenCalledOnce()
+    }
+  )
 
   it('ignores My Events', () => {
     const { onNext } = setup({

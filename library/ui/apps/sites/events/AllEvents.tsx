@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -46,6 +47,9 @@ type AllEventsProps = {
   /** The section's id, so the page can scroll to it. */
   id?: string
   days: readonly AllEventsDay[]
+  /** Adjacent days from the same calendar read. Only the dragged side mounts. */
+  previousDay?: AllEventsDay
+  nextDay?: AllEventsDay
   /** One column per day from tablet up; one list on phones, as source. */
   layout: 'columns' | 'list' | 'responsive'
   canGoBack: boolean
@@ -153,9 +157,22 @@ function DayList({
   )
 }
 
+type Slide = {
+  from: AllEventsDay
+  step: 1 | -1
+  dx: number
+  phase: 'drag' | 'return' | 'page'
+}
+
+function zoomed() {
+  return (window.visualViewport?.scale ?? 1) > 1
+}
+
 /** Every event, day by day, with previous and next days. */
 function AllEvents({
   days,
+  previousDay,
+  nextDay,
   layout,
   canGoBack,
   canGoForward = true,
@@ -179,45 +196,149 @@ function AllEvents({
   // Keyed on the first day alone: a press moves it, while a resize that changes the columns (and so the count of days
   // or which arrow can move) does not, so it neither uses up a press's note nor moves the focus with no press.
   const noteArrowFocus = useArrowFocusHandoff(previousArrow, nextArrow, days[0]?.key)
-  const page = (side: PageDirection, keyboard: boolean) => {
-    if (side === 'next' ? !canGoForward : !canGoBack) return
+  const current = days[0]
+  const list = layout === 'list' && views?.active !== 'my'
+  const track = useRef<HTMLDivElement>(null)
+  const [slide, setSlide] = useState<Slide | null>(null)
+  const [panning, setPanning] = useState(false)
+  const start = useRef<{ id: number; x: number; y: number; dragged: boolean } | null>(null)
+  const swiped = useRef(false)
+  const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(clickReset.current), [])
+  useEffect(() => {
+    if (!list) return
+    const viewport = window.visualViewport
+    const update = () => setPanning(zoomed())
+    update()
+    viewport?.addEventListener('resize', update)
+    return () => viewport?.removeEventListener('resize', update)
+  }, [list])
+  useLayoutEffect(() => {
+    if (!list || panning) {
+      start.current = null
+      setSlide(null)
+    }
+  }, [list, panning])
+
+  // The URL owns the active day. Rebase the track when it changes so a second
+  // gesture starts on that day, even if the first animation has not finished.
+  const paged = slide?.phase === 'page' && current?.key !== slide.from.key
+  const adjacent = slide && (paged ? slide.from : slide.step === 1 ? nextDay : previousDay)
+  useLayoutEffect(() => {
+    if (!slide || (!paged && slide.phase !== 'return')) return
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    const element = track.current
+    if (reduce?.matches || !element?.animate) {
+      setSlide(null)
+      return
+    }
+    const startX = slide.dx + (paged ? slide.step * element.offsetWidth : 0)
+    const animation = element.animate(
+      [{ transform: `translateX(${startX}px)` }, { transform: 'translateX(0)' }],
+      { duration: 400, easing: 'ease' }
+    )
+    const settle = () => setSlide(null)
+    animation.onfinish = settle
+    reduce?.addEventListener?.('change', settle)
+    return () => {
+      animation.onfinish = null
+      animation.cancel()
+      reduce?.removeEventListener?.('change', settle)
+    }
+  }, [slide, paged])
+
+  const allowed = (step: number) => (step === 1 ? canGoForward : canGoBack)
+  const page = (side: PageDirection, keyboard: boolean, dx = 0) => {
+    const step = side === 'next' ? 1 : -1
+    if (!allowed(step)) return
+    if (list && current && status === 'ready') setSlide({ from: current, step, dx, phase: 'page' })
     noteArrowFocus(keyboard)
     setDirection(side)
     if (side === 'next') onNext()
     else onPrevious()
   }
-
-  const start = useRef<{ id: number; x: number; y: number } | null>(null)
-  const swiped = useRef(false)
-  const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(clickReset.current), [])
-  const singleDay = () =>
-    layout === 'list' ||
-    (layout === 'responsive' && window.matchMedia('(max-width: 767px)').matches)
+  const cancel = () => {
+    start.current = null
+    setSlide((value) => (value?.phase === 'drag' ? { ...value, phase: 'return' } : value))
+  }
   const begin = (event: PointerEvent<HTMLDivElement>) => {
     swiped.current = false
     // Card menus render in a portal, but their pointer events still reach this React ancestor.
-    start.current =
-      event.pointerType === 'touch' &&
-      event.isPrimary &&
-      singleDay() &&
-      event.target instanceof Node &&
-      event.currentTarget.contains(event.target)
-        ? { id: event.pointerId, x: event.clientX, y: event.clientY }
-        : null
+    if (
+      !list ||
+      zoomed() ||
+      event.pointerType !== 'touch' ||
+      !(event.target instanceof Node) ||
+      !event.currentTarget.contains(event.target)
+    )
+      return
+    if (!event.isPrimary) return cancel()
+    setSlide(null)
+    start.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false }
+  }
+  const move = (event: PointerEvent<HTMLDivElement>) => {
+    const from = start.current
+    if (!from || from.id !== event.pointerId || !current || status !== 'ready') return
+    if (zoomed()) return cancel()
+    const dx = event.clientX - from.x
+    const step = dx < 0 ? 1 : -1
+    if (Math.abs(dx) <= Math.abs(event.clientY - from.y) || !allowed(step)) {
+      setSlide(null)
+      return
+    }
+    if (Math.abs(dx) > 5) from.dragged = true
+    setSlide({ from: current, step, dx, phase: 'drag' })
   }
   const finish = (event: PointerEvent<HTMLDivElement>) => {
     const from = start.current
+    if (!from || from.id !== event.pointerId || zoomed()) return cancel()
     start.current = null
-    if (!from || from.id !== event.pointerId || !singleDay()) return
-    const step = swipeStep(event.clientX - from.x, event.clientY - from.y)
-    if (!step) return
-    // Even at a day limit the gesture must not activate the card underneath.
-    swiped.current = true
-    clearTimeout(clickReset.current)
-    clickReset.current = setTimeout(() => (swiped.current = false), 0)
-    page(step === 1 ? 'next' : 'previous', false)
+    const dx = event.clientX - from.x
+    const step = swipeStep(dx, event.clientY - from.y)
+    // A short drag can still dispatch a click on the card when it snaps back.
+    if (from.dragged || step) {
+      swiped.current = true
+      clearTimeout(clickReset.current)
+      clickReset.current = setTimeout(() => (swiped.current = false), 0)
+    }
+    if (!step || !allowed(step)) return cancel()
+    page(step === 1 ? 'next' : 'previous', false, dx)
   }
+  const content =
+    status === 'unavailable' ? (
+      <div className={styles.message}>
+        <Notice tone="error">
+          {text('Events are temporarily unavailable.')}{' '}
+          {onRetry ? (
+            <Button variant="tertiary" size="md" onClick={onRetry}>
+              {text('Retry')}
+            </Button>
+          ) : null}
+        </Notice>
+      </div>
+    ) : status === 'loading' ? (
+      <Busy layout="page">{text('Loading events…')}</Busy>
+    ) : (
+      <>
+        {layout === 'list' && <DayList days={days} direction={direction} />}
+        {layout === 'responsive' && (
+          <div className={styles.narrowList}>
+            <DayList days={days.slice(0, 1)} />
+          </div>
+        )}
+        {layout !== 'list' && (
+          <div
+            className={styles.columns}
+            data-direction={direction}
+            style={{ '--columns': days.length } as CSSProperties}
+          >
+            {days.map((day) => (
+              <DayColumn key={day.key} day={day} />
+            ))}
+          </div>
+        )}
+      </>
+    )
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
     <section
@@ -248,9 +369,9 @@ function AllEvents({
           aria-label={views ? text('All Events') : undefined}
           className={styles.panel}
           onPointerDownCapture={begin}
-          onPointerCancelCapture={() => {
-            start.current = null
-          }}
+          data-swipe={list && !panning ? '' : undefined}
+          onPointerMoveCapture={move}
+          onPointerCancelCapture={cancel}
           onPointerUpCapture={finish}
           onClickCapture={(event) => {
             if (!swiped.current || event.detail === 0) return
@@ -299,41 +420,35 @@ function AllEvents({
               <GeneralRightArrow className={styles.dateIcon} size={20} aria-hidden="true" />
             </Button>
           </nav>
-          {status === 'unavailable' ? (
-            <div className={styles.message}>
-              <Notice tone="error">
-                {text('Events are temporarily unavailable.')}{' '}
-                {onRetry ? (
-                  <Button variant="tertiary" size="md" onClick={onRetry}>
-                    {text('Retry')}
-                  </Button>
-                ) : null}
-              </Notice>
+          {list ? (
+            <div className={styles.viewport}>
+              <div
+                ref={track}
+                className={styles.track}
+                style={
+                  slide && !paged && slide.phase !== 'return'
+                    ? { transform: `translateX(${slide.dx}px)` }
+                    : undefined
+                }
+              >
+                <div key={current?.key} className={styles.slide}>
+                  {content}
+                </div>
+                {slide && adjacent && adjacent.key !== current?.key && (
+                  <div
+                    key={adjacent.key}
+                    className={styles.slide}
+                    inert
+                    aria-hidden="true"
+                    style={{ transform: `translateX(${(paged ? -1 : 1) * slide.step * 100}%)` }}
+                  >
+                    <DayList days={[adjacent]} />
+                  </div>
+                )}
+              </div>
             </div>
-          ) : status === 'loading' ? (
-            <Busy layout="page">{text('Loading events…')}</Busy>
           ) : (
-            <>
-              {layout !== 'columns' && (
-                <div className={layout === 'responsive' ? styles.narrowList : undefined}>
-                  <DayList
-                    days={layout === 'responsive' ? days.slice(0, 1) : days}
-                    direction={direction}
-                  />
-                </div>
-              )}
-              {layout !== 'list' && (
-                <div
-                  className={styles.columns}
-                  data-direction={direction}
-                  style={{ '--columns': days.length } as CSSProperties}
-                >
-                  {days.map((day) => (
-                    <DayColumn key={day.key} day={day} />
-                  ))}
-                </div>
-              )}
-            </>
+            content
           )}
         </div>
       )}
