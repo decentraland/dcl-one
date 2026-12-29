@@ -1589,6 +1589,23 @@ describe("the cart page", () => {
     expect(screen.getByTestId("pay-with-credits")).toBeEnabled();
   });
 
+  it("lists a short MANA balance with what else holds the purchase, as reasons it can't be confirmed", async () => {
+    renderCart({ session: "web3", lines: [HAT_LINE, { offer: (s) => storeMint(s, "wearable", 9n), name: "Other Hat", quantity: 3 }] }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 1n);
+      const read = d.services.fetchOffers!;
+      const few = d.cart.getSnapshot().lines[1]!.id;
+      d.services.fetchOffers = async (lines, signal) => Object.fromEntries(Object.entries(await read(lines, signal)).map(([id, o]) => [id, o && id === few ? { ...o, available: 2 } : o]));
+    });
+    const mana = "Your MANA balance doesn't cover this cart.";
+    const few = "Some items can't be bought as they are. See the note on each item.";
+    const reasons = await screen.findByRole("list", { name: "Why you can't confirm yet" });
+    await waitFor(() => expect(within(reasons).getAllByRole("listitem").map((r) => r.textContent)).toEqual([few, mana]));
+    expect(drawn(mana)).toEqual(["warning", "status"]);
+    expect(screen.queryByRole("list", { name: "Why you can't pay with MANA" })).toBeNull();
+    expect(screen.getByTestId("pay-with-credits")).toBeDisabled();
+    expect(screen.getByTestId("pay-with-mana-disabled")).toBeDisabled();
+  });
+
   it("gives one reason when the MANA the wallet holds covers neither the cart nor its items paid in MANA", async () => {
     renderCart({ session: "web2", lines: [HAT_LINE, BUNDLE_LINE] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n));
     const reason = "Your MANA balance doesn't cover the items paid in MANA.";
