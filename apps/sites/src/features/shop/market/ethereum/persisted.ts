@@ -3,7 +3,7 @@
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { pageRecords, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
-import { isOfToken, purchaseKey, transfersOf, type EthereumPurchase } from "./venue";
+import { isOfToken, purchaseKey, rentKey, transfersOf, type EthereumPurchase } from "./venue";
 
 /**
  * This purchase's records as this browser keeps them, from storage alone (no RPC, no SDK): what the item page shows
@@ -30,6 +30,48 @@ export function keptPurchase(
   const newest = open.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
   return newest && { kind: "kept", key: newest.purchase, item };
 }
+
+/** A rent followed from its records, with the days its rent step was sent for: the rent page says when it ends with them. */
+export type KeptRent = Extract<EthereumPurchase, { kind: "kept" }> & { days: number | null };
+
+/**
+ * The account's rent of a LAND or an Estate that this browser hasn't seen end, from storage alone: the rent page opens its
+ * dialog on it, after a reload too. `days`: those of the newest rent step still on its way (or lost), the one it follows:
+ * never one the network refused, reverted or put aside. Null if none is. Null when there is none, and once the account
+ * dismissed it.
+ */
+export function keptRent(
+  account: string,
+  token: { chainId: number; contractAddress: string; tokenId: string },
+  item: EthereumPurchase["item"],
+  records: RecordStore = pageRecords,
+): KeptRent | null {
+  const key = rentKey(token.chainId, token.contractAddress, token.tokenId);
+  const mine = recordsOf(records.show(account), key);
+  if (!mine.some((r) => unresolved(r) && !r.dismissed)) return null;
+  return { kind: "kept", key, item, days: daysOf(newestOf(withDays(mine).filter((r) => r.outcome === undefined))) };
+}
+
+/**
+ * The days of the rent of this LAND that went through, from the account's records: the newest rent step mined, else, when
+ * how it ended wasn't kept, the newest still on its way. Never one the network refused, reverted or put aside for another
+ * at its nonce: that one rented nothing. Null when no record says.
+ */
+export function rentedDays(account: string, key: string, records: RecordStore = pageRecords): number | null {
+  return rentSent(account, key, records)?.days ?? null;
+}
+
+/** The same rent's days, with when it was sent (`sentAt`, epoch ms): until the index has the rental, its end counts from then. */
+export function rentSent(account: string, key: string, records: RecordStore = pageRecords): { days: number; sentAt: number } | null {
+  const mine = withDays(recordsOf(records.show(account), key));
+  const sent = newestOf(mine.filter((r) => r.outcome === "success")) ?? newestOf(mine.filter((r) => r.outcome === undefined));
+  return sent ? { days: daysOf(sent)!, sentAt: sent.sentAt } : null;
+}
+
+/** A rent's steps that carry the days they were sent for (only its rent step does). */
+const withDays = (records: readonly SendRecord[]) => records.filter((r) => r.days !== undefined && /^\d+$/.test(r.days));
+const newestOf = (records: readonly SendRecord[]) => records.reduce<SendRecord | null>((last, r) => (last === null || r.sentAt >= last.sentAt ? r : last), null);
+const daysOf = (record: SendRecord | null) => (record ? Number(record.days) : null);
 
 /**
  * The account's transfer of a token to go on with, from storage alone: who it is for, so its dialog opens on it and not on an

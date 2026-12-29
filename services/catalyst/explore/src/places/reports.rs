@@ -36,21 +36,22 @@ const REPORT_KEYS: usize = 100_000;
 
 /// One budget per wallet and one per network for the node.
 static REPORTS_OF_WALLET: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
-    FleetLimiter::new(
-        "explore.place_reports_wallet",
-        REPORTS_PER_WALLET_PER_HOUR,
-        REPORT_WINDOW,
-    )
-    .with_max_buckets(REPORT_KEYS)
+    report_limiter("explore.place_reports_wallet", REPORTS_PER_WALLET_PER_HOUR)
 });
 static REPORTS_OF_NETWORK: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
-    FleetLimiter::new(
+    report_limiter(
         "explore.place_reports_network",
         REPORTS_PER_NETWORK_PER_HOUR,
-        REPORT_WINDOW,
     )
-    .with_max_buckets(REPORT_KEYS)
 });
+
+fn report_limiter(scope: &'static str, capacity: u32) -> FleetLimiter {
+    let limiter = FleetLimiter::new(scope, capacity, REPORT_WINDOW).with_max_buckets(REPORT_KEYS);
+    // The tests assert what the store decides, however slowly it answers.
+    #[cfg(test)]
+    let limiter = limiter.with_store_deadline(crate::shared::test_wait::HANG_GUARD);
+    limiter
+}
 
 /// The network a report comes from, IPv6 by its /64, when the address names
 /// one client. Any other address would put every reporter behind it in one

@@ -37,7 +37,12 @@ export function SnackbarComponent() {
       case 'missing-scenes':
         return <MissingScenes onClose={close(notification.id)} />;
       case 'new-dependency-version':
-        return <NewDependencyVersion onClose={close(notification.id)} />;
+        return (
+          <NewDependencyVersion
+            onClose={close(notification.id)}
+            updates={notification.project.dependencyAvailableUpdates}
+          />
+        );
       case 'sdk-skills':
         return (
           <SdkSkills

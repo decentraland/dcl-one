@@ -105,8 +105,9 @@ export function serverSort(filters: Pick<CatalogueFilters, 'search' | 'sort'>): 
 }
 
 /**
- * The web Shop's default status (its items grid's `defaultStatusFor`): what is on sale, or everything while searching. Items
- * on Ethereum are sold as MANA resales, which the on-sale feed leaves out, so they start on every status too.
+ * The default status: what is on sale, or everything while searching. Items on Ethereum are sold as MANA resales, which this
+ * catalogue doesn't read, so they start on every status too. The web Shop's grid does read them for who sees resales, and
+ * starts on what is on sale there (`itemsGrid`).
  */
 export const defaultStatus = (search: string, network: CatalogueNetwork = 'all'): CatalogueStatus =>
   search !== '' || network === 'ethereum' ? 'all' : 'on_sale'

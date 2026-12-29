@@ -1,0 +1,217 @@
+// Authorize and Buy, in the dialog of a purchase with MANA (the cart's, Buy now's) whose contract may not take the MANA yet.
+// The buyer presses Authorize, since wallets answer only a press, and the purchase then goes on by itself: the dialog stays
+// on its second step until the payment ends. A wallet confirms each of the two; an email account signs both in the page.
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { Alert, Button, ShopAuthorizeSteps, ShopManaText } from "@dcl/one-ui";
+import { contractAt } from "@dcl/one-ui/apps/shop/checkout/chain/contracts";
+import { TxPendingError, wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
+import {
+  ExactGrantUnavailableError,
+  GrantCancelledError,
+  GrantInProgressElsewhereError,
+  GrantNotInEffectError,
+  GrantNotRecordedError,
+  GrantUncheckedError,
+  isAuthorizationPending,
+  type ShopAuthorization,
+} from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { AllowanceUnreadError, DirectGrantInFlightError, DirectGrantRecordError, DirectGrantUnsettledError, NetworkFeeError } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
+import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { groupInFlight, groupSent } from "@shop/cart/machine";
+import type { CartGroup } from "@shop/cart/partition";
+import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { chainLabel, isPolygon } from "@shop/model/chain";
+import { formatMana, type ManaWei } from "@shop/model/money";
+import type { GroupProgress } from "@shop/model/purchase";
+import { shopPath } from "@shop/route-pages";
+import { manaNetworkOf } from "../../market/components/kit";
+import accessibility from "../../ShopAccessibility.module.css";
+import type { PendingApproval } from "../useCheckout";
+
+export type AuthorizationAsked = {
+  /** The request itself: another one starts again with nothing pressed. */
+  id: object;
+  /** The payment that waits for it. */
+  payment: string;
+  auth: ShopAuthorization;
+  /** The wallet allows `amount` and no more. Otherwise `amount` is what this payment takes, and later ones are allowed too. */
+  exact: boolean;
+  amount: ManaWei;
+  /** Which one it is, of the contracts the payment needs authorized. */
+  count?: { number: number; total: number };
+  /** What the payment buys, and for how much. */
+  name: string;
+  price: ReactNode;
+  /** Asks the wallet, inside the press. Throws when it doesn't go through. */
+  grant(): Promise<void>;
+  onAuthorized(): void;
+  onCancel(): void;
+};
+
+/** What a checkout asks to be authorized: for the payment of one item, by its name, or of several. */
+export function authorizationOf(approval: PendingApproval, groups: readonly CartGroup[], nameOf: (lineId: string) => string | undefined): AuthorizationAsked {
+  const { auth, direct, index, keyId, requiredWei, total: contracts } = approval.request;
+  const group = groups.find((g) => g.keyId === keyId);
+  const total = group?.total.method === "mana" ? group.total.amount : (requiredWei as ManaWei);
+  const name = (group?.units === 1 ? nameOf(group.lineIds[0]!) : undefined) ?? (group ? `${group.units} items` : "your items");
+  return {
+    id: approval,
+    payment: keyId,
+    auth,
+    exact: !!direct,
+    amount: direct ? (requiredWei as ManaWei) : total,
+    count: { number: index, total: contracts },
+    name,
+    price: <ShopManaText network={manaNetworkOf(auth.chainId)} amount={formatMana(total, { group: true })} />,
+    grant: approval.grant,
+    onAuthorized: () => approval.resolve(true),
+    onCancel: () => approval.resolve(false),
+  };
+}
+
+/** The failures that say themselves what happened. */
+const SAID = [
+  AllowanceUnreadError,
+  DirectGrantInFlightError,
+  DirectGrantRecordError,
+  DirectGrantUnsettledError,
+  ExactGrantUnavailableError,
+  GrantCancelledError,
+  GrantInProgressElsewhereError,
+  GrantNotInEffectError,
+  GrantNotRecordedError,
+  GrantUncheckedError,
+  NetworkFeeError,
+];
+
+/** Why a press didn't go through. A `warning` is one that may still confirm. */
+type Unanswered = { tone: "error" | "warning"; text: string };
+
+const NOT_AUTHORIZED = "The authorization didn't go through. Try again.";
+
+/** Still confirming, here or in another window: not known to have failed. */
+const stillConfirming = (e: unknown): boolean => isAuthorizationPending(e) || e instanceof TxPendingError;
+
+function whyNot(e: unknown, chainId: number, managed: boolean): string {
+  // The page itself stopped it, or its own check did: not the buyer in the wallet.
+  if (wasRefusedBeforeWallet(e) || SAID.some((kind) => e instanceof kind)) return (e as Error).message;
+  // An email account has no wallet to decline in.
+  if (isRejection(e)) return managed ? NOT_AUTHORIZED : "You declined the authorization in your wallet.";
+  if (stillConfirming(e)) return `Your MANA authorization is still confirming on ${chainLabel(chainId)}. Press Authorize again in a moment to check it.`;
+  return friendlyError(e, NOT_AUTHORIZED);
+}
+
+/** The step on screen. `busy`: nothing closes the dialog. */
+export type PurchaseSteps = { asked: AuthorizationAsked; busy: boolean } & ({ at: "authorize"; error: Unanswered | null; authorize(): void } | { at: "buy" });
+
+/**
+ * The steps of the payment under way, or null while it needs none. `asked`: what waits to be authorized. `paying`: whether
+ * the payment of an authorization already given is still under way. `managed`: an email account's.
+ */
+export function usePurchaseSteps(asked: AuthorizationAsked | null, paying: (given: AuthorizationAsked) => boolean, managed: boolean): PurchaseSteps | null {
+  const [press, setPress] = useState<{ id: object | null; busy: boolean; error: Unanswered | null }>({ id: null, busy: false, error: null });
+  const [given, setGiven] = useState<AuthorizationAsked | null>(null);
+  const over = given !== null && !paying(given);
+  useEffect(() => {
+    if (over) setGiven(null);
+  }, [over]);
+  // The wallet may answer much later: what follows is what is asked then, and nothing once this request is gone.
+  const latest = useRef<AuthorizationAsked | null>(null);
+  useEffect(() => {
+    latest.current = asked;
+    return () => {
+      latest.current = null;
+    };
+  });
+
+  if (asked) {
+    const pressed = press.id === asked.id;
+    const authorize = async () => {
+      setPress({ id: asked.id, busy: true, error: null });
+      let error: Unanswered | null = null;
+      try {
+        await asked.grant();
+      } catch (e) {
+        error = { tone: stillConfirming(e) ? "warning" : "error", text: whyNot(e, asked.auth.chainId, managed) };
+      }
+      const now = latest.current;
+      if (now?.id !== asked.id) return;
+      if (error !== null) {
+        setPress({ id: asked.id, busy: false, error });
+        return;
+      }
+      setGiven(now);
+      setPress({ id: null, busy: false, error: null });
+      now.onAuthorized();
+    };
+    return { at: "authorize", asked, busy: pressed && press.busy, error: pressed ? press.error : null, authorize: () => void authorize() };
+  }
+  return given && !over ? { at: "buy", asked: given, busy: true } : null;
+}
+
+/**
+ * Whether the payment is on its way: it has a hash, or its signature went to the relay. A wallet that is asked to send it
+ * may still be waiting for the buyer.
+ */
+export const paymentSent = (group: GroupProgress): boolean => groupSent(group) || (groupInFlight(group) && !!group.payment);
+
+export const PURCHASE_STEPS_TITLE = "Complete your purchase";
+
+/** `sent`: the payment went out. `managed`: an email account, which has no wallet to confirm in. */
+export function PurchaseStepsBody({ steps, sent, managed }: { steps: PurchaseSteps; sent: boolean; managed: boolean }) {
+  const { auth, amount, count, exact, name, price } = steps.asked;
+  const chain = chainLabel(auth.chainId);
+  const contract = contractAt(auth.chainId, auth.spenderAddress);
+  const shared = { label: "Your purchase's steps", action: "Buy", settingsHref: shopPath("settings") };
+  if (steps.at === "buy") {
+    const next = sent ? "Your purchase was sent:" : managed ? "Buying" : "Now confirm the purchase in your wallet:";
+    return (
+      <>
+        <ShopAuthorizeSteps
+          {...shared}
+          at="action"
+          title={`Buy ${name}`}
+          lead={<>MANA authorized. {next} {name} for {price}.</>}
+          unless="buy"
+          // Its message is all that is read out as it comes, so it says there what the lead says to do in the wallet.
+          busy={
+            sent ? (
+              "Waiting for the transaction to confirm…"
+            ) : managed ? (
+              "Preparing your purchase…"
+            ) : (
+              <><span className={accessibility.visuallyHidden}>Confirm the purchase in your wallet… </span>Waiting for your wallet…</>
+            )
+          }
+        />
+        <Button type="button" size="xl" viewport="responsive" loading>
+          Buy
+        </Button>
+      </>
+    );
+  }
+  return (
+    <>
+      <ShopAuthorizeSteps
+        {...shared}
+        at="authorize"
+        permission={{
+          of: "mana",
+          network: manaNetworkOf(auth.chainId),
+          ...(exact ? { for: "purchase" } : { for: "purchases", count }),
+          total: formatMana(amount, { group: true }),
+          contract: { name: contract?.displayName ?? contract?.name ?? auth.spenderAddress, href: explorerAddressUrl(auth.chainId, auth.spenderAddress) ?? undefined },
+          chain,
+          networkFee: !isPolygon(auth.chainId),
+        }}
+        busy={steps.busy ? (managed ? "Authorizing your MANA. The purchase comes next." : `Authorize it in your wallet, then wait for ${chain} to confirm it. The purchase comes next.`) : undefined}
+        status={steps.error ? <Alert tone={steps.error.tone} role="alert" data-testid="authorize-step-error">{steps.error.text}</Alert> : undefined}
+      />
+      <Button type="button" size="xl" viewport="responsive" loading={steps.busy} onClick={steps.authorize} data-testid="authorize-step-action">
+        Authorize
+      </Button>
+    </>
+  );
+}

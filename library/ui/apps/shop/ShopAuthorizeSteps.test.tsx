@@ -33,6 +33,23 @@ describe('when a permission is still missing', () => {
     expect(screen.getByRole('status').querySelector('[data-network]')).toHaveAttribute('data-network', 'ethereum')
   })
 
+  it('should say what this purchase takes, and that later ones are covered too', () => {
+    const purchases: ShopPermission = { ...mana, for: 'purchases', network: 'polygon', total: '12', chain: 'Polygon', networkFee: false }
+    const { rerender } = render(<ShopAuthorizeSteps {...authorize(purchases)} />)
+    expect(screen.getByRole('group', { name: 'Authorize MANA' })).toHaveTextContent('First, authorize the Decentraland Marketplace on Polygon to use your MANA when you buy. Nothing is charged now.')
+    expect(screen.getByRole('status')).toHaveTextContent('Only the first time for this contractThis purchase takes 12 MANA. It stays authorized for later purchases too, until you turn it off in Settings.')
+    expect(screen.getByRole('status').querySelector('[data-network]')).toHaveAttribute('data-network', 'polygon')
+    rerender(<ShopAuthorizeSteps {...authorize(purchases, { settingsHref: null })} />)
+    expect(screen.getByRole('status')).toHaveTextContent("It stays authorized for later purchases too. You can't turn it off from the Shop yet.")
+  })
+
+  it('should count the contracts of a purchase that needs more than one', () => {
+    const { rerender } = render(<ShopAuthorizeSteps {...authorize({ ...mana, for: 'purchases', count: { number: 2, total: 2 } })} />)
+    expect(screen.getByRole('group', { name: 'Authorize MANA (2 of 2)' })).toBeTruthy()
+    rerender(<ShopAuthorizeSteps {...authorize({ ...mana, for: 'purchases', count: { number: 1, total: 1 } })} />)
+    expect(screen.getByRole('group', { name: 'Authorize MANA' })).toBeTruthy()
+  })
+
   it("should say that a collection's covers every item of it, until it is turned off", () => {
     render(<ShopAuthorizeSteps {...authorize(collection)} />)
     const step = screen.getByRole('group', { name: 'Authorize the sale' })

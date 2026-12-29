@@ -29,7 +29,6 @@ export function invalidateAfterPurchase(qc: ShopQueryInvalidator, item?: { contr
   void qc.invalidateQueries({ queryKey: ["shop-items"] });
   void qc.invalidateQueries({ queryKey: ["catalog-items"] });
   void qc.invalidateQueries({ queryKey: ["overview-listings"] });
-  void qc.invalidateQueries({ queryKey: ["upsell-listings"] });
   void qc.invalidateQueries({ queryKey: ["my-assets"] });
   void qc.invalidateQueries({ predicate: isMyLand });
   void qc.invalidateQueries({ queryKey: [SHOP_QUERY_KEYS.purchases] });

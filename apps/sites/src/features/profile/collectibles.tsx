@@ -17,7 +17,10 @@ import {
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import type { MemberProfiles } from "@/data/lib/catalyst/social/member-profiles";
 import { assetPage } from "@/core/lib/shop/redirects";
+import { resalePayment } from "@/data/lib/catalyst/marketplace/index";
 import type { CollectiblePage, ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-collectibles";
+import { useEthereumResale } from "@/data/lib/shop/ethereum-resale";
+import { useResalesHere } from "@/data/lib/shop/marketplace-access";
 
 export function itemCreator(address?: string, profiles?: MemberProfiles): ShopCardCreator | undefined {
   if (!address) return undefined;
@@ -201,10 +204,13 @@ export function CreationCard({
 }) {
   const navigate = useRouterClick();
   const { contractAddress, itemId } = item;
+  // The Shop's item catalogue names no resales, the only sales there are on Ethereum: read for whoever would see them.
+  const unsaid = item.network === "ethereum" && item.payment.kind === "resalesUnknown";
+  const resale = useEthereumResale(useResalesHere(unsaid) ? item : null);
   const href = tokenId === undefined ? assetPage(contractAddress, itemId, "item") : tokenHref({ contractAddress, tokenId });
   return (
     <CreationView
-      item={item}
+      item={resale === undefined ? item : { ...item, payment: resalePayment(resale) }}
       creator={creator}
       actions={actions}
       href={href}

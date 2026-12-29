@@ -16,19 +16,22 @@ export type ShopEthereumChecksProps = Omit<ShopEthereumFundsCheckProps, 'feeOnly
   subject: string
   /** The token was reported as stolen: it says so and offers no way on, nor to get more. An order already on its way still opens. */
   reported?: boolean
+  /** A rent (`rent`) is paid as a purchase is, and named for what it is. A purchase when missing. */
+  purpose?: 'purchase' | 'rent'
   onContinue(): void
   onClose(): void
   returnFocusRef?: RefObject<HTMLElement | null>
 }
 
 /** The checks before a purchase on Ethereum, and the way on once both are ready. */
-export function ShopEthereumChecks({ subject, reported = false, funds, onContinue, onBuyMana, onBuyEth, onItsWay, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
+export function ShopEthereumChecks({ subject, purpose = 'purchase', reported = false, funds, onContinue, onBuyMana, onBuyEth, onItsWay, address, onRetry, onClose, returnFocusRef }: ShopEthereumChecksProps) {
   const checks = funds === 'checking' ? null : shopEthereumChecks(funds)
+  const rent = purpose === 'rent'
   return (
-    <Modal layout="titled" title="Buy on Ethereum" onClose={onClose} returnFocusRef={returnFocusRef}>
+    <Modal layout="titled" title={rent ? 'Rent on Ethereum' : 'Buy on Ethereum'} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-checks">
         <p className={dialog.lead}>
-          {subject} is sold on Ethereum. Your email account pays it directly: the price in <ShopManaText network="ethereum" /> on Ethereum, plus a network fee
+          {subject} is {rent ? 'rented' : 'sold'} on Ethereum. Your email account pays it directly: the price in <ShopManaText network="ethereum" /> on Ethereum, plus a network fee
           in ETH.
         </p>
         <ShopEthereumFundsCheck
