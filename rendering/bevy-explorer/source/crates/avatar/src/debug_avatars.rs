@@ -119,6 +119,12 @@ impl Plugin for DebugAvatarsPlugin {
         {
             return;
         }
+        #[cfg(all(
+            feature = "avatar-merge-experiment",
+            target_arch = "wasm32",
+            not(feature = "webgl2")
+        ))]
+        app.add_plugins(combine::MergePlugin);
         app.init_resource::<Creator>()
             .add_preview_console_command::<DemoCommand, _>(demo_command)
             .add_preview_console_command::<LookCommand, _>(look_command)
@@ -333,6 +339,22 @@ struct DemoCommand {
 
 #[derive(clap::Subcommand)]
 enum DemoAction {
+    #[cfg(all(
+        feature = "avatar-merge-experiment",
+        target_arch = "wasm32",
+        not(feature = "webgl2")
+    ))]
+    /// Merge a fixed, fully drawn remote or demo crowd once per preview session.
+    Combine {
+        budget_mib: usize,
+    },
+    #[cfg(all(
+        feature = "avatar-merge-experiment",
+        target_arch = "wasm32",
+        not(feature = "webgl2")
+    ))]
+    /// Report merge progress and timing in milliseconds.
+    Progress,
     Spawn {
         count: usize,
     },
@@ -373,8 +395,21 @@ enum DemoAction {
     Randomize,
 }
 
+#[cfg(all(
+    not(feature = "webgl2"),
+    any(test, all(feature = "avatar-merge-experiment", target_arch = "wasm32"))
+))]
+#[path = "combine.rs"]
+mod combine;
+
 fn demo_command(
     mut cmd: ConsoleCommand<DemoCommand>,
+    #[cfg(all(
+        feature = "avatar-merge-experiment",
+        target_arch = "wasm32",
+        not(feature = "webgl2")
+    ))]
+    progress: Res<combine::Status>,
     mut commands: Commands,
     mut creator: ResMut<Creator>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
@@ -392,6 +427,25 @@ fn demo_command(
     let mut removed = Vec::new();
     let mut rng = rand::thread_rng();
     match args.action {
+        #[cfg(all(
+            feature = "avatar-merge-experiment",
+            target_arch = "wasm32",
+            not(feature = "webgl2")
+        ))]
+        Some(DemoAction::Progress) => {
+            cmd.reply_ok(progress.report().to_string());
+            return;
+        }
+        #[cfg(all(
+            feature = "avatar-merge-experiment",
+            target_arch = "wasm32",
+            not(feature = "webgl2")
+        ))]
+        Some(DemoAction::Combine { budget_mib }) => {
+            commands.queue(move |w: &mut World| combine::apply(w, budget_mib));
+            cmd.reply_ok("Check /avatar_demo progress".to_string());
+            return;
+        }
         Some(DemoAction::MaleOnly { enabled }) => creator.male_only = enabled,
         Some(DemoAction::Wearables { urns }) => {
             let wearables: Vec<_> = urns.into_iter().filter(|s| !s.is_empty()).collect();

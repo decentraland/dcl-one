@@ -190,6 +190,7 @@ pub fn insert_gltf_scene_material(
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SceneBoundKey {
+    merged_avatar: bool,
     inverted_scale: bool,
 }
 
@@ -197,6 +198,7 @@ impl From<&SceneBound> for SceneBoundKey {
     fn from(value: &SceneBound) -> Self {
         Self {
             inverted_scale: value.inverted_scale,
+            merged_avatar: value.data.flags & SCENE_MERGED_AVATAR != 0,
         }
     }
 }
@@ -280,6 +282,8 @@ pub const SCENE_DITHER_CAPSULE: u32 = 4;
 pub const SCENE_PLAIN_EMISSIVE: u32 = 8;
 /// the alpha texture is bound
 pub const SCENE_ALPHA_TEXTURE: u32 = 16;
+/// In the WebGPU preview, the unbounded material uses the cell buffer for wearable rows.
+pub const SCENE_MERGED_AVATAR: u32 = 32;
 /// scenes with a larger bounding box fall back to the bounding box itself
 const MAX_SCENE_CELLS: u64 = 1 << 20;
 /// empty cell table for unbounded and full-rect scenes, which never read it
@@ -598,6 +602,9 @@ impl MaterialExtension for SceneBound {
                 SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG,
             ));
             fragment.shader_defs.extend(avatar_style_shader_defs());
+            if data.merged_avatar {
+                fragment.shader_defs.push("MERGED_AVATAR".into());
+            }
             fragment.shader_defs.extend(reveal_shader_defs());
             fragment.shader_defs.extend(lod::shader_defs());
             // the material has no cell table (`webgl2`), so scene_bounds.wgsl leaves it out too
