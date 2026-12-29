@@ -84,6 +84,14 @@ describe("the node purchase offer source", () => {
     await expect(source([query(), query("second", 8n)], web3(), new AbortController().signal)).resolves.toEqual({ hat: offer(), second: null });
   });
 
+  it("answers null for the one refusal a caller names, and fails on any other", async () => {
+    const ask = (error: object) => setup({ offers: [{ index: 0, message: "refused", ...error }] }).source([{ ...query(), nullOnlyFor: "nameTaken" }], web3(), new AbortController().signal);
+    await expect(ask({ error: "payment_rule_refused", refusal: { code: "nameTaken" } })).resolves.toEqual({ hat: null });
+    await expect(ask({ error: "payment_rule_refused", refusal: { code: "nonPositiveQuote" } })).rejects.toThrow("refused");
+    await expect(ask({ error: "payment_rule_refused" })).rejects.toThrow("refused");
+    await expect(ask({ error: "Bad Request" })).rejects.toThrow("refused");
+  });
+
   it("keeps source outages distinct from withdrawn listings and rejects misplaced errors", async () => {
     const signal = new AbortController().signal;
     await expect(setup({ offers: [{ index: 0, error: "Service Unavailable", message: "items index not ready" }] }).source([query()], web3(), signal)).rejects.toThrow("items index not ready");
