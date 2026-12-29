@@ -1196,7 +1196,7 @@ export const cardEntries: GalleryEntry[] = [
       {
         id: 'large-flap-status',
         title: 'Large flap and a status price',
-        note: 'flapSize="large" and priceStatus, as the in-world Shop grid draws its 187px cards: the 74px flap, and a status beside the tags, on two lines beside the widest.',
+        note: 'flapSize="large" and priceStatus, as the in-world Shop grid draws its 187px cards: the 74px flap, and a status on one line, beside the tags where it fits, under them beside the widest.',
         render: () => (
           <div className={layout.cards}>
             <ShopCard

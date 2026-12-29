@@ -103,6 +103,8 @@ export function ShopCard({
   const { price: own, tag } = useShownPrice(item)
   const resale = useEthereumResale(item, resales)
   const price = withResale(own, resale)
+  // Not for sale, sold out or unpriced: a status, not an amount (MANA at checkout keeps its mark, as an amount does).
+  const status = price.kind === 'notForSale' || price.kind === 'soldOut' || price.kind === 'creditsUnavailable'
   const emote = item.category === 'emote'
   return (
     <CatalogueCard
@@ -112,10 +114,10 @@ export function ShopCard({
       creator={{ name: creatorName, picture: creator?.picture }}
       // Not said to be out of sale while what its copies cost is being read, nor when that read failed.
       price={resale?.unknown ? <span>&nbsp;</span> : <PriceTag price={price} size={16} network={manaNetwork(item)} />}
-      // An amount of MANA may run too long for the tags' row: the cards beside it then keep theirs on the same line.
-      priceAlign={resale?.wei != null ? 'bottom' : undefined}
-      // Not for sale, sold out or unpriced: a status, not an amount (MANA at checkout keeps its mark, as an amount does).
-      priceStatus={price.kind === 'notForSale' || price.kind === 'soldOut' || price.kind === 'creditsUnavailable'}
+      // A resale's MANA, or a status, may run too long for the tags' row: then every such price of the row moves under the
+      // tags together, as the web Shop's resale cards do, never one card on its own. Credits keep their own row.
+      priceAlign={resale?.wei != null || status ? 'bottom' : undefined}
+      priceStatus={status}
       discount={tag}
       // The design's large flap (explorer-shop-card), its glyph 26px.
       categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 26) : undefined}

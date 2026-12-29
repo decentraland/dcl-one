@@ -2275,6 +2275,8 @@ describe('in-world shop', () => {
       expect(marks(card)).toEqual(['ethereum'])
       expect(within(card).queryByText('Not for sale')).toBeNull()
       expect(card.querySelector('[data-price-align="bottom"]')).not.toBeNull()
+      // A price in Credits keeps its own row, as on the web Shop: only resales and statuses move under the tags together.
+      expect((await cardOf('Golden Armor')).querySelector('[data-price-align]')).toBeNull()
       // One read for the page, of its items on Ethereum only, and of what is on sale.
       const asked = calls(f, '/v2/catalog')
       expect(asked).toHaveLength(1)
@@ -2320,6 +2322,8 @@ describe('in-world shop', () => {
         await openTab('Wearables')
         const card = await cardOf('Bronze Armor')
         expect(await within(card).findByText('Not for sale')).toBeInTheDocument()
+        // A status, which moves under the tags with the row's resale prices when one of them doesn't fit.
+        expect(card.querySelector('[data-price-align="bottom"][data-price-status]')).not.toBeNull()
         await userEvent.click(screen.getByRole('button', { name: 'Bronze Armor' }))
         expect(within(panel('Bronze Armor')).getByText('Not for sale')).toBeInTheDocument()
         expect(within(panel('Bronze Armor')).getByRole('button', { name: 'View' })).toBeInTheDocument()
