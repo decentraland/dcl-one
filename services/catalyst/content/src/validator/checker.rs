@@ -266,6 +266,9 @@ pub fn validate_local_pointer_ownership(
     }
 }
 
+/// What an account's store pointer holds before the address.
+pub(crate) const STORE_POINTER_PREFIX: &str = "urn:decentraland:off-chain:marketplace-stores:";
+
 pub fn validate_store_access(
     deployment: &Deployment<'_>,
     deployer_address: &str,
@@ -280,7 +283,7 @@ pub fn validate_store_access(
 
     let pointer = pointers[0].to_lowercase();
 
-    if !pointer.starts_with("urn:decentraland:off-chain:marketplace-stores:") {
+    if !pointer.starts_with(STORE_POINTER_PREFIX) {
         return ValidationResponse::fail(format!(
             "Store pointers should be a urn, for example \
              (urn:decentraland:off-chain:marketplace-stores:{{address}}). \
@@ -288,9 +291,7 @@ pub fn validate_store_access(
         ));
     }
 
-    let address_part = pointer
-        .strip_prefix("urn:decentraland:off-chain:marketplace-stores:")
-        .unwrap_or("");
+    let address_part = pointer.strip_prefix(STORE_POINTER_PREFIX).unwrap_or("");
 
     if address_part.to_lowercase() != deployer_address.to_lowercase() {
         return ValidationResponse::fail(format!(

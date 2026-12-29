@@ -1079,13 +1079,9 @@ async fn migration_waits_for_old_writers_before_taking_its_seed_snapshot() {
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(2),async {
-        loop {
-            let waiting:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='social.internal_request_authority'::regclass AND mode='ShareRowExclusiveLock' AND NOT granted)").fetch_one(&db.pool).await.unwrap();
-            if waiting { break; }
-            tokio::task::yield_now().await;
-        }
-    }).await.unwrap();
+    assert!(catalyst::shared::test_wait::until(async || {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='social.internal_request_authority'::regclass AND mode='ShareRowExclusiveLock' AND NOT granted)").fetch_one(&db.pool).await.unwrap()
+    }).await);
     assert!(!migration.is_finished());
     old.commit().await.unwrap();
     migration.await.unwrap().unwrap();

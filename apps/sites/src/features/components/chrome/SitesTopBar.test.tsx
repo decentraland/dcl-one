@@ -11,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { getAddress, toHex } from "viem";
 import {
   dclLogoUrl as sitesLogo,
@@ -24,6 +24,8 @@ import {
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setIdentity } from "@/data/lib/auth/session";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
+import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import ChromeNavBridge from "./ChromeNavBridge";
 import SitesTopBar from "./SitesTopBar";
 import SitesLayout from "./SitesLayout";
@@ -1405,6 +1407,72 @@ describe("when the header shows the signed-in wallet's balances", () => {
     it("should say so instead of showing zero, as the wallets page does", () => {
       expect(screen.getByTestId("navbar-mana-polygon").textContent).toBe("< 0.01");
     });
+  });
+});
+
+describe("when the network never answers the header's MANA reads", () => {
+  let queries: QueryClient | null = null;
+  function Probe() {
+    queries = useQueryClient();
+    return null;
+  }
+  const reads = () => queries!.getQueryCache().findAll({ queryKey: [MANA_BALANCE_QUERY_KEY] }).filter((query) => query.isActive()).map((query) => query.state.status);
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const request = vi.fn(async ({ method }: { method: string }) => (method === "eth_accounts" ? [checksummedAccount] : "0x1"));
+    vi.stubGlobal("ethereum", { ...walletEvents(), request });
+    recordSignIn(shopAccount, "web3");
+    callBalance.mockReturnValue(new Promise(() => {}));
+    render(
+      <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
+        <Probe />
+        <SitesTopBar active="shop" />
+      </Host>,
+    );
+    await waitFor(() => expect(reads()).toEqual(["pending", "pending"]));
+    expect(callBalance).toHaveBeenCalledTimes(2);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A Shop purchase that needs the same balance shares the read under way.
+  it("should end them as failed, so nothing waits for them for good", async () => {
+    await act(async () => void (await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS)));
+    expect(reads()).toEqual(["error", "error"]);
+  });
+});
+
+describe("when the browser is offline while the header reads its MANA balances", () => {
+  let queries: QueryClient | null = null;
+  function Probe() {
+    queries = useQueryClient();
+    return null;
+  }
+  const reads = () => queries!.getQueryCache().findAll({ queryKey: [MANA_BALANCE_QUERY_KEY] }).filter((query) => query.isActive()).map(({ state }) => `${state.status} ${state.fetchStatus}`);
+
+  beforeEach(() => {
+    const request = vi.fn(async ({ method }: { method: string }) => (method === "eth_accounts" ? [checksummedAccount] : "0x1"));
+    vi.stubGlobal("ethereum", { ...walletEvents(), request });
+    recordSignIn(shopAccount, "web3");
+    onlineManager.setOnline(false);
+    render(
+      <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
+        <Probe />
+        <SitesTopBar active="shop" />
+      </Host>,
+    );
+  });
+
+  afterEach(() => {
+    onlineManager.setOnline(true);
+  });
+
+  // A Shop purchase shares the header's read: one held until the browser is back online would keep it waiting, untold.
+  it("should end them as failed instead of holding them", async () => {
+    await waitFor(() => expect(reads()).toEqual(["error idle", "error idle"]));
   });
 });
 

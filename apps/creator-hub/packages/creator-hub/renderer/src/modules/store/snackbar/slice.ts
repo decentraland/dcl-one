@@ -1,5 +1,5 @@
 import type { PayloadAction } from '@reduxjs/toolkit';
-import { createSlice, isFulfilled, isPending } from '@reduxjs/toolkit';
+import { createSlice, isAnyOf, isFulfilled, isPending } from '@reduxjs/toolkit';
 
 import { isProjectError } from '/shared/types/projects';
 import { t } from '/@/modules/store/translation/utils';
@@ -128,6 +128,8 @@ const accountRequests = [
   ensActions.fetchENSList,
   landActions.fetchLandList,
   managementActions.fetchManagedProjectsFiltered,
+  managementActions.addToAccessList,
+  managementActions.removeFromAccessList,
 ] as const;
 
 // slice
@@ -624,6 +626,31 @@ export const slice = createSlice({
           ),
         );
       })
+      .addMatcher(
+        isAnyOf(
+          managementActions.addToAccessList.rejected,
+          managementActions.removeFromAccessList.rejected,
+        ),
+        (state, action) => {
+          if (!settleRequest(state.accountRequestIds, action.meta.requestId)) return;
+          const refused = action.payload;
+          const text = refused
+            ? t('snackbar.generic.invites_refused', {
+                count: refused.invites.length,
+                invites:
+                  refused.invites.slice(0, 3).join(', ') + (refused.invites.length > 3 ? '…' : ''),
+                reason: refused.reason ? ` (${refused.reason})` : '',
+              })
+            : t('snackbar.generic.update_invites_failed');
+          state.notifications = state.notifications.filter($ => $.requestId !== 'updateInvites');
+          state.notifications.push(
+            createGenericNotification('error', text, {
+              duration: refused ? 15_000 : 5000,
+              requestId: 'updateInvites',
+            }),
+          );
+        },
+      )
       .addMatcher(isPending(...accountRequests), (state, action) => {
         state.accountRequestIds.push(action.meta.requestId);
       })

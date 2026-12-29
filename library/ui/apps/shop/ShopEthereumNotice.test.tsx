@@ -71,6 +71,26 @@ describe('ShopEthereumNotice', () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['waits', 'Another transaction is on its way', 'You can rent this once it ends. Nothing was sent for this one.'],
+    ['history', "Can't send this here", "This browser can't keep track of what you send"],
+    ['listing-unread', "Can't rent this here", "This listing couldn't be read. It may have been rented or cancelled. Nothing was sent."],
+    ['estate-unread', "Can't rent this here", "We couldn't read this Estate's parcels to confirm what you are renting. Nothing was sent."],
+    [
+      'estate-changed',
+      "Can't rent this here",
+      "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was sent."
+    ],
+    ['not-in-mana', "Can't rent this here", "This listing isn't priced in MANA, so it can't be rented here."],
+    ['unsupported', "Can't rent this here", "This listing can't be rented with an email account."],
+    ['off', "Can't rent this here", "Paying on Ethereum with an email account isn't available right now. Nothing was sent."]
+  ] as const)('should say for a rent why it can\'t start (%s)', (reason, title, text) => {
+    render(<ShopEthereumNotice reason={reason} forRent onRetry={() => undefined} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: title })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+    expect(screen.getByRole('status')).not.toHaveTextContent(/buy|purchase/i)
+  })
+
   it('should offer to try again when it can be read again', () => {
     const onRetry = vi.fn()
     render(<ShopEthereumNotice reason="listing-unread" onRetry={onRetry} onClose={() => undefined} />)

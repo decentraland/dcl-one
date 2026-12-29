@@ -64,9 +64,8 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
   const midnight = new Date()
   midnight.setHours(0, 0, 0, 0)
   // a template with every field the protocol has, from the mock's own events
-  const template = mockEventList({ ...msg, from: undefined, to: undefined }).find((e) => !e.live && !e.highlighted && e.community_id == null)
+  const template = mockEventList({ ...msg, to: undefined }).find((e) => !e.live && !e.highlighted && e.community_id == null)
   if (template == null) return []
-  const from = msg.from != null ? Date.parse(msg.from) : -Infinity
   const to = msg.to != null ? Date.parse(msg.to) : Infinity
   return REFERENCE_EVENTS.flatMap((day, d) =>
     day.map(([name, user_name, hour], i) => {
@@ -80,7 +79,7 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
         : {}
       return { ...template, id: `ref-${d}-${i}`, name, user_name, image: `https://picsum.photos/seed/ref${d}${i}/680/368`, start_at: at, next_start_at: at, finish_at: until, next_finish_at: until, recurrent: false, recurrent_dates: [at], attending: false, world: false, server: null, scene_name: name, place_id: 'place-2', ...detail }
     })
-  ).filter((e) => Date.parse(e.next_start_at ?? '') >= from && Date.parse(e.next_start_at ?? '') <= to)
+  ).filter((e) => Date.parse(e.next_start_at ?? '') <= to)
 }
 
 const badgeImg = (seed: string): string => `https://picsum.photos/seed/${seed}/96/96`
@@ -2004,7 +2003,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const all = postsOf(msg.id)
       all.unshift({ id: `${msg.id}-new${all.length}`, author: 'Mojito', authorAddress: o.userId, hasClaimedName: true, official: false, text: msg.content, timestamp: Date.now(), likes: 0, likedByMe: false })
       setTimeout(() => {
-        reply({ kind: 'communityPostCreated', id: msg.id, ok: true })
+        reply({ kind: 'communityPostCreated', id: msg.id, ok: true, idempotencyKey: msg.idempotencyKey })
         reply({ kind: 'communityPosts', id: msg.id, page: 1, posts: all.slice(0, MOCK_POSTS_PAGE), total: all.length })
       }, 400)
       return
