@@ -70,7 +70,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       run: ${{ steps.plan.outputs.run }}
-      split-web: ${{ steps.plan.outputs.rust == 'false' && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}
+      split-rust: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos') && steps.plan.outputs.rust == 'true' && steps.web-queue.outputs.quick == 'true' }}
+      split-web: ${{ (steps.plan.outputs.rust == 'false' || (steps.plan.outputs.rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:macos'))) && steps.web-coverage.outputs.run-web-unit-tests == 'true' && steps.web-queue.outputs.quick == 'true' }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
       index: ${{ steps.index.outputs.run }}
@@ -139,12 +140,17 @@ jobs:
         # Each shard builds its assigned integration tests and runs the binaries selected by recorded times.
         # One shard also runs the provisioned Archipelago tests (CATALYST_TEST_PROVISIONED_SHARD).
         shard: [1, 2, 3]
+        include: >-
+          ${{ fromJSON(needs.changes.outputs.split-rust == 'true' && '[
+            {"os":"ubuntu-26.04","shard":4}, {"os":"ubuntu-26.04","shard":5}, {"os":"ubuntu-26.04","shard":6}
+          ]' || '[]') }}
     runs-on: ${{ matrix.os == 'ubuntu-26.04' && (vars.RUNNER_LINUX_X86 || 'ubuntu-26.04')
       || matrix.os == 'macos-15' && (vars.RUNNER_MACOS || 'macos-15')
       || matrix.os }}
     timeout-minutes: 100
     env:
-      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3
+      CATALYST_TEST_SHARD: ${{ matrix.shard }}/${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && 6 || 3 }}
+      CATALYST_TEST_JOBS: ${{ needs.changes.outputs.split-rust == 'true' && matrix.os == 'ubuntu-26.04' && '2' || '' }}
       CATALYST_TEST_PROVISIONED_SHARD: '1'
       # The doc-tests run in one shard (tooling/catalyst-test.sh).
       CATALYST_TEST_DOC_SHARD: '2'
@@ -539,7 +545,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only split units when this PR explicitly skips Rust. Missing outputs keep two jobs.
+        # The initial wait limits both matrices. Missing outputs keep two full jobs.
         app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || needs.changes.outputs.split-web == 'true' && '["sites","sites-unit-2","play","play-unit"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
