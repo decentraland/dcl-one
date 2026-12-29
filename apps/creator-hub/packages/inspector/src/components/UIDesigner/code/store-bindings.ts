@@ -65,7 +65,7 @@ import {
 } from './platform-convention';
 import { pbBackgroundPatchToErgoFields, pbToErgonomicText } from './ecs-shape';
 import { boundTransformKeys, uiTransformPatchFields } from './transform-patch';
-import { bindsName, isNameTaken } from './identifiers';
+import { bindsName, declaresInside, isModuleName, isNameTaken } from './identifiers';
 import { relativeImport } from './imports';
 import { findComponentFn, findComponentName, isLayerableProp } from './parse-adapter';
 import { coalesceRequiredAttr } from './required-attrs';
@@ -304,7 +304,8 @@ export async function removeInteractionStatesUnlocked(entityId: number): Promise
   const ast = interactionAstFor(entityId);
   const el = astNodeFor(entityId) as Parameters<typeof unwrapInteractionEdits>[1] | undefined;
   if (!ast || !el) return;
-  const edits = unwrapInteractionEdits(ast, el, state.source);
+  const fn = findComponentFn(state.program as any, activeComponentName());
+  const edits = unwrapInteractionEdits(ast, el, state.source, fn as any);
   if (edits.length) await applySourceEdits(edits);
 }
 
@@ -509,7 +510,12 @@ export function platformBranchesWithContent(entityId: number): {
 function guardStateNames(what: string): boolean {
   if (!state.program) return false;
   if (findStateNodes(state.program as any).object) return true;
-  const taken = ['state', 'State'].find(n => isNameTaken(state.program as any, n));
+  const program = state.program as any;
+  const component = findComponentFn(program, activeComponentName());
+  // A name another function keeps to itself, such as the `{ state }` a handler takes, is no clash.
+  const taken = ['state', 'State'].find(
+    n => isModuleName(program, n) || declaresInside(component, n),
+  );
   if (!taken) return true;
   set({
     error: `Can't add ${what}: this file already uses the name ${taken} for something else. Rename it in the code first.`,
@@ -518,11 +524,11 @@ function guardStateNames(what: string): boolean {
 }
 
 /** A variable's type goes in the interface of `state`: refuse to change the variables where the file has a type it can't follow, and say why. */
-function guardStateType(): boolean {
-  if (!state.program || canEditStateType(state.program as any)) return true;
+function guardStateType(type?: string): boolean {
+  if (!state.program || canEditStateType(state.program as any, type)) return true;
   set({
     error:
-      "Can't change the variables: the type of state is not an interface declared in this file. Change it in the code.",
+      "Can't change the variables: the type of state doesn't allow it, and it is not an interface declared in this file. Change it in the code.",
   });
   return false;
 }
@@ -541,7 +547,7 @@ export async function addBindVariableUnlocked(
   type: string,
   rawDefault?: string,
 ): Promise<boolean> {
-  if (!guardStateNames('a variable') || !guardStateType()) return false;
+  if (!guardStateNames('a variable') || !guardStateType(type)) return false;
   await ensureStateScaffold();
   if (!state.program) return false;
   const edits = addStateProperty(state.program as any, name, type, rawDefault);
@@ -657,7 +663,7 @@ export async function removeStateVariableUnlocked(name: string): Promise<void> {
 }
 
 export async function retypeStateVariableUnlocked(name: string, type: string): Promise<void> {
-  if (!state.program || !guardStateType()) return;
+  if (!state.program || !guardStateType(type)) return;
   const edits = setStatePropertyType(state.program as any, name, type);
   if (edits.length) await applySourceEdits(edits);
 }

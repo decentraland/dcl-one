@@ -26,7 +26,7 @@ import { createBidTrade, resetPendingPermissionsForTests, TRADE_ASSET, tradeType
 import { READ_TIMEOUT_MS, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, bidPrice, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
-import { fakeChain, fakeShop, fakeWallet, legacyBidStub, listingRow, noWait, openListings, type ContractStub } from "../testing";
+import { fakeChain, fakeShop, fakeWallet, legacyBidStub, listingRow, manaStub, noWait, openListings, type ContractStub } from "../testing";
 import { AcceptOfferDialog } from "./AcceptOfferDialog";
 import { CancelOfferDialog } from "./CancelOfferDialog";
 
@@ -57,6 +57,12 @@ let relay: () => Response | Promise<Response>;
 let posts = 0;
 /** Whether the marketplace may move the collection's tokens, or `unread`: the network doesn't answer that read. */
 let approved: boolean | "unread" = true;
+/** What the bidder holds and lets the contract that takes its offer use, in MANA; `unread`: the network doesn't answer. */
+let buyer: { holds: number; allows: number } | "unread";
+const buyerHas = (what: "holds" | "allows") => () => {
+  if (buyer === "unread") throw new Error("The node didn't answer.");
+  return BigInt(MANA(buyer[what]));
+};
 const originalFetch = globalThis.fetch;
 
 /** The chain of these tests: `over` for what the network does, `more` for other contracts it holds. */
@@ -71,7 +77,7 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Rec
           return approved;
         },
       },
-      [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
+      [manaToken(CHAIN.POLYGON).address]: manaStub(buyerHas("holds"), buyerHas("allows")),
       ...more,
     },
     ...over,
@@ -84,7 +90,7 @@ beforeEach(() => {
   resetApprovalQueueForTests();
 });
 beforeEach(() => {
-  [relay, posts, approved, listings] = [took, 0, true, () => []];
+  [relay, posts, approved, listings, buyer] = [took, 0, true, () => [], { holds: 10_000, allows: 10_000 }];
   // The profiles of the dialog are asked through fetch too.
   globalThis.fetch = (async (url: string) => {
     if (!String(url).endsWith("/transactions")) return new Response("{}", { status: 404 });
@@ -283,6 +289,117 @@ describe("AcceptOfferDialog", () => {
     expect(locked()).toBe(true);
   });
 
+  describe.each<[string, { holds: number; allows: number }, string]>([
+    ["doesn't have the MANA", { holds: 7, allows: 8 }, "The buyer doesn't have enough MANA for this offer right now."],
+    ["took the permission over their MANA back", { holds: 8, allows: 0 }, "The buyer hasn't allowed the Marketplace to use enough MANA for this offer."],
+    ["lets it take less than the price", { holds: 8, allows: 7 }, "The buyer hasn't allowed the Marketplace to use enough MANA for this offer."],
+    ["has neither the MANA nor the permission", { holds: 7, allows: 0 }, "The buyer doesn't have enough MANA for this offer and hasn't allowed the Marketplace to use enough of it."],
+  ])("when the buyer %s", (_, short, why) => {
+    /** The dialog says `text` alone, and the wallet was asked nothing. */
+    const nothingAsked = (wallet: ReturnType<typeof fakeWallet>, locked: () => boolean) => expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
+
+    it("should say why as it opens, and offer only to close", async () => {
+      buyer = short;
+      const { wallet, locked, onClose } = await review();
+      expect(await screen.findByText(`${why} You can accept it later if they fix it before the offer ends.`)).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(buttons()).toEqual(["Close", "Close"]);
+      nothingAsked(wallet, locked);
+      fireEvent.click(within(screen.getByTestId("shop-accept-blocked")).getByRole("button", { name: "Close" }));
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("should say it before asking its owner to take the listing down", async () => {
+      buyer = short;
+      await review({}, fakeWallet(), 8, { onSale: { price: MANA(9), tradeId: "own-1" } });
+      expect(await screen.findByText(`${why} You can accept it later if they fix it before the offer ends.`)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove listing" })).toBeNull();
+    });
+
+    it.each([
+      ["with the permission held", true],
+      ["before the permission it needs, whose step isn't shown", false],
+    ])("should ask the wallet nothing once that is so after the review opened, %s", async (_when, held) => {
+      approved = held;
+      const { wallet, locked } = await review();
+      await screen.findByTestId("shop-accept-confirm");
+      buyer = short;
+      await accept();
+      expect((await screen.findByTestId("shop-accept-gone")).textContent).toContain(`${why} No wallet request was sent.`);
+      expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
+      expect(buttons()).toEqual(["Close", "Close"]);
+      nothingAsked(wallet, locked);
+    });
+
+    it("should send no acceptance once that is so after the Authorize step, and say what stays authorized", async () => {
+      approved = false;
+      relay = gives;
+      const { wallet, locked } = await review();
+      await accept();
+      await authorize();
+      await screen.findByRole("heading", { name: "Accept the offer" });
+      buyer = short;
+      await acceptNow();
+      const gone = await screen.findByTestId("shop-accept-gone");
+      expect(gone.textContent).toContain(`${why} It wasn't accepted.`);
+      expect(gone).not.toHaveTextContent("No wallet request was sent");
+      expect(permissionNote()).toBe(STAYS);
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
+    });
+
+    it("should show the review when it is opened again once they can pay", async () => {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+      buyer = short;
+      const wallet = fakeWallet();
+      await review({}, wallet, 8, { client });
+      await screen.findByTestId("shop-accept-blocked");
+      cleanup();
+      buyer = { holds: 8, allows: 8 };
+      await review({}, wallet, 8, { client });
+      await accept();
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect(wallet.sent).toHaveLength(1);
+    });
+  });
+
+  it("should say as it opens that the buyer of an offer on the Bid contract can't pay, by what they let that contract use", async () => {
+    const row = { ...LEGACY_BID_ROW, tokenId: "105312", expiresAt: Date.now() + 86_400_000 };
+    const mana: ContractStub = { abi: ERC20_ABI, answer: (fn, args) => (fn === "balanceOf" || String(args[1]).toLowerCase() !== LEGACY_BID[row.chainId]!.address.toLowerCase() ? BigInt(row.price) : 0n) };
+    setChain({}, { ...legacyBidStub(row), [manaToken(row.chainId).address]: mana });
+    const { wallet } = await review({}, fakeWallet(), 8, { row: { expiresAt: row.expiresAt } });
+    expect(await screen.findByText("The buyer hasn't allowed the Marketplace to use enough MANA for this offer. You can accept it later if they fix it before the offer ends.")).toBeInTheDocument();
+    expect([wallet.signed.length, wallet.sent.length]).toEqual([0, 0]);
+  });
+
+  it("should read out why, and keep the focus in the dialog, when it is known while the amount is being typed", async () => {
+    // The first read doesn't answer, so the review is on screen when the next one does.
+    buyer = "unread";
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await review({}, fakeWallet(), 8, { client });
+    const typed = await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" });
+    act(() => typed.focus());
+    fireEvent.change(typed, { target: { value: "8" } });
+    buyer = { holds: 7, allows: 8 };
+    await act(() => client.invalidateQueries({ queryKey: ["offer-buyer-short"] }));
+    // An alert: a status put on the page with its words already in it isn't read out.
+    expect(await screen.findByRole("alert")).toHaveTextContent("The buyer doesn't have enough MANA for this offer right now.");
+    expect(typed).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /^Accept offer/ })).toHaveFocus();
+  });
+
+  it("should keep the review while what the buyer can pay can't be read, ask for nothing, and offer another try", async () => {
+    buyer = "unread";
+    const { wallet, locked } = await review();
+    await accept();
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
+    expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
+    buyer = { holds: 8, allows: 8 };
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await accept();
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
   it("should offer another try, with nothing asked, for an offer that starts in a moment", async () => {
     const { wallet, locked } = await review((trade) => ({ ...trade, checks: { ...trade.checks, effective: Date.now() + 2 * 60_000 } }));
     await accept();
@@ -443,6 +560,7 @@ describe("AcceptOfferDialog", () => {
         const { wallet } = await review();
         await accept();
         await authorize();
+        await screen.findByRole("heading", { name: "Accept the offer" });
         heads = () => MINED - 1;
         await acceptNow();
         await screen.findByRole("alert");
