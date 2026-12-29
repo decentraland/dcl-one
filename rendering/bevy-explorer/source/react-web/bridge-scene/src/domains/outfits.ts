@@ -279,8 +279,9 @@ function currentOutfit(look: OutfitLook): Outfit {
   }
 }
 
-// What an outfit changes on the Backpack's look as it was before the first preview: what leaving the
-// Saved Outfits puts back. An equip keeps the previewed look, so it forgets this.
+// What an outfit changes on the Backpack's look as it was before the preview: what leaving the Saved
+// Outfits puts back. Previews that follow one another keep the first one's; a look changed over a
+// preview (a roll) is the player's own, so the next preview takes it. An equip keeps the previewed look, so it forgets this.
 type OutfitLook = Pick<AvatarLook, 'bodyShape' | 'eyes' | 'hair' | 'skin' | 'wearables' | 'forceRender'>
 let beforePreview: OutfitLook | null = null
 // The outfit the last preview put on: while the look still is that one, it is not the player's own.
@@ -458,9 +459,12 @@ export function registerOutfits(ctx: Ctx): void {
         await restored.catch((e: unknown) => console.error('[outfits] refresh equipped wearables', e))
         await shown
       }
-      const thumbnail = await captureAvatarThumbnail()
+      const outfit = currentOutfit(look)
+      const picture = await captureAvatarThumbnail()
+      // Changed meanwhile: the picture may not show the saved look. The tab takes it when it next opens.
+      const now = currentLook()
+      const thumbnail = now != null && sameOutfit(currentOutfit(now), outfit) ? picture : null
       await serially(async () => {
-        const outfit = currentOutfit(look)
         let changed = false
         const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
           const held = metadata.outfits.find((o) => o.slot === msg.slot)
@@ -565,7 +569,7 @@ export function registerOutfits(ctx: Ctx): void {
 
   ctx.on('previewOutfit', async (msg) => {
     const look = currentLook()
-    if (beforePreview == null && look != null) {
+    if (look != null && (beforePreview == null || previewed == null || !sameOutfit(currentOutfit(look), previewed))) {
       const { bodyShape, eyes, hair, skin, wearables, forceRender } = look
       beforePreview = { bodyShape, eyes, hair, skin, wearables, forceRender }
     }

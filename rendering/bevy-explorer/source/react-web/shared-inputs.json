@@ -1048,6 +1048,10 @@
           "kind": "regular"
         },
         {
+          "name": "mockOutfitPreview.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "navmap.test.ts",
           "kind": "regular"
         },
@@ -14291,7 +14295,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "2f0b638e953584df86b4b15455786d93599f6a5f3fec99783025d43c8e7820f4"
+      "sha256": "57af3e554849e0fd9655dcdfef9c93efa5968233d1d6f895041b0b8f196edea4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
@@ -14635,7 +14639,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "2424503d13bb70e0c0993d3f39fead0d51d07320b71278865b99e4b360aab7b0"
+      "sha256": "420935d376adcebbd8556e19d8742b05ee3e22696c6c83c66c7aa2f9a92bc7dc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
@@ -15117,7 +15121,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "e71554dd1c1c1bd5ada09b5cb1317ac71d930e1a9060e0ac1550c644750df305"
+      "sha256": "27771f936c6357d70f73ea8a3ef3bd152eb302e82b6d0b664c70f84ef7071dac"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -15846,6 +15850,10 @@
     {
       "path": "library/explorer-core/test/mockOutfitDeletion.test.ts",
       "sha256": "323ef8b655374b78d9190f912e7ba4ac643ecbe81ad67320fb32c34b2da54d9c"
+    },
+    {
+      "path": "library/explorer-core/test/mockOutfitPreview.test.ts",
+      "sha256": "708e072eec881b393c52da96c1f47e03305e31cdb301f14ab5a4cebb295a6681"
     },
     {
       "path": "library/explorer-core/test/navmap.test.ts",
@@ -27125,6 +27133,36 @@
     },
     {
       "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitPreview.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitPreview.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitPreview.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitPreview.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitPreview.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitPreview.test.ts",
       "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
@@ -100096,6 +100134,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/mockOutfitPreview.test.ts",
       "kind": "type"
     },
     {

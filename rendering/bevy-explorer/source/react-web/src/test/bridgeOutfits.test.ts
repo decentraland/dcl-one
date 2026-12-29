@@ -1569,6 +1569,27 @@ describe('the bridge outfits domain', () => {
         expect(saved(2)?.wearables).toEqual(['urn:rolled'])
       })
 
+      it('should save a look put on between two previews', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        editLook({ wearables: ['urn:rolled'] })
+        await request({ kind: 'previewOutfit', slot: 1 })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:rolled'])
+      })
+
+      it('should keep no picture when the look changes before it is taken', async () => {
+        const { request } = await bridge()
+        await request({ kind: 'previewOutfit', slot: 0 })
+        pictureWrites.length = 0
+        lookShown.mockImplementationOnce(async () => {
+          editLook({ wearables: ['urn:rolled'] })
+        })
+        await request({ kind: 'saveOutfit', slot: 2 })
+        expect(saved(2)?.wearables).toEqual(['urn:mine'])
+        expect(pictureWrites).not.toContainEqual(['outfit-thumb:0xa:2', PICTURE])
+      })
+
       it('should save an equipped outfit', async () => {
         const { request } = await bridge()
         await request({ kind: 'previewOutfit', slot: 0 })

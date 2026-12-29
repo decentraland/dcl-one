@@ -1611,7 +1611,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'equipOutfit' || msg.kind === 'previewOutfit') {
       if (msg.kind === 'equipOutfit') mockBeforePreview = null
-      else mockBeforePreview ??= new Set(equippedNow().map((w) => w.urn))
+      else if (mockBeforePreview == null || mockWorn() !== mockPreviewed) mockBeforePreview = new Set(equippedNow().map((w) => w.urn))
       outfitWork(msg.slot, msg.kind === 'equipOutfit' ? 'equip' : 'preview', () => {
         // Reflect the outfit's wearables as equipped so the Wearables tab updates too.
         const found = mockOutfits.outfits.find((o) => o.slot === msg.slot)
