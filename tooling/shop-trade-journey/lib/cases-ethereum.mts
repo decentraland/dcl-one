@@ -1166,7 +1166,7 @@ const NAMES = [
 
 const MORE_NAMES = variants("UC-32", "Register a new NAME", [
   byEmail("g", "an email account, with Credits", CREDITS_THERE, ["A signs in with the code from the email", "A pays for the NAME with Credits", "A owns it on chain"], "registers the NAME"),
-  waits("h", "and use it as the avatar's name", NAME, "A owns a NAME", "A assigns it to its avatar from My items", "A's profile has that name", { a: "owns the NAME" }),
+  waits("h", "and use it as the avatar's name", "the Shop to set a NAME as the avatar's name", "A owns a NAME", "A assigns it to its avatar in the Shop", "A's profile has that name", { a: "owns the NAME" }),
 ]);
 
 /** `x` goes up to signing an offer, or to letting the marketplace spend its MANA for it, on a token of someone else's. */
