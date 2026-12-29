@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 def resolve_lib_test(messages_path, crate_name):
@@ -67,6 +68,42 @@ def normalize_args(args):
     return args
 
 
+def parallel_avatar(messages_path, cargo):
+    """Run the avatar lib test while Cargo runs the rest of the Linux workspace."""
+    executable, manifest_dir = resolve_lib_test(messages_path, 'avatar')
+    if not manifest_dir or not manifest_dir.is_dir():
+        raise ValueError('Missing avatar manifest directory')
+    # Keep Cargo's full feature graph, integration tests and doctests. The target
+    # runner hands off exactly the binary we started, once, with matching arguments.
+    with tempfile.TemporaryDirectory() as tmp:
+        runner = Path(tmp) / 'runner'
+        marker = Path(tmp) / 'claimed'
+        runner.write_text("""#!/bin/bash
+if [[ "$1" != "$AVATAR_TEST" ]]; then
+    exec "$@"
+fi
+[[ $# == 2 && "$2" == --test-threads=1 ]] || exit 1
+mkdir "$AVATAR_CLAIM"
+""")
+        runner.chmod(0o700)
+        env = dict(os.environ, AVATAR_TEST=str(executable), AVATAR_CLAIM=str(marker),
+                   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=str(runner))
+        with tempfile.TemporaryFile() as log:
+            with subprocess.Popen([executable, '--test-threads=1'], cwd=manifest_dir,
+                                  env=dict(os.environ, CARGO_MANIFEST_DIR=str(manifest_dir)),
+                                  stdout=log, stderr=subprocess.STDOUT) as avatar:
+                workspace = subprocess.run(cargo, env=env)
+                avatar.wait()
+            print('Avatar library tests', flush=True)
+            log.seek(0)
+            sys.stdout.buffer.write(log.read())
+        if workspace.returncode:
+            return workspace.returncode
+        if not marker.is_dir():
+            raise ValueError('Cargo did not invoke the expected avatar lib test')
+        return avatar.returncode
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) < 2:
@@ -74,6 +111,8 @@ def main(argv=None):
         return 2
     messages_path, crate_name, *rest = argv
     try:
+        if messages_path == '--parallel-avatar':
+            return parallel_avatar(crate_name, rest)
         executable, manifest_dir = resolve_lib_test(messages_path, crate_name)
     except ValueError as error:
         print(f'bevy-test-bin.py: {error}', file=sys.stderr)
