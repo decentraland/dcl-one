@@ -250,8 +250,10 @@ fetched with `pkgs.fetchurl` by hash:
   file. The URL is
   `https://web.archive.org/web/<timestamp>id_/https://download.geonames.org/export/dump/countryInfo.txt`
   (`id_` asks for the file as archived); `https://archive.org/wayback/available?url=download.geonames.org/export/dump/countryInfo.txt`
-  lists a snapshot's timestamp. Update the timestamp in the file name and URL, and set `hash` the same
-  way.
+  lists a snapshot's timestamp. Update the timestamp in the file name and the first URL, and set `hash`
+  the same way. The second URL, GeoNames' current file, is tried only when the Wayback Machine refuses
+  the download (it answers HTTP 429 to build runners at times), and its bytes are accepted only while
+  they match `hash`; a newer GeoNames file fails the build instead of changing the data.
 
 After an update, check the files against the code with the ignored test
 `PULSE_GEO_DB_DIR=<folder with the three files> cargo test -p catalyst-comms --lib -- --ignored real_data`
