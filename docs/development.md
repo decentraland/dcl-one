@@ -407,6 +407,11 @@ delete `.git/hooks/pre-commit` and `.git/hooks/pre-push`, then run `git lfs upda
 CI runs the Rust suites in `nix develop .#ci`: the toolchain, the services the tests
 start and the build tools, without the web and media tools.
 
+Web tests and contracts use `nix develop .#web` with the same Node and pnpm
+versions as the default shell. The job restores its own Nix snapshot and
+uses Chrome from the Linux runner. Only the Sites job on main saves a new
+snapshot. A missing snapshot builds the shell from its pinned inputs.
+
 The `tooling/tests` suite runs in its own job, Tooling tests, beside smoke. It needs
 only the dev shell: its PostgreSQL tests start their own clusters with the shell's
 binaries. It includes the workflow tests, so the CI gate requires it. The Changes job
