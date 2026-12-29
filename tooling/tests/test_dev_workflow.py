@@ -183,7 +183,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop .#web --command pnpm --dir apps/sites test\n', original)
+        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
         self.assertNotIn('continue-on-error', original)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
@@ -191,7 +191,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('timeout-minutes: 4', control)
         self.assertNotIn('continue-on-error', control)
         self.assertNotIn('|', control)
-        self.assertIn('run: nix develop .#web --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts\n', control)
+        self.assertIn('run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts\n', control)
         self.assertLess(web.index('name: Run Sites unit tests'), web.index('name: Diagnose isolated header geometry startup'))
         expression = re.search(r'^        if: \$\{\{ (.*?) \}\}$', control, re.M).group(1)
         expression = expression.replace('&&', 'and')
@@ -412,9 +412,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     installs += 1
                     snapshot, roots = steps[i + 1], steps[i + 2]
                     shell = 'ci' if 'dev-test.sh rust' in job or 'cargo clippy' in job or 'social-voice-release-test.sh' in job else 'default'
-                    if job.startswith('web:\n'):
-                        shell = 'web'
-                    develop = 'nix develop' if shell == 'default' else f'nix develop .#{shell}'
                     key = 'nix-store-${{ runner.os }}-${{ runner.arch }}-' + shell + '-'
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
@@ -425,10 +422,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                                      " && matrix.app == 'sites' }}" if job.startswith('web:\n') else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
-                    self.assertIn(develop + ' --profile .cache/nix-roots/env --command true', roots)
+                    self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
                     self.assertIn('nix flake archive --json', roots)
                     for command in re.findall(r'nix develop(?: \.#\w+)?', job):
-                        self.assertEqual(command, develop, name)
+                        self.assertEqual(command, 'nix develop .#ci' if shell == 'ci' else 'nix develop', name)
         self.assertEqual(installs, 7)
 
     def test_nix_installs_go_through_the_retrying_action(self):
