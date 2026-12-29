@@ -151,7 +151,8 @@ function DayList({ days }: { days: readonly AllEventsDay[] }) {
 }
 
 const SLIDE_MS = 400
-const TAP_SLOP_PX = 6
+// Chromium can still dispatch a native tap after 15 CSS pixels of movement.
+const TAP_SLOP_PX = 15
 
 type Slide = {
   from: AllEventsDay
@@ -314,7 +315,6 @@ function AllEvents({
     if (zoomed()) return cancel()
     const dx = event.clientX - from.x
     const dy = event.clientY - from.y
-    // A native tap can drift a few pixels before the intended gesture starts.
     if (from.horizontal === undefined) {
       const x = Math.abs(dx)
       const y = Math.abs(dy)

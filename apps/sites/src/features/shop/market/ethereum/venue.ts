@@ -541,6 +541,10 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
             ]);
             return { id: order[0], seller: order[1], expiresAt: order[4], owner, time };
           },
+          record: async ({ contract, tokenId }) => {
+            const [owner, controller] = await Promise.all([at({ address: contract, abi: ERC721_ABI, functionName: "ownerOf", args: [tokenId] }) as Promise<string>, nameController(at, contract, tokenId)]);
+            return { owner, controller };
+          },
           allowed: ({ owner, collection, marketplace }) => at({ address: collection, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner, marketplace] }) as Promise<boolean>,
           offer: async ({ marketplace, token, price, trade }) => {
             const mana = (functionName: "balanceOf" | "allowance", args: readonly unknown[]) => at({ address: ethereumMana(chainId), abi: ERC20_ABI, functionName, args }) as Promise<bigint>;

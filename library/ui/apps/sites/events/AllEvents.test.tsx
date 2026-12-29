@@ -422,31 +422,60 @@ describe('swiping a single day', () => {
     cards: [{ ...card(), live: false }]
   }
 
-  it.each([1, 6])('ignores %i px of vertical jitter before a swipe', (jitter) => {
-    const { onNext } = setup({ nextDay: next, canGoBack: false })
+  it.each([
+    [-1, -90],
+    [1, -90],
+    [-1, 90],
+    [1, 90],
+    [15, -90]
+  ])('ignores %i px of vertical jitter before a %i px swipe', (dy, dx) => {
+    const { onNext, onPrevious } = setup({
+      nextDay: next,
+      previousDay: { ...next, key: 'yesterday' },
+      canGoBack: dx > 0
+    })
     touch(bar(), 'pointerdown', 200, 100)
-    touch(bar(), 'pointermove', 200, 100 + jitter)
-    touch(bar(), 'pointermove', 110, 100 + jitter)
+    touch(bar(), 'pointermove', 200, 100 + dy)
+    touch(bar(), 'pointermove', 200 + dx, 100 + dy)
     const track = screen.getByText('Poker Night').closest('[inert]')?.parentElement
-    expect(track?.style.getPropertyValue('--day-drag')).toBe('-90px')
-    touch(bar(), 'pointerup', 110, 100 + jitter)
-    expect(onNext).toHaveBeenCalledOnce()
+    expect(track?.style.getPropertyValue('--day-drag')).toBe(`${dx}px`)
+    touch(bar(), 'pointerup', 200 + dx, 100 + dy)
+    expect(onNext).toHaveBeenCalledTimes(dx < 0 ? 1 : 0)
+    expect(onPrevious).toHaveBeenCalledTimes(dx > 0 ? 1 : 0)
   })
 
-  it.each([1, 6])('ignores %i px of horizontal jitter before a scroll', (jitter) => {
-    const { onNext } = setup({ nextDay: next })
+  it.each([-1, 1, 15])('ignores %i px of horizontal jitter before a scroll', (dx) => {
+    const { onNext, onPrevious } = setup({ nextDay: next })
     touch(bar(), 'pointerdown', 200, 100)
-    touch(bar(), 'pointermove', 200 - jitter, 100)
-    expect(document.querySelector('[inert]')).toBeNull()
-    touch(bar(), 'pointermove', 200 - jitter, 190)
+    touch(bar(), 'pointermove', 200 + dx, 100)
+    expect(document.querySelector('[data-dragging]')).toBeNull()
+    touch(bar(), 'pointermove', 200 + dx, 116)
     touch(bar(), 'pointerup', 110, 190)
     expect(onNext).not.toHaveBeenCalled()
+    expect(onPrevious).not.toHaveBeenCalled()
+  })
+
+  it.each([6, 12, 15])('opens a card after %i px of movement without moving the track', (dx) => {
+    const onOpen = vi.fn((event: React.MouseEvent) => event.preventDefault())
+    const { onNext, onPrevious } = setup({
+      days: [{ ...DAY, cards: [{ ...card(), live: false, onOpen }] }],
+      nextDay: next
+    })
+    const target = screen.getByRole('link', { name: /Poker Night/ })
+    touch(target, 'pointerdown', 200)
+    touch(target, 'pointermove', 200 - dx)
+    expect(document.querySelector('[data-dragging]')).toBeNull()
+    touch(target, 'pointerup', 200 - dx)
+    fireEvent.click(target, { detail: 1 })
+    expect(onOpen).toHaveBeenCalledOnce()
+    expect(onNext).not.toHaveBeenCalled()
+    expect(onPrevious).not.toHaveBeenCalled()
   })
 
   it('keeps a horizontal drag when the finger curves down', () => {
     const { onNext } = setup({ nextDay: next })
     touch(bar(), 'pointerdown', 200)
-    touch(bar(), 'pointermove', 190, 10)
+    touch(bar(), 'pointermove', 180, 20)
     touch(bar(), 'pointermove', 170, 15)
     touch(bar(), 'pointermove', 130, 90)
     const track = screen.getByText('Poker Night').closest('[inert]')?.parentElement
@@ -481,7 +510,7 @@ describe('swiping a single day', () => {
     )
     const target = bar()
     touch(target, 'pointerdown', 200)
-    touch(target, 'pointermove', 190)
+    touch(target, 'pointermove', 184)
     const track = document.querySelector('[inert]')!.parentElement!
     commit.mockClear()
     for (let x = 180; x >= 100; x -= 10) touch(target, 'pointermove', x)

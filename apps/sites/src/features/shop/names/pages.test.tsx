@@ -42,6 +42,8 @@ import { NAME_ROUTE_SELECTOR, nameRouteBinding } from "@shop/market/lib/purchase
 // The book lists no NAME executor while the registry lists none: here one is paired with the Shop's Polygon CreditsManager,
 // for the routes an in-app wallet signs.
 const NAME_EXECUTOR = "0x000000000000000000000000000000000000e0e0";
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("../market/ethereum/capability", async (original) => ({ ...(await original<object>()), useEthereumByEmail: () => capability.on }));
 vi.mock("@shop/checkout/chain/contracts", async (original) => {
   const real = await original<typeof import("@shop/checkout/chain/contracts")>();
   const { evmAddress } = await import("@shop/model/address");
@@ -206,7 +208,16 @@ describe("the NAMEs page's pills and nametag", () => {
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
   });
 
-  it("an email account sees UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
+  it("offers RESALE NAME to an email account that can pay on Ethereum", async () => {
+    onTestFinished(marketplaceOn());
+    capability.on = true;
+    onTestFinished(() => void (capability.on = false));
+    setup({ session: "web2", path: "/shop/names?section=resale", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
+    expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    expect(within(screen.getByRole("tablist", { name: "NAMEs" })).getByRole("tab", { name: "Resale NAME" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("an email account that can't pay on Ethereum sees UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
     onTestFinished(marketplaceOn());
     setup({ session: "web2", path: "/shop/names?section=resale" });
     const pills = screen.getByRole("tablist", { name: "NAMEs" });
