@@ -1,11 +1,22 @@
 // @vitest-environment jsdom
 // The dialog and its button. What is published, and when it is refused, is tested in data/lib/catalyst/assign-name.test.ts.
 import "../test-setup";
-import { fireEvent, screen, render, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AssignNameResult } from "@/data/lib/catalyst/assign-name";
-import { ShopHarness } from "../land/testkit-react";
+import { ShopHarness as Harness } from "../land/testkit-react";
+
+/** The land harness, over the page's query client, fresh for each test. */
+let queries: QueryClient;
+beforeEach(() => void (queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })));
+const ShopHarness = (props: ComponentProps<typeof Harness>) => (
+  <QueryClientProvider client={queries}>
+    <Harness {...props} />
+  </QueryClientProvider>
+);
 
 const did = vi.hoisted(() => ({ read: vi.fn(), assign: vi.fn(), identity: vi.fn() }));
 vi.mock("@/data/lib/catalyst/initial-profile", async (original) => ({ ...(await original<object>()), readProfile: did.read }));

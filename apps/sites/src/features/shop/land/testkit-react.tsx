@@ -1,8 +1,7 @@
 // React wrappers for the LAND and NAME tests and stories: a router at `path` (with the Shop route the
 // page expects) and the Shop's wallet context for a signed-out, web2 or web3 session.
 
-import { useState, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
@@ -34,7 +33,6 @@ export type ShopHarnessProps = {
 };
 
 export function ShopHarness({ children, session, account = "0x0000000000000000000000000000000000000b0b", provider = null, path = "/", state, route, host = {} }: ShopHarnessProps) {
-  const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   const walletHost: ShopWalletHost = {
     identity: session === "signedOut" ? null : testIdentity(account),
     walletKind: session === "web3" ? "web3" : session === "web2" ? "managed" : null,
@@ -42,20 +40,18 @@ export function ShopHarness({ children, session, account = "0x000000000000000000
     ...host,
   };
   return (
-    <QueryClientProvider client={queries}>
-      <MemoryRouter initialEntries={[state === undefined ? path : { ...splitPath(path), state }]}>
-        <ShopWalletProvider host={walletHost} cart={createCartStore({ storage: () => null })}>
-          {route ? (
-            <Routes>
-              <Route path={route} element={children} />
-              <Route path="*" element={<div data-testid="elsewhere" />} />
-            </Routes>
-          ) : (
-            children
-          )}
-        </ShopWalletProvider>
-      </MemoryRouter>
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={[state === undefined ? path : { ...splitPath(path), state }]}>
+      <ShopWalletProvider host={walletHost} cart={createCartStore({ storage: () => null })}>
+        {route ? (
+          <Routes>
+            <Route path={route} element={children} />
+            <Route path="*" element={<div data-testid="elsewhere" />} />
+          </Routes>
+        ) : (
+          children
+        )}
+      </ShopWalletProvider>
+    </MemoryRouter>
   );
 }
 

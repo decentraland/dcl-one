@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
+import type { ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Hex } from "viem";
@@ -17,7 +19,7 @@ import { resetSentForTests } from "@shop/market/lib/sent";
 import { APPROVAL_CONFIRMED, APPROVAL_DROPPED, APPROVAL_REVERTED, APPROVAL_STILL_PENDING, RELOAD_IF_CANCELLED, SALE_DROPPED } from "../market/lib/tx";
 import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import type { ShopSigner } from "@shop/api/signer";
-import { ShopHarness, type SessionKind } from "../land/testkit-react";
+import { ShopHarness as Harness, type SessionKind } from "../land/testkit-react";
 import { ShopServicesProvider } from "../checkout/services";
 import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
@@ -38,6 +40,15 @@ import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { NAME_ROUTE_SELECTOR, nameRouteBinding } from "@shop/market/lib/purchaseIntent";
+
+/** The land harness, over the page's query client, fresh for each test. */
+let queries: QueryClient;
+beforeEach(() => void (queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })));
+const ShopHarness = (props: ComponentProps<typeof Harness>) => (
+  <QueryClientProvider client={queries}>
+    <Harness {...props} />
+  </QueryClientProvider>
+);
 
 // The book lists no NAME executor while the registry lists none: here one is paired with the Shop's Polygon CreditsManager,
 // for the routes an in-app wallet signs.

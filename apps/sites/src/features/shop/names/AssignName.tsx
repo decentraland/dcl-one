@@ -2,13 +2,15 @@
 // Its session publishes the profile (data/lib/catalyst/assign-name.ts): nothing is asked of a wallet and nothing is paid.
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
+import { ShopNameCardArt } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { nameLabel } from "./offer";
 import { getIdentity } from "@/data/lib/auth/session";
 import { assignName, claimedName, type AssignNameResult } from "@/data/lib/catalyst/assign-name";
 import { activeProfileQuery } from "@/data/lib/profile/active-profile";
 import { profileKeys } from "@/data/lib/profile/queries";
-import { DialogBody, DialogButton, DialogCtas, DialogShell, ErrorBody, LoadingBody, PendingBody, ProcessingBody } from "../checkout/components/CheckoutDialog";
+import { DialogButton, DialogCtas, DialogShell, ErrorBody, LoadingBody, PendingBody, ProcessingBody } from "../checkout/components/CheckoutDialog";
 
 const TITLE = "Assign to avatar";
 
@@ -48,20 +50,24 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
   };
 
   const done = phase.kind === "ended" && phase.result === "assigned";
+  const art = (
+    <div className={styles.doneArt}>
+      <ShopNameCardArt name={name} size="regular" />
+    </div>
+  );
   const saving = "Changing your avatar's name…";
   const assigned = `Your avatar's name is now ${name}.`;
   const body = (): ReactNode => {
     if (phase.kind === "saving") return <ProcessingBody text={saving} />;
     if (done)
       return (
-        <DialogBody testId="assign-name-done">
-          <p>{assigned}</p>
+        <PendingBody testId="assign-name-done" art={art} text={assigned}>
           <DialogCtas>
             <DialogButton variant="primary" onClick={onClose}>
               Done
             </DialogButton>
           </DialogCtas>
-        </DialogBody>
+        </PendingBody>
       );
     if (phase.kind === "ended" && phase.result === "unconfirmed")
       return (
@@ -81,10 +87,15 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
       return <ErrorBody headline={headline} message={message} onClose={onBack} onRetry={signIn ? () => signIn() : again} retryLabel={signIn ? "Sign in" : undefined} />;
     }
     return (
-      <DialogBody testId="assign-name-confirm">
-        <p>
-          Your avatar&apos;s name will change {current ? <>from <b>{current}</b> </> : null}to <b>{name}</b>. Everyone in Decentraland will see it.
-        </p>
+      <PendingBody
+        testId="assign-name-confirm"
+        art={art}
+        text={
+          <>
+            Your avatar&apos;s name will change {current ? <>from <b>{current}</b> </> : null}to <b>{name}</b>. Everyone in Decentraland will see it.
+          </>
+        }
+      >
         <DialogCtas>
           <DialogButton variant="secondary" onClick={onBack}>
             Cancel
@@ -93,7 +104,7 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
             Assign
           </DialogButton>
         </DialogCtas>
-      </DialogBody>
+      </PendingBody>
     );
   };
   const busy = phase.kind === "saving";
