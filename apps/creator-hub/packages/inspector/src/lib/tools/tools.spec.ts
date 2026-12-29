@@ -6,6 +6,7 @@ import { createComponents, createEditorComponents } from '../sdk/components';
 import { guardParts } from '../sdk/blueprints/switch';
 import { addChild } from '../sdk/operations/add-child';
 import { removeEntity } from '../sdk/operations/remove-entity';
+import { updateSelectedEntities } from '../sdk/operations/update-selected-entities';
 import type { ToolManifest } from './manifest';
 import {
   EDITOR_TOOL_API_VERSION,
@@ -15,6 +16,7 @@ import {
   validateManifest,
   ToolPermissionError,
 } from './manifest';
+import { addGround } from '../logic/ground';
 import { createToolContext } from './context';
 import type { ToolDataLayer } from './context';
 import {
@@ -287,6 +289,40 @@ describe('createToolContext', () => {
       ],
     });
     expect(v4.get(engine.RootEntity).name).toBe('renamed');
+  });
+
+  it('gives the ground of the scene only to a tool that asks for it', () => {
+    const remove = addGround({ heightAt: () => 3, raycast: () => null, hasHole: () => false });
+    const permissions = { ...manifest.permissions, ground: true };
+    const options = { engine, operations: {} as any, dataLayer: dataLayer as any, surface: null };
+    const asked = createToolContext({ ...options, manifest: { ...manifest, permissions } });
+    expect(asked.ground!.heightAt(1, 1)).toBe(3);
+    expect(createToolContext({ ...options, manifest }).ground).toBeNull();
+    remove();
+    expect(asked.ground!.heightAt(1, 1)).toBeNull();
+  });
+
+  it('lets only a tool that asks for it read and change what is selected', async () => {
+    const permissions = { ...manifest.permissions, selection: true };
+    const operations = {
+      updateSelectedEntities: updateSelectedEntities(engine),
+      dispatch,
+    } as any;
+    const options = { engine, operations, dataLayer: dataLayer as any, surface: null };
+    expect(createToolContext({ ...options, manifest }).selection).toBeNull();
+    const { selection } = createToolContext({ ...options, manifest: { ...manifest, permissions } });
+    const [a, b] = ['a', 'b'].map(name => addChild(engine)(engine.RootEntity, name));
+    const changed = vi.fn();
+    const stop = selection!.onChange(changed);
+    await selection!.set([b, a]);
+    expect(selection!.get()).toEqual([b, a]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    await selection!.set([]);
+    // The scene root stands for nothing.
+    expect(selection!.get()).toEqual([]);
+    stop();
+    await selection!.set([a]);
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 
   it('refuses files and components outside the manifest', async () => {

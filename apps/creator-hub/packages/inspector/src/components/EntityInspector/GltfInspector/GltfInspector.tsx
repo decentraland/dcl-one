@@ -5,8 +5,10 @@ import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
 import { useAssetOptions } from '../../../hooks/useAssetOptions';
 import { Block } from '../../Block';
+import { useBlueprintTabs } from '../../Blueprints';
 import { Container } from '../../Container';
 import { FileUploadField, Dropdown, Label, InfoTooltip } from '../../ui';
+import { Button } from '../../Button';
 import { Message, MessageType } from '../../ui/Message';
 import { ACCEPTED_FILE_TYPES } from '../../ui/FileUploadField/types';
 import { useAppSelector } from '../../../redux/hooks';
@@ -19,6 +21,9 @@ import {
   isModel,
   VISIBLE_COLLIDER_TRIANGLE_LIMIT,
 } from './utils';
+import { getConfig } from '../../../lib/logic/config';
+import { activateTool } from '../../../lib/tools/active';
+import { getEnabledEditorTools } from '../../../lib/tools/registry';
 import { useVisibleTriangles } from './useVisibleTriangles';
 import type { Props } from './types';
 
@@ -29,6 +34,8 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const projectFiles = useAppSelector(selectProjectFiles);
   const modelOptions = useAssetOptions(ACCEPTED_FILE_TYPES['model']);
   const { GltfContainer } = sdk.components;
+  // The tools work in the scene, so an open blueprint has none, as in the toolbar.
+  const isDocument = !!useBlueprintTabs()?.document;
 
   const hasGltf = useHasComponent(entity, GltfContainer);
   const handleInputValidation = useCallback(
@@ -72,6 +79,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   if (!hasGltf) return null;
 
+  const { src } = GltfContainer.get(entity);
+  const tools = isDocument ? [] : getEnabledEditorTools(getConfig().experimentalTools);
+  const editor = tools.find(tool => tool.editModel?.applies(src));
+
   return (
     <Container
       label="GLTF"
@@ -98,6 +109,21 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           isValidFile={isModel}
         />
       </Block>
+      {editor?.editModel && (
+        <Block>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              activateTool(editor, sdk, editor.editModel!.action(entity)).catch(e =>
+                console.error(`Could not start ${editor.label}`, e),
+              );
+            }}
+          >
+            {editor.editModel.label}
+          </Button>
+        </Block>
+      )}
       <div className="column">
         <Label
           text="Collisions"

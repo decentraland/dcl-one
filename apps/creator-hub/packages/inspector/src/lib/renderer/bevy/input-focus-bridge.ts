@@ -21,6 +21,11 @@
  * Modelled on bevy-editor's `embed.ts` forwardEngineKeys (same engine + iframe
  * setup).
  */
+import { usedByTool } from '../tool-keys';
+
+const copies = new WeakSet<Event>();
+/** Whether a host key event is this bridge's copy of one the engine window had. */
+export const isEngineKeyCopy = (event: Event) => copies.has(event);
 
 // BARE (unmodified) keys the inspector treats as editor shortcuts. Deliberately
 // excludes every fly-camera movement key — w/a/s/d/space — so those stay
@@ -116,6 +121,7 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
   const isTransformInputArmed = options.isTransformInputArmed ?? (() => false);
 
   const onKey = (e: KeyboardEvent) => {
+    if (usedByTool(e)) return;
     const isEnter = e.key === 'Enter' && options.isEnterShortcut?.();
     if (!isEnter && !isForwardedKey(e, isTransformInputArmed)) return;
     const isModifierCombo = e.metaKey || e.ctrlKey;
@@ -143,20 +149,20 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
     //    dispatch on `document` alone would miss the body-bound ones.
     const doc = hostWindow.document;
     const target = (doc && (doc.body ?? doc)) ?? hostWindow;
-    target.dispatchEvent(
-      new KeyboardEvent(e.type, {
-        key: e.key,
-        code: e.code,
-        keyCode: e.keyCode,
-        which: e.which,
-        shiftKey: e.shiftKey,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
-        altKey: e.altKey,
-        bubbles: true,
-        cancelable: true,
-      } as KeyboardEventInit),
-    );
+    const copy = new KeyboardEvent(e.type, {
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode,
+      which: e.which,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      bubbles: true,
+      cancelable: true,
+    } as KeyboardEventInit);
+    copies.add(copy);
+    target.dispatchEvent(copy);
   };
 
   // Returning to the viewport resumes movement without a deliberate focus click. An engine

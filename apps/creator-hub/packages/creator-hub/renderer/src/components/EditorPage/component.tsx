@@ -846,6 +846,7 @@ export function EditorPage() {
     experimentalTools: [
       ...(settings.experimentalTerrain ? ['dcl.terrain'] : []),
       ...(settings.experimentalBlueprints ? ['dcl.blueprints'] : []),
+      ...(settings.experimentalBlocks ? ['dcl.blocks'] : []),
     ],
   });
 
