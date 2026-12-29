@@ -4,27 +4,25 @@
 import { erc721Abi, parseEther, type Hex } from "viem";
 import { sentFromNow } from "./actor.mts";
 import { manaPermission, startsWith } from "./case.mts";
-import { issued } from "./chain.mts";
+import { named } from "./chain.mts";
 import { moveToken } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { inbox, newNotice } from "./notifications.mts";
+import { AMOY, type Place } from "./places.mts";
 import { aboutNow, checkSale, holdsOffer, INDEXED_MS, listedAt, lower, notForSale, notified, offerOf, ownedAfter, PAGE_MS, sold, type Context, type Person, type Sides, type Step } from "./scenarios.mts";
-import { buyButton, idleToken, idleTokens, listToken, makeOffer, offersOn, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { buyButton, freeToken, idleToken, listToken, makeOffer, ownerAction, text, tokenRecord, tokenUrl, type Token } from "./shop.mts";
+import { seesApproval } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
-import { MARKETPLACE, signs } from "./stops.mts";
+import { signs } from "./stops.mts";
 
 /** How long the owner's notification of an offer is waited for, where the case isn't about it. */
 const NOTICE_MS = 60_000;
 export const people = (c: Context) => [c.a, c.b].filter((x) => x?.page);
 export const otherThan = (c: Context, x: Person) => (x.name === c.a.name ? c.b : c.a);
 
-/** For a run that sends: a token of `x`'s that nobody has an offer on either, which would be taken for one of the run's.
- * When it has none, the other one gives it one of its own. */
-async function freeToken(c: Context, s: StepTools, x: Person): Promise<Token | undefined> {
-  const free = async (who: Person) => {
-    for (const t of await idleTokens(c.sites, lower(c.item.contract), who.address)) if ((await offersOn(c.sites, t))?.length === 0) return t;
-    return undefined;
-  };
+/** For a run that sends: a free token of `x`'s. When it has none, the other one gives it one of its own. */
+async function ownOrGiven(c: Context, s: StepTools, x: Person, contract: string): Promise<Token | undefined> {
+  const free = (who: Person) => freeToken(c.sites, contract, who.address);
   const [own, other] = [await free(x), otherThan(c, x)];
   const theirs = own || !other.wallet ? undefined : await free(other);
   if (!theirs) return own;
@@ -33,29 +31,42 @@ async function freeToken(c: Context, s: StepTools, x: Person): Promise<Token | u
   s.note(`${x.name} had none, so ${other.name} gave it one`);
   return theirs;
 }
-/** A token of the harness's collection that `x` holds and isn't on sale. */
-export const holds = (c: Context, x: Person, got: (t: Token) => void): Step => ({
-  name: `${x.name} holds a token that isn't on sale`, part: "given",
+/** A token of the harness's collection that `x` holds and isn't on sale, or one `of` another. */
+export const holds = (c: Context, x: Person, got: (t: Token) => void, of?: { contract: string; called: string }): Step => ({
+  name: `${x.name} holds ${of?.called ?? "a token"} that isn't on sale`, part: "given",
   actor: "Chain",
   async run(s) {
-    const token = await (c.gas ? freeToken(c, s, x) : idleToken(c.sites, lower(c.item.contract), x.address));
+    const contract = of?.contract ?? lower(c.item.contract);
+    const token = await (c.gas ? ownOrGiven(c, s, x, contract) : idleToken(c.sites, contract, x.address));
     if (!token) throw new Error(`${x.name} holds none`);
-    const owner = await c.amoy.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
-    if (lower(owner) !== lower(x.address)) throw new Error(`the Shop says that ${x.name} holds token ${issued(token)}, and the chain says someone else does`);
+    const owner = await c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)] });
+    if (lower(owner) !== lower(x.address)) throw new Error(`the Shop says that ${x.name} holds ${named(token)}, and the chain says someone else does`);
     got(token);
-    return `Token ${issued(token)}`;
+    return `It is ${named(token)}`;
   },
 });
 
-export const sellPermission = (c: Context, x: Person, on: boolean): Step => ({
+/** How a person puts a token up for sale and makes an offer on one: on the pages of an item's copy, unless it is something
+ * else. `of`: its contract, where it isn't the run's collection. */
+export type Pages = { at: Place; of?: string; list(c: Context, x: Person, t: Token, price: string, s: StepTools): Promise<void>; offer(c: Context, x: Person, t: Token, price: string, s: StepTools): Promise<void> };
+const COPIES: Pages = {
+  at: AMOY,
+  async list(c, x, t, price, s) {
+    await ownerAction(x.page, c.sites, t, "owner-resell", s);
+    await listToken(x.page, price, s);
+  },
+  offer: (c, x, t, price, s) => makeOffer(x.page, c.sites, t, price, s),
+};
+
+export const sellPermission = (c: Context, x: Person, on: boolean, { at, of }: Pick<Pages, "at" | "of"> = COPIES): Step => ({
   name: `${x.name} ${on ? "lets" : "doesn't let"} the marketplace sell its items of the collection`, part: "given",
   actor: "Chain",
-  run: () => startsWith(c, x, { what: "items", for: MARKETPLACE }, on),
+  run: () => startsWith(c, x, { what: "items", for: at.marketplace, ...(of ? { of } : {}) }, on),
 });
-export const allowsMarketplace = (c: Context, x: Person, on: boolean) => manaPermission(c, x, MARKETPLACE, "the marketplace", on);
+export const allowsMarketplace = (c: Context, x: Person, on: boolean, at = AMOY) => manaPermission(c, x, at.marketplace, "the marketplace", on);
 
 /** `x` has it on sale. `got`: how the windows are told that it no longer is, where it is staged. */
-export const onSale = (c: Context, x: Person, token: () => Token, price: string, got: (off: () => Promise<void>) => void = () => {}): Step[] => {
+export const onSale = (c: Context, x: Person, token: () => Token, price: string, got: (off: () => Promise<void>) => void = () => {}, pages = COPIES): Step[] => {
   const name = `${x.name} has it on sale for ${price} MANA`;
   if (!c.gas) {
     return [{
@@ -64,20 +75,22 @@ export const onSale = (c: Context, x: Person, token: () => Token, price: string,
       async run() {
         const trade = await stagedTrade(c, "listing", x, token(), price);
         const offs = await Promise.all(people(c).map((p) => showStaged(p.page, trade)));
+        // On Amoy it really gave the permission, on an earlier day.
+        const { at, of } = pages;
+        if (of) await Promise.all(people(c).map((p) => seesApproval(p, at, { contract: of, owner: x.address, operator: at.marketplace })));
         got(async () => void (await Promise.all(offs.map((off) => off()))));
         return "Only this run's windows see it";
       },
     }];
   }
   return [
-    sellPermission(c, x, true),
+    sellPermission(c, x, true, pages),
     {
       name, part: "given",
       actor: x.name,
-      asks: [(asked) => signs("listing", token(), price)(asked)],
+      asks: [(asked) => signs("listing", token(), price, pages.at)(asked)],
       async run(s) {
-        await ownerAction(x.page, c.sites, token(), "owner-resell", s);
-        await listToken(x.page, price, s);
+        await pages.list(c, x, token(), price, s);
         await listedAt(c, s, token(), parseEther(price));
       },
     },
@@ -85,7 +98,7 @@ export const onSale = (c: Context, x: Person, token: () => Token, price: string,
 };
 
 /** `x` has an open offer on someone else's token. `ended`: one that ended, which only a staged one can be on the same day. */
-export const offered = (c: Context, x: Person, owner: Person, token: () => Token, price: string, { ended = false, got = () => {} }: { ended?: boolean; got?: (s: Staged) => void } = {}): Step[] => {
+export const offered = (c: Context, x: Person, owner: Person, token: () => Token, price: string, { ended = false, got = () => {}, pages = COPIES }: { ended?: boolean; got?: (s: Staged) => void; pages?: Pages } = {}): Step[] => {
   const name = `${x.name} has ${ended ? "an offer that ended" : "an open offer"} of ${price} MANA on it`;
   if (!c.gas) {
     return [{
@@ -100,14 +113,14 @@ export const offered = (c: Context, x: Person, owner: Person, token: () => Token
     }];
   }
   return [
-    allowsMarketplace(c, x, true),
+    allowsMarketplace(c, x, true, pages.at),
     {
       name, part: "given",
       actor: x.name,
-      asks: [(asked) => signs("offer", token(), price)(asked)],
+      asks: [(asked) => signs("offer", token(), price, pages.at)(asked)],
       async run(s) {
         const from = aboutNow();
-        await makeOffer(x.page, c.sites, token(), price, s);
+        await pages.offer(c, x, token(), price, s);
         await holdsOffer(c, s, x, token(), price);
         // UC-16 is about this notification. Here it's only told from the ones that nobody expects.
         const told = await s.wait(`${owner.name}'s notification of it`, async () => newNotice(await inbox(owner.key, c.sites).catch(() => []), c.known, offerOf(price, from)), NOTICE_MS).catch(() => null);

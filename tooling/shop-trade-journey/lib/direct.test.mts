@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { polygonAmoy } from "viem/chains";
+import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
-import { AMOY_MANA } from "./contracts.mts";
-import { cancelCall, cancelLeftOpen, permissionsNow, permit, permitOnly } from "./direct.mts";
+import { AMOY_MANA, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { cancelCall, cancelLeftOpen, permissionsNow, permit, permitMana, permitOnly } from "./direct.mts";
+import { SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { TYPES } from "./staged.mts";
 import { MARKETPLACE, STORE } from "./stops.mts";
@@ -35,7 +36,7 @@ const chain = (holds = false) => {
   const fails: string[] = [];
   const calls: { to: string; data: Hex }[] = [];
   const wallet = {
-    address: SIGNER, holds, sent: [] as Hex[], signed: [] as ReturnType<typeof signed>[],
+    address: SIGNER, holds, sent: [] as Hex[], signed: [] as ReturnType<typeof signed>[], rentals: [] as { what: string; contract: Hex; tokenId: string; index: string }[],
     sendOwn: async ({ to, data }: { to: string; data: Hex }) => {
       if (fails.some((f) => data.includes(f))) throw new Error("no funds for gas");
       calls.push({ to, data });
@@ -50,6 +51,7 @@ const chain = (holds = false) => {
     },
   };
   const amoy = {
+    chain: polygonAmoy,
     readContract: async ({ functionName, args }: { functionName: string; args: string[] }) => (functionName === "allowance" ? (on.get(args[1]!.toLowerCase()) ?? 0n) : false),
     waitForTransactionReceipt: async ({ hash }: { hash: Hex }) => {
       if (hash === late) throw new Error("Timed out while waiting for the transaction");
@@ -59,7 +61,7 @@ const chain = (holds = false) => {
   };
   const late = `0x${"f".repeat(64)}`;
   const x = { name: "A", address: wallet.address, wallet, relay: [] as { hash: string }[] } as unknown as Person;
-  return { on, calls, fails, late, wallet, x, c: { amoy, item: { contract: ITEMS, itemId: "0" }, sites: "https://testnet.example.com", a: x, b: {} } as unknown as Context };
+  return { on, calls, fails, late, wallet, x, c: { chain: amoy, item: { contract: ITEMS, itemId: "0" }, sites: "https://testnet.example.com", a: x, b: {} } as unknown as Context };
 };
 
 describe("cancelCall", () => {
@@ -138,5 +140,106 @@ describe("cancelLeftOpen", () => {
     wallet.signed.push(signed("ab"));
     x.relay.push({ status: 200, hash: late as Hex });
     assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
+  });
+});
+
+/** The same wallet on Sepolia, where each registry has its own permission and each LAND a count of its rental listings. */
+const onSepolia = () => {
+  const mana = new Map<string, bigint>();
+  const moves = new Set<string>();
+  const counts = new Map<string, bigint>();
+  const calls: { to: string; functionName: string; args: unknown[] }[] = [];
+  const wallet = {
+    address: SIGNER, holds: false, sent: [] as Hex[], signed: [], rentals: [] as { what: string; contract: Hex; tokenId: string; index: string }[],
+    sendOwn: async ({ to, data }: { to: string; data: Hex }, chainId: number) => {
+      assert.equal(chainId, sepolia.id);
+      const { functionName, args } = decodeFunctionData({ abi: to === SEPOLIA_MANA ? erc20Abi : CALLS, data }) as unknown as { functionName: string; args: unknown[] };
+      calls.push({ to, functionName, args: [...args] });
+      if (functionName === "approve") {
+        const [spender, wei] = args as [string, bigint];
+        if (wei && mana.get(spender.toLowerCase())) throw new Error("the token takes another amount only from zero");
+        mana.set(spender.toLowerCase(), wei);
+      }
+      if (functionName === "setApprovalForAll") moves[args[1] ? "add" : "delete"](`${to}:${(args[0] as string).toLowerCase()}`);
+      if (functionName === "bumpAssetIndex") counts.set(String(args[1]), (counts.get(String(args[1])) ?? 0n) + 1n);
+      return `0x${String(calls.length).padStart(64, "0")}` as Hex;
+    },
+  };
+  const testnet = {
+    chain: sepolia,
+    readContract: async ({ address, functionName, args }: { address: string; functionName: string; args: unknown[] }) => {
+      if (functionName === "allowance") return mana.get((args[1] as string).toLowerCase()) ?? 0n;
+      if (functionName === "getAssetIndex") return counts.get(String(args[1])) ?? 0n;
+      return moves.has(`${address}:${(args[1] as string).toLowerCase()}`);
+    },
+    waitForTransactionReceipt: async () => ({ status: "success" }),
+    getTransaction: async () => ({ input: "0x" }),
+  };
+  const x = { name: "A", address: SIGNER, wallet, relay: [] } as unknown as Person;
+  return { mana, moves, counts, calls, wallet, x, c: { chain: testnet, item: { contract: ITEMS, itemId: "0" }, sites: "https://testnet.example.com", a: x, b: {} } as unknown as Context };
+};
+
+describe("a wallet's permissions on Sepolia", () => {
+  it("are of each registry apart, and go back one by one", async () => {
+    const { c, x, moves, calls, wallet } = onSepolia();
+    await permit(c, x, { what: "items", for: SEPOLIA_RENTALS, of: SEPOLIA_LAND }, true);
+    const back = await permissionsNow(c, "A", wallet as never);
+    await permit(c, x, { what: "items", for: SEPOLIA.marketplace, of: SEPOLIA_LAND }, true);
+    await permit(c, x, { what: "items", for: SEPOLIA.marketplace, of: SEPOLIA_ESTATES }, true);
+    assert.deepEqual(await back(), { said: "A's permissions: 2 put back", left: [] });
+    assert.deepEqual([...moves], [`${SEPOLIA_LAND}:${SEPOLIA_RENTALS}`]);
+    assert.ok(calls.every((r) => [SEPOLIA_LAND, SEPOLIA_ESTATES].includes(r.to as never)), "never the run's own collection, which is on Amoy");
+  });
+  it("are left as a list says, in every registry", async () => {
+    const { c, x, moves } = onSepolia();
+    for (const registry of [SEPOLIA_LAND, SEPOLIA_ESTATES, SEPOLIA_NAMES]) await permit(c, x, { what: "items", for: SEPOLIA_RENTALS, of: registry }, true);
+    await permitOnly(c, x, [{ what: "items", for: SEPOLIA_RENTALS, of: SEPOLIA_LAND }]);
+    assert.deepEqual([...moves], [`${SEPOLIA_LAND}:${SEPOLIA_RENTALS}`]);
+  });
+  it("take another amount of MANA only from none, as that token does", async () => {
+    const { c, x, mana, calls } = onSepolia();
+    await permitMana(c, x, SEPOLIA.marketplace, 5n);
+    await permitMana(c, x, SEPOLIA.marketplace, 9n);
+    assert.equal(mana.get(SEPOLIA.marketplace.toLowerCase()), 9n);
+    await permit(c, x, { what: "MANA", for: SEPOLIA.marketplace }, false);
+    assert.deepEqual(calls.map((r) => r.args[1]), [5n, 0n, 9n, 0n]);
+  });
+});
+
+describe("cancelLeftOpen, with a rental", () => {
+  it("takes down once what is still open for each LAND, and nothing that already ended", async () => {
+    const { c, x, wallet, counts, calls } = onSepolia();
+    const listing = (tokenId: string, index = "0") => ({ what: `to rent out ${tokenId}`, contract: SEPOLIA_LAND as Hex, tokenId, index });
+    counts.set("2", 1n);
+    wallet.rentals.push(listing("1"), listing("1"), listing("2"));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
+    assert.deepEqual(calls.map((r) => [r.to, r.functionName, r.args[1]]), [[SEPOLIA_RENTALS, "bumpAssetIndex", 1n]]);
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: [] });
+  });
+  it("counts the last listing of a LAND, not one it took down before", async () => {
+    const { c, x, wallet, counts, calls } = onSepolia();
+    counts.set("1", 1n);
+    wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" }, { what: "to rent it again", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "1" });
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 1, left: [] });
+    assert.equal(calls.length, 1);
+  });
+  it("takes down both when the first one never was, and the second one was signed for the next count", async () => {
+    const { c, x, wallet, calls } = onSepolia();
+    wallet.rentals.push(...["0", "1"].map((index) => ({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index })));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 2, left: [] });
+    assert.equal(calls.length, 2);
+  });
+  it("takes down the second one too when the node it reads is behind", async () => {
+    const { c, x, wallet, calls } = onSepolia();
+    Object.assign(c.chain, { readContract: async () => 0n });
+    wallet.rentals.push(...["0", "1", "1"].map((index) => ({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index })));
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 2, left: [] });
+    assert.equal(calls.length, 2);
+  });
+  it("names one that it can't take down", async () => {
+    const { c, x, wallet } = onSepolia();
+    wallet.rentals.push({ what: "to rent it", contract: SEPOLIA_LAND as Hex, tokenId: "1", index: "0" });
+    wallet.sendOwn = async () => { throw new Error("no funds for gas"); };
+    assert.deepEqual(await cancelLeftOpen(c, x), { cancelled: 0, left: ["what A was asked to rent it may still be open: no funds for gas"] });
   });
 });

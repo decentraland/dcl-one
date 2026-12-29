@@ -108,7 +108,7 @@ describe("where a run that sends nothing ends", () => {
     ];
     for (const [stops, asked] of all) {
       passes(stops, asked);
-      refuses(stops, there(asked), /on chain 11155111, and the Shop settles on Amoy/);
+      refuses(stops, there(asked), /on chain 11155111, and this run is on Amoy/);
     }
   });
   it("takes one of a kind once", () => {

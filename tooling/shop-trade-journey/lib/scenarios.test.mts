@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CASES } from "./cases.mts";
+import { SEPOLIA } from "./places.mts";
 import { onPaper, SCENARIOS, startsBlocked, useCaseOf } from "./scenarios.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -30,8 +31,48 @@ describe("the use cases in a run that sends", () => {
   it("stage no listing and no offer", () => {
     for (const s of sending) assert.deepEqual(onPaper(s, true).filter((x) => x.actor === "Staged").map((x) => x.name), [], s.id);
   });
-  it("are all the ones with something to send, except an offer on someone else's item", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c"]);
+  it("wait for the seller's notice of every sale, also when it took an offer", () => {
+    const accepting = sending.map((s) => [s.id, onPaper(s, true).map((x) => x.name).filter((name) => name.includes("is notified:"))] as const).filter(([, told]) => told.some((name) => name.endsWith("the offer was accepted")));
+    assert.deepEqual(accepting, [
+      ["UC-18a", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
+      ["UC-18b", ["B is notified: the token sold", "A is notified: the offer was accepted"]],
+      ["UC-27a", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
+    ]);
+  });
+  it("turn on the permission to rent a LAND out again, which an earlier batch may have put back to off", () => {
+    const names = (sends: boolean) => onPaper(CASES.find((s) => s.id === "UC-30b")!, sends).map((x) => x.name);
+    const on = "A lets the Rentals contract use its LAND";
+    assert.deepEqual([names(true).indexOf(on), names(false).indexOf(on)], [1, -1]);
+  });
+  it("wait when neither A nor B has a free LAND, for what starts with one", async (t) => {
+    const [a, b] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
+    let lands: { owner: string; tokenId: string; order?: object }[] = [];
+    let offers: string[] = [];
+    let silent = "";
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const q = new URL(url).searchParams;
+      if (silent && url.includes(silent)) return new Response(null, { status: 503 });
+      if (url.includes("/bids?")) return Response.json({ data: { results: offers.includes(q.get("tokenId")!) ? [{ id: "1" }] : [] } });
+      return Response.json({ data: lands.filter((l) => l.owner === q.get("owner")).map(({ order, ...nft }) => ({ nft, order })) });
+    });
+    const asks = (id: string, gas = true) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", { gas, a, b });
+    const starts = sending.filter((s) => s.on === SEPOLIA && onPaper(s, true).some((x) => x.name === "A holds a LAND that isn't on sale")).map((s) => s.id);
+    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a"]);
+    for (const id of starts) assert.deepEqual([/^a LAND of A's or B's/.test((await asks(id))!), await asks(id, false)], [true, null], id);
+    for (const owner of [a, b]) {
+      [lands, offers] = [[{ owner, tokenId: "1" }], []];
+      assert.equal(await asks("UC-31a"), null);
+      offers = ["1"];
+      assert.ok(await asks("UC-31a"));
+      [lands, offers] = [[{ owner, tokenId: "1", order: {} }], []];
+      assert.ok(await asks("UC-31a"));
+    }
+    // A Shop that doesn't answer is no wallet without a LAND: that would leave out what was asked for, and call it well done.
+    [lands] = [[{ owner: a, tokenId: "1" }]];
+    for (silent of ["/nfts?", "/bids?"]) await assert.rejects(asks("UC-31a"), /the Shop doesn't say/);
+  });
+  it("are all the ones with something to send, except an offer on someone else's item and a wallet with no ETH", () => {
+    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-25f"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);

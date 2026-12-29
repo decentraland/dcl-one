@@ -10,7 +10,7 @@ import type { Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, itemUrl, listToken, makeOffer, ownerAction, removeListing, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
 import { fakeRelay } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
@@ -77,7 +77,7 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
             name: "A resale costs more MANA than A holds", part: "given",
             actor: "Chain",
             async run() {
-              const { mana } = await fundsOf(c.amoy, c.a.address);
+              const { mana } = await fundsOf(c.chain, c.a.address);
               const found = (await resales(c.sites)).find((r) => r.order && BigInt(r.order.price) > mana);
               if (!found) throw new Error("the site has no resale today that A can't afford");
               row = found;
@@ -916,7 +916,7 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
             name: "B spends its MANA", part: "given",
             actor: "Chain",
             async run() {
-              had = (await fundsOf(c.amoy, c.b.address)).mana;
+              had = (await fundsOf(c.chain, c.b.address)).mana;
               const spent = had - parseEther(amount) / 2n;
               await sendMana(c, c.b, spent, c.a.address);
               return `B sends A ${formatEther(spent)} MANA, and keeps half of what it offered`;
@@ -928,7 +928,7 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
             name: "B holds less than 50 MANA", part: "given",
             actor: "Chain",
             async run() {
-              const { mana } = await fundsOf(c.amoy, c.b.address);
+              const { mana } = await fundsOf(c.chain, c.b.address);
               if (mana >= parseEther("50")) throw new Error(`B holds ${formatEther(mana)} MANA`);
               return `B holds ${formatEther(mana)} MANA`;
             },
@@ -949,7 +949,7 @@ const REFUSED = variants("UC-19", "An offer that can't be accepted", [
           actor: "Chain",
           onFailure: "goes on",
           async run() {
-            const { mana } = await fundsOf(c.amoy, c.b.address);
+            const { mana } = await fundsOf(c.chain, c.b.address);
             if (mana >= had) return "B still has it";
             await sendMana(c, c.a, had - mana, c.b.address);
           },
@@ -1034,17 +1034,10 @@ const opensTransfer = async (c: Context, x: Person, token: Token, s: StepTools) 
   await s.shot("the form, as it opens");
   return to;
 };
-const finishSending = async (x: Person, s: StepTools) =>
-  void (await s.wait("the transfer to finish", async () => ((await x.page.getByTestId("shop-transfer-done").isVisible()) ? true : undefined), 4 * PAGE_MS));
 /** Transfers `token` to `address`, up to its confirmation. */
 const sends = async (c: Context, x: Person, token: Token, address: string, s: StepTools) => {
-  await (await opensTransfer(c, x, token, s)).fill(address);
-  await s.shot("the address, before Continue");
-  await x.page.getByTestId("shop-transfer").getByRole("button", { name: /^Continue$/ }).click();
-  const go = x.page.getByTestId("shop-transfer-confirm").getByRole("button", { name: /^Transfer$/, disabled: false });
-  await appears(x.page, s, go);
-  await s.shot("the transfer, before confirming it");
-  await go.click();
+  await opensTransfer(c, x, token, s);
+  await sendTo(x.page, address, s);
 };
 const TRANSFER = variants("UC-20", "Transfer an item", [
   {
@@ -1059,7 +1052,7 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
           stops: (asked) => transfers(token, c.a.address, c.b.address)(asked),
           async run(s) {
             await sends(c, c.a, token, c.b.address, s);
-            await finishSending(c.a, s);
+            await finishSending(c.a.page, s);
           },
         },
         ...ownedAfter(c, () => token),
@@ -1134,7 +1127,7 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
           async run(s) {
             await fakeRelay(c.a, "refuses");
             await sends(c, c.a, token, c.b.address, s);
-            await paysTheFee(c.a, s, "shop-transfer-pays", /^Pay the fee and transfer$/, () => finishSending(c.a, s));
+            await paysTheFee(c.a, s, "shop-transfer-pays", /^Pay the fee and transfer$/, () => finishSending(c.a.page, s));
           },
         },
         ...ownedAfter(c, () => token),
@@ -1190,7 +1183,7 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
       actor: x.name,
       onFailure: "goes on" as const,
       async run() {
-        const on = await permissionsOn(c.amoy, x.address, c.item.contract as Hex);
+        const on = await permissionsOn(c.chain, x.address, c.item.contract as Hex);
         const rows = await listed(c, x, on.length);
         const names = (await rows.getByRole("button", { name: /^Turn off / }).evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")!))).map((l) => l.replace("Turn off ", ""));
         if ((await rows.count()) !== on.length) throw new Error(`the page lists ${await rows.count()}, and the chain has ${on.length}: ${names.join("; ")}`);

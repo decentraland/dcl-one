@@ -22,7 +22,10 @@ describe("whyStop", () => {
   it("ends a batch past its limit, or with a relay that can't pay for another run", () => {
     assert.equal(whyStop(1.4, 1.5, parseEther("0.3")), null);
     assert.equal(whyStop(1.4, 1.5, null), null);
-    assert.match(whyStop(1.6, 1.5, parseEther("0.3"))!, /already spent 1\.600 POL on gas, over its limit of 1\.5/);
+    assert.match(whyStop(1.6, 1.5, parseEther("0.3"))!, /already spent 1\.6000 POL on gas, over its limit of 1\.5/);
     assert.match(whyStop(0, 1.5, parseEther("0.05"))!, /the relay has 0\.050 POL left/);
+    // Sepolia has no relay, and its gas is worth so little that four decimals would say nothing.
+    assert.equal(whyStop(0.04, 0.05, null, "ETH"), null);
+    assert.match(whyStop(0.0500001, 0.05, null, "ETH")!, /already spent 0\.05000010 ETH on gas, over its limit of 0\.05/);
   });
 });

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther, type Hex } from "viem";
-import type { AmoyClient } from "./funding.mts";
+import { polygonAmoy, sepolia } from "viem/chains";
+import type { ChainClient } from "./funding.mts";
 import { ledger, nothingSent } from "./ledger.mts";
 
 const [A, RELAY, OTHER] = [`0x${"aa".repeat(20)}`, `0x${"dd".repeat(20)}`, `0x${"ee".repeat(20)}`] as Hex[] as [Hex, Hex, Hex];
@@ -9,13 +10,14 @@ const [A, RELAY, OTHER] = [`0x${"aa".repeat(20)}`, `0x${"dd".repeat(20)}`, `0x${
 const chain = () => {
   const state = { pol: { [A]: parseEther("1"), [RELAY]: parseEther("5") } as Record<string, bigint>, mana: 0n, block: 10n, nonce: 0, sent: [] as { block: bigint; from: Hex; input: string }[] };
   const amoy = {
+    chain: polygonAmoy,
     getTransactionCount: async ({ blockTag }: { blockTag: string }) => (blockTag === "pending" ? state.nonce : 0),
     getBalance: async ({ address }: { address: Hex }) => state.pol[address],
     readContract: async () => state.mana,
     // As viem does, which keeps the last block it read for a few seconds.
     getBlockNumber: async ({ cacheTime }: { cacheTime?: number } = {}) => (cacheTime === 0 ? state.block : 10n),
     getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ transactions: state.sent.filter((t) => t.block === blockNumber) }),
-  } as unknown as AmoyClient;
+  } as unknown as ChainClient;
   return { state, amoy };
 };
 const accounts = [{ who: "A", address: A }, { who: "The relay", address: RELAY, shared: true }];
@@ -24,7 +26,7 @@ describe("the balances around a run that sends nothing", () => {
   it("are the same when nothing moved", async () => {
     const { amoy } = chain();
     const { moved, balances } = await (await ledger(amoy, accounts))();
-    assert.deepEqual([moved, balances[0]!.pol], [null, ["1", "1"]]);
+    assert.deepEqual([moved, balances[0]!.gas], [null, ["1", "1"]]);
   });
   it("tell of a transaction that isn't mined yet, which has moved nothing", async () => {
     const { state, amoy } = chain();
@@ -41,6 +43,12 @@ describe("the balances around a run that sends nothing", () => {
     const later = await ledger(mana.amoy, accounts);
     mana.state.mana = parseEther("2");
     assert.match((await later()).moved!, /from 0 to 2 MANA/);
+  });
+  it("are in ETH on Sepolia", async () => {
+    const { state, amoy } = chain();
+    const after = await ledger({ ...amoy, chain: sepolia } as ChainClient, accounts);
+    state.pol[A] = parseEther("0.99999");
+    assert.match((await after()).moved!, /^A went from 1 to 0\.99999 ETH/);
   });
   it("don't blame the run for what the relay paid for other people", async () => {
     const { state, amoy } = chain();

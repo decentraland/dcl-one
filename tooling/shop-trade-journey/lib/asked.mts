@@ -1,8 +1,8 @@
 // What a page asks a wallet to sign or send, read from the request itself: in words for the report, and decoded, so a
 // scenario can check that the wallet would sign what the screen says.
 import { decodeFunctionData, formatEther, parseAbi, type Hex } from "viem";
-import { polygonAmoy } from "viem/chains";
-import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./contracts.mts";
+import { AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { placeOf, type Place } from "./places.mts";
 
 /** One side of a trade. `kind`: the marketplace's asset types; a MANA amount can also be named in dollars, and `other` is an
  * amount of anything else. `to`: who gets it, where the request says so. */
@@ -20,6 +20,8 @@ export type Asked = {
   call?: { name: string; args: readonly unknown[] };
   /** A signed listing or offer, which stays open until someone takes it, it expires or it is cancelled. */
   trade?: { gives: Asset[]; gets: Asset[]; expires: number };
+  /** A signed rental listing, which stays open the same way. */
+  rental?: { contract: string; tokenId: string; perDay: bigint[]; days: { least: bigint; most: bigint }[]; to: string; expires: number };
 };
 export type TypedData = { domain: { name?: unknown; verifyingContract?: unknown; chainId?: unknown; salt?: unknown }; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
 
@@ -43,23 +45,43 @@ export const CALLS = parseAbi([
   "function useCredits(UseCreditsArgs args)",
   "function createCollection(address _forwarder, address _factory, bytes32 _salt, string _name, string _symbol, string _baseURI, address _creator, (string rarity, uint256 price, address beneficiary, string metadata)[] _items)",
   "function setMinters(address[] _minters, bool[] _values)",
+  "struct RentalListing { address signer; address contractAddress; uint256 tokenId; uint256 expiration; uint256[3] indexes; uint256[] pricePerDay; uint256[] maxDays; uint256[] minDays; address target; bytes signature; }",
+  "function acceptListing(RentalListing _listing, address _operator, uint256 _conditionIndex, uint256 _rentalDays, bytes32 _fingerprint)",
+  "function bumpAssetIndex(address _contractAddress, uint256 _tokenId)",
+  "function claim(address[] _contractAddresses, uint256[] _tokenIds)",
+  "function register(string _name, address _beneficiary)",
 ]);
 
 const NAMES: Record<string, string> = Object.fromEntries(
-  [[AMOY_MANA, "MANA"], ...AMOY_TRADE_CONTRACTS.slice(1).map((c, n) => [c, ["Marketplace V3", "Marketplace V2", "Marketplace V1", "the older marketplace", "the older bids contract", "the Collection Store"][n]!]), [AMOY_CREDITS_MANAGER, "the Credits manager"], [AMOY_COLLECTION_MANAGER, "the Collection Manager"]].map(([address, name]) => [address!.toLowerCase(), name!]),
+  [[AMOY_MANA, "MANA"], ...AMOY_TRADE_CONTRACTS.slice(1).map((c, n) => [c, ["Marketplace V3", "Marketplace V2", "Marketplace V1", "the older marketplace", "the older bids contract", "the Collection Store"][n]!]), [AMOY_CREDITS_MANAGER, "the Credits manager"], [AMOY_COLLECTION_MANAGER, "the Collection Manager"],
+    [SEPOLIA_MANA, "MANA"], [SEPOLIA_MARKETPLACES[0], "Marketplace V3"], [SEPOLIA_RENTALS, "the Rentals contract"], [SEPOLIA_NAME_SALES, "the contract that sells NAMEs"]].map(([address, name]) => [address!.toLowerCase(), name!]),
 );
 /** A contract as a person knows it, or its address. */
 export const contractName = (address: unknown): string => NAMES[String(address).toLowerCase()] ?? String(address);
 
 const KINDS: Record<string, Asset["kind"]> = { "1": "MANA", "2": "dollars", "3": "token", "4": "item" };
-/** What the assets of a request are: an amount is MANA only in the MANA contract. */
-export const assets = (list: unknown): Asset[] =>
+/** What the assets of a request are: an amount is MANA only in the MANA contract of the chain it is for. */
+export const assets = (list: unknown, { mana }: Pick<Place, "mana">): Asset[] =>
   (list as { assetType: unknown; contractAddress: unknown; value: unknown; beneficiary?: unknown }[]).map((a) => {
     const [kind, contract] = [KINDS[String(a.assetType)] ?? "other", String(a.contractAddress).toLowerCase()];
-    return { kind: (kind === "MANA" || kind === "dollars") && contract !== AMOY_MANA ? "other" : kind, contract, value: BigInt(a.value as string), ...(a.beneficiary === undefined ? {} : { to: String(a.beneficiary).toLowerCase() }) };
+    return { kind: (kind === "MANA" || kind === "dollars") && contract !== mana ? "other" : kind, contract, value: BigInt(a.value as string), ...(a.beneficiary === undefined ? {} : { to: String(a.beneficiary).toLowerCase() }) };
   });
-const number = (tokenId: bigint) => `#${tokenId & ((1n << 216n) - 1n)}`;
-const told = (list: Asset[]) => list.map((a) => (a.kind === "MANA" ? `${formatEther(a.value)} MANA` : a.kind === "dollars" ? `$${formatEther(a.value)} in MANA` : a.kind === "token" ? `token ${number(a.value)}` : a.kind === "item" ? `item ${a.value}` : `${formatEther(a.value)} of ${a.contract}`)).join(" and ");
+const same = (a: unknown, b: string) => String(a).toLowerCase() === b;
+/** A token as a person knows it: a LAND by its coordinates, which its id holds, an Estate by its number, and an item's copy by its own. */
+export function tokenWords(contract: unknown, tokenId: string | bigint): string {
+  const id = BigInt(tokenId);
+  switch (String(contract).toLowerCase()) {
+    case SEPOLIA_LAND:
+      return `the LAND ${BigInt.asIntN(128, id >> 128n)},${BigInt.asIntN(128, id)}`;
+    case SEPOLIA_ESTATES:
+      return `the Estate ${id}`;
+    case SEPOLIA_NAMES:
+      return "the NAME";
+    default:
+      return `token #${id & ((1n << 216n) - 1n)}`;
+  }
+}
+const told = (list: Asset[]) => list.map((a) => (a.kind === "MANA" ? `${formatEther(a.value)} MANA` : a.kind === "dollars" ? `$${formatEther(a.value)} in MANA` : a.kind === "token" ? tokenWords(a.contract, a.value) : a.kind === "item" ? `item ${a.value}` : `${formatEther(a.value)} of ${a.contract}`)).join(" and ");
 
 function callIn(data: unknown): Asked["call"] {
   try {
@@ -71,19 +93,20 @@ function callIn(data: unknown): Asked["call"] {
 }
 
 const counted = (n: number, one: string) => (n === 1 ? `a ${one}` : `${n} ${one}s`);
+const TOKENS: Record<string, string> = { [SEPOLIA_LAND]: "its LAND", [SEPOLIA_ESTATES]: "its Estates", [SEPOLIA_NAMES]: "its NAMEs" };
 /** What a call does, as a person would say it. */
-function callWords(contract: unknown, call: Asked["call"]): string {
+function callWords(contract: unknown, call: Asked["call"], at: Place): string {
   const [first, second, third] = call?.args ?? [];
   switch (call?.name) {
     case "approve":
       return second === 0n ? `to stop letting ${contractName(first)} spend its MANA` : `to let ${contractName(first)} spend its MANA`;
     case "setApprovalForAll":
-      return second ? `to let ${contractName(first)} sell its items of a collection` : `to stop letting ${contractName(first)} sell its items of a collection`;
+      return `to ${second ? "let" : "stop letting"} ${contractName(first)} ${same(first, SEPOLIA_RENTALS) ? "rent out" : "sell"} ${TOKENS[String(contract)] ?? "its items of a collection"}`;
     case "transferFrom":
     case "safeTransferFrom":
-      return `to transfer token ${number(third as bigint)}`;
+      return `to transfer ${tokenWords(contract, third as bigint)}`;
     case "accept":
-      return `to accept ${counted((first as unknown[]).length, "signed trade")}: ${(first as { sent: unknown; received: unknown }[]).map((t) => `${told(assets(t.received))} for ${told(assets(t.sent))}`).join("; ")}`;
+      return `to accept ${counted((first as unknown[]).length, "signed trade")}: ${(first as { sent: unknown; received: unknown }[]).map((t) => `${told(assets(t.received, at))} for ${told(assets(t.sent, at))}`).join("; ")}`;
     case "cancelSignature":
       return `to cancel ${counted((first as unknown[]).length, "signed trade")}`;
     case "buy": {
@@ -96,6 +119,14 @@ function callWords(contract: unknown, call: Asked["call"]): string {
       return `to publish the collection “${call.args[3]}”, of ${counted((call.args[7] as unknown[]).length, "new item")}`;
     case "setMinters":
       return (second as boolean[]).every(Boolean) ? `to let ${(first as string[]).map(contractName).join(" and ")} sell new items of a collection` : "to change who may sell new items of a collection";
+    case "acceptListing":
+      return `to rent ${tokenWords((first as { contractAddress: string }).contractAddress, (first as { tokenId: bigint }).tokenId)} for ${counted(Number(call.args[3]), "day")}`;
+    case "bumpAssetIndex":
+      return `to take down every rental listing of ${tokenWords(first, second as bigint)}`;
+    case "claim":
+      return `to claim back ${(second as bigint[]).map((id, n) => tokenWords((first as string[])[n], id)).join(" and ")}`;
+    case "register":
+      return `to register the NAME “${first}”`;
     default:
       return `to call ${contractName(contract)}`;
   }
@@ -105,14 +136,21 @@ function callWords(contract: unknown, call: Asked["call"]): string {
 export function askedToSign({ domain, primaryType, message }: TypedData, by: By): Asked {
   const contract = domain.verifyingContract === undefined ? undefined : String(domain.verifyingContract).toLowerCase();
   const at = { by, ...(contract ? { contract } : {}) };
+  const place = placeOf(by.chain);
   if (primaryType === "Trade" && message.sent && message.received) {
-    const trade = { gives: assets(message.sent), gets: assets(message.received), expires: Number((message.checks as { expiration?: unknown } | undefined)?.expiration ?? 0) };
+    const trade = { gives: assets(message.sent, place), gets: assets(message.received, place), expires: Number((message.checks as { expiration?: unknown } | undefined)?.expiration ?? 0) };
     const offer = trade.gives[0]?.kind === "MANA";
     return { what: offer ? `to sign an offer of ${told(trade.gives)} for ${told(trade.gets)}` : `to sign a listing of ${told(trade.gives)} for ${told(trade.gets)}`, ...at, trade };
   }
   if (primaryType === "MetaTransaction") {
     const call = callIn(message.functionSignature ?? message.functionData);
-    return { what: `${callWords(contract, call)}, with a signature`, ...at, ...(call ? { call } : {}) };
+    return { what: `${callWords(contract, call, place)}, with a signature`, ...at, ...(call ? { call } : {}) };
+  }
+  if (primaryType === "Listing" && contract === SEPOLIA_RENTALS) {
+    const { contractAddress, tokenId, expiration, pricePerDay, maxDays, minDays, target } = message as { contractAddress: string; tokenId: string; expiration: string; pricePerDay: string[]; maxDays: string[]; minDays: string[]; target: string };
+    const perDay = pricePerDay.map(BigInt);
+    const rental = { contract: contractAddress.toLowerCase(), tokenId: String(tokenId), perDay, days: maxDays.map((most, n) => ({ least: BigInt(minDays[n]!), most: BigInt(most) })), to: target.toLowerCase(), expires: Number(expiration) };
+    return { what: `to sign a rental listing of ${tokenWords(rental.contract, rental.tokenId)} for ${[...new Set(perDay)].map((p) => formatEther(p)).join(" or ")} MANA a day`, ...at, rental };
   }
   return { what: `to sign a ${primaryType} for ${domain.name ?? "an unnamed contract"}`, ...at };
 }
@@ -121,10 +159,10 @@ export function askedToSign({ domain, primaryType, message }: TypedData, by: By)
 export function askedToSend(tx: { to?: string; data?: string; input?: string }, by: By): Asked {
   const contract = tx.to?.toLowerCase();
   const call = callIn(tx.data ?? tx.input);
-  return { what: `${callWords(contract, call)}, and to pay the gas`, by, ...(contract ? { contract } : {}), ...(call ? { call } : {}) };
+  return { what: `${callWords(contract, call, placeOf(by.chain))}, and to pay the gas`, by, ...(contract ? { contract } : {}), ...(call ? { call } : {}) };
 }
 
-/** Throws at a request for a chain where the Shop settles nothing here. The other testnet has contracts of the same names. */
-export function onAmoy({ what, by }: Asked): void {
-  if (by && by.chain !== polygonAmoy.id) throw new Error(`the wallet was asked ${what}, on chain ${by.chain}, and the Shop settles on Amoy`);
-}
+/** Throws at a request for the other testnet, which has contracts of the same names. */
+export const onlyAt = ({ chain, name }: Pick<Place, "chain" | "name">) => ({ what, by }: Asked): void => {
+  if (by && by.chain !== chain.id) throw new Error(`the wallet was asked ${what}, on chain ${by.chain}, and this run is on ${name}`);
+};

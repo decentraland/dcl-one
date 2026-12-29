@@ -86,7 +86,7 @@ describe("what a creator's wallet is asked", () => {
     assert.throws(() => stops(opens([MARKETPLACE], [true], OTHER)), /to let Marketplace V3 sell new items of the collection/);
     const data = encodeFunctionData({ abi: CALLS, functionName: "setMinters", args: [[MARKETPLACE], [true]] });
     assert.throws(() => stops(askedToSend({ to: COLLECTION, data }, by)), /with a signature/);
-    assert.match(opens([MARKETPLACE], [false]).what, /to change who may sell new items of a collection/);
+    for (const values of [[false, false], [true, false]]) assert.match(opens([MARKETPLACE, OTHER], values).what, /to change who may sell new items of a collection/);
   });
 
   it("puts one item on sale for its Credits", () => {

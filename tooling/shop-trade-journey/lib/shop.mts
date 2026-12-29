@@ -34,8 +34,9 @@ export async function appears(page: Page, tools: StepTools, awaited: Locator, ti
  * for, and a purchase still confirming.
  */
 export async function followPurchase(page: Page, tools: StepTools, doneId = "buy-modal-complete"): Promise<void> {
-  const approve = page.locator('[data-testid="authorize-step-action"]:not([disabled])');
-  const failed = page.getByTestId("buy-error").or(page.getByTestId("authorize-step").getByRole("alert")).or(page.getByTestId("success-failed")).or(page.getByTestId("success-timed-out"));
+  // Busy, it is `disabled` or only says so, by the version of the dialog.
+  const approve = page.locator('[data-testid="authorize-step-action"]:not([disabled]):not([aria-disabled="true"])');
+  const failed = page.getByTestId("buy-error").or(page.getByTestId("authorize-step").getByRole("alert")).or(page.getByTestId("authorize-step-error")).or(page.getByTestId("success-failed")).or(page.getByTestId("success-timed-out"));
   const done = page.getByTestId(doneId);
   const checkAgain = page.getByTestId("buy-modal-pending").getByRole("button", { name: "Check again" });
   const until = Date.now() + SETTLED_MS;
@@ -131,7 +132,7 @@ export async function buyTokenWithMana(page: Page, sites: string, token: Token, 
  * any other way (blocked, gone, still unconfirmed, no answer, or a relay that did not take it and a fee to pay instead)
  * fails with its words.
  */
-async function follow(page: Page, tools: StepTools, flow: { what: string; done: Locator; failed: Locator; next?: Locator }): Promise<void> {
+export async function finishWith(page: Page, tools: StepTools, flow: { what: string; done: Locator; failed: Locator; next?: Locator }): Promise<void> {
   const { done, failed, what } = flow;
   const next = flow.next ?? NEVER(page);
   const until = Date.now() + SETTLED_MS;
@@ -155,7 +156,7 @@ async function follow(page: Page, tools: StepTools, flow: { what: string; done: 
 const NEVER = (page: Page) => page.locator("e2e-nothing");
 /** The ways a token dialog ends without doing its work, by its test ids' prefix. */
 const endsBadly = (page: Page, prefix: string, ...states: string[]) => states.map((s) => page.getByTestId(`${prefix}-${s}`)).reduce((all, one) => all.or(one), page.getByTestId(prefix).getByTestId("buy-error"));
-const ready = (within: Locator, name: RegExp) => within.getByRole("button", { name, disabled: false });
+export const ready = (within: Locator, name: string | RegExp) => within.getByRole("button", { name, disabled: false, ...(typeof name === "string" ? { exact: true } : {}) });
 
 /**
  * From the open sale dialog of a token, puts it up at `price` MANA or changes the price it is on sale for: the price, its
@@ -177,7 +178,7 @@ export async function listToken(page: Page, price: string, tools: StepTools): Pr
 }
 /** Goes on with a listing that is under way, to its end. */
 export const finishListing = (page: Page, tools: StepTools) =>
-  follow(page, tools, {
+  finishWith(page, tools, {
     what: "the listing",
     done: page.getByTestId("shop-sell-done"),
     failed: endsBadly(page, "shop-sell", "pending", "blocked", "changed", "unknown", "pays", "approval-needed"),
@@ -201,7 +202,7 @@ export async function removeListing(page: Page, tools: StepTools): Promise<void>
   await finishRemoving(page, tools);
 }
 export const finishRemoving = (page: Page, tools: StepTools) =>
-  follow(page, tools, {
+  finishWith(page, tools, {
     what: "removing the listing",
     done: page.getByTestId("shop-remove-done"),
     failed: endsBadly(page, "shop-remove", "pending", "blocked", "unknown").or(page.getByTestId("shop-gasless-failed")),
@@ -213,6 +214,10 @@ export async function makeOffer(page: Page, sites: string, token: Token, price: 
   await page.getByTestId("cta-make-offer").waitFor({ timeout: PAGE_MS });
   await tools.shot("the token's page");
   await page.getByTestId("cta-make-offer").click();
+  await sendOffer(page, price, tools);
+}
+/** The form that makes an offer, from its opening to its end. */
+export async function sendOffer(page: Page, price: string, tools: StepTools): Promise<void> {
   const dialog = page.getByRole("dialog");
   await appears(page, tools, dialog.getByLabel("Offer amount"));
   await tools.shot("the form, as it opens");
@@ -220,7 +225,7 @@ export async function makeOffer(page: Page, sites: string, token: Token, price: 
   await ready(dialog, /^Send offer$/).waitFor({ timeout: PAGE_MS });
   await tools.shot("the offer, before sending it");
   await ready(dialog, /^Send offer$/).click();
-  await follow(page, tools, {
+  await finishWith(page, tools, {
     what: "the offer",
     done: page.getByRole("dialog", { name: "Offer sent!" }),
     failed: dialog.getByRole("alert"),
@@ -254,7 +259,7 @@ export async function acceptOffer(page: Page, sites: string, token: Token, price
   await tools.shot("the offer, before accepting it");
   await ready(confirm, /^Accept offer$/).click();
   await confirm.waitFor({ state: "hidden", timeout: 30_000 });
-  await follow(page, tools, {
+  await finishWith(page, tools, {
     what: "accepting the offer",
     done: page.getByTestId("shop-accept-done"),
     failed: endsBadly(page, "shop-accept", "pending", "blocked", "gone", "unknown", "approval-needed"),
@@ -281,11 +286,25 @@ export async function confirmCancelling(page: Page, tools: StepTools): Promise<v
   await finishCancelling(page, tools);
 }
 export const finishCancelling = (page: Page, tools: StepTools) =>
-  follow(page, tools, {
+  finishWith(page, tools, {
     what: "cancelling the offer",
     done: page.getByTestId("shop-cancel-offer-done"),
     failed: endsBadly(page, "shop-cancel-offer", "pending", "blocked", "unknown", "pays"),
   });
+
+/** Sends a token to `address` from the open form, up to the press that confirms it. */
+export async function sendTo(page: Page, address: string, tools: StepTools): Promise<void> {
+  const form = page.getByTestId("shop-transfer");
+  await form.getByLabel("Recipient address").fill(address);
+  await tools.shot("the address, before Continue");
+  await ready(form, /^Continue$/).click();
+  const go = ready(page.getByTestId("shop-transfer-confirm"), /^Transfer$/);
+  await appears(page, tools, go);
+  await tools.shot("the transfer, before confirming it");
+  await go.click();
+}
+export const finishSending = async (page: Page, tools: StepTools): Promise<void> =>
+  void (await tools.wait("the transfer to finish", async () => ((await page.getByTestId("shop-transfer-done").isVisible()) ? true : undefined), 4 * PAGE_MS));
 
 /** Puts each item in the cart from its own page, and opens the cart. */
 export async function fillCart(page: Page, sites: string, items: Item[], tools: StepTools): Promise<void> {
@@ -321,22 +340,33 @@ export async function shopApi<T>(sites: string, path: string): Promise<T | undef
 }
 
 export type TokenRecord = { name: string; owner: string; order: { price: string; status: string } | null };
-type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"] };
+type NftRow = { nft?: { name?: string; owner?: string; tokenId?: string }; order?: TokenRecord["order"]; rental?: { status?: string } | null };
 const recordOf = (row: NftRow | undefined): TokenRecord | undefined => (row?.nft?.owner ? { name: row.nft.name ?? "", owner: row.nft.owner.toLowerCase(), order: row.order ?? null } : undefined);
 
 /** One token: its name, its owner and its open order, or undefined while the Shop does not know it. */
 export const tokenRecord = async (sites: string, t: Token) => recordOf((await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${t.contract}&tokenId=${t.tokenId}`))?.data?.[0]);
 
-/** The tokens of `contract` that `owner` holds and has not put up for sale. */
+/** The tokens of `contract` that `owner` holds and has not put up for sale or for rent. It fails when the Shop doesn't say: none is
+ * something else. */
 export async function idleTokens(sites: string, contract: string, owner: string): Promise<Token[]> {
-  const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data ?? [];
-  return rows.flatMap((r) => (!r.order && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
+  const rows = (await shopApi<{ data?: NftRow[] }>(sites, `nfts?contractAddress=${contract}&owner=${owner.toLowerCase()}&first=50`))?.data;
+  if (!rows) throw new Error("the Shop doesn't say which tokens a wallet holds");
+  return rows.flatMap((r) => (!r.order && r.rental?.status !== "open" && r.nft?.owner?.toLowerCase() === owner.toLowerCase() && r.nft.tokenId ? [{ contract, tokenId: r.nft.tokenId }] : []));
 }
 export const idleToken = async (sites: string, contract: string, owner: string): Promise<Token | undefined> => (await idleTokens(sites, contract, owner))[0];
 
 export type Offer = { id: string; bidder: string; price: string };
 /** The open offers on a token, or undefined while the Shop does not answer. */
 export const offersOn = async (sites: string, t: Token) => (await shopApi<{ data?: { results?: Offer[] } }>(sites, `bids?contractAddress=${t.contract}&tokenId=${t.tokenId}&status=open&limit=100`))?.data?.results;
+/** An idle token of `owner` that nobody has an offer on either, which would be taken for one of the run's. */
+export async function freeToken(sites: string, contract: string, owner: string): Promise<Token | undefined> {
+  for (const t of await idleTokens(sites, contract, owner)) {
+    const offers = await offersOn(sites, t);
+    if (!offers) throw new Error("the Shop doesn't say what is offered for a token");
+    if (!offers.length) return t;
+  }
+  return undefined;
+}
 
 export type ItemRow = { contractAddress: string; itemId: string; name: string; category: string; price: string; available: number; priceCurrency: string | null; tradeId?: string | null };
 /** The catalogue's items that `query` asks for. */

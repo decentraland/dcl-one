@@ -163,6 +163,11 @@ E2E_ENV_FILE=<file outside the repo> node scenario.mts UC-01 UC-05b      # a who
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the journeys and use cases that send, for real
 ```
 
+A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
+sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.
+On Sepolia no relay pays: a wallet pays for each of its transactions in ETH. A owns a LAND, sells it and rents it out, and B
+buys it, makes offers on it and rents it.
+
 ### Without sending
 
 The use cases are in `lib/cases-*.mts`, numbered, each with its variants. Each goes through the real site up to the moment
@@ -180,7 +185,9 @@ stopped before sending, or that it wasn't reached.
   chain, account or contract, or that comes between two steps. One that the person says no to is checked all the same. One
   that comes once the last step is over fails the run.
 - What an earlier step would have left on the site is **staged**: a listing or an offer signed by its owner's key, for an
-  hour, and shown only in the run's own windows (`lib/staged.mts`).
+  hour, and shown only in the run's own windows (`lib/staged.mts`). A staged rental carries no signature that a contract takes.
+- What an earlier transaction would have left on Sepolia, such as a permission, is staged in what the run's windows read from
+  the chain, theirs and their wallets' (`seesOnChain` in `lib/stage.mts`). The checks of the harness read the chain itself.
 - The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
@@ -212,13 +219,18 @@ A use case that sends goes on where it stops without `--spend-gas`:
 - Its wallet agrees to exactly what each step lists (`asks`, or its `stops` alone), each request once, and to nothing between
   steps. It declines any other, and the step fails. A payment right after a permission may take two: the relay can refuse the
   signature, and then the wallet pays with a transaction of its own.
-- After it, each listing and offer that it made and that nobody took is cancelled, also when a step failed.
-- The ones that stay without sending are those that end before a signature, an offer that has to expire, and an offer on
-  an item of someone else's collection.
+- After it, each listing, offer and rental listing that it made and that nobody took is cancelled, also when a step failed.
+- The ones that stay without sending are those that end before a signature, an offer that has to expire, an offer on an
+  item of someone else's collection, and a wallet with no ETH.
+- A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
+  rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
+- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. All of them in
+  one batch need three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a
+  comes after them.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before it.
 
-A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL`, when the relay's account is nearly empty, or once
+A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
 together take about 26 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
 for `all`.
@@ -271,15 +283,18 @@ holds under 0.6 POL, and no further step once a collection took `E2E_MAX_POL`, w
 ### Settings and reports
 
 The scenarios use the settings above for `E2E_SELLER_KEY` (A), `E2E_BUYER_KEY` (B), `E2E_PRICE`, `E2E_TOPUP` and
-`E2E_RPC_AMOY` (the runner's own reads and the treasury; A and B send through the default RPC), and these:
+`E2E_RPC_AMOY` (the runner's own reads and the treasury; A and B send through the default RPC). `E2E_RPC_SEPOLIA` is the same
+for Sepolia. They also use these:
 
 | Variable | |
 | --- | --- |
 | `E2E_REMOTE_ORIGIN` | The only site the wallets may sign in to, as an https origin. The run stops unless the site itself says it runs on Sepolia (`/about`) and settles on Amoy (`/v1/payments/config`), and never takes decentraland.org. |
-| `E2E_TREASURY_KEY` | A third testnet-only wallet with test POL and MANA. At the start of a scenario that sends it tops up A or B with the token it holds under half its target of, or too little of for that scenario. |
-| `E2E_TARGET_POL`, `E2E_TARGET_MANA` | Those targets. The defaults are 0.15 and 3. |
+| `E2E_TREASURY_KEY` | A third testnet-only wallet with test POL and MANA on Amoy, and test ETH and MANA on Sepolia. At the start of a scenario that sends it tops up A or B with the token it holds under half its target of, or too little of for that scenario. |
+| `E2E_TARGET_POL`, `E2E_TARGET_ETH`, `E2E_TARGET_MANA` | Those targets. The defaults are 0.15, 0.05 and 3. |
 | `E2E_MAX_POL` | The gas a scenario may use, the relay's included. Past it no further step starts, except the cleaning. The default is 0.2. |
+| `E2E_MAX_ETH` | The same for a scenario on Sepolia. The default is 0.01. |
 | `E2E_MAX_BATCH_POL` | The gas a batch may use, the relay's included. Past it no further scenario starts. The default is 1.5. |
+| `E2E_MAX_BATCH_ETH` | The same for a batch's scenarios on Sepolia. The default is 0.05. |
 | `E2E_ITEM` | `<collection>:<itemId>`, an Amoy item on sale from its creator for `E2E_PRICE`, cheap and with plenty of stock. The cart takes three items of that collection at that price. |
 | `E2E_RUNS_DIR` | Where runs are written. The default is `state/shop-trade-journey/runs/`. |
 
@@ -328,7 +343,8 @@ there with viem. It names its account only to a page that asked to connect. Only
 - typed data whose domain names another chain, in `chainId` or in `salt` (where Decentraland's trade and
   meta-transaction domains carry it), or names no chain at all;
 - a transaction for a chain other than the current one, or to a contract outside Amoy's trade contracts
-  (MANA, the marketplaces, the bid contract, the collection store) and the token's collection; in the
+  (MANA, the marketplaces, the bid contract, the collection store) and the token's collection, or on Sepolia outside MANA,
+  the marketplaces, the Rentals contract, the NAME sales and the LAND, Estate and NAME registries; in the
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;

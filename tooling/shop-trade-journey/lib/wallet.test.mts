@@ -150,6 +150,24 @@ describe("testnetWallet", () => {
     assert.equal(calls.filter((c) => c.method === "eth_sendRawTransaction").length, 1);
   });
 
+  it("sends to a contract only on the chain it is allowed on, whether the page asks or the harness does", async () => {
+    const { calls, transport } = fakeRpc();
+    const [here, there] = ["0x00000000000000000000000000000000000000aa", "0x00000000000000000000000000000000000000bb"];
+    const w = testnetWallet({ key: KEY, transport, allowedTo: { 80002: [here!], 11155111: [there!] } });
+    const asks = (to: string) => w.request({ method: "eth_sendTransaction", params: [{ from: w.address, to, data: "0x" }] });
+    await assert.rejects(asks(there!), WalletRefusal);
+    await assert.rejects(w.sendOwn({ to: here!, data: "0x" }, 11155111), WalletRefusal);
+    await assert.rejects(w.sendOwn({ to: there!, data: "0x" }, 1), WalletRefusal);
+    await asks(here!);
+    // The harness sends on the run's testnet, wherever the page left the wallet.
+    await w.sendOwn({ to: there!, data: "0x" }, 11155111);
+    await w.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0xaa36a7" }] });
+    await assert.rejects(asks(here!), WalletRefusal);
+    await asks(there!);
+    const sent = calls.filter((c) => c.method === "eth_sendRawTransaction").map((c) => parseTransaction((c.params as [Hex])[0]));
+    assert.deepEqual(sent.map((t) => [t.chainId, t.to]), [[80002, here], [11155111, there], [11155111, there]]);
+  });
+
   it("offers at least the tip Amoy takes", async () => {
     const { calls, transport } = fakeRpc();
     const w = testnetWallet({ key: KEY, transport });
@@ -323,6 +341,36 @@ describe("testnetWallet", () => {
     const w = testnetWallet({ key: KEY, transport });
     assert.equal(await w.request({ method: "eth_getBalance", params: [w.address, "latest"] }), "0xde0b6b3a7640000");
     assert.equal(calls.at(-1)!.chainId, 80002);
+  });
+
+  it("reads what is staged for its chain only while it holds, and the chain for anything else", async () => {
+    const [to, data, staged] = [`0x${"Ab".repeat(20)}`, "0x1234", `0x${"0".repeat(63)}1`] as [Hex, Hex, Hex];
+    const reads = (chainId: number, at: string, asked: Hex) => (chainId === 80002 && at === to.toLowerCase() && asked === data ? staged : null);
+    const { transport } = fakeRpc();
+    const [holds, sends] = [true, false].map((h) => testnetWallet({ key: KEY, transport, holds: h })) as [TestnetWallet, TestnetWallet];
+    for (const w of [holds, sends]) w.reads.push(reads);
+    const ask = (w: TestnetWallet, call: object) => w.request({ method: "eth_call", params: [call, "latest"] });
+    assert.equal(await ask(holds, { to, data }), staged);
+    // The recorded RPC knows no eth_call: getting to it is what the rest must do.
+    await assert.rejects(ask(holds, { to, data: "0x5678" }), /unexpected eth_call/);
+    await assert.rejects(ask(holds, { data }), /unexpected eth_call/);
+    await assert.rejects(ask(sends, { to, data }), /unexpected eth_call/);
+    await holds.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0xaa36a7" }] });
+    await assert.rejects(ask(holds, { to, data }), /unexpected eth_call/);
+  });
+
+  it("keeps which count of its LAND a rental listing was signed for", async () => {
+    const w = testnetWallet({ key: KEY, chainId: 11155111, transport: fakeRpc().transport });
+    const uints = (...names: string[]) => names.map((name) => ({ name, type: "uint256[]" }));
+    const listing = {
+      domain: { name: "Rentals", version: "1", chainId: 11155111, verifyingContract: "0xe70db6319e9cee3f604909bdade58d1f5c1cf702" },
+      types: { Listing: [{ name: "signer", type: "address" }, { name: "contractAddress", type: "address" }, { name: "tokenId", type: "uint256" }, { name: "expiration", type: "uint256" }, ...uints("indexes", "pricePerDay", "maxDays", "minDays"), { name: "target", type: "address" }] },
+      primaryType: "Listing",
+      message: { signer: w.address, contractAddress: `0x${"2".repeat(40)}`, tokenId: "7", expiration: "4102444800", indexes: ["1", "2", "3"], pricePerDay: ["1"], maxDays: ["1"], minDays: ["1"], target: `0x${"0".repeat(40)}` },
+    };
+    await w.request({ method: "eth_requestAccounts" });
+    await w.request({ method: "eth_signTypedData_v4", params: [w.address, JSON.stringify(listing)] });
+    assert.deepEqual(w.rentals.map((r) => [r.contract, r.tokenId, r.index]), [[`0x${"2".repeat(40)}`, "7", "3"]]);
   });
 
   it("answers the page with the EIP-1193 code of each refusal", async () => {

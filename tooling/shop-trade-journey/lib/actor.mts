@@ -49,10 +49,10 @@ export const VIEWPORT = { width: 1440, height: 900 };
 
 export async function openActor(
   browser: Browser,
-  opts: { name: string; key: Hex; allowedTo: string[]; sites: string; initScript?: string; videoDir?: string; holds: boolean },
+  opts: { name: string; key: Hex; chainId?: number; allowedTo: string[] | Record<number, string[]>; sites: string; initScript?: string; videoDir?: string; holds: boolean },
 ): Promise<Actor> {
   const { name, sites } = opts;
-  const wallet = testnetWallet({ key: opts.key, chainId: polygonAmoy.id, allowedTo: opts.allowedTo, holds: opts.holds });
+  const wallet = testnetWallet({ key: opts.key, chainId: opts.chainId ?? polygonAmoy.id, allowedTo: opts.allowedTo, holds: opts.holds });
   // No __SHOP_CHAIN__ override: the Shop settles on whatever the site was built for, and the wallet refuses Polygon, so
   // a site not wired for Amoy fails at its first signature.
   const context = await browser.newContext({ viewport: VIEWPORT, ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: VIEWPORT } } : {}) });
@@ -92,6 +92,8 @@ export async function openActor(
   return { name, wallet, context, page, relay, cut, filmedFrom };
 }
 
+/** The person moves their wallet to another network, and the wallet tells the page. */
+export const switchNetwork = (a: Actor, chainId: number): Promise<unknown> => a.wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${chainId.toString(16)}` }] });
 /** The person switches their wallet to another account, or back, and the wallet tells the page. */
 export async function switchAccount(a: Actor, to?: Hex): Promise<void> {
   if (to) a.wallet.switchedTo = to;

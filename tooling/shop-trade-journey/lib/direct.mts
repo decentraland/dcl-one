@@ -2,37 +2,44 @@
 // for real, and the tidying after it.
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi, type Hex } from "viem";
 import { CALLS, contractName } from "./asked.mts";
-import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./contracts.mts";
+import { SEPOLIA_RENTALS } from "./contracts.mts";
+import { placeOf, SEPOLIA } from "./places.mts";
 import { plainError } from "./report.mts";
 import type { Context, Person } from "./scenarios.mts";
 import type { Token } from "./shop.mts";
 import type { SignedTrade } from "./wallet.mts";
 
+const COUNTS = parseAbi(["function getAssetIndex(address _contractAddress, uint256 _tokenId, address _signer) view returns (uint256)"]);
 const MINED_MS = 2 * 60_000;
 /** What a transaction of a step that is over still gets to be mined. */
 const LATE_MS = 30_000;
 
-type Chain = Pick<Context, "amoy" | "item">;
+type Chain = Pick<Context, "chain" | "item">;
 type Sender = Pick<Person, "name" | "address" | "wallet">;
 /** Sends one call from `x`'s own wallet, which pays for it, and waits until it is mined. */
 async function call(c: Chain, x: Sender, to: string, data: Hex): Promise<void> {
-  const hash = await x.wallet.sendOwn({ to, data });
-  const { status } = await c.amoy.waitForTransactionReceipt({ hash, timeout: MINED_MS });
+  const hash = await x.wallet.sendOwn({ to, data }, c.chain.chain.id);
+  const { status } = await c.chain.waitForTransactionReceipt({ hash, timeout: MINED_MS });
   if (status !== "success") throw new Error(`${x.name}'s transaction ${hash} reverted`);
 }
 
-/** One thing that `x` lets a contract of the Shop move: its MANA, or its items of the run's collection. */
-export type Permission = { what: "MANA" | "items"; for: string };
+/** One thing that `x` lets a contract of the Shop move: its MANA, or its items of `of`, the run's collection unless it says
+ * so. */
+export type Permission = { what: "MANA" | "items"; for: string; of?: string };
+const manaAt = (c: Chain) => placeOf(c.chain.chain.id).mana;
 /** How much of it: an amount of MANA in wei, where one with no limit stays so while it is spent, or 1 for items. */
 async function given(c: Chain, x: Pick<Sender, "address">, p: Permission): Promise<bigint> {
-  if (p.what === "items") return (await c.amoy.readContract({ address: c.item.contract as Hex, abi: erc721Abi, functionName: "isApprovedForAll", args: [x.address, p.for as Hex] })) ? 1n : 0n;
-  const wei = await c.amoy.readContract({ address: AMOY_MANA, abi: erc20Abi, functionName: "allowance", args: [x.address, p.for as Hex] });
+  if (p.what === "items") return (await c.chain.readContract({ address: (p.of ?? c.item.contract) as Hex, abi: erc721Abi, functionName: "isApprovedForAll", args: [x.address, p.for as Hex] })) ? 1n : 0n;
+  const wei = await c.chain.readContract({ address: manaAt(c), abi: erc20Abi, functionName: "allowance", args: [x.address, p.for as Hex] });
   return wei > maxUint256 / 2n ? maxUint256 : wei;
 }
-const give = (c: Chain, x: Sender, p: Permission, much: bigint): Promise<void> =>
-  p.what === "MANA"
-    ? call(c, x, AMOY_MANA, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [p.for as Hex, much] }))
-    : call(c, x, c.item.contract, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [p.for as Hex, much > 0n] }));
+async function give(c: Chain, x: Sender, p: Permission, much: bigint): Promise<void> {
+  if (p.what === "items") return call(c, x, p.of ?? c.item.contract, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [p.for as Hex, much > 0n] }));
+  const approve = (wei: bigint) => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [p.for as Hex, wei] }));
+  // Ethereum's MANA, unlike Polygon's, takes another amount only once none is allowed.
+  if (much && placeOf(c.chain.chain.id) === SEPOLIA && (await given(c, x, p))) await approve(0n);
+  await approve(much);
+}
 export const isOn = async (c: Chain, x: Pick<Sender, "address">, p: Permission): Promise<boolean> => (await given(c, x, p)) > 0n;
 /** Turns it on or off when it isn't so already, and says whether it had to. */
 export async function permit(c: Chain, x: Sender, p: Permission, on: boolean): Promise<boolean> {
@@ -40,21 +47,28 @@ export async function permit(c: Chain, x: Sender, p: Permission, on: boolean): P
   await give(c, x, p, on ? maxUint256 : 0n);
   return true;
 }
-const ALL: Permission[] = [...AMOY_TRADE_CONTRACTS.filter((a) => a !== AMOY_MANA), AMOY_CREDITS_MANAGER].flatMap((contract) => (["MANA", "items"] as const).map((what) => ({ what, for: contract })));
+/** All that can be given on the run's testnet. */
+function all(c: Chain): Permission[] {
+  const { spenders, collections } = placeOf(c.chain.chain.id);
+  return spenders.flatMap((spender) => [{ what: "MANA" as const, for: spender }, ...(collections.length ? collections : [undefined]).map((of) => ({ what: "items" as const, for: spender, ...(of ? { of } : {}) }))]);
+}
+/** Lets a contract spend this much of its MANA, and no more. */
+export const permitMana = (c: Chain, x: Sender, spender: string, wei: bigint): Promise<void> => give(c, x, { what: "MANA", for: spender }, wei);
 /** Leaves `x` with these permissions on, and no other. */
 export async function permitOnly(c: Chain, x: Sender, wanted: Permission[]): Promise<void> {
-  for (const p of ALL) await permit(c, x, p, wanted.some((w) => w.what === p.what && w.for === p.for));
+  for (const p of all(c)) await permit(c, x, p, wanted.some((w) => w.what === p.what && w.for === p.for && w.of === p.of));
 }
-const named = (p: Permission) => `${contractName(p.for)} ${p.what === "MANA" ? "to spend its MANA" : "to sell its items"}`;
+const named = (p: Permission) => `${contractName(p.for)} ${p.what === "MANA" ? "to spend its MANA" : "to move its items"}`;
 /** Every permission of a wallet as it is now. The function it returns puts them all back, one that fails or not, and says
  * how many it had to, and which ones `left` as they shouldn't be. */
 export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"]): Promise<() => Promise<{ said: string; left: string[] }>> {
   const x = { name, address: wallet.address, wallet };
-  const were = await Promise.all(ALL.map((p) => given(c, x, p)));
+  const list = all(c);
+  const were = await Promise.all(list.map((p) => given(c, x, p)));
   return async () => {
     let changed = 0;
     const left: string[] = [];
-    for (const [n, p] of ALL.entries()) {
+    for (const [n, p] of list.entries()) {
       try {
         if ((await given(c, x, p)) === were[n]) continue;
         await give(c, x, p, were[n]!);
@@ -69,7 +83,7 @@ export async function permissionsNow(c: Chain, name: string, wallet: Person["wal
 
 export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise<void> =>
   call(c, x, token.contract, encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address, address, uint256)"]), args: [x.address, to, BigInt(token.tokenId)] }));
-export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<void> => call(c, x, AMOY_MANA, encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
+export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<void> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
 
 type Side = { assetType: string; contractAddress: Hex; value: string; extra: Hex; beneficiary?: Hex };
 type Checks = Record<"uses" | "expiration" | "effective" | "contractSignatureIndex" | "signerSignatureIndex", string> & { salt: Hex; allowedRoot: Hex; externalChecks?: { contractAddress: Hex; selector: Hex; value: Hex; required: boolean }[] };
@@ -99,8 +113,8 @@ async function callsMade(c: Context): Promise<string[]> {
   const hashes = [c.a, c.b].flatMap((x) => (x.wallet ? [...x.wallet.sent, ...x.relay.flatMap((r) => (r.hash ? [r.hash] : []))] : []));
   const made = await Promise.all(hashes.map(async (hash) => {
     try {
-      const { status } = await c.amoy.waitForTransactionReceipt({ hash, timeout: LATE_MS });
-      return status === "success" ? [(await c.amoy.getTransaction({ hash })).input.toLowerCase()] : [];
+      const { status } = await c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS });
+      return status === "success" ? [(await c.chain.getTransaction({ hash })).input.toLowerCase()] : [];
     } catch {
       return [];
     }
@@ -121,6 +135,22 @@ export async function cancelLeftOpen(c: Context, x: Person): Promise<{ cancelled
       cancelled++;
     } catch (e) {
       left.push(`what ${x.name} was asked ${trade.what} may still be open: ${plainError(e)}`);
+    }
+  }
+  // Every rental listing of a LAND ends as its count grows, which a rental or a removal does too. One signed for the next
+  // count opens then: each is looked at in turn, and a node that is behind doesn't hide what was just taken down.
+  const ended = new Map<string, bigint>();
+  for (const r of x.wallet.rentals) {
+    const land = `${r.contract}:${r.tokenId}`;
+    try {
+      const args = [r.contract, BigInt(r.tokenId)] as const;
+      const [read, known] = [BigInt(await c.chain.readContract({ address: SEPOLIA_RENTALS, abi: COUNTS, functionName: "getAssetIndex", args: [...args, x.address] })), ended.get(land) ?? 0n];
+      if ((read > known ? read : known) !== BigInt(r.index)) continue;
+      await call(c, x, SEPOLIA_RENTALS, encodeFunctionData({ abi: CALLS, functionName: "bumpAssetIndex", args }));
+      ended.set(land, BigInt(r.index) + 1n);
+      cancelled++;
+    } catch (e) {
+      left.push(`what ${x.name} was asked ${r.what} may still be open: ${plainError(e)}`);
     }
   }
   return { cancelled, left };

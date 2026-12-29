@@ -257,18 +257,24 @@ async function trade(seller: Actor, buyer: Actor, s: Funds, b: Funds, token: { c
 /** Confirms the cart and walks its steps (approvals, the credits authorization, the purchase) to the receipt. */
 async function checkout(page: Page): Promise<void> {
   await page.getByTestId("confirm-checkout").click();
-  // The step's button is disabled while its approval runs (AuthorizeStep's `busy`), and the modal goes away
-  // once the cart moves on, so each pass waits for an enabled button, the receipt or the step's error.
-  const ready = page.locator('[data-testid="authorize-step-action"]:not([disabled])');
-  const busy = page.locator('[data-testid="authorize-step-action"][disabled]');
+  // The step's button is busy while its approval runs (`disabled`, or only `aria-disabled`, by the version of the
+  // dialog), and the modal goes away once the cart moves on, so each pass waits for a button that can be pressed, the
+  // receipt or the step's error.
+  const ready = page.locator('[data-testid="authorize-step-action"]:not([disabled]):not([aria-disabled="true"])');
+  const busy = page.locator('[data-testid="authorize-step-action"]:is([disabled], [aria-disabled="true"])');
   // Errors show in the approval modal or, for a refused authorization, a revert or a declined approval, in the group.
-  const failed = page.getByTestId("authorize-step").getByRole("alert").or(page.locator(".shop-group__status[role=alert]"));
+  // Later versions name both: the step's own error, and one notice over the cart, red only when a payment failed.
+  const failed = page
+    .getByTestId("authorize-step").getByRole("alert")
+    .or(page.getByTestId("authorize-step-error"))
+    .or(page.locator(".shop-group__status[role=alert]"))
+    .or(page.locator('[data-testid="cart-unfinished"][data-tone="error"]'));
   const done = page.getByTestId("success-done");
   for (let n = 0; n < 6; n++) {
     await ready.or(done).or(failed).first().waitFor({ timeout: RELAYED });
     if (await done.isVisible()) return;
     // A failed approval re-enables its button: report it rather than clicking it again.
-    if (await failed.isVisible()) throw new Error(`the cart's step failed: ${(await failed.first().innerText()).trim()}`);
+    if (await failed.first().isVisible()) throw new Error(`the cart's step failed: ${(await failed.first().innerText()).trim()}`);
     await ready.first().click();
     await busy.waitFor({ timeout: 5_000 }).catch(() => {});
   }

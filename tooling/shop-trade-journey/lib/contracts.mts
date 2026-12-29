@@ -23,3 +23,15 @@ export const AMOY_COLLECTION_MANAGER = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b18
 /** What a publication names: they decide the collection's address, and who can approve it. */
 export const AMOY_FORWARDER = "0x7b1fe9de545b22cb553766817b84d655ce8121c9" as const;
 export const AMOY_COLLECTION_FACTORY = "0x802de0c509add2ee29de24de7225daaff4741c43" as const;
+
+// Sepolia, where LAND, Estates and NAMEs are: the `sepolia` list of the same file, as the Shop names them in
+// library/shop/land/contracts.ts and library/shop/market/lib/contracts.ts.
+export const SEPOLIA_MANA = "0xfa04d2e2ba9aec166c93dfeeba7427b2303befa9" as const;
+export const SEPOLIA_LAND = "0x42f4ba48791e2de32f5fbf553441c2672864bb33" as const;
+export const SEPOLIA_ESTATES = "0x369a7fbe718c870c79f99fb423882e8dd8b20486" as const;
+export const SEPOLIA_NAMES = "0x7518456ae93eb98f3e64571b689c626616bb7f30" as const;
+/** Registers new NAMEs, and takes the fee in MANA. */
+export const SEPOLIA_NAME_SALES = "0xd2046364317c21fa8d121d84185c39e6e910cf89" as const;
+export const SEPOLIA_RENTALS = "0xe70db6319e9cee3f604909bdade58d1f5c1cf702" as const;
+/** The off-chain marketplaces V3 and V2. The second has the same address on Amoy. */
+export const SEPOLIA_MARKETPLACES = ["0x257db44ac97789c16ab277eae87dcde0c246cc9f", "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7"] as const;
