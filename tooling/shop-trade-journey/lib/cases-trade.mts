@@ -1,6 +1,6 @@
 // The catalogue's areas about what an account owns: buying a resale, selling, offers, transfers and permissions.
 import type { Locator } from "playwright-core";
-import { formatEther, parseEther, type Hex } from "viem";
+import { erc20Abi, formatEther, parseEther, type Hex } from "viem";
 import { passLogin } from "./actor.mts";
 import type { Asked } from "./asked.mts";
 import { byEmail, CREATOR, errorSaid, GAS, INBOX, later, mustSay, needsGas, pick, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
@@ -9,12 +9,15 @@ import { moveToken, permitOnly, sendMana } from "./direct.mts";
 import type { Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
 import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, sale, sellPermission } from "./given.mts";
-import { aboutNow, accepted, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { SEPOLIA } from "./places.mts";
 import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
-import { fakeRelay } from "./stage.mts";
+import { fakeRelay, seesAllowance, stage } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
+const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
+const OLD_OFFERS = "an offer from before the marketplace of today, and the site has none";
 const STAGED_LISTING = "Staged: the listing. A real one costs gas to take down, so its owner's key signs one that only this run's windows are shown.";
 const STAGED_OFFER = "Staged: the offer. A real one costs gas to cancel, so its maker's key signs one that only this run's windows are shown.";
 const STAGED_RELAY = "Staged: the relay's answer. The site's own relay is never asked.";
@@ -168,6 +171,37 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
     },
     byEmail("g", "an email account that holds MANA", INBOX, ["A signs in with the code from the email", "A buys it with no wallet window and no gas", "A owns it on chain"]),
     byEmail("h", "an email account with no MANA", INBOX, ["A signs in with the code from the email", "The page says “Not for Sale”, with no way to make an offer"]),
+    {
+      v: "i", title: "from the listings of its item", roles: { a: buys },
+      steps(c: Context) {
+        let row!: ResaleRow;
+        return [
+          {
+            name: "A opens an item that others resell, and sees its listings", part: "given",
+            actor: "A",
+            async run() {
+              [row] = (await resales(c.sites)).filter((r) => r.order) as [ResaleRow];
+              if (!row) throw new Error("the site has no resale today");
+              await c.a.page.goto(itemUrl(c.sites, { contract: lower(row.nft.contractAddress), itemId: row.nft.itemId }));
+              const listings = c.a.page.getByTestId("activity-listing");
+              await listings.first().waitFor({ timeout: PAGE_MS });
+              return `“${row.nft.name}”: ${await listings.count()} on sale`;
+            },
+          },
+          {
+            name: "A presses Buy on one of them, and its purchase or its page opens", part: "then",
+            actor: "A",
+            async run(s) {
+              await c.a.page.getByTestId("activity-buy").first().click();
+              const bought = c.a.page.getByTestId("buy-modal");
+              await s.wait("the listing's purchase", async () => ((await bought.isVisible()) || /\/shop\/token\//.test(c.a.page.url()) ? true : undefined), PAGE_MS);
+              return (await bought.isVisible()) ? "The purchase opens there" : "The token's page opens";
+            },
+          },
+        ];
+      },
+    },
+    waits("j", "a listing from before the marketplace of today", OLD_LISTINGS, "Someone put a token on sale long ago", "A buys it", "A owns it on chain"),
   ];
 })());
 
@@ -433,6 +467,33 @@ const SELL = variants("UC-13", "Put an item up for sale", [
     },
   },
   byEmail("f", "an email account", INBOX, ["A signs in with the code from the email", "A puts it up for sale with no wallet window and no gas", "It is on sale at that price"], sells),
+  {
+    v: "g", title: "a token that was reported can't be sold, only transferred", roles: { a: sells }, note: "Staged: the site's answer that the token was reported.",
+    steps(c) {
+      let token!: Token;
+      return [
+        holds(c, c.a, (t) => (token = t)),
+        {
+          name: "Its page says so, and doesn't let A sell it", part: "when",
+          actor: "A",
+          async run() {
+            await stage(c.a.page, /\/v1\/reported-tokens\//, (real) => ({ ...real, ok: true, data: { reported: true } }));
+            await c.a.page.goto(tokenUrl(c.sites, token));
+            await c.a.page.getByTestId("token-reported").waitFor({ timeout: PAGE_MS });
+            if (await c.a.page.getByTestId("owner-resell").isVisible()) throw new Error("the page offers to put it on sale");
+            return mustSay(await text(c.a.page, "token-reported"), /reported as stolen/);
+          },
+        },
+        {
+          name: "A can still transfer it", part: "then",
+          actor: "A",
+          run: async (s) => {
+            await opensTransfer(c, c.a, token, s);
+          },
+        },
+      ];
+    },
+  },
 ]);
 
 const NEW_PRICE = "1.5";
@@ -529,6 +590,7 @@ const EDIT = [
       },
     },
     byEmail("c", "an email account", INBOX, ["A signs in with the code from the email", "A takes it down with no gas", "It can't be bought any more"], sells),
+    waits("d", "a listing from before the marketplace of today", OLD_LISTINGS, "A put a token on sale long ago", "A takes it down, and its wallet pays", "It can't be bought any more", { a: sells }),
   ]),
 ];
 /** The dialog that says the relay can't send it: `x` goes on, its own wallet pays, and the dialog gets to its end. */
@@ -846,6 +908,32 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
     ];
   }),
   byEmail("c", "an email account", INBOX, ["A signs in with the code from the email", "A accepts an offer with no gas", "The one who made it owns the token"], "accepts the offer"),
+  {
+    v: "d", title: "from the offers on its page", roles: { a: "accepts the offer" }, note: STAGED_OFFER,
+    steps(c) {
+      let token!: Token;
+      return [
+        holds(c, c.a, (t) => (token = t)),
+        ...offered(c, c.b, c.a, () => token, c.price),
+        {
+          name: "A opens the offers on its token's page, and one of them", part: "then",
+          actor: "A",
+          async run(s) {
+            const { page } = c.a;
+            await page.goto(tokenUrl(c.sites, token));
+            await page.getByTestId("item-activity").getByRole("tab", { name: "Offers" }).click({ timeout: PAGE_MS });
+            await page.getByTestId("activity-offer").first().waitFor({ timeout: PAGE_MS });
+            await s.shot("the offers on the token's page");
+            await page.getByTestId("activity-review-offers").first().click();
+            await page.waitForURL(/\/bids/, { timeout: PAGE_MS });
+            await page.getByRole("button", { name: /^Accept$/ }).first().waitFor({ timeout: PAGE_MS });
+            return "It can be accepted from there";
+          },
+        },
+      ];
+    },
+  },
+  waits("e", "an offer from before the marketplace of today", OLD_OFFERS, "Someone made an offer on A's token long ago", "A accepts it, and its wallet pays", "The one who made it owns the token", { a: "accepts the offer" }),
 ]);
 
 /** Opens the review of the only offer on `x`'s token, from the token's offers. */
@@ -1135,6 +1223,35 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
     },
   },
   byEmail("e", "an email account", INBOX, ["A signs in with the code from the email", "A transfers it with no wallet window and no gas", "The other account owns it"], "sends it"),
+  {
+    v: "f", title: "signed out", roles: { a: "sends it" }, signedOut: ["a"],
+    steps(c) {
+      let token!: Token;
+      return [
+        holds(c, c.a, (t) => (token = t)),
+        {
+          name: "A opens the transfer by its link, and is asked to sign in", part: "when",
+          actor: "A",
+          async run(s) {
+            await c.a.page.goto(`${tokenUrl(c.sites, token)}/transfer`);
+            const go = c.a.page.getByRole("dialog").getByRole("button", { name: /^Sign in$/i });
+            await go.waitFor({ timeout: PAGE_MS });
+            await s.shot("what it says to someone who isn't signed in");
+            await go.click();
+            await passLogin(c.a, s);
+          },
+        },
+        {
+          name: "A is back on the transfer, and can go on", part: "then",
+          actor: "A",
+          async run() {
+            await c.a.page.waitForURL(/\/transfer/, { timeout: PAGE_MS });
+            await c.a.page.getByTestId("shop-transfer").getByLabel("Recipient address").waitFor({ timeout: PAGE_MS });
+          },
+        },
+      ];
+    },
+  },
 ]);
 
 /** What Settings says when it lists no permission, whether or not it could check them all. */
@@ -1271,8 +1388,37 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
     ],
   },
   byEmail("f", "an email account, on Polygon", INBOX, ["A signs in with the code from the email", "A turns one off with no gas", "It is off on chain"], "turns them off"),
-  waits("g", "a wallet account, on Ethereum", "test ETH on Sepolia", "A has a permission on Ethereum", "A turns it off, and the wallet pays the fee", "It is off on chain", { a: "turns it off" }),
-  byEmail("h", "an email account, on Ethereum", `${INBOX}, and test ETH on Sepolia`, ["A signs in with the code from the email", "The page says that an email account can't turn it off there"], "opens Settings"),
+  {
+    v: "g", title: "a wallet account, on Ethereum", roles: { a: "turns it off" }, on: SEPOLIA, sends: "both",
+    staged: "Staged: the permission. A real one costs gas, so only this run's window sees it.",
+    steps: (c) => [
+      c.gas ? allowsMarketplace(c, c.a, true, SEPOLIA) : { name: "A lets the marketplace spend its MANA there", part: "given", actor: "Staged", run: () => seesAllowance(c.a, SEPOLIA.marketplace, parseEther(c.price), SEPOLIA) },
+      {
+        name: "A turns it off in Settings, and pays the fee", part: "when",
+        actor: "A",
+        stops: (asked) => stopsMana(SEPOLIA.marketplace, SEPOLIA)(asked),
+        async run(s) {
+          await c.a.page.goto(`${c.sites}/shop/settings`);
+          const row = c.a.page.getByTestId("authorization").filter({ has: c.a.page.locator(`a[href*="${SEPOLIA.marketplace.toLowerCase()}" i]`) }).first();
+          await row.waitFor({ timeout: PAGE_MS });
+          await s.shot("the permissions that are on");
+          await row.getByRole("button", { name: /^Turn off / }).click();
+          await s.wait("the page to show it as off", async () => {
+            if (await row.getByRole("alert").count()) throw new Error((await row.getByRole("alert").first().innerText()).replace(/\s+/g, " "));
+            return (await row.count()) ? undefined : true;
+          }, CHAIN_MS);
+        },
+      },
+      {
+        name: "It is off on chain", part: "then",
+        actor: "Chain",
+        async run() {
+          if (await c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.a.address, SEPOLIA.marketplace] })) throw new Error("it is still on");
+        },
+      },
+    ],
+  },
+  byEmail("h", "an email account, on Ethereum", `${INBOX}, and that account's own ETH on Sepolia, to give one`, ["A signs in with the code from the email", "The page says that an email account can't turn it off there"], "opens Settings"),
 ]);
 
 export const TRADES: readonly Scenario[] = [...RESALE, ...DEAD, ...SELL, ...EDIT, ...OFFER, ...CANCEL, ...ACCEPT, ...REFUSED, ...TRANSFER, ...SETTINGS];

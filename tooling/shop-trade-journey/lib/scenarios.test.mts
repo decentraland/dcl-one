@@ -72,7 +72,7 @@ describe("the use cases in a run that sends", () => {
     for (silent of ["/nfts?", "/bids?"]) await assert.rejects(asks("UC-31a"), /the Shop doesn't say/);
   });
   it("are all the ones with something to send, except an offer on someone else's item and a wallet with no ETH", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-25f"]);
+    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-25f", "UC-43a", "UC-44a"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);

@@ -1,20 +1,44 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
-import { modeOf, whyStop } from "./mode.mts";
+import { modeOf, tooDear, whyStop } from "./mode.mts";
 
 describe("modeOf", () => {
   it("sends nothing unless it is told to, in so many words", () => {
-    for (const args of [["all"], ["UC-01", "UC-05b"], ["--preflight"], ["--spend-gas=no", "all"], ["--spend", "all"], ["spend-gas"], []]) {
+    for (const args of [["all"], ["UC-01", "UC-05b"], ["--preflight"], ["spend-gas"], []]) {
       const { gas, holds } = modeOf(args);
       assert.deepEqual([args.join(), gas, holds], [args.join(), false, true]);
     }
+    for (const almost of ["--spend-gas=no", "--spend"]) assert.throws(() => modeOf([almost, "all"]), /there is no --spend/);
     const { gas, holds, names } = modeOf(["--spend-gas", "J-01"]);
     assert.deepEqual([gas, holds, names], [true, false, ["J-01"]]);
   });
   it("runs several at a time only when nothing is sent", () => {
     assert.deepEqual([modeOf(["all"]).atOnce, modeOf(["all", "--at-once=5"]).atOnce, modeOf(["--spend-gas", "all", "--at-once=5"]).atOnce], [3, 5, 1]);
     for (const wrong of ["0", "7", "2.5", "many", ""]) assert.throws(() => modeOf([`--at-once=${wrong}`]), /from 1 to 6/);
+  });
+});
+
+describe("a plan", () => {
+  it("never goes with a run that sends", () => {
+    const { gas, holds, plan, picks, names } = modeOf(["--plan", "--flow", "sell", "--tier=happy"]);
+    assert.deepEqual([gas, holds, plan, picks, names], [false, true, true, { flow: ["sell"], tier: ["happy"] }, []]);
+    assert.throws(() => modeOf(["--plan", "--spend-gas", "all"]), /sends nothing/);
+  });
+});
+
+describe("the options", () => {
+  it("take the limit of the price of gas either way, 90 gwei by default", () =>
+    assert.deepEqual(["all", "--max-gwei 60 UC-01", "UC-01 --max-gwei=60.5"].map((l) => modeOf(l.split(" "))).map((m) => [m.maxGwei, m.names]), [[90, ["all"]], [60, ["UC-01"]], [60.5, ["UC-01"]]]));
+  it("refuses one that isn't there, that comes twice, or with no number", () => {
+    for (const line of ["--max-gwei", "--max-gwei all", "--max-gwei=0", "--max-gwei=501", "all --max-gwei=", "all --max-gwei 90 --max-gwei 100", "--spend-gass all", "all --dry", "--preflight --flow sell"]) assert.throws(() => modeOf(line.split(" ")), Error, line);
+  });
+});
+
+describe("tooDear", () => {
+  it("starts nothing over the limit", () => {
+    assert.equal(tooDear(89.9, 90), null);
+    assert.match(tooDear(113.1, 90)!, /at 113\.1 gwei, over the limit of 90 gwei/);
   });
 });
 

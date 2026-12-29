@@ -5,14 +5,17 @@ import { isOn, permit, type Permission } from "./direct.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
 
-export const INBOX = "an email inbox the tests can read";
+/** The tests have an inbox. What it lacks is the code: the service that sends it doesn't take the site's address yet. */
+export const INBOX = "the sign-in by email, which the service behind it doesn't take from this site yet";
 export const MOCK_CARD = "the site's mock card, so test accounts can have Credits";
 export const STRIPE = "Stripe in test mode, with the card flag on";
-export const CREATOR = "a third wallet with an approved collection on Amoy, to act as the creator";
+export const TRANSAK = "Transak, which the site has no settings for";
+export const SALES = "the site's list of sales, which is turned off there";
+export const CREATOR = "the creator's collections on Amoy, approved by a curator";
 export const GAS = "a pass that spends gas: it needs a transfer or a cancellation to really happen on chain";
 export const WHO_PAID = "a pass that spends gas: only a payment that is made shows who paid for it";
 export const TWO_DAYS = "two runs, a day apart: it has to expire by itself";
-export const DOLLARS = "dollar prices can't be checked on this site";
+export const DOLLARS = "dollar prices, which can't be checked on this site";
 
 /** The permission as the case needs it: turned on or off in a run that sends, and only looked at in one that doesn't. */
 export async function startsWith(c: Context, x: Person, p: Permission, on: boolean): Promise<string> {

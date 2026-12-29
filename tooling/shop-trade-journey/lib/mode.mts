@@ -1,5 +1,7 @@
 // What a command line asks of the scenarios' runner, and when a batch that sends stops.
 import { formatEther } from "viem";
+import { MAX_GWEI } from "./fees.mts";
+import { picksIn, type Picks } from "./levels.mts";
 import type { Place } from "./places.mts";
 import { coins } from "./report.mts";
 
@@ -10,19 +12,45 @@ export type Mode = {
   holds: boolean;
   /** How many run at the same time. Each spends the same two wallets' tokens and permissions when it sends, so then it is one. */
   atOnce: number;
+  /** Whether it only says what it would send, and what that would cost. */
+  plan: boolean;
+  /** The price of Amoy's gas, in gwei, over which nothing starts and no wallet sends. */
+  maxGwei: number;
+  /** The flows, levels, testnets and accounts to run. */
+  picks: Picks;
   /** What is left: `all`, `--preflight`, or the ids to run. */
   names: string[];
 };
+
+/** Takes `--max-gwei 90` out of a command line. */
+export function maxGweiIn(args: string[]): { maxGwei: number; rest: string[] } {
+  const rest = [...args];
+  const at = rest.findIndex((a) => /^--max-gwei(=|$)/.test(a));
+  const [said] = at < 0 ? [] : rest.splice(at, rest[at]!.includes("=") ? 1 : 2).slice(-1);
+  const maxGwei = said === undefined ? MAX_GWEI : Number(said.split("=").at(-1));
+  if (!(maxGwei > 0 && maxGwei <= 500)) throw new Error("--max-gwei takes a price of gas in gwei, up to 500");
+  return { maxGwei, rest };
+}
 
 export function modeOf(args: string[]): Mode {
   const gas = args.includes("--spend-gas");
   const asked = Number(args.find((a) => a.startsWith("--at-once="))?.split("=")[1] ?? 3);
   if (!Number.isInteger(asked) || asked < 1 || asked > 6) throw new Error("--at-once takes a number from 1 to 6");
-  return { gas, holds: !gas, atOnce: gas ? 1 : asked, names: args.filter((a) => a !== "--spend-gas" && !a.startsWith("--at-once=")) };
+  const plan = args.includes("--plan");
+  if (plan && gas) throw new Error("--plan sends nothing: run it without --spend-gas");
+  const { picks, rest: others } = picksIn(args.filter((a) => !["--spend-gas", "--plan"].includes(a) && !a.startsWith("--at-once=")));
+  const { maxGwei, rest } = maxGweiIn(others);
+  const strange = rest.find((a) => a.startsWith("--") && a !== "--preflight");
+  if (strange) throw new Error(`there is no ${strange.split("=")[0]}, or it came twice`);
+  if (rest.includes("--preflight") && Object.keys(picks).length) throw new Error("--preflight runs no use case: leave the rest out");
+  return { gas, holds: !gas, atOnce: gas ? 1 : asked, plan, maxGwei, picks, names: rest };
 }
 
+/** Why nothing starts on a testnet at this price of gas, or null. */
+export const tooDear = (gwei: number, most: number, on: Place["name"] = "Amoy"): string | null => (gwei > most ? `${on}'s gas is at ${gwei.toFixed(1)} gwei, over the limit of ${most} gwei` : null);
+
 /** The relay pays for most of what the Shop sends: with less than this, a run could stop halfway. */
-const LEAST_RELAY_POL = 0.1;
+export const LEAST_RELAY_POL = 0.1;
 /** Why a batch that spends gas starts no other run there, or null. `relay`: what the relay's account holds, where the site names
  * it and the run needs it. */
 export function whyStop(spent: number, limit: number, relay: bigint | null, coin: Place["coin"] = "POL"): string | null {

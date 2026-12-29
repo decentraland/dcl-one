@@ -19,7 +19,9 @@ import { addsItem, asksToPublish, COVER_EMAIL, hasArrived, isPublished, onSale, 
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
 import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
+import { capAmoy, gweiNow } from "./lib/fees.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
+import { modeOf, tooDear } from "./lib/mode.mts";
 import { AMOY } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, spendOf, type Part, type RunRecord } from "./lib/report.mts";
 import { seesMana } from "./lib/stage.mts";
@@ -204,14 +206,14 @@ async function isApproved(amoy: ChainClient, contract: string | undefined, creat
 }
 
 async function main(): Promise<boolean> {
-  const args = process.argv.slice(2);
-  if (args.some((a) => a !== "--spend-gas")) throw new Error("usage: node collections.mts [--spend-gas]");
+  const { gas, maxGwei, names, plan, picks } = modeOf(process.argv.slice(2));
+  if (names.length || plan || Object.keys(picks).length) throw new Error("usage: node collections.mts [--spend-gas] [--max-gwei 90]");
+  capAmoy(maxGwei);
   const env = journeyEnv();
   const keys = { treasury: keyFrom(env, "E2E_TREASURY_KEY"), creator: keyFrom(env, "E2E_CREATOR_KEY") };
   // The use cases need a creator that is neither their seller nor their buyer.
   const others = [keys.treasury, keyFrom(env, "E2E_SELLER_KEY"), keyFrom(env, "E2E_BUYER_KEY")].map((key) => privateKeyToAccount(key).address);
   if (others.includes(privateKeyToAccount(keys.creator).address)) throw new Error("the creator must be a wallet of its own");
-  const gas = args.includes("--spend-gas");
   const o: Setup = {
     keys, gas,
     email: taggedInbox(env.E2E_INBOX_ADDRESS, "creator"),
@@ -227,6 +229,8 @@ async function main(): Promise<boolean> {
   else for (const wanted of COLLECTIONS) {
     const left = o.site.payTo ? Number(formatEther(await o.amoy.getBalance({ address: o.site.payTo }))) : Infinity;
     if (left < RELAY_POL) throw new Error(`the relay has ${left.toFixed(3)} POL left, and this starts nothing with it under ${RELAY_POL}`);
+    const dear = tooDear(await gweiNow(AMOY.chain.id, o.amoy), maxGwei);
+    if (dear) throw new Error(dear);
     runs.push(await makes(o, wanted));
   }
   return runs.every((r) => ["passed", "held", "blocked"].includes(outcome(r)));

@@ -52,6 +52,11 @@ function all(c: Chain): Permission[] {
   const { spenders, collections } = placeOf(c.chain.chain.id);
   return spenders.flatMap((spender) => [{ what: "MANA" as const, for: spender }, ...(collections.length ? collections : [undefined]).map((of) => ({ what: "items" as const, for: spender, ...(of ? { of } : {}) }))]);
 }
+/** Those that `x` has on, of all of them. */
+export async function permissionsOf(c: Chain, x: Pick<Sender, "address">): Promise<Permission[]> {
+  const on = await Promise.all(all(c).map(async (p) => ((await isOn(c, x, p)) ? [p] : [])));
+  return on.flat();
+}
 /** Lets a contract spend this much of its MANA, and no more. */
 export const permitMana = (c: Chain, x: Sender, spender: string, wei: bigint): Promise<void> => give(c, x, { what: "MANA", for: spender }, wei);
 /** Leaves `x` with these permissions on, and no other. */

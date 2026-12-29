@@ -8,6 +8,7 @@ import { CHAIN_MS, CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, 
 import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, type Item, type ItemRow, type Token } from "./shop.mts";
 import type { Stops } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
+import { SEPOLIA } from "./places.mts";
 import { restage } from "./stage.mts";
 import { accepts, buysNew, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
 
@@ -16,6 +17,8 @@ const lines = (x: Person) => x.page.locator("article.shop-cartline");
 /** The cart's line of an item. */
 const lineOf = (x: Person, i: Item) => lines(x).filter({ has: x.page.locator(`a[href*="/item/${i.contract}/${i.itemId}"]`) });
 const payAll = (x: Person) => x.page.locator('[data-testid="pay-with-mana"]:not([disabled])');
+/** Every button that would pay for the cart, whatever with. */
+const payAny = (x: Person) => x.page.locator('button[data-testid^="pay-with-"]:not([disabled])');
 
 /** Items of the harness's collection at its price, in the cart. */
 const filled = (c: Context, x: Person, got: (items: Item[]) => void, count = 2): Step => ({
@@ -192,6 +195,8 @@ const CART = variants("UC-07", "Pay for several items at once", [
     },
   },
   byEmail("h", "an email account, with MANA", INBOX, ["A signs in with the code from the email", "A pays for the cart with MANA, with no wallet window and no gas", "A owns every item"], fillsAndPays),
+  byEmail("j", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the cart with Credits", "A owns every item"], fillsAndPays),
+  byEmail("k", "an email account short of Credits", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack at the card page and comes back", "The cart is paid by itself"], fillsAndPays),
   {
     v: "i", title: "a whole look", roles: { a: "adds a look to the cart" }, missing: CREATOR_NOTICE, blocked: `${DOLLARS}, and every look there has an item with one`,
     steps(c) {
@@ -294,7 +299,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
             await c.a.page.reload();
             await c.a.page.getByRole("button", { name: "Accept the changes" }).waitFor({ timeout: PAGE_MS });
             await s.shot("the cart, with the new price");
-            if (await payAll(c.a).isVisible()) throw new Error("the cart can be paid before A accepts the new price");
+            if (await payAny(c.a).count()) throw new Error("the cart can be paid before A accepts the new price");
             return mustSay((await lines(c.a).allInnerTexts()).join(" ").replace(/\s+/g, " ").match(/Price changed[^.]*\.\d* [A-Z]+|Price changed.*?(MANA|Credits)\b.*?(MANA|Credits)/)?.[0] ?? "nothing about the price", /Price changed/);
           },
         },
@@ -403,8 +408,44 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           await c.a.page.goto(`${c.sites}/shop/cart`);
           const note = lines(c.a).getByText(/own page/);
           await note.first().waitFor({ timeout: PAGE_MS });
-          if (await payAll(c.a).isVisible()) throw new Error("the cart can be paid");
+          if (await payAny(c.a).count()) throw new Error("the cart can be paid");
           return mustSay((await note.first().innerText()).replace(/\s+/g, " "), /bought on its own page/);
+        },
+      },
+    ],
+  },
+  {
+    v: "e", title: "a new item on Ethereum saved from before", roles: { a: "opens an old cart" },
+    note: "Staged: the browser's saved cart holds a new item on Ethereum, which the Shop doesn't sell.",
+    steps: (c) => [
+      {
+        name: "A has a cart from before, with an item on Ethereum in it", part: "given",
+        actor: "A",
+        async run(s) {
+          await fillCart(c.a.page, c.sites, [c.item], s);
+          const row = await pick(c.sites, "item on Ethereum", "network=ETHEREUM&first=50", (r) => r.category === "wearable");
+          const kept = await c.a.page.evaluate(({ contract, itemId, name, chainId }) => {
+            const key = Object.keys(localStorage).find((k) => k.startsWith("dcl-shop-cart:v1:") && localStorage.getItem(k)!.includes("itemId"));
+            if (!key) return null;
+            const cart = JSON.parse(localStorage.getItem(key)!) as { lines: Record<string, unknown>[] };
+            const [line] = cart.lines as { asset: { token: Record<string, unknown> }; display: Record<string, unknown> }[];
+            cart.lines = [{ ...line!, id: `ethereum-${itemId}`, method: null, seen: null, quantity: 1, asset: { ...line!.asset, chainId, contract, token: { ...line!.asset.token, itemId } }, display: { ...line!.display, name, href: `/shop/item/${contract}/${itemId}` } }];
+            localStorage.setItem(key, JSON.stringify(cart));
+            return name;
+          }, { ...asItem(row), name: row.name, chainId: SEPOLIA.chain.id });
+          if (!kept) throw new Error("the browser keeps no cart");
+          return `“${kept}”`;
+        },
+      },
+      {
+        name: "The cart says that the Shop can't sell it, and can't be paid", part: "then",
+        actor: "A",
+        async run() {
+          await c.a.page.goto(`${c.sites}/shop/cart`);
+          const note = lines(c.a).getByText(/can't be bought/);
+          await note.first().waitFor({ timeout: PAGE_MS });
+          if (await payAny(c.a).count()) throw new Error("the cart can be paid");
+          return mustSay((await note.first().innerText()).replace(/\s+/g, " "), /can't be bought in the Shop/);
         },
       },
     ],
@@ -466,8 +507,12 @@ const CREDITS = [
     waits("e", "a card that is declined", STRIPE, "A is on Buy Credits", "A pays with a card that is declined", "A is told, and nothing was charged", { a: buysPack }),
     byEmail("f", "an email account", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A picks a pack and pays with a test card", "The new balance shows"], buysPack),
   ]),
+  ...variants("UC-09", "Buy a pack of Credits", [
+    waits("g", "an order left halfway goes on from Activity", STRIPE, "A left the card page with an order open", "A opens Activity and goes on with it", "The Credits arrive once", { a: buysPack }),
+  ]),
   ...variants("UC-10", "Receive Credits from the team", [
     waits("a", "a wallet account", "a grant from the team's internal tool", "A has an account", "Someone on the team grants Credits to A", "A's balance goes up, and the bell says so once", { a: "receives them" }),
+    byEmail("b", "an email account", `${INBOX}; a grant from the team's internal tool`, ["A signs in with the code from the email", "Someone on the team grants Credits to A", "A's balance goes up, and the bell says so once"], "receives them"),
   ]),
 ];
 

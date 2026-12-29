@@ -161,7 +161,46 @@ E2E_ENV_FILE=<file outside the repo> node scenario.mts --preflight       # site,
 E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # every use case, and one page that links their reports
 E2E_ENV_FILE=<file outside the repo> node scenario.mts UC-01 UC-05b      # a whole use case, or one variant of it
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the journeys and use cases that send, for real
+E2E_ENV_FILE=<file outside the repo> node scenario.mts --plan --flow sell --tier happy   # what those would send, and its cost
 ```
+
+### Choosing what to run
+
+Instead of ids, or to pick among some, a command line can say what they are about (`lib/levels.mts`). Each option takes
+several values with commas between them, and a use case has to match every option:
+
+| Option | |
+| --- | --- |
+| `--flow` | `browse`, `buy`, `cart`, `credits`, `sell`, `offers`, `transfer`, `rent`, `names`, `permissions`, `creator` or `notifications`. A use case can be of two, such as buying a NAME with Credits. |
+| `--tier` | How much of it: `smoke`, a few that prove that the site works from end to end; `happy`, the main path of each flow for each account; `critical`, the rest of what moves money or permissions and how it goes wrong; `full`, everything. Each has the ones before it. |
+| `--network` | `amoy` or `sepolia`. |
+| `--account` | Whose purchase, sale or offer it is: `wallet`, `email`, `social` or `signed-out`. |
+
+They work the same without sending, with `--spend-gas` and with `--plan`, and leave the journeys out. The limits, the
+cleaning and the permissions put back at the end are the same for any selection.
+
+### What it would send
+
+`--plan` sends nothing and opens no page. It reads what the wallets hold and allow and the price of gas, and says for each
+use case selected: every transaction, who sends it and who pays for it; every signature besides the sign-in, and what it
+lets others do; the MANA that moves; and what stays on chain. It gives each cost at three prices: today's; the limit's;
+and at most, which is the limit's with every call taking the most gas that it has and the relay refusing what it can
+refuse. Then it adds them up for each payer against what they hold, and says who would run short first and what would cover
+it, how many calls the relay takes from each wallet, and where a limit would stop the batch. It also says which of the
+selection wouldn't run, and why. All of it goes to `<date>-<time>-plan/plan.json` too. It doesn't cover the journeys: with
+`all` or their names, it says which ones it leaves out.
+
+`lib/plan.mts` has what each use case sends, and a test fails when one with something to send isn't there. The gas of each
+kind of call comes from receipts of earlier runs, or is an estimate (`measured` in the file says which).
+
+### The limit on the price of gas
+
+`--max-gwei 90`, which is the default, is the most that Amoy's gas can cost, base fee and tip, for a scenario to start. It
+is looked at before each one, and A, B and the treasury never offer more for a transaction: one that the price catches
+halfway waits for two minutes and then isn't sent, so its scenario fails and says what it left open. The cancellations at the
+end have the same limit: one that it stops is left to be cancelled by hand, from that wallet. Sepolia's limit is 10 gwei. The
+relay sets its own price, so the limit can't hold for what it already took. `journey.mts` and `collections.mts` take the
+option too.
 
 A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
 sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.
@@ -230,7 +269,7 @@ A use case that sends goes on where it stops without `--spend-gas`:
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before it.
 
-A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, or once
+A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
 together take about 26 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
 for `all`.
