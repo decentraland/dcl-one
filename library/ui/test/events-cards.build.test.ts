@@ -1268,91 +1268,137 @@ describe('when the Events cards page opens on a touch screen', () => {
     await session.send('Emulation.clearDeviceMetricsOverride')
   })
 
-  it('honours native taps in both directions on a 390px phone', async () => {
-    const errors = session.runtimeErrors.length
-    await session.send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true
-    })
-    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
-    await session.navigate(server.resolvedUrls!.local[0]!)
-    await session.send('Page.bringToFront')
-    const date = () =>
-      evaluate(`document.querySelector('[data-calendar] nav li span')?.textContent`)
-    await expect.poll(date).toBe('Today')
-    await evaluate(`document.fonts.ready`)
-    await evaluate(`(() => {
-      const calendar = document.querySelector('[data-calendar]')
-      calendar.scrollIntoView({block:'start'})
-      document.addEventListener('click', e=>{
-        if(e.isTrusted && e.target.closest('[data-calendar] nav button, [data-calendar] article a')) calendar.dataset.sent++
-      },true)
-      calendar.addEventListener('click', e=>{
-        if(!e.isTrusted) return
-        if(e.target.closest('a')) e.preventDefault()
-        calendar.dataset.acted++
+  it.each(['Today', 'Tomorrow'])(
+    'honours native taps and swipes on %s at 390px',
+    async (day) => {
+      const errors = session.runtimeErrors.length
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true
       })
-    })()`)
-    const results = []
-    for (const day of ['Today', 'Tomorrow']) {
-      for (const target of ['article a', 'nav button:last-child']) {
-        for (const dx of [-6, 6, -12, 12, -30, 30]) {
-          const point = await evaluate<{ x: number; y: number }>(`(() => {
-            const calendar=document.querySelector('[data-calendar]')
-            calendar.dataset.sent=calendar.dataset.acted='0'
-            const rect=calendar.querySelector('${target}').getBoundingClientRect()
-            return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}
-          })()`)
-          await session.send('Input.dispatchTouchEvent', {
-            type: 'touchStart',
-            touchPoints: [point]
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await session.navigate(server.resolvedUrls!.local[0]!)
+      await session.send('Page.bringToFront')
+      const date = () =>
+        evaluate<string>(`document.querySelector('[data-calendar] nav li span')?.textContent`)
+      const settled = () =>
+        expect
+          .poll(() => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`), {
+            timeout: 3000
           })
-          await session.send('Input.dispatchTouchEvent', {
-            type: 'touchMove',
-            touchPoints: [{ ...point, x: point.x + dx }]
-          })
-          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-          await evaluate(
-            'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))'
-          )
-          const counts = await evaluate<{ sent: string; acted: string }>(
-            `({...document.querySelector('[data-calendar]').dataset})`
-          )
-          const current = await date()
-          results.push({ day, target, dx, ...counts, current })
-          if (current !== day)
-            await evaluate(`document.querySelector('[data-calendar] nav button').click()`)
-          await expect
-            .poll(() => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`))
-            .toBe(0)
+          .toBe(0)
+      const arrow = (side: string) =>
+        evaluate(`document.querySelector('[data-calendar] nav button:${side}-child').click()`)
+      await expect.poll(date).toBe('Today')
+      await evaluate('document.fonts.ready')
+      if (day === 'Tomorrow') {
+        await arrow('last')
+        await expect.poll(date).toBe(day)
+        await settled()
+      }
+      // Keep each pointer's trace until the end. A late native click belongs to the
+      // original gesture even when the next one targets the same control.
+      await evaluate(`(() => {
+        const calendar = document.querySelector('[data-calendar]')
+        calendar.scrollIntoView({ block: 'start' })
+        window.gestures = []
+        for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click']) {
+          document.addEventListener(type, event => {
+            if (!event.isTrusted) return
+            if (type === 'pointerdown') {
+              const active = gestures.at(-1)
+              active.id = event.pointerId
+              active.hit = Boolean(event.target.closest(active.selector))
+            }
+            const gesture = gestures.find(g => g.id === event.pointerId)
+            if (!gesture) return
+            const target = event.target.closest('button,a') || event.target
+            const name = target.getAttribute('aria-label') || target.getAttribute('href') || target.tagName
+            gesture.events.push([type, Math.round(performance.now()), name])
+            if (type === 'click') gesture.sent++
+          }, true)
+        }
+        calendar.addEventListener('click', event => {
+          if (!event.isTrusted) return
+          if (event.target.closest('a')) event.preventDefault()
+          const gesture = gestures.find(g => g.id === event.pointerId)
+          if (gesture && event.target.closest(gesture.selector)) gesture.acted++
+        })
+      })()`)
+      const results = []
+      const next = day === 'Today' ? 'Tomorrow' : 'Friday'
+      const reminder = 'article button[aria-label^="Remind me:"]'
+      for (const target of ['article a', 'nav button:last-child', reminder]) {
+        const distances = target === reminder ? [50, 90] : [6, 12, 30, 50, 90]
+        for (const distance of distances) {
+          for (const dx of [-distance, distance]) {
+            const index: number = results.length
+            const point = await evaluate<{ x: number; y: number }>(`(() => {
+              const selector = '[data-calendar] ${target}'
+              const rect = document.querySelector(selector).getBoundingClientRect()
+              gestures.push({ selector, events: [], sent: 0, acted: 0 })
+              return {
+                x: rect.x + rect.width / 2 - visualViewport.offsetLeft,
+                y: rect.y + rect.height / 2 - visualViewport.offsetTop
+              }
+            })()`)
+            await session.send('Input.dispatchTouchEvent', {
+              type: 'touchStart',
+              touchPoints: [point]
+            })
+            await session.send('Input.dispatchTouchEvent', {
+              type: 'touchMove',
+              touchPoints: [{ ...point, x: point.x + dx }]
+            })
+            await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            // Wait for the actual click on taps. Leave a quiet interval for a drag.
+            const sent = await evaluate<number>(`(async () => {
+              const deadline = performance.now() + ${distance === 6 ? 1500 : 500}
+              const gesture = gestures[${index}]
+              while (performance.now() < deadline && !gesture.sent)
+                await new Promise(resolve => setTimeout(resolve, 20))
+              return gesture.sent
+            })()`)
+            await settled()
+            const current = await date()
+            results.push({ target, dx, sent, current })
+            if (current !== day) {
+              await arrow(current === next ? 'first' : 'last')
+              await expect.poll(date).toBe(day)
+              await settled()
+            }
+          }
         }
       }
-      if (day === 'Today') {
-        await evaluate(`document.querySelector('[data-calendar] nav button:last-child').click()`)
-        await expect.poll(date).toBe('Tomorrow')
-        await expect
-          .poll(() => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`))
-          .toBe(0)
+      const traces =
+        await evaluate<
+          { id: number; hit: boolean; sent: number; acted: number; events: unknown[] }[]
+        >('gestures')
+      expect(traces).toHaveLength(results.length)
+      for (const [i, result] of results.entries()) {
+        const { target, dx, sent, current } = result
+        const trace = traces[i]!
+        const opposite = i % 2 === 0 ? i + 1 : i - 1
+        const label = `${day} ${target} ${dx} sent by deadline: ${sent}, trace: ${JSON.stringify(trace)}, opposite: ${JSON.stringify(traces[opposite])}`
+        expect(trace.hit, label).toBe(true)
+        expect(trace.sent, label).toBe(sent)
+        expect(trace.acted, label).toBe(sent)
+        expect(sent, label).toBe(results[opposite]!.sent)
+        if (Math.abs(dx) >= 50) {
+          expect(sent, label).toBe(0)
+          expect(current, label).toBe(dx < 0 ? next : 'Today')
+        } else {
+          expect([0, 1], label).toContain(sent)
+          if (Math.abs(dx) === 6) expect(sent, label).toBe(1)
+          expect(current, label).toBe(target.startsWith('nav') && sent === 1 ? next : day)
+        }
       }
-    }
-    for (const result of results) {
-      const { day, target, dx, sent, acted, current } = result
-      const label = [day, target, dx].join(' ')
-      expect(['0', '1'], label).toContain(sent)
-      expect(acted, label).toBe(sent)
-      expect(current, label).toBe(
-        target.startsWith('nav') && sent === '1' ? (day === 'Today' ? 'Tomorrow' : 'Friday') : day
-      )
-      const opposite = results.find(
-        (other) => other.day === day && other.target === target && other.dx === -dx
-      )
-      expect(sent, label).toBe(opposite?.sent)
-      if (Math.abs(dx) === 6) expect(sent, label).toBe('1')
-    }
-    expect(session.runtimeErrors.slice(errors)).toEqual([])
-  }, 30000)
+      expect(session.runtimeErrors.slice(errors)).toEqual([])
+    },
+    60000
+  )
 
   it('tracks touch, settles and scrolls between days on a 390px phone', async () => {
     const errors = session.runtimeErrors.length

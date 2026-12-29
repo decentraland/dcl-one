@@ -216,11 +216,10 @@ function AllEvents({
     return () => viewport?.removeEventListener('resize', update)
   }, [list])
   useLayoutEffect(() => {
-    if (!list || panning) {
-      start.current = null
-      setSlide(null)
-    }
-  }, [list, panning])
+    // History can change the day while a finger is still on the date bar.
+    start.current = null
+    if (!list || panning) setSlide(null)
+  }, [list, panning, current?.key])
 
   // The URL owns the active day. Rebase the track when it changes so a second
   // gesture starts on that day, even if the first animation has not finished.

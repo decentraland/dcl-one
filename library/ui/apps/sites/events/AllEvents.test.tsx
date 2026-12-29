@@ -420,6 +420,20 @@ describe('swiping a single day', () => {
     fullLabel: 'Tomorrow',
     cards: [{ ...card(), live: false }]
   }
+  it('discards the touch when history restores Today before release', () => {
+    const props = { layout: 'list' as const, canGoBack: true, onPrevious: vi.fn(), onNext: vi.fn() }
+    const { rerender } = mount({ ...props, days: [next], nextDay: { ...next, key: 'friday' } })
+    touch(bar(), 'pointerdown', 200)
+    touch(bar(), 'pointermove', 110)
+    expect(document.querySelector('[inert]')).not.toBeNull()
+    rerender(
+      <AllEvents {...props} days={[{ ...DAY, cards: [] }]} nextDay={next} canGoBack={false} />
+    )
+    touch(bar(), 'pointerup', 100)
+    expect(props.onNext).not.toHaveBeenCalled()
+    expect(document.querySelector('[inert]')).toBeNull()
+  })
+
   it.each(['back', 'no navigation'])(
     'centres the list after %s without another gesture',
     (action) => {
