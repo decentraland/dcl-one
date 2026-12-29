@@ -4,7 +4,7 @@ Date: 2026-12-29T14:06:50+00:00
 
 ---
 diff --git a/crates/bevy_image/src/dds.rs b/crates/bevy_image/src/dds.rs
-index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f7082e9647fe 100644
+index c216ef2844a58172109f6da3c0ffec2a6fed7e45..fddf0898cc293e278f264de4e1c9edada9ae3c52 100644
 --- a/crates/bevy_image/src/dds.rs
 +++ b/crates/bevy_image/src/dds.rs
 @@ -1,6 +1,6 @@
@@ -58,7 +58,7 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
      let mip_map_level = match dds.get_num_mipmap_levels() {
          0 => {
              #[cfg(debug_assertions)]
-@@ -77,16 +84,21 @@ pub fn dds_buffer_to_image(
+@@ -77,16 +84,19 @@ pub fn dds_buffer_to_image(
      image.texture_descriptor.format = texture_format;
      image.texture_descriptor.dimension = if dds.get_depth() > 1 {
          TextureDimension::D3
@@ -67,9 +67,8 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
 -        && !(dds.get_width() > 1 && dds.get_height() > 1))
 -        && !image.is_compressed()
 -    {
-+    // 1x1 textures should generally be interpreted as solid 2D, and a 1D texture has no height
-+    } else if dds.get_width() > 1 && dds.get_height() == 1 && !image.is_compressed() {
-         TextureDimension::D1
+-        TextureDimension::D1
++    // one texel wide or high is still 2D: a material samples nothing else
      } else {
          TextureDimension::D2
      };
@@ -85,27 +84,33 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
          let dimension = if image.texture_descriptor.size.depth_or_array_layers > 6 {
              TextureViewDimension::CubeArray
          } else {
-@@ -120,6 +132,19 @@ pub fn dds_buffer_to_image(
+@@ -120,6 +130,25 @@ pub fn dds_buffer_to_image(
          Some(dds.data)
      };
  
-+    // The size as the file has it, before it is rounded: the lengths of its levels follow from it.
++    // The base level alone first: rounding up a size that no data backs can overflow.
++    image.texture_descriptor.mip_level_count = 1;
 +    image.check_upload()?;
-+    let file_bytes = upload_bytes(&image.texture_descriptor);
++    image.texture_descriptor.mip_level_count = mip_map_level;
++    let own_levels = upload_bytes(&image.texture_descriptor);
 +    // wgpu takes only whole blocks at the base and derives the other levels from that size.
-+    // Where one of them then has more blocks than in the file, every level after it is misread.
++    // Where one of them then has more blocks than in the file, every level after it is misread,
++    // unless the file's levels were made from the rounded size too.
 +    image.texture_descriptor.size = size.physical_size(texture_format);
-+    if upload_bytes(&image.texture_descriptor) != file_bytes {
++    let rounded_levels = upload_bytes(&image.texture_descriptor);
++    let data = image.data.as_ref().map_or(0, Vec::len) as u128;
++    if own_levels != rounded_levels && data != rounded_levels {
 +        return Err(TextureError::InvalidData(format!(
 +            "a {}x{} {texture_format:?} texture with mip levels needs sides that are multiples of 4",
 +            size.width, size.height
 +        )));
 +    }
++    image.check_upload()?;
 +
      Ok(image)
  }
  
-@@ -323,9 +348,15 @@ pub fn dds_format_to_texture_format(
+@@ -323,9 +352,15 @@ pub fn dds_format_to_texture_format(
  
  #[cfg(test)]
  mod test {
@@ -123,7 +128,7 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
  
      use super::dds_buffer_to_image;
  
-@@ -415,4 +446,183 @@ mod test {
+@@ -415,4 +450,214 @@ mod test {
              fake_wgpu_create_texture_with_data(&r.texture_descriptor, r.data.as_ref().unwrap());
          }
      }
@@ -197,6 +202,9 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
 +            // sides that aren't whole blocks, with the same blocks at each level once rounded up
 +            (D3DFormat::DXT1, [18, 18, 1], 1, 25 * 8),
 +            (D3DFormat::DXT1, [6, 6, 1], 3, (4 + 1 + 1) * 8),
++            // the same, with levels made from the rounded size
++            (D3DFormat::DXT1, [6, 6, 1], 4, (4 + 1 + 1 + 1) * 8),
++            (D3DFormat::DXT1, [18, 18, 1], 5, (25 + 9 + 4 + 1 + 1) * 8),
 +            (D3DFormat::A8B8G8R8, [5, 3, 1], 3, (15 + 2 + 1) * 4),
 +            (D3DFormat::A8B8G8R8, [4, 4, 4], 3, (64 + 8 + 1) * 4),
 +            (D3DFormat::A8B8G8R8, [256, 1, 1], 1, 256 * 4),
@@ -213,10 +221,33 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
 +    }
 +
 +    #[test]
-+    fn one_texel_wide_is_2d() {
-+        let image = load(dds(D3DFormat::A8B8G8R8, [1, 256, 1], 1, 256 * 4)).unwrap();
-+        assert_eq!(image.texture_descriptor.dimension, TextureDimension::D2);
-+        assert_eq!((image.width(), image.height()), (1, 256));
++    fn one_texel_wide_or_high_is_2d() {
++        for (width, height) in [(1, 256), (256, 1)] {
++            let file = dds(D3DFormat::A8B8G8R8, [width, height, 1], 1, 256 * 4);
++            let image = load(file).unwrap();
++            assert_eq!(image.texture_descriptor.dimension, TextureDimension::D2);
++            assert_eq!((image.width(), image.height()), (width, height));
++        }
++    }
++
++    #[test]
++    fn a_depth_format_is_refused() {
++        for format in [
++            DxgiFormat::D32_Float,
++            DxgiFormat::D24_UNorm_S8_UInt,
++            DxgiFormat::R24_UNorm_X8_Typeless,
++        ] {
++            let mut file = cubemap(1, [1, 1, 1], 4);
++            file.header.caps2 = Caps2::empty();
++            let header = file.header10.as_mut().unwrap();
++            header.misc_flag = MiscFlag::empty();
++            header.dxgi_format = format;
++            match load(file) {
++                Err(TextureError::UnsupportedTextureFormat(message))
++                    if message.contains("no pixel data") => {}
++                other => panic!("{format:?}: {other:?}"),
++            }
++        }
 +    }
 +
 +    #[test]
@@ -265,7 +296,7 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
 +            (D3DFormat::DXT1, [4, 4, 1], 9),
 +            (D3DFormat::DXT1, [4, 4, 1], u32::MAX),
 +            (D3DFormat::A8B8G8R8, [4, 4, 1], 4),
-+            (D3DFormat::A8B8G8R8, [256, 1, 1], 9),
++            (D3DFormat::A8B8G8R8, [256, 1, 1], 10),
 +        ] {
 +            assert_refused(dds(format, size, mips, 4096), "mip levels");
 +        }
@@ -279,7 +310,11 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
 +                "bytes of pixel data",
 +            );
 +        }
-+        assert!(load(cubemap(u32::MAX, [4, 4, 1], 6 * 8)).is_err());
++        // the most whole cubes a layer count can hold
++        assert_refused(
++            cubemap(u32::MAX / 6, [4, 4, 1], 6 * 8),
++            "bytes of pixel data",
++        );
 +    }
 +
 +    #[test]
@@ -301,23 +336,24 @@ index c216ef2844a58172109f6da3c0ffec2a6fed7e45..0ab9abaf583872e94bf2e61352e2f708
 +        // The cube flag of the first header alone, on a DX10 file of one layer.
 +        let mut one_layer = cubemap(1, [4, 4, 1], 6 * 8);
 +        one_layer.header10.as_mut().unwrap().misc_flag = MiscFlag::empty();
-+        assert!(matches!(
-+            load(one_layer),
-+            Err(TextureError::IncompleteCubemap)
-+        ));
++        // More cubes than a layer count can hold.
++        let too_many = cubemap(u32::MAX, [4, 4, 1], 6 * 8);
++        for file in [one_layer, too_many] {
++            assert!(matches!(load(file), Err(TextureError::IncompleteCubemap)));
++        }
 +    }
  }
 diff --git a/crates/bevy_image/src/image.rs b/crates/bevy_image/src/image.rs
-index fd17064a7073c336290d61e317e3ff7003725cf0..7cd8c60c79ba2087a6fa907140c0e97e07aa54ba 100644
+index 12f11027ac74785ea3bc080feb01013abbdb440b..b667e240ff9b776b1e185eaa7a0d2955377601c8 100644
 --- a/crates/bevy_image/src/image.rs
 +++ b/crates/bevy_image/src/image.rs
-@@ -1098,6 +1098,41 @@ impl Image {
+@@ -1118,6 +1118,50 @@ impl Image {
          Ok(image)
      }
  
-+    /// Checks that the size, the level count and the data agree. wgpu panics on missing data, and
-+    /// a size or level count it refuses is a fatal error on native. Reads the descriptor and the
-+    /// data's length, never the data. Bytes past the last level are allowed.
++    /// Checks that the size, the level count and the data agree, and that the format takes data.
++    /// wgpu panics on missing data, and anything else it refuses is a fatal error on native. Reads
++    /// the descriptor and the data's length, never the data. Bytes past the last level are allowed.
 +    pub fn check_upload(&self) -> Result<(), TextureError> {
 +        let desc = &self.texture_descriptor;
 +        let Extent3d {
@@ -337,6 +373,15 @@ index fd17064a7073c336290d61e317e3ff7003725cf0..7cd8c60c79ba2087a6fa907140c0e97e
 +                desc.mip_level_count
 +            )));
 +        }
++        // wgpu copies no pixels into a format of several planes or into 24 and 32 bit depth
++        let takes_no_data = desc.format.block_copy_size(None).is_none()
++            || desc.format == TextureFormat::Depth32Float;
++        if self.data.is_some() && takes_no_data {
++            return Err(TextureError::UnsupportedTextureFormat(format!(
++                "{:?} takes no pixel data",
++                desc.format
++            )));
++        }
 +        let needed = upload_bytes(desc);
 +        if let Some(data) = &self.data
 +            && (data.len() as u128) < needed
@@ -353,13 +398,14 @@ index fd17064a7073c336290d61e317e3ff7003725cf0..7cd8c60c79ba2087a6fa907140c0e97e
      /// Whether the texture format is compressed or uncompressed
      pub fn is_compressed(&self) -> bool {
          let format_description = self.texture_descriptor.format;
-@@ -1691,6 +1726,25 @@ impl Volume for Extent3d {
+@@ -1711,6 +1755,26 @@ impl Volume for Extent3d {
      }
  }
  
 +/// Bytes wgpu reads to fill every level of every layer of a texture.
 +pub(crate) fn upload_bytes<L, V>(desc: &TextureDescriptor<L, V>) -> u128 {
-+    (0..desc.mip_level_count)
++    // no size has more levels than a side has bits
++    (0..desc.mip_level_count.min(u32::BITS))
 +        .filter_map(|level| desc.mip_level_size(level))
 +        .map(|size| level_bytes(desc.format, size))
 +        .sum()
@@ -368,7 +414,7 @@ index fd17064a7073c336290d61e317e3ff7003725cf0..7cd8c60c79ba2087a6fa907140c0e97e
 +/// Bytes of one level in whole blocks. `u128` because a file's header can name any size.
 +pub(crate) fn level_bytes(format: TextureFormat, size: Extent3d) -> u128 {
 +    let (block_width, block_height) = format.block_dimensions();
-+    // as wgpu does: only combined depth-stencil formats have no size, and they take no upload
++    // as wgpu does: a format without a size takes no data
 +    let block_bytes = format.block_copy_size(None).unwrap_or(4);
 +    u128::from(size.width.div_ceil(block_width))
 +        * u128::from(size.height.div_ceil(block_height))
@@ -497,7 +543,7 @@ index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f
      }
  
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..7b176277425cb45482ccb7a82ed9164e153acc7c 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..02069bb8a1ead82160fc557cba618ad756272541 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
 @@ -5,9 +5,12 @@ use crate::{
@@ -575,7 +621,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..7b176277425cb45482ccb7a82ed9164e
  impl GpuImage {
      /// Returns the aspect ratio (width / height) of a 2D image.
      #[inline]
-@@ -168,3 +217,196 @@ impl GpuImage {
+@@ -168,3 +217,204 @@ impl GpuImage {
          )
      }
  }
@@ -749,6 +795,14 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..7b176277425cb45482ccb7a82ed9164e
 +    fn a_compressed_texture_without_whole_blocks_is_dropped() {
 +        assert_dropped(image(Bc1RgbaUnorm, D2, [18, 16, 1], 1, 20 * 8));
 +        assert_dropped(image(Bc1RgbaUnorm, D2, [16, 18, 1], 1, 20 * 8));
++    }
++
++    #[test]
++    #[ignore = "needs a GPU; run with --ignored"]
++    fn pixel_data_for_a_depth_format_is_dropped() {
++        for format in [Depth32Float, Depth24Plus, Depth24PlusStencil8] {
++            assert_dropped(image(format, D2, [4, 4, 1], 1, 16 * 4));
++        }
 +    }
 +
 +    #[test]
