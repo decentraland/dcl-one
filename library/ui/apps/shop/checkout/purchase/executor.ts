@@ -901,9 +901,16 @@ function movedOn(store: CartStore, read: GroupProgress): GroupResult | null {
   return { status: "skipped", reason: CHANGED_ELSEWHERE };
 }
 
+/** `movedOn` by what storage holds now: another page may have ended the attempt. Pending when storage can't bear this page's copy out. */
+function movedInStorage(store: CartStore, read: GroupProgress): GroupResult | null {
+  if (!stillKept(store)) store.takeStored();
+  return movedOn(store, read) ?? (store.checkoutKept() ? null : { status: "pending", txHash: read.txHash });
+}
+
 const REPLACED = "This payment can't go through any more: another transaction from your account took its place. Nothing was bought with it and no MANA was spent.";
 const LISTING_ENDED = "The listing ended before this payment went through. Nothing was bought and no MANA was spent.";
 const REVERTED = "The transaction failed on-chain. Nothing was bought.";
+const DROPPED = "The transaction never went through. Nothing was bought and no MANA was spent.";
 /** What the page adds for a payment whose last transaction reverted while an earlier one may still run. */
 const MAY_STILL_RUN = "It failed once, but it may also have gone out in another transaction, which can still go through. If it doesn't, checking again a day later ends it, and you can start over.";
 
@@ -926,7 +933,7 @@ async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evi
     return { status: "failed", failure, released: [] };
   };
   const ending = await readEnding(p, ctx.buyer, evidence);
-  const moved = movedOn(store, progress);
+  const moved = movedInStorage(store, progress);
   if (moved) return moved;
   if (ending.kind === "bought") {
     dispatchSafe(store, keyId, { type: "confirmed", txHash: ending.txHash });
@@ -980,7 +987,7 @@ async function endingOfEither({ ctx, store, manaEvidence }: CheckoutDeps, progre
   }
   const { keyId, txHash } = progress;
   const ending = await readEnding(p, ctx.buyer, manaEvidence);
-  const moved = movedOn(store, progress);
+  const moved = movedInStorage(store, progress);
   if (moved) return moved;
   if (ending.kind === "unknown") return { status: "pending", txHash };
   if (ending.kind === "bought") {
@@ -1040,8 +1047,8 @@ function stillKept(store: CartStore): boolean {
 /**
  * Sends the kept payment again: its transaction, a refusal that ends it, or neither while its outcome stays unknown.
  * `held.txHash`: the transaction the relay sent it in before, when it answered one. Then its answer is news only when it
- * names another one. A refusal says nothing of the one sent, unless that one reverted and the relay, which names a payment's
- * transaction for a day, no longer does: one still not mined by then is taken as dropped.
+ * names another one. A refusal says nothing of the one sent until the relay, which names a payment's transaction for a day,
+ * no longer does: one still not mined by then is taken as dropped.
  */
 async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment, held: { txHash: string | null; reverted: boolean }): Promise<{ txHash: Hex } | { failure: GroupFailure } | { wait?: string }> {
   const { ctx, store } = deps;
@@ -1061,11 +1068,12 @@ async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, k
     dispatchSafe(store, keyId, { type: "signed", payment: kept });
     // A rate limit, the page's own wait included, says nothing of what was sent before.
     const now = Date.now();
-    const over = held.txHash === null ? coversEverySend(kept, now) : held.reverted && relayForgot(kept, now);
+    const over = held.txHash === null ? coversEverySend(kept, now) : relayForgot(kept, now);
     if (wait !== undefined || !over) return { wait };
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
     if (nonce?.toString() !== kept.nonce) return { wait };
-    return { failure: held.reverted ? { kind: "reverted", message: REVERTED } : { ...failureFor(e), kind: "rejected" } };
+    if (held.txHash === null) return { failure: { ...failureFor(e), kind: "rejected" } };
+    return { failure: { kind: "reverted", message: held.reverted ? REVERTED : DROPPED } };
   }
 }
 

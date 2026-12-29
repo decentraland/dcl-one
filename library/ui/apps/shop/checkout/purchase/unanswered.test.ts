@@ -950,6 +950,17 @@ describe("a MANA payment whose answer was lost", () => {
         expect(b.nonce()).toBe(1n);
       });
 
+      it("ended and paid for again by another tab, isn't written back from this one's copy", async () => {
+        const b = await revertedTwice();
+        const stale = b.tab();
+        b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+        expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+        b.store.removeLines(b.group().lineIds);
+        b.store.replaceCheckout(null);
+        expect(await stale.checkAgain()).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+      });
+
       it.each<[string, (b: Awaited<ReturnType<typeof revertedTwice>>) => void]>([
         ["the nonce can't be read", (b) => void (b.chain.call = async () => Promise.reject(new Error("RPC down")))],
         ["the relay only says to wait", (b) => void (b.relay.fate = "throttle")],
@@ -988,7 +999,20 @@ describe("a MANA payment whose answer was lost", () => {
       expect(b.relay.posts).toHaveLength(1);
     });
 
-    it.each([16 * MINUTE, 25 * HOUR])("stays pending when the relay refuses it %i ms later: it was sent before", async (wait) => {
+    it("ends not bought once the relay refuses it over a day after it was sent, with its transaction never mined", async () => {
+      const b = await unconfirmed({ mint: true });
+      later(25 * HOUR);
+      b.relay.fate = "refuse";
+      expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("never went through") } });
+      expect(b.group()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+      Object.assign(b.relay, { fate: "answer", mines: true });
+      expect(await b.pay()).toMatchObject({ status: "confirmed" });
+      // The dropped one names the nonce that the new one spent, so it can't buy a second time.
+      expect(b.nonce()).toBe(1n);
+      expect(b.signatures()).toBe(2);
+    });
+
+    it.each([16 * MINUTE, 24 * HOUR])("stays pending when the relay refuses it %i ms later: it was sent before", async (wait) => {
       const b = await unconfirmed({ mint: true });
       later(wait);
       b.relay.fate = "refuse";
@@ -1086,8 +1110,9 @@ describe("a MANA payment whose answer was lost", () => {
         expect(await b.pay()).toMatchObject({ status: "confirmed" });
         b.store.removeLines(b.group().lineIds);
         b.store.replaceCheckout(null);
-        await stale.checkAgain();
-        expect(await b.pay(stale)).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(await stale.checkAgain()).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(b.tab().store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+        expect(await b.pay(stale)).toMatchObject({ status: "skipped" });
         expect(b.relay.posts).toHaveLength(2);
         expect(b.signatures()).toBe(2);
       });
