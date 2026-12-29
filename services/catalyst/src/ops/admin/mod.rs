@@ -262,7 +262,7 @@ pub fn router(state: SharedState) -> Router {
             place_rebuild::REBUILD_WORLD_PATH,
             post(place_rebuild::rebuild_world),
         )
-        .merge(console::routes())
+        .merge(console::routes().layer(axum::middleware::from_fn(console::finish_in_task)))
         .merge(pages::routes())
         .with_state(state)
 }

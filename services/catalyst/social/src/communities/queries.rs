@@ -1019,12 +1019,12 @@ pub async fn list_requests_by_community(
     Ok((out, total))
 }
 
-type PendingRequestRow = (Uuid, Uuid, String, String, String);
+type PendingRequestRow = (Uuid, Uuid, String, String, String, i64);
 type RequestCommunityRow = (Uuid, String, String, String, bool, bool, i64, bool, String);
 
-/// Paginate pending requests before resolving their communities, as the source
-/// adapter and aggregateRequestsWithCommunities do. Keep the raw request snapshot
-/// and order even when its community lookup excludes inactive or banning rows.
+/// A wallet's pending requests and invites that it can still answer: the page
+/// and its total leave out a community that is inactive or suspended or bans
+/// the wallet. The page is read before its communities, and its order is kept.
 pub async fn list_requests_by_member(
     pool: &PgPool,
     member: &Address,
@@ -1032,61 +1032,50 @@ pub async fn list_requests_by_member(
     pagination: &Pagination,
     cfg: VoiceDbConfig,
 ) -> sqlx::Result<(Vec<serde_json::Value>, i64)> {
-    let mut where_sql = "member_address = $1 AND status = 'pending'".to_string();
-    if kind.is_some() {
-        where_sql.push_str(" AND type = $2");
-    }
-    let limit_idx = if kind.is_some() { 3 } else { 2 };
-    let offset_idx = limit_idx + 1;
-    let select_sql = format!(
-        "SELECT id, community_id, member_address, status, type \
-         FROM social.community_requests WHERE {where_sql} \
-         ORDER BY created_at DESC, id LIMIT ${limit_idx} OFFSET ${offset_idx}"
-    );
-    let count_sql = format!("SELECT COUNT(*) FROM social.community_requests WHERE {where_sql}");
-    let mut q =
-        sqlx::query_as::<_, PendingRequestRow>(sqlx::AssertSqlSafe(select_sql)).bind(member);
-    let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql)).bind(member);
-    if let Some(kind) = kind {
-        q = q.bind(kind);
-        cq = cq.bind(kind);
-    }
-    let pending = q
-        .bind(pagination.limit)
-        .bind(pagination.offset)
-        .fetch_all(pool)
-        .await?;
-    let total = cq.fetch_one(pool).await?;
-    // An empty raw page never reaches the source's community/relationship
-    // query, including when those tables are unavailable to this reader.
-    if pending.is_empty() {
+    const LISTED: &str = "FROM social.community_requests r \
+         JOIN social.communities c ON c.id = r.community_id AND c.active AND NOT c.suspended \
+         WHERE r.member_address = $1 AND r.status = 'pending' AND ($2::text IS NULL OR r.type = $2) \
+           AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
+               WHERE b.community_id = r.community_id AND b.banned_address = $1 AND b.active)";
+    let page: Vec<PendingRequestRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT r.id, r.community_id, r.member_address, r.status, r.type, COUNT(*) OVER () {LISTED} \
+         ORDER BY r.created_at DESC, r.id LIMIT $3 OFFSET $4"
+    )))
+    .bind(member)
+    .bind(kind)
+    .bind(pagination.limit)
+    .bind(pagination.offset)
+    .fetch_all(pool)
+    .await?;
+    let total = page_total(page.first().map(|row| row.5), pagination.offset, async {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) {LISTED}")))
+            .bind(member)
+            .bind(kind)
+            .fetch_one(pool)
+            .await
+    })
+    .await?;
+    if page.is_empty() {
         return Ok((Vec::new(), total));
     }
-    let ids: Vec<Uuid> = pending.iter().map(|row| row.1).collect();
+    let ids: Vec<Uuid> = page.iter().map(|row| row.1).collect();
     let communities = sqlx::query_as::<_, RequestCommunityRow>(
         "SELECT c.id, c.name, c.description, c.owner_address, c.private, c.active, \
                 (SELECT COUNT(*) FROM social.community_members m WHERE m.community_id = c.id), \
                 c.unlisted, COALESCE(m.role, 'none') \
          FROM social.communities c \
          LEFT JOIN social.community_members m ON m.community_id = c.id AND m.member_address = $2 \
-         WHERE c.id = ANY($1) AND c.active AND NOT EXISTS (SELECT 1 FROM social.community_bans b \
-               WHERE b.community_id = c.id AND b.banned_address = $2 AND b.active)",
+         WHERE c.id = ANY($1)",
     )
     .bind(&ids)
     .bind(member)
     .fetch_all(pool)
     .await?;
     let raw_ids: Vec<_> = ids.into_iter().map(CommunityId::from_uuid).collect();
-    // The source community SQL references friendships for every nonempty raw
-    // page, even if no visible community survives its WHERE predicates.
     let friends = super::friendship::community_friends(pool, member, &raw_ids).await?;
-    let visible_ids: Vec<_> = communities
-        .iter()
-        .map(|row| CommunityId::from_uuid(row.0))
-        .collect();
-    let stats = voice_statuses(pool, cfg, &visible_ids).await;
+    let stats = voice_statuses(pool, cfg, &raw_ids).await;
     let communities: BTreeMap<_, _> = communities.into_iter().map(|row| (row.0, row)).collect();
-    let results = pending.into_iter().filter_map(|(id,community_id,member_address,status,kind)| {
+    let results = page.into_iter().filter_map(|(id,community_id,member_address,status,kind,_)| {
         let (_,name,description,owner_address,private,active,members_count,unlisted,role) = communities.get(&community_id)?;
         let community = CommunityId::from_uuid(community_id);
         let (participants,moderators) = stats.get(&community).copied().unwrap_or_default();

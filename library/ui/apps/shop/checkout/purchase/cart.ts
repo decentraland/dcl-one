@@ -29,9 +29,6 @@ import { chainContracts } from "../chain/contracts";
 
 const PPM = 1_000_000;
 
-/** sessionStorage flag: a top-up was started to finish this cart; the cart page resumes the review on return. */
-export { RESUME_CART_KEY } from "@shop/checkout/persistenceKeys";
-
 // ---- availability (cart-availability.ts) ----
 
 export type CartLineAvailability = "available" | "sold-out" | "unavailable";
