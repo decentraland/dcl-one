@@ -34,7 +34,7 @@ import { Route, Routes, useNavigate } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
 import { ERC20_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { TRADE_ASSET } from "../market/lib/trades";
-import { fakeChain, fakeWallet } from "../market/testing";
+import { fakeChain, fakeWallet, heldBy, orderedBy } from "../market/testing";
 import { marketplaceOn } from "../market/testing-flags";
 import type { EvmAddress } from "@shop/model/address";
 import { itemAsset, type AssetId } from "@shop/model/asset";
@@ -1686,7 +1686,9 @@ describe("the token route (one existing copy)", () => {
     const SALE = `0x${"d".repeat(64)}`;
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+    const seller = catalogFixtures.tokenNft().nft.owner;
+    const listed = { [COLLECTION]: heldBy(tradeId ? RESELLER : seller, BOOK.ethMarketplace.contract), ...(tradeId ? {} : { [BOOK.ethMarketplace.contract]: orderedBy(seller, PRICE) }) };
+    onTestFinished(fakeChain({ contracts: { ...listed, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
     let settle!: () => void;
     const receipt = new Promise<void>((resolve) => (settle = resolve));
     const executor = vi.mocked(tradeId ? buyTradeWithMana : executeLegacyOrder);
@@ -1937,10 +1939,15 @@ describe("the token route (one existing copy)", () => {
 
   it.each(["web3", "web2"] as const)("Buy with MANA buys the resale over the page, and the cart holds none of it (%s)", async (session) => {
     onTestFinished(marketplaceOn());
+    const demo = createDemo({ session, resolvers: { trade: async () => resaleTrade({ id: RESALE_WEARABLE.tradeId! }) } });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+    const { reader, resolvers } = demo.services;
     render(
       <ShopManaHeldContext.Provider value={true}>
-        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session={session} offers={fixtureOfferSource({ kind: "resale" })}>
-          <ItemDetailRoute />
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} host={demo.host} offers={fixtureOfferSource({ kind: "resale" })}>
+          <ShopServicesProvider value={{ reader, resolvers }}>
+            <ItemDetailRoute />
+          </ShopServicesProvider>
         </ShopHarness>
       </ShopManaHeldContext.Provider>,
     );
@@ -2688,6 +2695,8 @@ describe("a LAND token", () => {
 describe("a LAND legacy order, bought from its token page", () => {
   beforeEach(() => marketplaceOn());
   const ORDER = { id: "order-1", marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.ETHEREUM]!.address, contractAddress: BOOK.land, tokenId: TOKEN_ID, owner: RESELLER, buyer: null, price: "4000000000000000000000", status: "open", expiresAt: 1_900_000_000_000, createdAt: 1_780_000_000_000, updatedAt: 1_780_000_000_000, network: "ETHEREUM", chainId: 1, issuedId: null, tradeId: null };
+  /** The order as its marketplace keeps it, and the parcel as its seller holds it, letting that marketplace take it. */
+  const LISTED = { [ORDER.marketplaceAddress]: orderedBy(RESELLER, BigInt(ORDER.price)), [BOOK.land]: heldBy(RESELLER, ORDER.marketplaceAddress) };
   const PARCEL_ROW = {
     nft: { id: `${BOOK.land}-${TOKEN_ID}`, activeOrderId: "order-1", category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description: null, estate: null } }, image: "", issuedId: null, itemId: null, name: "Parcel 12,-4", network: "ETHEREUM", openRentalId: null, owner: RESELLER, tokenId: TOKEN_ID, soldAt: 0, updatedAt: 0, url: "" },
     order: ORDER,
@@ -2697,7 +2706,7 @@ describe("a LAND legacy order, bought from its token page", () => {
   it("web3: approves the legacy marketplace for the order's exact MANA, then executes the order; never the cart", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const restore = fakeChain({ contracts: { ...LISTED, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     try {
       const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL_ROW], total: 1 });
       const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
@@ -2734,7 +2743,7 @@ describe("a LAND legacy order, bought from its token page", () => {
   it("web3: an order dialog left open while the token's resales read lands with a trade asks for review again, and its Buy stays off", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const restore = fakeChain({ contracts: { ...LISTED, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     let releaseResales = (): void => undefined;
     const resalesHeld = new Promise<void>((r) => (releaseResales = r));
     try {
@@ -2788,7 +2797,7 @@ describe("a LAND legacy order, bought from its token page", () => {
     const openPurchase = async ({ sells = TOKEN_ID, later = {} }: { sells?: string; later?: CatalogAnswers } = {}) => {
       const wallet = fakeWallet({ chainId: 1 });
       manaOnEthereum(wallet.address);
-      onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
+      onTestFinished(fakeChain({ contracts: { [COLLECTION]: heldBy(RESELLER, BOOK.ethMarketplace.contract), [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
       let release = (): void => undefined;
       const held = new Promise<void>((r) => (release = r));
       const row = catalogFixtures.tokenNft();
@@ -2846,7 +2855,7 @@ describe("a LAND legacy order, bought from its token page", () => {
   it("web3: a bought order keeps its success up, and the page reads the token again only once it closes", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     manaOnEthereum(wallet.address);
-    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    const restore = fakeChain({ contracts: { ...LISTED, [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     let tokenReads = 0;
     try {
       const nfts = (url: URL) => {

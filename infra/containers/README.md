@@ -689,6 +689,13 @@ docker load --input .cache/images/apis && docker load --input .cache/images/site
 python3 tooling/image-smoke.py
 ```
 
+After publishing a main push, the optional DEV notification dispatches `release-dev.yml`
+on the receiver's main branch with `action=published`. Configure the receiver first,
+restrict the `dev-release-dispatch` environment to main and provide its
+`DEV_RELEASE_DISPATCH_TOKEN` with Actions write on the receiver only. Set the repository
+variable `DEV_RELEASE_REPOSITORY` last. A failed dispatch warns and leaves the scheduled
+release check in place. Remove the variable to stop sending notifications.
+
 ## Build and transfer reuse
 
 - PRs build and smoke-test AMD64 only unless they change an
@@ -710,8 +717,8 @@ python3 tooling/image-smoke.py
   package's dependency restore, import and toolchain build: nothing is left to compile.
   Container revision labels are still rebuilt for each commit. `cast-bot` has no
   dependency cache: when the APIs entry misses, it compiles whole beside `catalyst`.
-- In Bevy CI the compile job (`apis-sites-compile.yml`) runs beside the web build, and
-  the image build starts after both. The compile job looks for the three compiled closures
+- Main pushes compile in `apis-sites-main.yml` independently of the web queue.
+  PRs compile in Bevy CI and start image builds after compilation and the selected web job. The compile job looks for the three compiled closures
   under their exact keys without a download. When one is missing and this run can save it
   (the first attempt of a main push or of a PR), the job compiles the packages and saves
   the five cache groups, with the keys, the export checks and the save gate of the image
@@ -729,8 +736,9 @@ python3 tooling/image-smoke.py
   The APIs, Sites app and UI gallery runtime caches require an exact identity for every event.
 - A Sites cache miss rebuilds the pnpm dependency sets; the Node toolchain
   substitutes from cache.nixos.org on both architectures.
-  Fully cold ARM64 main/tag dependency builds have not been timed. They retain the
-  100-minute job limit; a timeout saves no replacement cache, so another run may
+  Fully cold ARM64 main/tag dependency builds have not been timed. Tag and manual builds retain the
+  100-minute job limit; main builds get 175 minutes, which include the wait of up to 75 minutes
+  for the web build. A timeout saves no replacement cache, so another run may
   also start cold and publication remains blocked until a successful build.
 - Cache quota and idle eviction apply; dependency keys remain stable across
   source-only changes. Runtime caches exclude Cargo target trees. Hosted image
@@ -1176,8 +1184,7 @@ The APIs image carries the data behind the `region` label of Pulse's
 hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
 at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
 says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
-4.0, attribution to GeoNames) from one Wayback Machine snapshot, with GeoNames' current file as a
-fallback URL held to the same hash. The folder also holds
+4.0, attribution to GeoNames) from the checked-in snapshot in `infra/containers/geo/`. The folder also holds
 `NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
 how to move the pins.
 
