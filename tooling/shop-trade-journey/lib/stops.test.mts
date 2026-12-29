@@ -90,17 +90,18 @@ describe("what a creator's wallet is asked", () => {
   });
 
   it("puts one item on sale for its Credits", () => {
-    const lists = (o: { type?: number; dollars?: string; id?: bigint; paidIn?: string; at?: string; to?: string; gives?: number; gets?: number; only?: object[] }) =>
+    const lists = (o: { type?: number; dollars?: string; id?: bigint; paidIn?: string; at?: string; to?: string; gives?: number; gets?: number; only?: object[]; ends?: number }) =>
       askedToSign({
         domain: { verifyingContract: o.at ?? MARKETPLACE }, types: {}, primaryType: "Trade",
         message: {
-          checks: { expiration: 4102444800, uses: 100, externalChecks: o.only ?? [] },
+          checks: { expiration: o.ends ?? 4102444800, uses: 100, externalChecks: o.only ?? [] },
           sent: Array.from({ length: o.gives ?? 1 }, () => ({ assetType: 4, contractAddress: COLLECTION, value: o.id ?? 2n })),
           received: Array.from({ length: o.gets ?? 1 }, () => ({ assetType: o.type ?? 2, contractAddress: o.paidIn ?? AMOY_MANA, value: parseEther(o.dollars ?? "1"), beneficiary: o.to ?? ME })),
         },
       }, by);
     const stops = sellsNew({ contract: COLLECTION, itemId: "2" }, 10);
-    assert.match(stops(lists({})), /to sign a listing of item 2 for \$1 in MANA/);
+    assert.match(stops(lists({})), /to sign a listing of item 2 for \$1 in MANA.* It would end on 2100-01-01$/);
+    for (const ends of [4102444801, Math.floor(Date.now() / 1000) - 1, 0]) assert.throws(() => stops(lists({ ends })), /with an end date to come/);
     for (const wrong of [lists({ dollars: "0.1" }), lists({ type: 1 }), lists({ paidIn: OTHER }), lists({ gets: 2 })]) assert.throws(() => stops(wrong), /for 10 Credits/);
     assert.throws(() => stops(lists({ gives: 2 })), /about the item on the screen/);
     assert.throws(() => stops(lists({ to: OTHER })), /own account to get the MANA/);

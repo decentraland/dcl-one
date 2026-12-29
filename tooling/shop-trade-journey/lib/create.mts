@@ -80,11 +80,17 @@ export async function addsItem(page: Page, item: NewItem, model: Buffer, see: Pi
   await rowOf(page, item.name).waitFor({ timeout: PAGE_MS });
 }
 
-/** Goes through the publication's three screens, with MANA, up to the press that asks the wallet. `email`: the contact. */
+/** Goes through the publication's three screens, with MANA, up to the press that asks the wallet. `email`: the contact. It
+ * fails when the site finds anything wrong in the items, a warning too: these are made to have none. */
 export async function asksToPublish(page: Page, email: string, see: Pick<StepTools, "shot">): Promise<void> {
   // The site checks the items first.
   await pressed(page.locator('[data-testid="publish-collection"]:not([aria-disabled="true"])'), DRAWN_MS);
-  await page.getByTestId("publish-name-step").waitFor({ timeout: DRAWN_MS });
+  const issues = page.getByTestId("publish-validation-issues-content");
+  await page.getByTestId("publish-name-step").or(issues).first().waitFor({ timeout: DRAWN_MS });
+  if (await issues.isVisible()) {
+    await see.shot("what the site finds wrong in the items");
+    throw new Error(`the site finds something wrong in the items: ${(await issues.innerText()).replace(/\s+/g, " ").trim()}`);
+  }
   await page.getByTestId("publish-name-loading").waitFor({ state: "hidden", timeout: PAGE_MS });
   // The error of a field that can't be written says what was to be written.
   await page.getByTestId("publish-email-input").fill(email).catch(() => Promise.reject(new Error("the contact email could not be written")));
@@ -103,28 +109,39 @@ export async function asksToPublish(page: Page, email: string, see: Pick<StepToo
   await page.locator('[data-testid="publish-submit"]:enabled').click({ timeout: PAGE_MS });
 }
 
-/** Once the wallet has agreed: waits until the site sees the collection published. */
-export async function isPublished(page: Page, s: Pick<StepTools, "wait" | "screen">): Promise<void> {
+/** Once the wallet has agreed: waits until the site sees the collection published, and says how it is then. */
+export async function isPublished(page: Page, s: Pick<StepTools, "wait" | "screen">): Promise<string> {
   // The second is the site's when it reviews collections by itself first.
   const done = page.getByTestId("publish-success-done").or(page.getByTestId("reviewing-modal-done")).first();
   await s.wait("the publication to be sent", async () => (await s.screen(done), (await done.isVisible()) || undefined), 5 * 60_000);
   await done.click();
-  await s.wait("the site to see it published", async () => isOut(await statusOf(page)) || undefined, INDEXED_MS);
-}
-const isOut = (status: string) => status === "under_review" || status === "published";
-
-/** The same for a publication that an earlier run sent. A page that opens then doesn't look again by itself. */
-export async function hasArrived(page: Page, s: Pick<StepTools, "wait">): Promise<void> {
-  await s.wait("the site to see it published", async () => {
+  return s.wait("the site to see it published", async () => {
     const status = await statusOf(page);
-    if (isOut(status)) return true;
-    if (status !== "publishing") throw new Error(`it is ${status} again: the earlier publication never arrived`);
+    return status === "under_review" || status === "published" ? status : undefined;
+  }, INDEXED_MS);
+}
+
+/** Waits up to `ms` for a publication that an earlier run sent, and says how the collection is then: still "publishing", or a
+ * "draft" again, when it never arrived and the page takes another one. A page that opens then doesn't look again by itself. */
+export async function hasArrived(page: Page, s: Pick<StepTools, "wait">, ms = INDEXED_MS): Promise<string> {
+  const from = Date.now();
+  const again = page.locator('[data-testid="publish-collection"][data-retry]');
+  return s.wait("the site to see it published, or to take another one", async () => {
+    const status = await statusOf(page);
+    if (status !== "publishing") return status;
+    // The page offers another one from the start, while the first may still be on its way: both would cost gas, and one fails.
+    // It asks the chain first, and a page whose contract is there already offers none.
+    if (Date.now() - from >= ms && (await again.waitFor({ timeout: 10_000 }).then(() => true, () => false))) return status;
     await page.waitForTimeout(15_000);
     await page.reload();
     await detailOf(page).getByTestId("collection-status").first().waitFor({ timeout: PAGE_MS });
     return undefined;
-  }, INDEXED_MS);
+  }, ms + 2 * PAGE_MS);
 }
+
+/** Waits until the site has asked for the collection's review. It does by itself, some time after the publication, and its
+ * page has no button for it. */
+export const isInReview = (facts: Facts, s: Pick<StepTools, "wait">) => s.wait("the site to ask for its review. If it never does, a curator has to be told by hand", async () => facts.review === "pending" || undefined, 3 * PAGE_MS);
 
 /** Puts an item on sale for its Credits. The first of a collection also lets the Shop sell its items. */
 export async function putsOnSale(page: Page, item: NewItem & { credits: number }, s: Pick<StepTools, "wait" | "screen" | "shot">): Promise<void> {
@@ -146,17 +163,27 @@ export async function putsOnSale(page: Page, item: NewItem & { credits: number }
   await s.wait("its page to say that it is on sale", async () => ((await status.getAttribute("data-status")) === "on_sale" ? true : undefined), 3 * 60_000);
 }
 
-/** Which items of the page are on sale. A page that can't read the listings shows an item as not on sale, and would list it again. */
-export async function onSale(page: Page, items: NewItem[]): Promise<Set<string>> {
+/** Which items of the page are on sale already, as they have to be. It fails at one that is sold out, has another price or
+ * should be off sale. `ids`: the number of each in the collection. A page that can't read the listings shows an item as not on
+ * sale, and would list it again. */
+export async function onSale(page: Page, items: NewItem[], ids: Map<string, string>): Promise<Set<string>> {
   const answers = ["/v1/items", "/v3/catalog/unified"].map((path) => page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(path), { timeout: PAGE_MS }));
-  await Promise.all([Promise.all(answers).then((all) => {
+  const [listed] = await Promise.all([Promise.all(answers).then(async (all) => {
     const bad = all.find((r) => !r.ok());
     if (bad) throw new Error(`the page can't read what is on sale: ${new URL(bad.url()).pathname} answered ${bad.status()}`);
+    return ((await all[1]!.json()) as { data?: { itemId: string | null; priceCredits: number; compareAtCredits?: number | null; source: string }[] }).data ?? [];
   }), page.reload()]);
-  const found = await Promise.all(items.map(async ({ name }) => {
+  const found = await Promise.all(items.map(async ({ name, credits }) => {
     const status = rowOf(page, name).getByTestId("item-sale-status");
     await status.waitFor({ timeout: PAGE_MS });
-    return (await status.getAttribute("data-status")) === "not_on_sale" ? [] : [name];
+    const now = await status.getAttribute("data-status");
+    if (now === "not_on_sale") return [];
+    if (now !== "on_sale") throw new Error(`“${name}” is ${now?.replaceAll("_", " ")}`);
+    const row = listed.find((r) => r.source === "native" && r.itemId !== null && r.itemId === ids.get(name));
+    // While a discount runs, the first is the listing's own price and the second is what a buyer pays.
+    const price = row?.compareAtCredits ?? row?.priceCredits;
+    if (price === undefined || price !== credits) throw new Error(`“${name}” is on sale with ${price ?? "no"} Credits as its price, and it has to be ${credits === undefined ? "off sale" : `on sale for ${credits}`}`);
+    return [name];
   }));
   return new Set(found.flat());
 }

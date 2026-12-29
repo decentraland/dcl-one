@@ -313,14 +313,23 @@ Each run does what comes next for each collection, so it takes two with a curato
 1. The first saves both drafts, brings the creator up to the fee from the treasury, accepts the site's publishing terms and
    publishes. The fee is 1 test MANA per item. The site asks for a little more, and the report says how much of that
    permission is left.
-2. A curator of the site approves both by hand. Until then a run says that it is blocked.
-   After a publication that failed, wait some minutes before another run: while one is still on its way, another one fails, and the
-   relay pays its gas.
-3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there.
+2. A curator of the site approves both by hand. Until then a run says that it is blocked. If the site never asks for the
+   review, a run fails and says so: its page has no button for that, so a curator has to be told by hand.
+3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there. An
+   item that is sold out, on sale at another price, or on sale when it shouldn't be fails the run.
 
-A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run
-shows it the fee as its balance, and says so in its report. One with it starts no collection while the relay
-holds under 0.6 POL, and no further step once a collection took `E2E_MAX_POL`, which is 0.5 here by default.
+The site keeps a collection locked for a day after its publication is sent, also when that one fails on chain. A run that finds
+it so gives the publication 15 minutes to arrive, and then publishes again if the page offers to: while one is still on its way,
+another one fails, and the relay pays its gas.
+
+A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run shows
+it the fee as its balance, and says so in its report. If an earlier run left a permission that covers the fee, it gets as far as
+the publication: the site records the publishing terms, with the contact's address, just before the wallet is asked and
+declines. The report says when it did.
+
+A run with `--spend-gas` starts no collection while the relay holds under 0.6 POL, and no further step once a collection took
+`E2E_MAX_POL`, which is 0.5 here by default. That limit never comes between the publication and the request for its review,
+since they are one step.
 
 ### Settings and reports
 

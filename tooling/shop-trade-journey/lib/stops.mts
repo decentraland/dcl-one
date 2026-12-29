@@ -176,6 +176,8 @@ export const opensSales = (collection: string): Stops => (asked) => {
 
 /** What a Credit is worth: a tenth of a dollar. */
 const CREDIT = parseEther("0.1");
+/** When the site ends a listing whose creator picked no date. */
+const NO_END = Date.UTC(2100, 0, 1) / 1000;
 /** Puts a new item on sale for `credits`. */
 export const sellsNew = (item: Item, credits: number): Stops => (asked) => {
   const { trade } = asked;
@@ -184,7 +186,8 @@ export const sellsNew = (item: Item, credits: number): Stops => (asked) => {
   must(trade!.gets.length === 1 && trade!.gets[0]!.kind === "dollars" && trade!.gets[0]!.value === CREDIT * BigInt(credits), asked, `for ${credits} Credits`);
   must(isIts(trade!.gets[0]!, asked), asked, "for the wallet's own account to get the MANA");
   must(!trade!.conditions, asked, "on no other condition");
-  return ends(asked);
+  must(trade!.expires > Date.now() / 1000 && trade!.expires <= NO_END, asked, "with an end date to come, and none after the site's own for a listing with no date");
+  return `${ends(asked)}. It would end on ${new Date(trade!.expires * 1000).toISOString().slice(0, 10)}`;
 };
 
 // The rest are Sepolia's, where the wallet pays for everything.
