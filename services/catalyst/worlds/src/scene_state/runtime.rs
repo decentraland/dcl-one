@@ -501,11 +501,13 @@ pub trait SceneRuntime: Send + Sync {
     fn allocate_client_index(&self) -> u32;
 
     /// `close` is the connection's own token. A runtime that has to end the
-    /// client (because it stopped) cancels it, and the host closes the socket
-    /// and removes the client through
+    /// client (because it stopped) cancels it, as the host does for a kick or
+    /// a replaced socket, and the socket's task closes the socket and removes
+    /// the client through
     /// [`Scene::remove_connection`](crate::scene_state::scene::Scene::remove_connection);
     /// `client_index` is never freed before that removal reaches
-    /// [`Self::on_client_close`].
+    /// [`Self::on_client_close`], so every [`Self::on_client_crdt`] for an
+    /// index comes from the connection that holds it.
     fn on_client_open(
         &self,
         client_index: u32,

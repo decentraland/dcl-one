@@ -1,8 +1,10 @@
 //! The socket: an axum WebSocket upgrade, counted from the moment it opens
 //! (closed `1013` when the pool is full), whose first frame must be the
-//! signed handshake (`handshake.rs`) within the auth window: `3004
-//! Authorization timeout` when none arrives, `3003 Unauthorized` when it is
-//! refused, and any frame sent while it is verified answered with upstream's
+//! signed handshake (`handshake.rs`): `3004 Authorization timeout` when none
+//! arrives within the first-frame deadline (`WS_AUTH_TIMEOUT_IN_MS`, else the
+//! auth window and at most 10 s) or its verdict is not in by the auth timeout
+//! (`WS_AUTH_TIMEOUT_IN_MS`, else the auth window), `3003 Unauthorized` when it
+//! is refused, and any frame sent while it is verified answered with upstream's
 //! `{"error":"Authentication already in progress, please try again later"}`.
 //! A socket that closes during verification is never attached. After it the
 //! socket is a binary [`Transport`](crate::shared::rpc::drpc::transport::Transport)
@@ -153,7 +155,8 @@ async fn auth_handshake(
     close: &SocketClose,
     idle: &IdleTimer,
 ) -> Option<Address> {
-    let deadline = Instant::now() + state.settings.auth_timeout();
+    let opened = Instant::now();
+    let deadline = opened + state.settings.first_frame_timeout();
     let timeout = tokio::time::sleep_until(deadline);
     tokio::pin!(timeout);
     let frame = loop {
@@ -180,6 +183,10 @@ async fn auth_handshake(
     crate::shared::eip1654_budget::debug_assert_scoped("the social-rpc socket");
     let verification = super::auth::verify_frame(state, paths, &frame);
     tokio::pin!(verification);
+    // The frame arrived in time: its verification has the rest of the auth
+    // timeout, which is no shorter than the first-frame deadline.
+    let deadline = opened + state.settings.auth_timeout();
+    timeout.as_mut().reset(deadline);
     // Upstream's timer runs until the verdict, and a frame sent meanwhile is
     // answered and dropped (`ws-handler.ts:374-384`).
     // Biased: the absolute deadline and a close win; a received frame is handled

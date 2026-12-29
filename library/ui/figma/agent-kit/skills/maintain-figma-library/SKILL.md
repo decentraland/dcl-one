@@ -1,6 +1,6 @@
 ---
 name: maintain-figma-library
-description: Use when porting a figma-design-system capture into library/ui, refreshing the generated foundations or components, acting on an "Unresolved component" report from the implement-figma-design skill, or answering why a component is needs-manual. A new public component is written from the template in docs/ui-standards.md, not generated. Triggers on "port the capture", "refresh library/ui from Figma", "port prepare", "port verify", "port-verification.json", "needs-manual".
+description: Use when porting a figma-design-system capture into library/ui (port prepare, port verify, port-verification.json), refreshing the generated foundations or components, acting on an "Unresolved component" report from implement-figma-design, or explaining why a component is needs-manual. A new public component is written from the template in docs/ui-standards.md, not generated.
 ---
 
 # Maintain the Figma pipeline of library/ui

@@ -12,10 +12,10 @@ import { LEGACY_BID_ROW, MADE_BIDS } from "../fixtures";
 import { markOfferCancelled, offerKey, reserveOfferCancel, resetCancelledOffersForTests } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
-const s = vi.hoisted(() => ({ capable: true, kind: "web2", trades: false }));
-vi.mock("../emailTrading", () => ({ useEmailTrading: () => "off", useTradesOnEthereum: () => s.trades }));
+const s = vi.hoisted(() => ({ capable: true, kind: "web2", trades: false, away: null as "web3" | null }));
+vi.mock("../emailTrading", () => ({ useEmailTrading: () => "off", useTradesOnEthereum: () => s.trades, useTradesAfterSignIn: () => false }));
 vi.mock("../ethereum/capability", () => ({ useEthereumByEmail: () => s.capable }));
-vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: s.kind, account: ACCOUNT } }) }));
+vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...(await original<object>()), useShopWallet: () => ({ account: ACCOUNT, session: { kind: s.kind, account: ACCOUNT }, host: { signerAway: () => s.away } }) }));
 vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: { bid: { tradeId: string }; item: { name: string } }) => <><p>cancelling {bid.tradeId}</p><p>item: {item.name}</p></> }));
 
 const { default: BidRow } = await import("./BidRow");
@@ -56,6 +56,16 @@ describe("BidRow, for an offer an email account got on Ethereum", () => {
   it("should not for one of the older kind, which another contract takes", () => {
     mount({ ...got, tradeId: undefined, tradeContractAddress: undefined, bidAddress: `0x${"b9".repeat(20)}` });
     expect(review()).toBeNull();
+  });
+
+  it("should lead there for either kind when it came in with a wallet that isn't here, which the page asks to connect", () => {
+    Object.assign(s, { trades: false, away: "web3" });
+    onTestFinished(() => void (s.away = null));
+    mount(got);
+    expect(review()).toHaveAttribute("href", expect.stringContaining(`/token/${ON_ETHEREUM.contractAddress}/${ON_ETHEREUM.tokenId}/bids`));
+    cleanup();
+    mount({ ...got, tradeId: undefined, tradeContractAddress: undefined, bidAddress: `0x${"b9".repeat(20)}` });
+    expect(review()).not.toBeNull();
   });
 });
 

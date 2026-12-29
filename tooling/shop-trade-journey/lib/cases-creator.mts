@@ -1,5 +1,5 @@
 // The catalogue's areas about a creator's store, which wait for a creator's wallet, and the bell.
-import { byEmail, CREATOR, INBOX, MOCK_CARD, variants, waits } from "./case.mts";
+import { byEmail, CREATOR, INBOX, variants, waits } from "./case.mts";
 import { inbox, type Notice } from "./notifications.mts";
 import { lower, opensBell, PAGE_MS, panelOf, type Scenario } from "./scenarios.mts";
 
@@ -8,16 +8,20 @@ const STORE = [
   ...variants("UC-22", "Put a new item on sale", [
     waits("a", "the first of a collection", CREATOR, "A has an approved collection, with nothing on sale", "In My store, A enables the Shop, sets a price in Credits and signs", "B can find it and buy it", creator),
     waits("b", "another item", CREATOR, "A's collection already sells in the Shop", "In My store, A sets a price in Credits and signs once", "B can find it and buy it", creator),
-    waits("c", "B buys it with Credits, and A is notified", `${CREATOR}, and ${MOCK_CARD}`, "A has an item on sale", "B buys it with Credits", "B owns it, and A's bell says that it was sold", creator),
+    waits("c", "B buys it with Credits, and A is notified", CREATOR, "A has an item on sale", "B buys it with Credits", "B owns it, and A's bell says that it was sold", creator),
     byEmail("d", "an email account as the creator", `${INBOX}, and ${CREATOR}`, ["A signs in with the code from the email", "A puts an item on sale", "B can find it and buy it"], "sells its collection"),
+    waits("e", "give copies of it away", CREATOR, "A's collection has an item with copies left", "In My store, A issues copies to B, and its wallet pays", "B owns them, and the item has fewer left", creator),
+    waits("f", "a wearable and an emote at once", CREATOR, "A has two items that aren't on sale", "In My store, A sets both prices and signs", "B can find both", creator),
   ]),
   ...variants("UC-23", "Change a new item", [
     waits("a", "change its price", CREATOR, "A has an item on sale", "In Create, A uses Edit price", "B sees the new price", creator),
     waits("b", "take it down", CREATOR, "A has an item on sale", "In Create, A uses Remove from sale", "B can't buy it any more", creator),
+    waits("c", "move listings from before to the Shop", `${CREATOR}, and listings from before the marketplace of today`, "A sells items the old way", "In My store, A moves them", "They sell at the same prices", creator),
   ]),
   ...variants("UC-24", "Run a discount", [
     waits("a", "create it", CREATOR, "A has an item on sale, priced in Credits", "In My store, A creates a discount and signs", "B sees the struck price and pays the lower one", creator),
     waits("b", "end it before its time", CREATOR, "A has a discount running", "A ends it, and its wallet pays", "B sees the full price again", creator),
+    byEmail("c", "an email account starts one", `${INBOX}, and ${CREATOR}`, ["A signs in with the code from the email", "A creates a discount", "B sees the struck price and pays the lower one"], "sells its collection"),
   ]),
 ];
 

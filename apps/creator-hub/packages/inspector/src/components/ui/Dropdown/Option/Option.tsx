@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import { IoAlertCircleOutline as AlertIcon, IoCheckmark as CheckIcon } from 'react-icons/io5';
 import { cx } from '../../../../lib/utils/cx';
+import { showFullTextWhenCut } from '../../utils';
 import type { Props } from './types';
 import './Option.css';
 
@@ -8,18 +9,15 @@ type ListOptionProps = Props & {
   id?: string;
   active?: boolean;
   onMouseEnter?: React.MouseEventHandler<HTMLDivElement>;
+  onMouseMove?: React.MouseEventHandler<HTMLDivElement>;
 };
 
-// Only a label cut off by its box gets a hover tooltip with its full text.
-function showFullTextWhenCut(e: React.MouseEvent<HTMLElement>) {
-  const el = e.currentTarget;
-  el.title = el.scrollWidth > el.clientWidth ? (el.textContent ?? '') : '';
-}
 const Option: React.FC<ListOptionProps> = props => {
   const {
     id,
     active,
     onMouseEnter,
+    onMouseMove,
     className,
     description,
     disabled,
@@ -112,6 +110,7 @@ const Option: React.FC<ListOptionProps> = props => {
       })}
       onClick={e => handleOnClick(e, props)}
       onMouseEnter={onMouseEnter}
+      onMouseMove={onMouseMove}
       {...(id && !header
         ? {
             id,
