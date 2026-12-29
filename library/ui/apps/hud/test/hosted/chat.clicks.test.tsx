@@ -114,6 +114,30 @@ describe('chat focus', () => {
     expect(idle()).toBe(false)
   })
 
+  it('the dots on a member row open that profile card, and stay until it closes', async () => {
+    resetPopups()
+    const chat = chatState({ members: [{ address: '0x1', name: 'Alice' }, { address: '0x2', name: 'Bob' }] })
+    const { container } = render(
+      <SessionProvider value={fakeSession()}>
+        <Chat chat={chat} />
+        <PopupHost />
+      </SessionProvider>
+    )
+    fireEvent.mouseEnter(container.firstElementChild as HTMLElement)
+    await userEvent.click(screen.getByRole('button', { name: '2 nearby' }))
+    const dots = screen.getByRole('button', { name: 'Options for Alice' })
+    expect(dots).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(dots)
+    expect(hasOpenPopup()).toBe(true)
+    expect(dots).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Options for Bob' })).toHaveAttribute('aria-expanded', 'false')
+    act(() => closeTopPopup())
+    expect(hasOpenPopup()).toBe(false)
+    expect(dots).toHaveAttribute('aria-expanded', 'false')
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(dots).toBeInTheDocument()
+  })
+
   // The card's clear click-catcher dismisses the card alone, like Cancel: the click that closes one
   // layer does not also reach the world under it, so the members list stays until the next one.
   it('a click on the profile card\'s click-catcher closes the card only, like Cancel', async () => {
