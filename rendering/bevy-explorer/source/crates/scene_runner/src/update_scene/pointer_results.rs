@@ -22,6 +22,7 @@ use system_bridge::{HoverAction, HoverEvent, ProximityEvent, SystemApi};
 
 use super::{
     left_drag_pan::LeftDragPan,
+    raycast_result::SuperUserRaycastScene,
     synthetic_pointer::{
         aim_ray, anchor_point, cursor_entries, expire_synthetic_aim, hover_entries, ui_gate_passes,
         HoverEntryReport, LoggedPointerEvent, PointerEventLog, SyntheticPointer,
@@ -29,6 +30,7 @@ use super::{
 };
 use crate::{
     gltf_resolver::GltfMeshResolver,
+    initialize_scene::SuperUserScene,
     update_world::{
         mesh_collider::{
             ColliderId, CtCollider, MeshCollider, MeshColliderShape, SceneColliderData,
@@ -412,13 +414,21 @@ fn update_pointer_target(
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     windows: Query<&Window>,
     containing_scenes: ContainingScene,
-    mut scenes: Query<(Entity, &mut RendererSceneContext, &mut SceneColliderData)>,
+    mut scenes: Query<(
+        Entity,
+        &mut RendererSceneContext,
+        &mut SceneColliderData,
+        Has<SuperUserScene>,
+    )>,
     // `moderated`: hidden by moderation (blocked either way, or banned from the scene); the pointer
     // passes through them, while trigger areas still see their collider.
-    (mut avatar_colliders, crdt_contexts, moderated): (
+    // `alone`: what the editor shows of one scene; the rest of the world, players included, is out
+    // of view and the pointer passes through it.
+    (mut avatar_colliders, crdt_contexts, moderated, alone): (
         Query<&mut AvatarColliderSet>,
         Res<CrdtContexts>,
         Query<(), With<BlockedOrBanned>>,
+        Res<SuperUserRaycastScene>,
     ),
     mut world_target: ResMut<WorldPointerTarget>,
     mut pointer_ray: ResMut<PointerRay>,
@@ -495,17 +505,29 @@ fn update_pointer_target(
         .filter(|(scene_entity, ..)| nearby_scenes.contains(scene_entity))
         .fold(
             None,
-            |maybe_prior_nearest, (scene_entity, _, mut collider_data)| {
+            |maybe_prior_nearest, (scene_entity, _, mut collider_data, super_user)| {
                 collider_data.update_bvh();
-                let maybe_nearest = collider_data.cast_ray_nearest_in_scene_flushed(
-                    ray.origin,
-                    ray.direction.into(),
-                    f32::MAX,
-                    ColliderLayer::ClPointer as u32,
-                    true,
-                    false,
-                    None,
-                );
+                let only = alone.only_in(scene_entity).filter(|_| !super_user);
+                let maybe_nearest = if let Some(only) = only {
+                    // drawn whole outside the scene's bounds too
+                    collider_data.cast_ray_nearest_of_flushed(
+                        ray.origin,
+                        ray.direction.into(),
+                        f32::MAX,
+                        ColliderLayer::ClPointer as u32,
+                        &only,
+                    )
+                } else {
+                    collider_data.cast_ray_nearest_in_scene_flushed(
+                        ray.origin,
+                        ray.direction.into(),
+                        f32::MAX,
+                        ColliderLayer::ClPointer as u32,
+                        true,
+                        false,
+                        None,
+                    )
+                };
 
                 match (maybe_nearest, maybe_prior_nearest) {
                     // no prior result? this'll do
@@ -526,6 +548,7 @@ fn update_pointer_target(
     let maybe_nearest_avatar = avatar_colliders
         .get_mut(crdt_contexts.shared())
         .ok()
+        .filter(|_| alone.only.is_none())
         .and_then(|mut avatars| {
             let avatars = &mut *avatars;
             let avatar_hit = avatars.collider_data.cast_ray_nearest(
@@ -571,7 +594,7 @@ fn update_pointer_target(
             screen_space: false,
         });
     } else if let Some((scene_entity, hit)) = maybe_nearest_hit {
-        let (_, context, collider_data) = scenes.get_mut(scene_entity).unwrap();
+        let (_, context, collider_data, _) = scenes.get_mut(scene_entity).unwrap();
 
         // get player distance
         let nearest_point = collider_data
@@ -789,9 +812,10 @@ fn update_manual_cursor(
 fn collect_proximity_candidates(
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     camera: Query<&GlobalTransform, With<PrimaryCamera>>,
-    mut scenes: Query<&mut SceneColliderData>,
+    mut scenes: Query<(&mut SceneColliderData, Has<SuperUserScene>)>,
     pointer_events: Query<(Entity, &SceneEntity, &PointerEvents)>,
     containing_scenes: ContainingScene,
+    alone: Res<SuperUserRaycastScene>,
     mut candidates: ResMut<ProximityCandidates>,
 ) {
     candidates.0.clear();
@@ -831,10 +855,16 @@ fn collect_proximity_candidates(
             continue;
         }
 
-        let Ok(mut collider_data) = scenes.get_mut(scene_entity.root) else {
+        let Ok((mut collider_data, super_user)) = scenes.get_mut(scene_entity.root) else {
             continue;
         };
         let entity_id = scene_entity.id;
+        // out of view while the editor shows another entity alone
+        let only = alone.only_in(scene_entity.root).filter(|_| !super_user);
+        let only = only.as_deref();
+        if only.is_some_and(|only| !only.contains(&entity_id)) {
+            continue;
+        }
         // Restrict to CL_POINTER colliders. A multi-collider entity (e.g. a
         // GltfContainer with one pointer-aware mesh and several physics-only
         // hitboxes) should only fire proximity events relative to its
@@ -897,14 +927,9 @@ fn collect_proximity_candidates(
         // it" one (e.g. a recessed door whose nearest point hides behind the
         // wall is still interactable via its AABB centre, which the player
         // can see through the doorway).
-        if !ray_reaches_target(&mut collider_data, player_center, nearest_point, entity_id)
-            && !ray_reaches_target(
-                &mut collider_data,
-                player_center,
-                entity_position,
-                entity_id,
-            )
-        {
+        let mut reaches =
+            |point| ray_reaches_target(&mut collider_data, player_center, point, entity_id, only);
+        if !reaches(nearest_point) && !reaches(entity_position) {
             continue;
         }
 
@@ -920,12 +945,14 @@ fn collect_proximity_candidates(
 /// Returns true if a ray from `origin` toward `target` reaches an entity with
 /// id `target_entity` without first hitting a collider that belongs to a
 /// different scene entity. Multi-collider entities (e.g. GltfContainers) are
-/// treated as a single target — hitting any of their colliders counts.
+/// treated as a single target — hitting any of their colliders counts. With `only`, the colliders
+/// of every other entity are passed through.
 fn ray_reaches_target(
     collider_data: &mut SceneColliderData,
     origin: Vec3,
     target: Vec3,
     target_entity: SceneEntityId,
+    only: Option<&HashSet<SceneEntityId>>,
 ) -> bool {
     let to_target = target - origin;
     let distance = to_target.length();
@@ -937,7 +964,13 @@ fn ray_reaches_target(
     // catches walls / floors; pointer catches another interactable entity
     // sitting in front of the target — both intuitively occlude.
     let mask = ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32;
-    match collider_data.cast_ray_nearest(origin, direction, distance, mask, true, false, None) {
+    let hit = if let Some(only) = only {
+        collider_data.update_bvh();
+        collider_data.cast_ray_nearest_of_flushed(origin, direction, distance, mask, only)
+    } else {
+        collider_data.cast_ray_nearest(origin, direction, distance, mask, true, false, None)
+    };
+    match hit {
         None => true,
         Some(hit) => hit.id.entity == target_entity,
     }
@@ -2763,6 +2796,9 @@ mod pointer_target_tests {
             ButtonState,
         },
     };
+    use dcl_component::proto_components::sdk::components::{
+        pb_pointer_events::Info, PbPointerEvents,
+    };
     use dcl_types::SceneId;
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
@@ -2845,6 +2881,7 @@ mod pointer_target_tests {
         world.insert_resource(CrdtContexts(
             [(String::new(), shared)].into_iter().collect(),
         ));
+        world.init_resource::<SuperUserRaycastScene>();
         world.init_resource::<WorldPointerTarget>();
         world.init_resource::<PointerRay>();
         world.init_resource::<PointerRayFromScreenCenter>();
@@ -3159,6 +3196,120 @@ mod pointer_target_tests {
         let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
         assert_eq!(hit.container, player);
         assert_eq!(hit.ty, PointerTargetType::Avatar);
+    }
+
+    #[test]
+    fn the_pointer_passes_through_what_the_editor_does_not_show() {
+        let (mut world, behind_the_notch) = notch_world();
+        let mut scenes = world.query_filtered::<Entity, With<SceneColliderData>>();
+        let scene = scenes.single(&world).unwrap();
+        // a remote player standing between the camera and the post
+        let player = world.spawn_empty().id();
+        let player_id = SceneEntityId {
+            id: 600,
+            generation: 0,
+        };
+        let id = ColliderId::new(player_id, None, 0);
+        let shared = world.resource::<CrdtContexts>().shared();
+        let mut avatars = world.get_mut::<AvatarColliderSet>(shared).unwrap();
+        avatars.collider_data.set_collider(
+            &id,
+            ColliderBuilder::capsule_y(0.5, 0.4).build(),
+            Some(player),
+        );
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
+        avatars.lookup.insert(id, player);
+
+        let target = |world: &mut World, shown: Option<(Entity, &[u16])>| {
+            world.resource_mut::<SuperUserRaycastScene>().only = shown.map(|(scene, ids)| {
+                let ids = ids.iter().map(|&id| SceneEntityId { id, generation: 0 });
+                (scene, std::sync::Arc::new(ids.collect()))
+            });
+            world.run_system_once(update_pointer_target).unwrap();
+            let target = world.resource::<WorldPointerTarget>().0.clone();
+            target.map(|hit| hit.container)
+        };
+        let in_the_notch = world
+            .get::<RendererSceneContext>(scene)
+            .unwrap()
+            .bevy_entity(SceneEntityId {
+                id: 513,
+                generation: 0,
+            });
+        assert_eq!(target(&mut world, None), Some(player));
+        assert_eq!(
+            target(&mut world, Some((scene, &[514]))),
+            Some(behind_the_notch)
+        );
+        // the post over the notch is drawn whole
+        assert_eq!(target(&mut world, Some((scene, &[513, 514]))), in_the_notch);
+        assert_eq!(target(&mut world, Some((scene, &[]))), None);
+        // of two faces on each other it takes the one the whole scene's pointer takes
+        let id = |id| ColliderId::new(SceneEntityId { id, generation: 0 }, None, 0);
+        let mut colliders = world.get_mut::<SceneColliderData>(scene).unwrap();
+        let same = Transform::from_xyz(24.0, 2.0, -24.0).with_scale(Vec3::new(1.0, 4.0, 1.0));
+        for post in [513, 514] {
+            colliders.update_collider_transform(&id(post), &GlobalTransform::from(same));
+        }
+        assert_eq!(target(&mut world, Some((scene, &[513, 514]))), in_the_notch);
+        assert_eq!(
+            target(&mut world, Some((scene, &[514]))),
+            Some(behind_the_notch)
+        );
+        let another = world.spawn_empty().id();
+        assert_eq!(target(&mut world, Some((another, &[514]))), None);
+
+        // the editor's own scene (grid, handles) stays in view
+        world.entity_mut(scene).insert(SuperUserScene);
+        assert_eq!(target(&mut world, Some((another, &[514]))), in_the_notch);
+    }
+
+    #[test]
+    fn what_the_editor_does_not_show_is_out_of_proximity_range() {
+        let (mut world, _) = notch_world();
+        let mut scenes = world.query_filtered::<Entity, With<SceneColliderData>>();
+        let scene = scenes.single(&world).unwrap();
+        // the post over the notch stands before the one behind it
+        let posts = [513, 514].map(|id| SceneEntityId { id, generation: 0 });
+        for id in posts {
+            let events = PbPointerEvents {
+                pointer_events: vec![Entry {
+                    interaction_type: Some(InteractionType::Proximity as i32),
+                    event_info: Some(Info {
+                        max_distance: Some(100.0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+            };
+            let context = world.get::<RendererSceneContext>(scene).unwrap();
+            let post = context.bevy_entity(id).unwrap();
+            world.entity_mut(post).insert((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id,
+                },
+                PointerEvents::from(events),
+            ));
+        }
+        world.init_resource::<ProximityCandidates>();
+        let mut near = |shown: Option<&[SceneEntityId]>| {
+            world.resource_mut::<SuperUserRaycastScene>().only =
+                shown.map(|ids| (scene, std::sync::Arc::new(ids.iter().copied().collect())));
+            world.run_system_once(collect_proximity_candidates).unwrap();
+            let near = world.resource::<ProximityCandidates>().0.iter();
+            near.map(|near| world.get::<SceneEntity>(near.entity).unwrap().id)
+                .collect::<Vec<_>>()
+        };
+        let [front, behind] = posts;
+        assert_eq!(near(None), [front]);
+        assert_eq!(near(Some(&posts)), [front]);
+        // one out of view hides nothing
+        assert_eq!(near(Some(&[behind])), [behind]);
+        assert_eq!(near(Some(&[])), []);
     }
 
     #[test]

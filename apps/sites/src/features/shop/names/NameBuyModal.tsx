@@ -2,7 +2,7 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
-import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { ERROR_COPY, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -154,6 +154,8 @@ function plainClick(event: MouseEvent<HTMLElement>): boolean {
 export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, creditsAdded, onAddedSeen, timing }: NameBuyModalProps) {
   const client = givenClient ?? shopClient();
   const wallet = useLandWallet();
+  // One nobody knows how it signed in may be an email account: it signs in again, and reads nothing of a wallet.
+  const noSigner = (connect: string) => (wallet.signInUnknown ? new NoSignerError("signIn", "Sign in again to continue.") : new NoSignerError("connect", connect));
   const navigate = useNavigate();
   const ethChain = landChainId();
   const polygonChain = creditsChainFor(ethChain);
@@ -274,14 +276,18 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const rowsRef = useRef<HTMLFieldSetElement>(null);
   const creditsBlocked = !canPay("credits");
   const manaBlocked = !canPay("mana");
-  const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
+  // One nobody knows how it signed in, whose wallet here isn't known to be its own: it signs in again, and that wallet is
+  // asked for nothing, not even another network. Buy waits while the wallet hasn't said.
+  const signsInAgain = wallet.signInUnknown && wallet.accountMismatch;
+  const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.walletUnread && !signsInAgain && !wallet.onChain(ethChain);
 
   const chosenReady =
-    rail === "credits"
+    !wallet.walletUnread &&
+    (rail === "credits"
       ? creditsState?.kind === "ready"
       : rail === "mana"
         ? manaOpt?.state.kind === "ready" && !wrongNetwork
-        : !!mixed && !!wallet.provider && !!wallet.signer;
+        : !!mixed && !!wallet.provider && (!!wallet.signer || signsInAgain));
 
   // Buy Credits: the node's packs in its order, read while the step or its order is up, and the first that covers the
   // shortfall picked until the buyer picks another (none when none covers it).
@@ -427,8 +433,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     setError(null);
     setStage("preparing");
     try {
+      if (signsInAgain) throw new NoSignerError("signIn", "Sign in again to continue.");
       if (rail === "mana") {
-        if (!wallet.provider || !wallet.signer) throw new NoSignerError("connect", "Connect your wallet to register with MANA.");
+        if (!wallet.provider) throw noSigner("Connect your wallet to register with MANA.");
+        // It is here, on another account: moving it back is what it takes, and then another try.
+        if (!wallet.signer) throw new Error(ERROR_COPY.otherAccount);
         const out = await registerNameWithEthereumMana({
           name,
           review,
@@ -466,7 +475,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         if (!provider || !submit) {
           throw managed
             ? new NoSignerError("signIn", "Your sign-in can't confirm purchases right now. Sign in again to continue.")
-            : new NoSignerError("connect", "This purchase needs a wallet to confirm it. Connect your wallet and try again.");
+            : noSigner("This purchase needs a wallet to confirm it. Connect your wallet and try again.");
         }
         const quoted = creditsQuote?.method === "credits" ? creditsQuote.quoted : null;
         if (quoted === null) throw new Error("The Credits price is unavailable right now.");
@@ -523,7 +532,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 : e instanceof InsufficientManaError
                   ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
                   : (e as { code?: number } | null)?.code === 4001
-                    ? "You declined the request in your wallet. Nothing was charged."
+                    ? "The request was declined. Nothing was charged."
                     : creditsShort
                       ? "Your Credits balance does not cover this NAME. Top up to continue."
                       : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
@@ -831,7 +840,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 : stage === "clearing"
                 ? CLEARING_FIRST
                 : stage === "awaiting-confirmation"
-                ? "Confirm in your wallet to continue."
+                ? withMana || wallet.session.kind === "web3"
+                  ? "Confirm in your wallet to continue."
+                  : "Confirming your purchase…"
                 : stage === "approving"
                   ? "Approving MANA…"
                   : stage === "registering"

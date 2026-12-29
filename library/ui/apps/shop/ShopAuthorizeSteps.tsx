@@ -124,7 +124,7 @@ function says(permission: ShopPermission) {
     lead: (
       <>
         First, authorize the {contract} on {permission.chain} to use your MANA {use}.{' '}
-        {permission.networkFee ? 'No MANA is charged now: you only pay the network fee.' : 'Nothing is charged now.'}
+        No MANA is charged now{permission.networkFee ? ': you only pay the network fee' : null}.
       </>
     ),
     parts,

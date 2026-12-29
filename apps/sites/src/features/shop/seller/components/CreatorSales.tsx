@@ -278,6 +278,8 @@ export function SellerDiscountModal({
 function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, string> }) {
   const qc = useQueryClient();
   const provider = useShopProvider();
+  // An email account can't end one yet: it isn't shown a button that does nothing.
+  const byEmail = useShopWallet().session.kind === "web2";
   const write = useWrite(false, { flow: "end_sale", chainId: sale.chainId });
   const status = liveSaleStatus(sale);
   const live = status === "active" || status === "scheduled";
@@ -293,7 +295,7 @@ function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, str
         </span>
       </div>
       <span className="mk-badge">{status}</span>
-      {live ? (
+      {live && !byEmail ? (
         <Button
           size="sm"
           variant="secondary"

@@ -25,16 +25,18 @@ import { GenerateMore } from './GenerateTab';
 import { PaintMore } from './PaintTab';
 import { ScatterMore } from './ScatterTab';
 import { SculptMore } from './SculptTab';
-import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './onCanvas';
-import { PreviewSlot, usePreviewSlot } from './preview';
+import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from '../shared/onCanvas';
+import type { ShortcutRow } from '../shared/onCanvas';
+import { BudgetGauge, SLOW_SAVE_MS, StripButton, Toast, useLasting } from '../shared/overlay';
+import { PreviewSlot, usePreviewSlot } from '../shared/preview';
 import { BiomeCard, BiomeMore } from './biome';
-import { budgetLevel, hiddenSettingsChanged } from './labels';
-import { MoreSection, openSections } from './more';
+import { budgetLevel, cursorText, hiddenSettingsChanged } from './labels';
+import { MoreSection, openSections } from '../shared/more';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
-import styles from './Overlay.module.css';
-import { Hint } from './Hint';
+import styles from '../shared/Overlay.module.css';
+import { Hint } from '../shared/Hint';
 
 type ToolDef = {
   mode: TerrainMode;
@@ -103,31 +105,17 @@ const Gauge: React.FC<{ state: Props['state']; open: boolean; onToggle(): void }
   onToggle,
 }) => {
   const { level, total, share } = budgetLevel(state);
-  const pct = Math.min(100, Math.round(share * 100));
   return (
-    <Hint label="Scene budget: triangles, textures and height">
-      <button
-        type="button"
-        className={styles.gauge}
-        data-level={level}
-        aria-expanded={open}
-        aria-label={`Scene budget: ${total.toLocaleString()} of ${state.triangleBudget.toLocaleString()} triangles${
-          level === 'over' ? ', over the limit' : level === 'near' ? ', near the limit' : ''
-        }`}
-        onClick={onToggle}
-      >
-        <span
-          className={styles.gaugeRing}
-          style={{ ['--pct' as string]: `${pct}%` }}
-          aria-hidden="true"
-        />
-        <span>
-          {level === 'ok'
-            ? `${pct}%`
-            : `${total.toLocaleString()} / ${state.triangleBudget.toLocaleString()} triangles`}
-        </span>
-      </button>
-    </Hint>
+    <BudgetGauge
+      hint="Scene budget: triangles, textures and height"
+      level={level}
+      share={share}
+      used={total}
+      limit={state.triangleBudget}
+      what="triangles"
+      open={open}
+      onToggle={onToggle}
+    />
   );
 };
 
@@ -204,52 +192,22 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
   );
 };
 
-/** A note by the toolbar; a passing one goes by itself, an error stays until closed. */
-const Toast: React.FC<{ text: string; error?: boolean }> = ({ text, error }) => {
-  const [shown, setShown] = useState(true);
-  useEffect(() => {
-    if (error) return;
-    const timer = setTimeout(() => setShown(false), 8000);
-    return () => clearTimeout(timer);
-  }, [error]);
-  if (!shown) return null;
-  return (
-    <div
-      className={`${styles.toast} ${styles.toastRow}`}
-      data-kind={error ? 'error' : undefined}
-      role={error ? 'alert' : 'status'}
-    >
-      <span>{text}</span>
-      <button
-        type="button"
-        className={styles.iconButton}
-        aria-label="Dismiss"
-        onClick={() => setShown(false)}
-      >
-        <TbX />
-      </button>
-    </div>
-  );
-};
+const SHORTCUTS: ShortcutRow[] = [
+  ['B + move', 'Brush size'],
+  ['Shift B + move', 'Brush strength'],
+  ['[  ]', 'Smaller, bigger'],
+  ['Shift [  ]', 'Weaker, stronger'],
+  ['1 – 9', 'Pick a brush, layer or model'],
+  ['0', 'Auto layer'],
+  ['Shift', 'Lower, erase, unlock'],
+  ['Ctrl', 'Smooth'],
+  ['Alt click', 'Pick the height'],
+  ['X  Z', 'Keep to one axis'],
+  ['L', 'Lock the ground'],
+  ['Esc', 'Cancel a ramp or a new ground'],
+];
 
 type Popover = 'view' | 'settings' | 'budget' | null;
-
-/** How long a save runs before the panel shows it: most finish sooner and would only flash. */
-const SLOW_SAVE_MS = 400;
-
-/** `on`, once it has stayed true for `ms`; false again as soon as it is false. */
-const useLasting = (on: boolean, ms: number) => {
-  const [lasting, setLasting] = useState(false);
-  useEffect(() => {
-    if (!on) {
-      setLasting(false);
-      return;
-    }
-    const timer = setTimeout(() => setLasting(true), ms);
-    return () => clearTimeout(timer);
-  }, [on, ms]);
-  return on && lasting;
-};
 
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const [popover, setPopover] = useState<Popover>(null);
@@ -332,10 +290,10 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
       ref={hostRef}
     >
       <CursorLabel
-        state={state}
+        text={cursorText(state)}
         host={host}
       />
-      {shortcuts && <Shortcuts />}
+      {shortcuts && <Shortcuts rows={SHORTCUTS} />}
       <div className={styles.column}>
         <div
           className={styles.strip}
@@ -344,68 +302,44 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           aria-orientation="vertical"
         >
           {TOOLS.map(t => (
-            <Hint
+            <StripButton
               key={t.mode}
-              label={t.title}
-              side="right"
+              hint={t.title}
+              label={t.label}
+              aria-pressed={state.mode === t.mode}
+              disabled={!state.canSculpt}
+              onClick={() => void perform({ type: 'setMode', mode: t.mode })}
             >
-              <button
-                type="button"
-                className={styles.toolButton}
-                aria-pressed={state.mode === t.mode}
-                aria-label={t.label}
-                disabled={!state.canSculpt}
-                onClick={() => void perform({ type: 'setMode', mode: t.mode })}
-              >
-                {t.icon}
-              </button>
-            </Hint>
+              {t.icon}
+            </StripButton>
           ))}
           <span
             className={styles.stripRule}
             aria-hidden="true"
           />
-          <Hint
-            label="View: slope colours, contour lines, readout"
-            side="right"
+          <StripButton
+            hint="View: slope colours, contour lines, readout"
+            label="View"
+            aria-expanded={popover === 'view'}
+            onClick={() => toggle('view')}
           >
-            <button
-              type="button"
-              className={styles.toolButton}
-              aria-label="View"
-              aria-expanded={popover === 'view'}
-              onClick={() => toggle('view')}
-            >
-              <TbEye />
-            </button>
-          </Hint>
-          <Hint
+            <TbEye />
+          </StripButton>
+          <StripButton
+            hint="Terrain settings"
             label="Terrain settings"
-            side="right"
+            aria-expanded={popover === 'settings'}
+            onClick={() => toggle('settings')}
           >
-            <button
-              type="button"
-              className={styles.toolButton}
-              aria-label="Terrain settings"
-              aria-expanded={popover === 'settings'}
-              onClick={() => toggle('settings')}
-            >
-              <TbSettings />
-            </button>
-          </Hint>
-          <Hint
-            label="Close (Esc)"
-            side="right"
+            <TbSettings />
+          </StripButton>
+          <StripButton
+            hint="Close (Esc)"
+            label="Close the terrain tool"
+            onClick={deactivateTool}
           >
-            <button
-              type="button"
-              className={styles.toolButton}
-              aria-label="Close the terrain tool"
-              onClick={deactivateTool}
-            >
-              <TbX />
-            </button>
-          </Hint>
+            <TbX />
+          </StripButton>
         </div>
       </div>
 

@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import type { EditorCameraMode, ToolPointerEvent } from '../types';
 import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
 
+import { createInputFocusBridge } from './input-focus-bridge';
 import { createBevyToolSurface, editorMeshOf, instancesCommand } from './tool-surface-bridge';
 
 /**
@@ -106,6 +107,77 @@ describe('createBevyToolSurface', () => {
 
   afterEach(() => {
     surface.disconnect();
+  });
+
+  it('should pass on keys the host window gets while the pointer is over the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(event.key));
+    const key = (k: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event('keydown'), { key: k }));
+
+    key('1');
+    sendRay();
+    key('2');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    key('3');
+
+    expect(keys).toEqual(['2']);
+  });
+
+  it('should pass on a release after the pointer left the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(`${event.key} ${event.phase}`));
+    sendRay();
+    const send = (type: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event(type), { key: 'b' }));
+    send('keydown');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    send('keyup');
+    expect(keys).toEqual(['b down', 'b up']);
+  });
+
+  describe('when the engine’s shortcut keys are copied to the host', () => {
+    let stop: () => void;
+    let both: ReturnType<typeof createBevyToolSurface>;
+    let shortcuts: string[];
+    const onShortcut = (event: KeyboardEvent) => void shortcuts.push(event.key);
+    const press = (key: string, repeat = false) =>
+      engineWindow.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, cancelable: true }));
+
+    beforeEach(() => {
+      surface.disconnect();
+      shortcuts = [];
+      both = createBevyToolSurface({
+        editorCamera: editorCamera(),
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        hostWindow: window,
+        iframe: iframe as unknown as HTMLElement,
+        channel,
+      });
+      stop = createInputFocusBridge({ engineWindow: engineWindow as unknown as Window });
+      document.body.addEventListener('keydown', onShortcut);
+      sendRay();
+    });
+    afterEach(() => {
+      stop();
+      both.disconnect();
+      document.body.removeEventListener('keydown', onShortcut);
+    });
+
+    it('should give a tool each press once, and the editor only those no tool used', () => {
+      const keys: string[] = [];
+      both.onKey?.(event => {
+        keys.push(event.key);
+        return event.key === 'x';
+      });
+      press('x');
+      press('x', true);
+      press('g');
+      expect(keys).toEqual(['x', 'g']);
+      expect(shortcuts).toEqual(['g']);
+    });
   });
 
   describe('whenModelShown', () => {
@@ -337,6 +409,50 @@ describe('createBevyToolSurface', () => {
       press(engineWindow, 'pointerdown');
       press(next, 'pointerdown');
       expect(events.map(e => e.phase)).toEqual(['move', 'down']);
+    });
+  });
+
+  describe('when a tool shows a cursor', () => {
+    let parent: { style: { cursor: string } };
+    let tool: ReturnType<typeof createBevyToolSurface>;
+
+    beforeEach(() => {
+      parent = { style: { cursor: '' } };
+      tool = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        canvasParent: () => parent as unknown as HTMLElement,
+        editorCamera: editorCamera(),
+        channel,
+      });
+      tool.setCursor!('grab');
+    });
+
+    afterEach(() => tool.disconnect());
+
+    it('should put it around the canvas, and take it off again', () => {
+      expect(parent.style.cursor).toBe('grab');
+      tool.setCursor!(null);
+      expect(parent.style.cursor).toBe('');
+    });
+
+    it('should hide it while the scene runs', () => {
+      tool.setSuspended(true);
+      expect(parent.style.cursor).toBe('');
+      tool.setSuspended(false);
+      expect(parent.style.cursor).toBe('grab');
+    });
+
+    it('should bring it back on a rebooted engine', () => {
+      parent = { style: { cursor: '' } };
+      tool.resend();
+      expect(parent.style.cursor).toBe('grab');
+    });
+
+    it('should leave nothing behind', () => {
+      tool.disconnect();
+      expect(parent.style.cursor).toBe('');
     });
   });
 

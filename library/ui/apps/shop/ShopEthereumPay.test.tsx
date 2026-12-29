@@ -305,7 +305,7 @@ describe('ShopEthereumReview', () => {
     expect(box).not.toHaveTextContent('After this purchase')
     expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace spend the 120 MANA.')
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
-    expect(box).toHaveTextContent('confirming here sends both from your email account.')
+    expect(box).toHaveTextContent('Confirming here sends both from your email account.')
     expect(box).not.toHaveTextContent('≈')
   })
 
@@ -351,7 +351,7 @@ describe('ShopEthereumReview', () => {
     const onConfirm = vi.fn()
     render(review({ steps: ['buy'], item: { name: 'Cap', kind: 'Wearable' }, onConfirm }))
     expect(screen.queryByRole('list')).toBeNull()
-    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('confirming here sends it from your email account.')
+    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Confirming here sends it from your email account.')
     fireEvent.click(screen.getByRole('button', { name: 'Buy' }))
     expect(onConfirm).toHaveBeenCalledOnce()
   })

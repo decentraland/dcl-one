@@ -48,6 +48,7 @@ import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
+import { hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -476,6 +477,9 @@ export function registerBevyRenderer(): void {
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,
         console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
+        canvasParent: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.querySelector('canvas')
+            ?.parentElement,
         releasePointerLock: () =>
           (liveEngineWindow as unknown as Window | null)?.document?.exitPointerLock?.(),
       });
@@ -823,7 +827,7 @@ export function registerBevyRenderer(): void {
         assets: {
           isValidSrc: src => {
             const catalog = selectAssetCatalog(store.getState());
-            return !!catalog?.assets.some(asset => asset.path === src);
+            return hasSceneFile(src, !!catalog?.assets.some(asset => asset.path === src));
           },
           onChange: onAssetCatalogChange,
         },

@@ -10,7 +10,7 @@ import { AMOY, SEPOLIA } from "./places.mts";
 import type { Context, Person } from "./scenarios.mts";
 import { seesAllowance, seesApproval } from "./stage.mts";
 import { showRental, stagedRental } from "./staged.mts";
-import { accepts, cancels, claimsBack, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers } from "./stops.mts";
+import { accepts, cancels, claimsBack, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, rentalEnds, transfers } from "./stops.mts";
 
 const [ME, OTHER, OPERATOR] = ["1", "2", "3"].map((n) => `0x${n.repeat(40)}` as Hex) as [Hex, Hex, Hex];
 const at = (x: number, y: number) => ({ contract: SEPOLIA_LAND, tokenId: String((BigInt.asUintN(128, BigInt(x)) << 128n) | BigInt.asUintN(128, BigInt(y))) });
@@ -83,13 +83,13 @@ describe("what a wallet is asked on Sepolia", () => {
     askedToSign({
       domain: { name: "Rentals", chainId: sepolia.id, verifyingContract: contract }, types: {}, primaryType: "Listing",
       message: {
-        signer: ME, contractAddress: LAND.contract, tokenId: LAND.tokenId, expiration: String(Math.floor(Date.now() / 1000) + 30 * 86_400), indexes: ["0", "0", "0"],
+        signer: ME, contractAddress: LAND.contract, tokenId: LAND.tokenId, expiration: String(rentalEnds(Date.now())), indexes: ["0", "0", "0"],
         pricePerDay: [String(parseEther("1")), String(parseEther("1.5"))], maxDays: ["1", "7"], minDays: ["1", "7"], target: `0x${"0".repeat(40)}`, ...over,
       },
     }, by);
   it("is to sign a rental listing of it, with its periods, for anyone", () => {
     const stops = rentsOut(LAND, periods);
-    assert.match(stops(listing()), /to sign a rental listing of the LAND -5,12 for 1 or 1.5 MANA a day, and declines. It would end in 30 days/);
+    assert.match(stops(listing()), /to sign a rental listing of the LAND -5,12 for 1 or 1.5 MANA a day, and declines. It would end in 3[01] days/);
     assert.match(rentsOut(LAND, [...periods].reverse())(listing()), /rental listing/);
     assert.throws(() => stops(listing({ tokenId: NEXT.tokenId })), /about the LAND on the screen/);
     assert.throws(() => stops(listing({ contractAddress: SEPOLIA_ESTATES })), /about the LAND on the screen/);
@@ -97,8 +97,18 @@ describe("what a wallet is asked on Sepolia", () => {
     assert.throws(() => stops(listing({ maxDays: ["1", "30"] })), /7 days at 1.5/);
     assert.throws(() => stops(listing({ minDays: ["1", "1"] })), /7 days at 1.5/);
     assert.throws(() => stops(listing({ target: OTHER })), /for anyone to rent/);
-    assert.throws(() => stops(listing({ expiration: "1" })), /end date in the next two years/);
+    const DAY = 86_400;
+    for (const off of [1, -1, 7 * DAY, -7 * DAY, -29 * DAY, 335 * DAY]) assert.throws(() => stops(listing({ expiration: String(rentalEnds(Date.now()) + off) })), /the end date that the form comes with/, String(off));
+    assert.throws(() => stops(listing({ expiration: "1" })), /the end date that the form comes with/);
+    // A price, a shortest or a longest stay with nothing beside it.
+    const wei = [1, 1.5, 9].map((n) => String(parseEther(String(n))));
+    for (const over of [{ pricePerDay: wei }, { minDays: ["1", "7", "1"] }, { minDays: ["1"] }, { maxDays: ["1", "7", "30"] }]) assert.throws(() => stops(listing(over)), /for 1 days at 1 MANA a day and 7 days/);
     assert.throws(() => stops(listing({}, OTHER)), /on the Rentals contract/);
+  });
+  it("ends a rental at the last second of a day, here", () => {
+    const opened = new Date(2026, 0, 31, 23, 59).getTime();
+    assert.equal(rentalEnds(opened) * 1000, new Date(2026, 2, 2, 23, 59, 59).getTime());
+    assert.equal(rentalEnds(opened + 60_000) - rentalEnds(opened), 86_400);
   });
   it("is to rent it from its owner, for the days, the price and the operator on the screen", () => {
     const rentsIt = ({ signer = OTHER, t = LAND, index = 1n, days = 7n, operator = OPERATOR }: { signer?: Hex; t?: typeof LAND; index?: bigint; days?: bigint; operator?: Hex } = {}) =>

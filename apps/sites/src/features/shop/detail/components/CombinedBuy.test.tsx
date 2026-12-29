@@ -429,7 +429,7 @@ describe("buying with Credits and MANA", () => {
     demo.chain.allowances.set(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${manager}`, 10n ** 21n);
     demo.wallet.next = "reject";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-    expect(await screen.findByText("You cancelled the request in your wallet. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText("The request was cancelled. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
   });
 
@@ -493,7 +493,7 @@ describe("a split whose outcome is not known", () => {
     demo.relay.state.mode = "refuse";
     demo.wallet.next = "reject";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-    expect(await screen.findByText("You cancelled the request in your wallet. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText("The request was cancelled. Nothing was charged.", {}, { timeout: 5000 })).toBeTruthy();
     expect(readSplitHold(BOOK.buyer, splitHoldLine(line.asset))).toBeNull();
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     expect(screen.getByTestId("combined-confirm")).toBeEnabled();
@@ -512,7 +512,7 @@ describe("a split whose outcome is not known", () => {
       if (!key.startsWith("dcl-shop-buynow-split:")) return removeItem.call(this, key);
       if (throws) throw new DOMException("The operation is insecure.", "SecurityError");
     });
-    const declined = "You cancelled the request in your wallet. Nothing was charged.";
+    const declined = "The request was cancelled. Nothing was charged.";
     try {
       await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
       expect(await screen.findByText(declined, {}, { timeout: 5000 })).toBeTruthy();
