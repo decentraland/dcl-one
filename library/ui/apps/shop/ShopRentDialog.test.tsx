@@ -159,6 +159,17 @@ describe('when the rent dialog shows the MANA approval', () => {
   })
 })
 
+describe('when the rent dialog shows an approval the rent goes on from by itself', () => {
+  it('should hold Back, Continue and the close button', () => {
+    const step: Extract<ShopRentStep, { kind: 'approval' }> = { kind: 'approval', total: '14', confirmed: false, locked: true, onContinue: vi.fn(), onBack: vi.fn() }
+    render(<ShopRentDialog item={ITEM} step={step} onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('Your MANA approval is still confirming, so nothing was rented yet. Your rental is sent as soon as it confirms.')
+  })
+})
+
 describe('when the rent dialog shows the rent itself', () => {
   it('should say what it pays for and rent on Rent, which waits while it is under way', () => {
     const step: Extract<ShopRentStep, { kind: 'rent' }> = { kind: 'rent', details: DETAILS, days: 7, canRent: true, onRent: vi.fn(), onBack: vi.fn() }
@@ -170,6 +181,17 @@ describe('when the rent dialog shows the rent itself', () => {
     rerender(<ShopRentDialog item={ITEM} step={{ ...step, busy: 'Confirm the rental in your wallet.' }} onClose={() => {}} />)
     expect(screen.getByRole('status')).toHaveTextContent('Confirm the rental in your wallet.')
     expect(screen.getByRole('button', { name: /Rent/ })).toBeDisabled()
+  })
+
+  it('should hold Back and Rent once the rental was sent, and still close', () => {
+    const onClose = vi.fn()
+    const step: Extract<ShopRentStep, { kind: 'rent' }> = { kind: 'rent', details: DETAILS, days: 7, sent: true, canRent: true, onRent: vi.fn(), onBack: vi.fn() }
+    render(<ShopRentDialog item={ITEM} step={step} notice={<p>Your rental was sent.</p>} onClose={onClose} />)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Rent' })).toBeDisabled()
+    expect(screen.getByText('Your rental was sent.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalled()
   })
 })
 

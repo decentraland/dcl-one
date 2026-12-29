@@ -56,6 +56,13 @@ export function shortDateText(ms: number): string {
   return SHORT.format(new Date(ms));
 }
 
+const MEDIUM = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
+
+/** Such as "Dec 31, 2026". */
+export function mediumDateText(ms: number): string {
+  return MEDIUM.format(new Date(ms));
+}
+
 const RELATIVE = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
 const COUNTED = new Intl.RelativeTimeFormat("en-US", { numeric: "always" });
 

@@ -98,6 +98,8 @@ export type ShopRentStep =
       confirmed: boolean
       /** The approval's transaction, which View transaction opens. */
       txHref?: string
+      /** The rent goes on by itself once it confirms: Back is off and the dialog can't be closed meanwhile. */
+      locked?: boolean
       onContinue: () => void
     } & Back)
   | ({
@@ -107,6 +109,8 @@ export type ShopRentStep =
       days: number
       /** What it waits for while Rent is under way, such as "Confirm the rental in your wallet." */
       busy?: string
+      /** The rental was sent and goes on whatever the dialog does: Back and Rent are off, and it can still be closed. */
+      sent?: boolean
       canRent: boolean
       onRent: () => void
     } & Back)
@@ -265,10 +269,11 @@ export function ShopRentDialog({ item, step, balance, notice, onClose }: ShopRen
         </div>
       </Modal>
     )
-  const busy = (step.kind === 'confirm' || step.kind === 'rent') && step.busy !== undefined
+  const busy = ((step.kind === 'confirm' || step.kind === 'rent') && step.busy !== undefined) || (step.kind === 'approval' && step.locked === true)
+  const held = busy || (step.kind === 'rent' && step.sent === true)
   const at = AT[step.kind]
   const back = (label: 'Back' | 'Cancel', onClick: () => void) => (
-    <Button key="back" size="lg" viewport="responsive" variant="secondaryLight" disabled={busy} onClick={onClick}>
+    <Button key="back" size="lg" viewport="responsive" variant="secondaryLight" disabled={held} onClick={onClick}>
       {label}
     </Button>
   )
@@ -377,8 +382,9 @@ export function ShopRentDialog({ item, step, balance, notice, onClose }: ShopRen
               </Alert>
             ) : (
               <Alert tone="warning" role="status" icon={<Spinner variant="light" size={20} aria-hidden />}>
-                Your MANA approval is still confirming, so nothing was rented yet. We’ll keep checking here, and you can finish
-                your rental once it confirms.
+                {step.locked
+                  ? 'Your MANA approval is still confirming, so nothing was rented yet. Your rental is sent as soon as it confirms.'
+                  : 'Your MANA approval is still confirming, so nothing was rented yet. We’ll keep checking here, and you can finish your rental once it confirms.'}
               </Alert>
             )}
             {step.txHref ? (
@@ -412,7 +418,7 @@ export function ShopRentDialog({ item, step, balance, notice, onClose }: ShopRen
       )
       actions = [
         back('Back', step.onBack),
-        next('Rent', { disabled: !step.canRent || busy, loading: busy, onClick: step.onRent }, <GeneralCheck size={24} aria-hidden="true" />)
+        next('Rent', { disabled: !step.canRent || held, loading: busy, onClick: step.onRent }, <GeneralCheck size={24} aria-hidden="true" />)
       ]
       break
   }

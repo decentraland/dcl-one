@@ -30,6 +30,7 @@ import {
   claimAsset,
   generateECDSASignatureWithValidV,
   listingPeriods,
+  NOT_TAKEN,
   removeRental,
   RentalInputError,
   RentalUnavailableError,
@@ -387,6 +388,28 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(await out).toBeInstanceOf(RentalUnavailableError);
       expect(String((await out as Error).message)).toMatch(/The rental wasn't sent, and your MANA authorization stays\.$/);
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
+    it("says the listing expired, and that the authorization stays, when it expired while the approval confirmed", async () => {
+      let clock = Date.now();
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing())], writes: [erc20Abi, rentalsAbi] });
+      const rental = listing({ expiration: clock + 60_000 });
+      const out = acceptRentalListing({ ...input(wallet), rental, stopBeforeRent: true, now: () => clock, onStage: (s) => s === "approving" && (clock += 120_000) }).catch((e: unknown) => e);
+      expect(await out).toBeInstanceOf(RentalUnavailableError);
+      expect(String(((await out) as Error).message)).toBe("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays.");
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
+    it("says the authorization stays when what stops the rental comes after an approval of an earlier call", async () => {
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing(), { every: false })], writes: [erc20Abi, rentalsAbi] });
+      const out = acceptRentalListing({ ...input(wallet), approvedBefore: true }).catch((e: unknown) => e);
+      expect(String(((await out) as Error).message)).toBe(`${NOT_TAKEN} The rental wasn't sent, and your MANA authorization stays.`);
+      const lapsed = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing())], writes: [erc20Abi, rentalsAbi] });
+      let clock = Date.now();
+      const rental = listing({ expiration: clock + 60_000 });
+      const refused = acceptRentalListing({ ...input(lapsed), rental, approvedBefore: true, now: () => clock, onStage: (s) => s === "awaiting-confirmation" && (clock += 120_000) }).catch((e: unknown) => e);
+      expect(String(((await refused) as Error).message)).toBe("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays.");
+      expect(lapsed.sent).toHaveLength(0);
     });
   });
 

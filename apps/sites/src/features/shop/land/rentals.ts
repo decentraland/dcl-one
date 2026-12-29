@@ -359,6 +359,11 @@ export type AcceptRentalInput = TxInput & {
    * the tenant presses Rent for it, which calls this again (`acceptRentalListing` reads everything again then).
    */
   stopBeforeRent?: boolean;
+  /**
+   * The MANA approval of this rent went through in an earlier call (one that stopped before the rental): what stops the
+   * rental then says that the authorization stays.
+   */
+  approvedBefore?: boolean;
 };
 
 /** Where `stopBeforeRent` stopped: the approval this call sent and saw confirm, or null when the allowance already covered it. */
@@ -463,7 +468,10 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     if (e instanceof AllowanceClearedError && lapsed(e.cause)) return new AllowanceClearedError(new RentalUnavailableError(`${LISTING_EXPIRED} Nothing was sent.`));
     return e;
   };
-  await rentable("Nothing was sent.");
+  const stays = "The rental wasn't sent, and your MANA authorization stays.";
+  // Nothing sent yet by this call, but an earlier one's approval stays.
+  const before = input.approvedBefore ? stays : "Nothing was sent.";
+  await rentable(before);
   // The approval is one decision at a time, but not the spending after it: two rentals at once may both find the allowance
   // covers them, and the second's acceptListing reverts once the first spent it.
   const approval = await ensureAllowance(provider, {
@@ -477,15 +485,19 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     wait: input.wait,
     review,
     beforePrompt: async () => {
-      await Promise.all([rentable("Nothing was sent."), refuseReported(asset)]);
+      await Promise.all([rentable(before), refuseReported(asset)]);
     },
   }).catch((e: unknown) => {
     // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).
-    throw expired(e, "Nothing was sent.");
+    throw expired(e, before);
   });
-  const unsent = approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.";
+  const unsent = approval || input.approvedBefore ? stays : "The rental wasn't sent.";
   const fingerprint = await rentable(unsent);
-  if (input.stopBeforeRent) return { stopped: true, approval };
+  if (input.stopBeforeRent) {
+    // A listing that expired while its approval confirmed can't be rented: it says so now, not once Rent is pressed.
+    if (!listed()) throw new RentalUnavailableError(`${LISTING_EXPIRED} ${unsent}`);
+    return { stopped: true, approval };
+  }
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
   const hash = await send({ ...input, review }, data).catch((e: unknown) => {
     throw expired(e, unsent);
