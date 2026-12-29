@@ -286,7 +286,7 @@ describe('events: the calendar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     const retried = hud.driver.sentOf('getEvents').at(-1)!
     expect(retried.request).not.toBe(request.request)
-    expect(retried.from).toBe(request.from)
+    expect(retried.to).toBe(request.to)
     hud.driver.emit({ kind: 'events', request: retried.request, events: [eventAt('d', at(2, 18), { name: 'Late day' })] })
     expect(screen.getByRole('button', { name: 'Late day' })).toBeInTheDocument()
   })
@@ -394,7 +394,7 @@ describe('events: a day', () => {
     expect(screen.getByRole('heading', { name: 'Tomorrow (2)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Morning run' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Back to the calendar' }))
-    expect(hud.driver.sentOf('getEvents').filter((m) => m.list == null && m.from === calendarRange(today, 5).from).length).toBe(2)
+    expect(hud.driver.sentOf('getEvents').filter((m) => m.to === calendarRange(today, 5).to).length).toBe(2)
     expect(screen.getByRole('button', { name: 'Next days' })).toBeInTheDocument()
   })
 
@@ -414,7 +414,7 @@ describe('events: a day', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
     hud.driver.emit({ kind: 'events', request: hud.driver.last('getEvents')!.request, events: [], failed: true })
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(hud.driver.sentOf('getEvents').filter((m) => m.from === dayRange(addDays(today, 1)).from)).toHaveLength(2)
+    expect(hud.driver.sentOf('getEvents').filter((m) => m.to === dayRange(addDays(today, 1)).to)).toHaveLength(2)
   })
 
   it('has working buttons on its cards: the reminder, the calendar, share and the jump', async () => {
@@ -575,6 +575,34 @@ describe('events: the detail', () => {
     expect(url.searchParams.get('dates')).toBe(`${stamp(at(8, 18))}/${stamp(at(8, 20))}`)
     await userEvent.click(detail.getByRole('button', { name: 'Close event detail' }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('is the date that was pressed, on the calendar and on a day of its own, with its reminder on every date', async () => {
+    const daily = { ...weekly, name: 'Daily poker', live: true, next_start_at: at(0, 11).toISOString(), next_finish_at: at(0, 13).toISOString(), recurrent_dates: [at(0, 11), at(1, 11), at(2, 11)].map((d) => d.toISOString()) }
+    const hud = await openWith([daily], { live: [daily] })
+    const cards = (): HTMLElement[] => screen.getAllByRole('article', { name: 'Daily poker' })
+    expect(cards()).toHaveLength(3)
+    expect(within(cards()[0]).getByText('Started 1 hour ago')).toBeInTheDocument()
+    expect(within(cards()[2]).getByText('11:00AM')).toBeInTheDocument()
+    expect(within(cards()[2]).queryByRole('button', { name: /jump in/i })).toBeNull()
+    await userEvent.click(within(cards()[2]).getByRole('button', { name: 'Add to calendar' }))
+    const added = (): string | null => new URL(String(vi.mocked(window.open).mock.calls.at(-1)![0])).searchParams.get('dates')
+    expect(added()).toBe(`${stamp(at(2, 11))}/${stamp(at(2, 13))}`)
+
+    await userEvent.click(within(cards()[2]).getByRole('button', { name: 'Daily poker' }))
+    const detail = within(screen.getByRole('dialog', { name: 'Daily poker' }))
+    expect(detail.getByText('THU, SEP 10 @ 11:00AM')).toBeInTheDocument()
+    expect(detail.getAllByRole('button', { name: /from 11:00am to 01:00pm/ })).toHaveLength(3)
+    await userEvent.click(detail.getByRole('button', { name: 'Remind me' }))
+    expect(hud.driver.last('setEventAttending')).toEqual({ kind: 'setEventAttending', eventId: 'w', attending: true })
+    await userEvent.click(detail.getByRole('button', { name: 'Close event detail' }))
+    for (const later of cards().slice(1)) expect(within(later).getByRole('button', { name: 'Remind me' })).toHaveAttribute('aria-pressed', 'true')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    hud.driver.emit({ kind: 'events', request: hud.driver.last('getEvents')!.request, events: [daily] })
+    expect(screen.getByRole('heading', { name: 'Tomorrow (1)' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Daily poker' }))
+    expect(within(screen.getByRole('dialog', { name: 'Daily poker' })).getByText('WED, SEP 09 @ 11:00AM')).toBeInTheDocument()
   })
 
   it('jumps in from its place row, closing itself and the page', async () => {

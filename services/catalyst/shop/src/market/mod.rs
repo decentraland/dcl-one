@@ -111,6 +111,7 @@ pub mod listings;
 pub mod lists;
 pub mod mana_transfers;
 pub mod mirrors;
+pub mod moderation;
 pub mod names;
 pub mod neighbours;
 pub mod nft_index;
@@ -1188,6 +1189,11 @@ pub fn shop_admin_router(state: SharedState) -> Router {
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
         .route("/admin/moderation/flags", get(admin::list_flags))
+        .route("/admin/moderation/assets", get(admin::list_asset_flags))
+        .route(
+            "/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+            put(admin::set_asset_flag).delete(erase(admin::clear_asset_flag)),
+        )
         .route(
             "/admin/moderation/{kind}/{hash}/flag",
             post(admin::set_flag).delete(erase(admin::clear_flag)),
@@ -1460,6 +1466,8 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v2/catalog", get(catalog::get_catalog_v2))
         .route("/v3/catalog/shop", get(shop::get_shop_catalog))
         .route("/v3/catalog/legacy", get(shop::get_legacy_catalog))
+        .route("/v3/catalog/item-listings", get(shop::get_item_listings))
+        .route("/v3/catalog/token-resale", get(shop::get_token_resale))
         .route("/v3/catalog/unified", get(shop::get_unified_catalog))
         .route("/v3/catalog/items", get(items::get_catalog_items))
         .route("/v3/catalog/related", get(shop::get_related_catalog))
@@ -1569,6 +1577,11 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/indexes", get(get_index_status))
         .route("/v1/mana/transfers", get(mana_transfers::history))
         .route("/v1/admin/moderation/flags", get(admin::list_flags))
+        .route("/v1/admin/moderation/assets", get(admin::list_asset_flags))
+        .route(
+            "/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+            put(admin::set_asset_flag).delete(erase(admin::clear_asset_flag)),
+        )
         .route(
             "/v1/federation/bid",
             post(federation::place_bid).layer(DefaultBodyLimit::max(federation::MAX_BODY_BYTES)),
