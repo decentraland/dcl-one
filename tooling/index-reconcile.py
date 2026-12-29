@@ -414,6 +414,9 @@ def main():
     blocks = index.default_blocks if args.blocks is None else args.blocks
     if not 1 <= blocks <= index.max_blocks or args.to is not None and not 0 <= args.to < 2**63:
         parser.error("invalid sample bounds")
+    if sys.stdout is None:
+        # Started with stdout closed: print would drop the report without an error.
+        return EXIT["incomplete"]
     report = run(index, blocks, args.to)
     try:
         print(json.dumps(report, sort_keys=True), flush=True)

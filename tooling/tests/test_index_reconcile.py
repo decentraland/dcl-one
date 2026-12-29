@@ -384,6 +384,15 @@ class Reconcile(unittest.TestCase):
                                    capture_output=True, env={})
                 self.assertEqual((p.returncode, p.stderr), (3, b""))
 
+    def test_a_closed_stdout_stops_the_check_before_it_runs(self):
+        p = subprocess.run(["/bin/sh", "-c", 'exec "$@" >&-', "sh", sys.executable, TOOL],
+                           stderr=subprocess.PIPE, env={})
+        self.assertEqual((p.returncode, p.stderr), (3, b""))
+        with (patch.object(sys, "stdout", None), patch.object(sys, "argv", [str(TOOL)]),
+              patch.object(check, "run") as run):
+            self.assertEqual(check.main(), 3)
+        run.assert_not_called()
+
     def test_cli_rejects_unbounded_samples(self):
         for args in (["--blocks", "0"], ["--blocks", "65"], ["--to", "-1"], ["--to", str(2**63)],
                      ["--index", "land", "--blocks", "7201"], ["--index", "nft"],
