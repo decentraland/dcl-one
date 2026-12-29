@@ -40,6 +40,8 @@ let relayed: Hex[];
 /** What the relay answers a call; `accept` and `setApprovalForAll` by name. */
 let answer: (fn: string) => Response | Promise<Response>;
 let approved: boolean | typeof STALL;
+/** The transactions the network hasn't confirmed. */
+let unconfirmed: Set<string>;
 /** What the bidder holds and lets the marketplace take, in MANA wei; `down`: the reads fail. */
 let funds: { balance: bigint; allowance: bigint; down?: boolean };
 const EIGHT_MANA = 8n * 10n ** 18n;
@@ -52,7 +54,8 @@ const innerCall = (call: Hex) => {
   return decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: call }).args![1] as Hex });
 };
 const relayedCalls = () => relayed.map((call) => innerCall(call).functionName as string);
-const sent = () => new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }));
+const SENT = `0x${"e".repeat(64)}`;
+const sent = () => new Response(JSON.stringify({ ok: true, txHash: SENT }));
 const refused = (code: string, status = 400) => new Response(JSON.stringify({ ok: false, error: code, code, message: "refused", not_sent: true }), { status });
 
 beforeEach(() => {
@@ -63,6 +66,7 @@ beforeEach(() => {
   relayed = [];
   answer = sent;
   approved = true;
+  unconfirmed = new Set();
   funds = { balance: EIGHT_MANA, allowance: EIGHT_MANA };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (!String(url).endsWith("/transactions")) throw new Error(`unexpected fetch ${String(url)}`);
@@ -71,6 +75,7 @@ beforeEach(() => {
     return answer(innerCall(call).functionName as string);
   }) as typeof fetch;
   restoreChain = fakeChain({
+    pending: unconfirmed,
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
@@ -86,6 +91,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   restoreChain();
   globalThis.fetch = originalFetch;
@@ -129,7 +135,7 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
   const jacket = () => nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: owner?.() ?? wallet.address, ...(onSale ? { onSale: { price: MANA(9), tradeId: "own-1" } } : {}) });
   const offered = bid({ id: "b1", bidder: bidder.address, seller: wallet.address, expiresAt: ENDS, tradeContractAddress: MARKET, ...row });
   const listed = { ...jacket().order, marketplaceAddress: MARKET, expiresAt: ENDS };
-  mountShop({
+  const { setHost } = mountShop({
     path: PAGE,
     who: "web2",
     wallet,
@@ -142,7 +148,9 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
       { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? ((silent = true), new Promise<never>(() => undefined)) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
     ],
   });
-  return { wallet, reads: () => n, silent: () => silent };
+  /** The page takes the same account for a wallet's from here on. */
+  const asWallet = () => act(() => setHost({ walletKind: "web3" }));
+  return { wallet, asWallet, reads: () => n, silent: () => silent };
 }
 
 const review = async () => {
@@ -409,6 +417,60 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(await review());
       expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
       expect(screen.getByRole("dialog", { name: /^Permission not confirmed/ })).toBeInTheDocument();
+    });
+
+    it("should name the permission while the network hasn't confirmed it, with nothing accepted", async () => {
+      approved = false;
+      unconfirmed.add(SENT);
+      await open();
+      const confirm = await review();
+      // The network's answer is waited for minutes: the clock moves past that wait at once.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+      press(confirm);
+      await waitFor(() => expect(relayedCalls()).toEqual(["setApprovalForAll"]));
+      await act(() => vi.advanceTimersByTimeAsync(200_000));
+      expect(await screen.findByTestId("shop-accept-pending")).toHaveTextContent("Polygon hasn't confirmed the Marketplace's permission yet, so the offer wasn't accepted. Accept it once it does.");
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+    });
+
+    it("should no longer say that the permission stays once it was turned off before another try", async () => {
+      approved = false;
+      answer = (fn) => {
+        // Turned off elsewhere as the acceptance fails: the next review reads it as missing.
+        approved = fn !== "accept";
+        return approved ? sent() : refused("invalid_transaction");
+      };
+      await open();
+      press(await review());
+      expect(await screen.findByRole("alert")).toHaveTextContent(STAYS);
+      answer = () => refused("relay_disabled", 503);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByTestId("shop-accept-approval");
+      const again = await retype();
+      // One it gave is read again for a few seconds before it counts as missing.
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      press(again);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("no network fee isn't available right now.");
+      expect(alert).not.toHaveTextContent("stays on");
+      expect(relayedCalls()).toEqual(["setApprovalForAll", "accept", "setApprovalForAll"]);
+    });
+
+    it.each([
+      ["the permission", false, "Permission not confirmed", "We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Wait a few minutes before you try again."],
+      ["the acceptance", true, "Check My items", "We couldn't tell whether the offer for Neon Jacket was accepted. Wait a few minutes and check whether it's still in My items before you try again."],
+    ])("should keep an email account's words whatever the page takes it for by then, when it can't tell how %s went", async (_, given, title, text) => {
+      approved = given;
+      answer = () => {
+        throw new TypeError("Failed to fetch");
+      };
+      const { asWallet } = await open();
+      press(await review());
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent(text);
+      asWallet();
+      expect(screen.getByTestId("shop-accept-unknown")).toHaveTextContent(text);
+      expect(screen.getByRole("dialog", { name: new RegExp(`^${title}`) })).toBeInTheDocument();
     });
 
     it.each([

@@ -190,6 +190,19 @@ export function catalogRow(row: UnifiedListingRaw, onSale = true): RawCollection
   };
 }
 
+/** A `/v2/catalog` row of an item on Ethereum: nobody sells it new, and its cheapest copy on sale costs `mana`. */
+export function ethereumRow(itemId: string, name: string, mana: number | null) {
+  const wei = mana === null ? null : `${mana}${"0".repeat(18)}`;
+  return {
+    ...catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", itemId, name }, false),
+    price: "0",
+    minListingPrice: wei,
+    maxListingPrice: wei,
+    ...(wei ? { minListingPriceCurrency: "MANA", maxListingPriceCurrency: "MANA" } : {}),
+    listings: wei ? 1 : 0,
+  };
+}
+
 export const COLLECTION_META = { contractAddress: COLLECTION, name: "Nacho Collection", creator: CREATOR, size: 3, isOnSale: true, chainId: 137, network: "MATIC" };
 
 export const ITEM_META = {
@@ -262,6 +275,8 @@ export function defaultAnswers(): Record<string, (url: URL) => unknown> {
       const rows = [PRIMARY_WEARABLE, STORE_EMOTE, L1_MINT].map((r) => catalogRow(r, onSale !== "false"));
       return { data: rows, total: rows.length };
     },
+    // No item on Ethereum has a copy on sale.
+    "/v2/catalog": () => ({ data: [], total: 0 }),
     "/v3/catalog/trending": () => ({ data: [PRIMARY_WEARABLE, STORE_EMOTE] }),
     "/v3/catalog/related": () => ({ data: [STORE_EMOTE] }),
     "/v3/catalog/suggested": () => ({ data: [], personalized: false, algorithm: "fixture" }),

@@ -749,7 +749,12 @@ State, in every build:
   engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
   the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
-  section's reading. On the web each row also carries the source's reopen state:
+  section's reading. `appliedVolume` is the last volume sent to the player's output (its own
+  volume, the Streaming Volume and its distance gain; 0 outside its scene) and `appliedPanning`
+  the last panning, 0 (left) to 1 (right), null for a player that is not spatial.
+  `spatial` holds a spatial player's `minDistance` and `maxDistance`, else null. On the web each
+  row also carries `panningRefused` (the source could not be loaded with CORS, so it plays
+  unpanned) and the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
   source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),
   `retryGaveUp` and `lastError`. `clips` lists the scene `AudioSource`s (`clipCount` of them):
@@ -1032,7 +1037,8 @@ of the contract.
   invalid directive rejects the whole string. The debug panel's Log levels section shows both
   filters, applies directives and resets. The filter applies to every layer, so a filter that
   drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
-  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+  the profiler's spans, and one that drops `autopilot`, `perf_summary`, `scene_timing` or `perf`
+  drops benchmark log lines.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.

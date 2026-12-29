@@ -337,6 +337,29 @@ class WorldsMigrationCases:
         self.assertEqual(self.sql(db, '''SELECT email_verified_at IS NULL, email_updated_at
             FROM explore.event_profile_settings WHERE "user"='wallet';''').strip(), 't\t2026-02-01 00:00:00')
 
+    def test_event_import_clears_the_recurrence_check_of_the_rows_it_writes(self):
+        db = self.catalyst_db('worlds_fix_event_recurrence')
+        stage = """CREATE TEMP TABLE stage AS
+            SELECT id, 'Daily' AS name, at AS start_at, at + interval '9 days 1 hour' AS finish_at, at AS next_start_at,
+                at + interval '1 hour' AS next_finish_at, 3600000::bigint AS duration_ms, true AS recurrent,
+                false AS highlighted, false AS trending, true AS approved, NULL::text AS community_id,
+                'wallet' AS user_creator, 0 AS coordinates_x, 0 AS coordinates_y, '' AS description, at AS updated_at,
+                jsonb_build_object('recurrent_dates', (SELECT jsonb_agg(at + n * interval '1 day')
+                                                       FROM generate_series(0, 9) AS n)) AS raw
+            FROM unnest(ARRAY['imported', 'edited']) AS id, (SELECT timestamptz '2026-01-01 18:00:00Z' AS at) AS a;
+        """
+        load = self.migration_sql('events', 'event', 'load')
+        read = ('SELECT id, cardinality(recurrence_dates), recurrence_checked_at IS NULL'
+                ' FROM explore.event ORDER BY id;')
+        self.sql(db, stage + load)
+        self.assertEqual(self.sql(db, read).split(), ['edited', '10', 't', 'imported', '10', 't'])
+        # The node checked and extended both, and one was edited here.
+        self.sql(db, """UPDATE explore.event SET recurrence_checked_at = '2026-01-05',
+                raw = jsonb_set(raw, '{recurrent_dates,10}', '"2026-01-11T18:00:00Z"');
+            INSERT INTO explore.events_local (id, signer) VALUES ('edited', 'wallet');""")
+        self.sql(db, stage + load)
+        self.assertEqual(self.sql(db, read).split(), ['edited', '11', 'f', 'imported', '10', 't'])
+
     def test_event_browser_subscriptions_preserve_keys_and_first_import_time(self):
         from tooling.tests import migration_harness as harness
         db = self.catalyst_db('worlds_fix_subscriptions')

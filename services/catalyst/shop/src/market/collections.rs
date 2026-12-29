@@ -512,8 +512,9 @@ pub async fn list_collections(
         let p = next(&mut binds, u.clone());
         wheres.push(format!("urn = {p}"));
     }
+    let on_sale = super::moderation::store_sells_sql();
     if f.is_on_sale {
-        wheres.push("search_is_store_minter = true".to_string());
+        wheres.push(format!("{on_sale} = true"));
     }
     if let Some(n) = &f.name {
         let p = next(&mut binds, n.clone());
@@ -542,7 +543,7 @@ pub async fn list_collections(
     let offset_p = binds.len() + 2;
     let sql = format!(
         "SELECT contract_address, creator, name, urn, items_count, created_at, updated_at, reviewed_at, first_listed_at, \
-                search_is_store_minter, network, COUNT(*) OVER() AS total \
+                {on_sale} AS search_is_store_minter, network, COUNT(*) OVER() AS total \
          FROM shop.collections {where_sql} ORDER BY {order}, contract_address ASC LIMIT ${limit_p} OFFSET ${offset_p}"
     );
     let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));

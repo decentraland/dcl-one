@@ -34,7 +34,7 @@ import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { useGoneSignal } from "./useGoneSignal";
 import { txOutcome } from "./txText";
 import { REPORTED_LINE } from "../detail/reportedToken";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, LoadingBody, ProcessingBody, useLeaveHold } from "../checkout/components/CheckoutDialog";
 import { formatDate, manaNetworkOf, useShopAccountKind } from "../market/components/kit";
 import { DialogHint, SummaryRows, TokenAsset } from "../market/components/tokenDialog";
 import { reportShopFailure } from "../market/lib/failureReport";
@@ -286,7 +286,7 @@ function RentalListingDialog({
       onClose={onClose}
       tall={busy || step === "checking"}
       phase={busy ? "working" : step}
-      status={busy ? working : step === "checking" ? "Checking your wallet's approvals…" : ""}
+      status={busy ? working : step === "checking" ? "Checking your wallet's authorizations…" : ""}
       returnFocusRef={returnFocusRef}
     >
       {busy ? (
@@ -302,27 +302,28 @@ function RentalListingDialog({
       ) : step === "authorize" ? (
         <DialogBody>
           {item}
-          <DialogNote>
-            First allow the{" "}
+          <Alert tone="info" role="note">
+            First authorize the{" "}
             <Button variant="inline" href={addressHref(asset.chainId, landNetwork(asset.chainId).rentals)} target="_blank" rel="noreferrer">
               Rentals
             </Button>{" "}
             contract to move your {assetWord}. It has a network fee, and it&apos;s needed only once.
-          </DialogNote>
-          <DialogHint>When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.</DialogHint>
+            When a rental ends, you can claim your {assetWord} back, with a network fee, or list it for rent again for free.
+          </Alert>
           {alert}
           <DialogCtas>
             {cancel}
             <DialogButton variant="primary" disabled={reported} onClick={() => void authorize()}>
-              Allow
+              Authorize
             </DialogButton>
           </DialogCtas>
         </DialogBody>
       ) : step === "again" ? (
         <DialogBody>
           {item}
-          <DialogNote>List this {assetWord} for rent again, for free.</DialogNote>
-          <DialogHint>The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.</DialogHint>
+          <Alert tone="info" role="note">
+            List this {assetWord} for rent again, for free. The last tenant keeps deciding what is on it until it is rented again. To stop that, claim it back, with a network fee.
+          </Alert>
           {alert}
           <DialogCtas>
             {cancel}
@@ -427,7 +428,7 @@ function RentalListingDialog({
       ) : step === "editConfirm" ? (
         <DialogBody>
           {item}
-          <DialogNote>{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</DialogNote>
+          <Alert tone="info" role="note">{stepOneDone ? "The previous listing is removed. Sign the new one to finish." : "To change it, you first remove the previous listing and then sign the new one."}</Alert>
           <SummaryRows
             rows={[
               { label: "1. Remove", value: stepOneDone ? "Done" : "Network fee" },

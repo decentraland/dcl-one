@@ -197,28 +197,31 @@ pub fn is_known_type(kind: &str) -> bool {
 
 /// The stored document of a `PUT /subscription` body, or the refusal in the
 /// words of upstream's `userFriendlyErrorMessage` over `@dcl/schemas`
-/// `SubscriptionDetails` (ajv, all errors). Unlike upstream, a `message_type`
-/// may omit types (the store keeps their stored value) so a client built
-/// against an older type list is not refused; unknown types still are.
+/// `SubscriptionDetails` (ajv, all errors). Unlike upstream, a body may omit
+/// `ignore_all_email`, `ignore_all_in_app` and types of `message_type`: the
+/// store keeps their stored value, so a client can change one setting and one
+/// built against an older type list is not refused. Unknown types still are.
 /// Unknown top-level keys and channel keys are dropped, not stored.
 pub fn subscription_update(body: &Json) -> Result<Json, String> {
     let Some(obj) = body.as_object() else {
         // ajv's instancePath of the root is "", hence the double space.
         return Err("Invalid subscription.  must be object".to_string());
     };
-    let mut missing: Vec<&str> = ["ignore_all_email", "ignore_all_in_app", "message_type"]
-        .into_iter()
-        .filter(|f| !obj.contains_key(*f))
-        .collect();
+    let mut missing = Vec::new();
     let mut errors = Vec::new();
+    let mut details = serde_json::Map::new();
     for field in ["ignore_all_email", "ignore_all_in_app"] {
-        if obj.get(field).is_some_and(|v| !v.is_boolean()) {
-            errors.push(format!("{field} must be boolean"));
+        match obj.get(field) {
+            None => {}
+            Some(Json::Bool(flag)) => {
+                details.insert(field.to_string(), Json::Bool(*flag));
+            }
+            Some(_) => errors.push(format!("{field} must be boolean")),
         }
     }
     let mut message_type = serde_json::Map::new();
     match obj.get("message_type") {
-        None => {}
+        None => missing.push("message_type"),
         Some(Json::Object(mt)) => {
             if mt.keys().any(|k| !is_known_type(k)) {
                 errors.push("message_type must NOT have additional properties".to_string());
@@ -252,11 +255,8 @@ pub fn subscription_update(body: &Json) -> Result<Json, String> {
     if !errors.is_empty() {
         return Err(format!("Invalid subscription. {}", errors.join(", ")));
     }
-    Ok(serde_json::json!({
-        "ignore_all_email": obj["ignore_all_email"],
-        "ignore_all_in_app": obj["ignore_all_in_app"],
-        "message_type": message_type,
-    }))
+    details.insert("message_type".to_string(), Json::Object(message_type));
+    Ok(Json::Object(details))
 }
 
 pub fn default_message_type() -> Json {
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subscription_update_may_omit_types_but_not_misspell_them() {
+    fn a_subscription_update_may_omit_settings_but_not_misspell_them() {
         assert_eq!(
             subscription_update(&full_details()).unwrap(),
             full_details()
@@ -363,11 +363,21 @@ mod tests {
                 "message_type": { "bid_received": { "email": false, "in_app": true } } })
         );
 
+        let one_type =
+            json!({ "message_type": { "bid_received": { "email": false, "in_app": true } } });
+        assert_eq!(subscription_update(&one_type).unwrap(), one_type);
+        let one_flag = json!({ "ignore_all_in_app": true, "message_type": {} });
+        assert_eq!(subscription_update(&one_flag).unwrap(), one_flag);
+
         let cases = [
             (json!([]), "Invalid subscription.  must be object"),
             (
                 json!({ "ignore_all_email": false }),
-                "Invalid subscription. Missing required fields: ignore_all_in_app, message_type",
+                "Invalid subscription. Missing required fields: message_type",
+            ),
+            (
+                json!({ "ignore_all_email": null, "message_type": {} }),
+                "Invalid subscription. ignore_all_email must be boolean",
             ),
             (
                 json!({ "ignore_all_email": "no", "ignore_all_in_app": false, "message_type": {} }),

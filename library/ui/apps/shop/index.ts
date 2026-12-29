@@ -62,7 +62,7 @@ export { ShopCreditsAmount, ShopManaAmount } from './ShopCurrencyAmount'
 export { ShopBuyStatus, type ShopBuyStatusState } from './ShopBuyStatus'
 export { ShopNotFoundView } from './ShopNotFoundView'
 export { ShopPurchaseReceipt } from './ShopPurchaseReceipt'
-export { ShopConfetti, ShopJumpInIcon } from './ShopCelebration'
+export { ShopConfetti } from './ShopCelebration'
 export { prefetchShopQuery, useInfiniteShopQuery, useShopQuery } from './useShopQuery'
 export {
   ShopCollectionBadge,
@@ -114,6 +114,7 @@ export {
 } from './names/ShopNamesHero'
 export { ShopNamesWhy } from './names/ShopNamesWhy'
 export { ShopNameCardArt } from './names/ShopNameCardArt'
+export { ShopCreditsAdded } from './credits/ShopCreditsAdded'
 export { ShopCreditsCardArt } from './credits/ShopCreditsCardArt'
 export {
   NAME_PRICE_SLIDER_MAX,
@@ -125,7 +126,6 @@ export {
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
-export { ShopFlowBanner } from './ShopFlowBanner'
 export {
   ShopCataloguePrice,
   ShopCatalogueCreditsAmount,
@@ -133,15 +133,8 @@ export {
 } from './ShopCataloguePrice'
 export { ShopSaleTag } from './ShopSaleTag'
 export { ShopCartSummary, type CartSummaryProps } from './ShopCartSummary'
-export type { FlowTone } from './ShopFlowBanner'
 export { ShopPaymentCtas, type PaymentCtasProps } from './ShopPaymentCtas'
-export {
-  ShopManaGuidance,
-  type ShopManaGuidanceProps,
-  type GuidanceRevalidation
-} from './ShopManaGuidance'
 export { cardRarity } from './cardRarity'
-export { ShopPaymentChoice, type PaymentChoiceProps } from './ShopPaymentChoice'
 export {
   ShopPaymentMethodStep,
   type ShopPaymentMethodStepProps,
@@ -150,6 +143,8 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+// The green check in a circle, for an app's own finished purchase.
+export { default as shopCheckCircleUrl } from './assets/check-circle.svg'
 // The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
 // illustration slot takes the caller's artwork.
 export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
