@@ -2352,6 +2352,40 @@ fn redeploying_a_scene_changes_every_tile_over_it() {
 }
 
 #[test]
+fn a_late_parcel_answer_changes_cached_imposter_keys() {
+    let mut pointers = pointers_with(&[("old", &[(1, 2)])]);
+    let parcel = IVec2::new(1, 2);
+    for hash in [Some("updated"), None, Some("new")] {
+        let before = pointers.crc(parcel, 3).unwrap();
+        pointers.insert(
+            parcel,
+            hash.map_or(PointerResult::Nothing, |hash| PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            }),
+        );
+        assert_ne!(pointers.crc(parcel, 3), Some(before));
+        assert_eq!(pointers.crc(parcel, 0), Some(hash.map_or(0, scene_key)));
+    }
+}
+
+#[test]
+fn expanding_the_realm_moves_cached_tile_origins() {
+    let mut pointers = pointers_with(&[("old", &[(0, 0)])]);
+    let old = pointers.crc(IVec2::ZERO, 1);
+    let parcel = IVec2::new(-2, 0);
+    pointers.insert(
+        parcel,
+        PointerResult::Exists {
+            hash: "new".to_owned(),
+            urn: None,
+        },
+    );
+    assert_ne!(pointers.crc(parcel, 1), old);
+    assert_eq!(pointers.crc(IVec2::ZERO, 1), old);
+}
+
+#[test]
 fn swapping_two_scenes_changes_the_tile() {
     let mut a = pointers_with(&[("one", &[(1, 0)]), ("two", &[(2, 0)])]);
     let mut b = pointers_with(&[("two", &[(1, 0)]), ("one", &[(2, 0)])]);
