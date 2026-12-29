@@ -74,9 +74,7 @@
   --shop-modal: var(--dcl-brand-purple-dark); /* the New Shop's dialogs (Buy Item, Purchase successful…) */
   /* A Shop dialog's body text, its balance's label and a checkbox's border. */
   --shop-gray: var(--dcl-neutrals-gray);
-  /* The design system's explorer-modal glows and the item card's SMART badge. */
-  --shop-modal-glow-top: rgba(255, 75, 237, 0.3);
-  --shop-modal-glow-bottom: rgba(255, 75, 237, 0.42);
+  /* The item card's SMART badge. */
   --shop-smart: linear-gradient(180deg, #fb2bff 0%, #af2ade 100%);
   --shop-option: var(--dcl-transparencies-white-10); /* a payment option (Transparencies/White 10) */
   --shop-option-on: var(--dcl-transparencies-white-20); /* a payment option picked or hovered (Transparencies/White 20) */

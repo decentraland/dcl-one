@@ -1,4 +1,5 @@
 .panel {
+  composes: modalGlow from '../../foundations/modal-glow.module.css';
   border-radius: var(--dcl-radius-xl);
   position: relative;
   flex: none;
@@ -6,10 +7,7 @@
   height: 850px;
   max-height: 100%;
   overflow: hidden;
-  background:
-    radial-gradient(62% 45% at 92% -12%, rgba(255, 75, 237, 0.3), transparent),
-    radial-gradient(85% 30% at 50% 112%, rgba(255, 75, 237, 0.42), transparent),
-    var(--dcl-brand-purple-dark);
+  background: var(--dcl-gradient-modal-glow), var(--dcl-brand-purple-dark);
   color: var(--dcl-neutrals-snow);
   font-weight: 400;
   font-family: Inter, system-ui, sans-serif;

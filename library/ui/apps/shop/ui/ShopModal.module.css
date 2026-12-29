@@ -2,6 +2,7 @@
    Brand/Purple Dark under its two pink glows (the design's radial gradients, sized to the card as they stretch with it).
    At most its container's height less 40px (the HUD dialog card's limit): the card clips, and its scroll area scrolls. */
 .modal {
+  composes: modalGlow from '../../../foundations/modal-glow.module.css';
   position: relative;
   box-sizing: border-box;
   display: flex;
@@ -11,10 +12,7 @@
   max-height: calc(100% - 40px);
   overflow: hidden;
   border-radius: var(--r-xl);
-  background:
-    radial-gradient(62% 45% at 92% -12%, var(--shop-modal-glow-top) 0%, transparent 100%),
-    radial-gradient(85% 30% at 50% 112%, var(--shop-modal-glow-bottom) 0%, transparent 100%),
-    var(--shop-modal);
+  background: var(--dcl-gradient-modal-glow), var(--shop-modal);
   color: var(--text);
 }
 

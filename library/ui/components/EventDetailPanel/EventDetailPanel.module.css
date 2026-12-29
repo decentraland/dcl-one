@@ -1,7 +1,8 @@
 /* The event-info panel: a picture hero with the event's actions over a scrim, then its description, dates and
-   place, all in one scroller under a pinned close button. The panel's two glows have no foundation token. */
+   place, all in one scroller under a pinned close button. */
 @layer dcl.components {
   .panel {
+    composes: modalGlow from '../../foundations/modal-glow.module.css';
     border-radius: var(--dcl-radius-xl);
     position: relative;
     flex: none;
@@ -9,10 +10,7 @@
     height: 937px;
     max-height: 100%;
     overflow: hidden;
-    background:
-      radial-gradient(62% 45% at 92% -12%, rgba(255, 75, 237, 0.3), transparent),
-      radial-gradient(85% 30% at 50% 112%, rgba(255, 75, 237, 0.42), transparent),
-      var(--dcl-brand-purple-dark);
+    background: var(--dcl-gradient-modal-glow), var(--dcl-brand-purple-dark);
     color: var(--dcl-text-primary, #fcfcfc);
     font-family: Inter, system-ui, sans-serif;
     font-weight: 400;

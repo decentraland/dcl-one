@@ -42,6 +42,23 @@ describe('when a consumer loads shared foundations', () => {
     })
   })
 
+  describe('and a dialog composes the Modal Glow', () => {
+    let glow: string
+
+    beforeEach(async () => {
+      glow = await readFile(path.join(foundationRoot, 'modal-glow.module.css'), 'utf8')
+    })
+
+    it("should give the design's two mythic glows, at 30% and 42%", () => {
+      expect(glow).toMatch(
+        /radial-gradient\(\s*62% 45% at 92% -12%,\s*color-mix\(in srgb, var\(--dcl-rarities-mythic\) 30%/
+      )
+      expect(glow).toMatch(
+        /radial-gradient\(\s*85% 30% at 50% 112%,\s*color-mix\(in srgb, var\(--dcl-rarities-mythic\) 42%/
+      )
+    })
+  })
+
   describe('and shipped foundation code is inspected', () => {
     let files: string[]
 
@@ -65,7 +82,8 @@ describe('when a consumer loads shared foundations', () => {
     'spacing/spacing.css',
     'layout/layout.css',
     'typography/inter.css',
-    'typography/text-styles.module.css'
+    'typography/text-styles.module.css',
+    'modal-glow.module.css'
   ])('and the stylesheet is %s', (file) => {
     let source: string
 

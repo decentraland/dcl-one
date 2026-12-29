@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "portInputHash": "f98148e33fea84ce4727d6f7e0a0f09ab032f0b08b5b2cd33aa1fa046549499b",
+  "portInputHash": "10dee0631a14a3e723ebdde9d3863e697f4269268404a08d3059ad3ad5ea3035",
   "fdsRevision": "9c6dfbe61b2c218ff0b820841aac722df4ebd8aa",
   "snapshotRevision": "9c6dfbe61b2c218ff0b820841aac722df4ebd8aa",
   "checks": {
@@ -10,7 +10,7 @@
     },
     "deviations": {
       "result": "pass",
-      "detail": "475 tooling pins, 40 foundation origins and 2 component outputs pass the common guard"
+      "detail": "475 tooling pins, 41 foundation origins and 2 component outputs pass the common guard"
     },
     "diff": {
       "result": "pass",
@@ -30,7 +30,7 @@
     },
     "install": {
       "result": "pass",
-      "detail": "Private and canonical installs reproduce 40 foundation and 2 component files with no-op repeats"
+      "detail": "Private and canonical installs reproduce 41 foundation and 2 component files with no-op repeats"
     }
   }
 }

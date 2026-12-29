@@ -1,14 +1,10 @@
 /* Figma `web-modal/no-title-bar/image/two-buttons/desktop` in `Land list · modal MANA`: 600px wide,
- * 48px above and 24px around, 24px between the text, the action and the checkbox, on the brand purple
- * with the "Modal Glow" pink (the mythic rarity's #ff4bed) at the top right and the bottom centre. */
+ * 48px above and 24px around, 24px between the text, the action and the checkbox,
+ * on the shared Modal's own surface. */
 .modal {
   width: min(600px, calc(100vw - var(--dcl-space-32)));
   padding: var(--dcl-space-48) var(--dcl-space-24) var(--dcl-space-24);
   border-top: 1px solid var(--dcl-transparencies-white-10);
-  background:
-    radial-gradient(62% 45% at 92% -12%, color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent), transparent),
-    radial-gradient(85% 30% at 50% 112%, color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent), transparent),
-    var(--dcl-brand-purple-dark);
 }
 
 .modal[open] {
