@@ -22,7 +22,7 @@ export function PriceTag({
   coin?: 'mark' | 'full'
   network?: 'ethereum' | 'polygon'
 }): React.JSX.Element {
-  const manaMark = <ShopManaMark size={size} network={network} />
+  const manaMark = <ShopManaMark size={size} network={network} className={styles.mark} />
   switch (price.kind) {
     case 'credits':
       return (
@@ -41,7 +41,7 @@ export function PriceTag({
       // The exact amount, grouped, as the web Shop's card shows it: a cut figure would show 0.001 MANA as 0.
       const exact = formatMana(price.mana, { group: true })
       return (
-        <span title={`${exact} MANA`}>
+        <span className={styles.amount} title={`${exact} MANA`}>
           {manaMark}
           {exact}
         </span>

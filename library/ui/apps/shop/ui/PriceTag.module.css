@@ -16,3 +16,11 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* An exact MANA amount can be longer than its card or panel is wide (a copy resold for a few wei has 18 decimals): it
+   goes on over more lines rather than past the edge, every digit kept, the mark before it at its own size. */
+.amount {
+  overflow-wrap: anywhere;
+}
+.mark {
+  flex: none;
+}
