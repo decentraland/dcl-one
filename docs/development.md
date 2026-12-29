@@ -422,7 +422,12 @@ Locally, set it only for a checkout whose `.cache/dev/postgres` does not exist y
 
 The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
-targets plus the required inventory checks. It skips unassigned Catalyst library
+targets plus the required inventory checks. In the three Linux shards of a
+pull request, each mandatory test inventory has one owner, chosen by target
+kind and name before compilation. All three still check the two provisioned
+Archipelago targets. The assignment of tests to run stays the same. Other
+matrix sizes, macOS, pushes and local runs keep the full inventory on each
+shard. The build skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
 The provisioned Archipelago tests take a fixed
 time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,

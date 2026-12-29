@@ -1125,13 +1125,78 @@ class InventoryTests(unittest.TestCase):
             build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
                                           selected={"required"}, kind="test")
 
+    @staticmethod
+    def matrix_env(index, total=3):
+        return dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request", RUNNER_OS="Linux",
+                    CATALYST_TEST_SHARD=f"{index}/{total}", CATALYST_TEST_PROVISIONED_SHARD="1")
+
+    def test_matrix_inventory_covers_every_target_and_keeps_external_checks(self):
+        manifest = json.loads((ROOT / "tooling/dev-regressions.json").read_text())
+        required = set(manifest["catalyst"]) | set(manifest["unix"]) | {"extra_test"}
+        pinned = {(name, kind) for name, kind, _ in guard.EXTERNAL}
+        expected = guard.external_targets() | {(name, "test") for name in required}
+        for total in (1, 2, 3, 6, 8, 9):
+            seen = []
+            for index in range(1, total + 1):
+                env = self.matrix_env(index, total)
+                with mock.patch.dict(os.environ, env, clear=True):
+                    selected = guard.inventory_targets(required)
+                    self.assertLessEqual(pinned, selected)
+                    self.assertEqual(selected & guard.external_targets(), guard.inventory_targets())
+                    if total == 3:
+                        seen.extend(selected - pinned)
+                        self.assertLess(len(selected), len(expected))
+                    else:
+                        self.assertEqual(selected, expected)
+            if total == 3:
+                self.assertCountEqual(seen, expected - pinned)
+
+    def test_inventory_fallback_and_invalid_matrix(self):
+        extra = {("future_integration", "test")}
+        matrix = self.matrix_env(2)
+        for env in ({}, dict(matrix, RUNNER_OS="macOS"), dict(matrix, GITHUB_EVENT_NAME="push"),
+                    dict(matrix, GITHUB_EVENT_NAME="workflow_dispatch"), {"CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "1"},
+                    dict(matrix, CATALYST_TEST_PROVISIONED_SHARD="")):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(guard.inventory_targets(["future_integration"]), guard.external_targets() | extra)
+        with mock.patch.dict(os.environ, self.matrix_env(4), clear=True):
+            with self.assertRaisesRegex(ValueError, "CATALYST_TEST_SHARD"):
+                guard.inventory_targets()
+
+    def test_matrix_inventory_rejects_missing_ignored_or_renamed_tests_on_owner(self):
+        for failure, normal, ignored in [
+            ("ignored", "needed: test\n", "needed: test\n"),
+            ("absent", "renamed: test\n", ""),
+            ("missing required target", None, None),
+        ]:
+            targets = {"sample": "fixture"} if normal else {}
+            checked = []
+            for index in range(1, 4):
+                env = self.matrix_env(index)
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(guard, "regression_targets", return_value=targets), \
+                        mock.patch.object(guard, "run", side_effect=[normal, ignored]):
+                    try:
+                        guard.check_regression_inventory({"sample": ["needed"]})
+                    except ValueError as error:
+                        self.assertIn(failure, str(error))
+                        checked.append(index)
+            self.assertEqual(len(checked), 1)
+
     def test_provisioned_build_keeps_every_required_target(self):
-        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
-                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
-            self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
-        command = planner.call_args.args[0]
-        self.assertEqual(set(command[command.index("--") + 1:]),
-                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
+        for actions in (False, True):
+            for index in range(1, 4):
+                env = {"CATALYST_TEST_SHARD": f"{index}/3", guard.EXTERNAL_SHARD: "1"}
+                if actions:
+                    env.update(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request", RUNNER_OS="Linux")
+                with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
+                    expected = guard.inventory_targets() if actions else guard.external_targets()
+                    self.assertEqual(guard.provisioned_selection(),
+                                     [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
+                    command = planner.call_args.args[0]
+                    self.assertEqual(set(command[command.index("--") + 1:]),
+                                     {f"{kind}/{name}" for name, kind in expected} | {"lib/dcl_auth"})
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
