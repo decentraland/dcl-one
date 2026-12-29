@@ -854,6 +854,9 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
   });
 
   describe("with copies on resale, by network", () => {
+    /** Each read of the earlier order book. */
+    const listed = vi.fn();
+    beforeEach(() => listed.mockClear());
     const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly string[] = []) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
@@ -871,7 +874,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
             return { data, total: data.length };
           },
           "/v1/items": { data: [{ ...ITEM_META, ...chain }], total: 1 },
-          "/v1/orders": { data: orders.map((owner, i) => ({ id: `order-${i}`, tokenId: String(90 + i), owner, contractAddress: COLLECTION, price: "1000000000000000000", expiresAt: null })), total: orders.length },
+          "/v1/orders": () => (listed(), { data: orders.map((owner, i) => ({ id: `order-${i}`, tokenId: String(90 + i), owner, contractAddress: COLLECTION, price: "1000000000000000000", expiresAt: null })), total: orders.length }),
         },
       });
     };
@@ -931,21 +934,62 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     });
 
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
+    const EARLIER_ME = ME.toUpperCase().replace("0X", "0x");
     it.each([
-      ["the only copy listed is theirs", ETHEREUM, [ME], [], "View listings", "secondary", "No new copies are for sale."],
-      ["the only one is theirs, in the earlier order book", ETHEREUM, [], [ME.toUpperCase().replace("0X", "0x")], "View listings", "secondary", "No new copies are for sale."],
-      ["someone else lists one too", ETHEREUM, [ME, OTHER], [], "Buy resale", "primary", "No new copies are for sale. You can buy one from its owners."],
-      ["someone else's is in the earlier order book", ETHEREUM, [ME], [OTHER], "Buy resale", "primary", "No new copies are for sale. You can buy one from its owners."],
-      ["the only copy listed is theirs, on Polygon", MATIC, [ME], [], "View listings", "text", "This item isn't listed for sale right now. Get notified when it becomes available."],
-    ] as const)("should offer a purchase only of someone else's copy: %s", async (_, chain, sellers, orders, label, variant, text) => {
+      ["one, on Ethereum", ETHEREUM, [ME], [], "primary", "The only copy on sale is yours.", "No new copies are for sale."],
+      ["one in the earlier order book", ETHEREUM, [], [EARLIER_ME], "primary", "The only copy on sale is yours.", "No new copies are for sale."],
+      ["one in each", ETHEREUM, [ME], [EARLIER_ME], "primary", "The only copies on sale are yours.", "No new copies are for sale."],
+      ["one, on Polygon", MATIC, [ME], [], "text", "The only copy on sale is yours.", "This item isn't listed for sale right now. Get notified when it becomes available."],
+    ] as const)("should turn Buy resale off, and say why, while every copy on sale is the visitor's own: %s", async (_, chain, sellers, orders, variant, reason, text) => {
       show(chain, true, "web3", undefined, sellers, orders);
-      const button = await screen.findByRole("button", { name: label });
-      expect(button).toBe(screen.getByTestId("buy-resale"));
+      const button = await screen.findByRole("button", { name: "Buy resale" });
       expect(red(button)).toBe(variant);
-      expect(!!button.querySelector("svg")).toBe(label === "Buy resale");
+      expect(button.querySelector("svg")).not.toBeNull();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(reason);
+      expect(screen.getByTestId("cta-make-offer").compareDocumentPosition(screen.getByText(reason))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(hint()).toBe(text);
+      fireEvent.click(screen.getByRole("tab", { name: /Owners/ }));
+      fireEvent.click(button);
+      expect(screen.getByRole("tab", { name: /Owners/ })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it.each([
+      ["lists one too", [ME, OTHER], []],
+      ["has one in the earlier order book", [ME], [OTHER]],
+    ] as const)("should offer a purchase once someone else %s", async (_, sellers, orders) => {
+      show(ETHEREUM, true, "web3", undefined, sellers, orders);
+      const button = await screen.findByRole("button", { name: "Buy resale" });
+      expect(red(button)).toBe("primary");
+      expect(button).not.toHaveAttribute("aria-disabled");
+      expect(button).not.toHaveAccessibleDescription();
+      expect(screen.queryByText(/on sale (is|are) yours/)).toBeNull();
+      expect(hint()).toBe("No new copies are for sale. You can buy one from its owners.");
       fireEvent.click(button);
       expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["Ethereum", ETHEREUM],
+      ["Polygon", MATIC],
+    ] as const)("should say nothing of the visitor's own copy until both lists are read, on %s", async (_, chain) => {
+      let answer = () => {};
+      show(chain, true, "web3", new Promise<void>((resolve) => (answer = resolve)), [OTHER], [ME]);
+      await screen.findByTestId("detail-not-for-sale");
+      await waitFor(() => expect(listed).toHaveBeenCalled());
+      await act(async () => {});
+      expect(screen.queryByTestId("buy-resale")).toBeNull();
+      expect(screen.queryByText(/on sale (is|are) yours/)).toBeNull();
+      expect(!!screen.queryByTestId("resales-loading")).toBe(chain === ETHEREUM);
+      await act(async () => answer());
+      expect(await screen.findByTestId("buy-resale")).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("should still lead to the list while part of it couldn't be read: someone else's copy may be there", async () => {
+      show(ETHEREUM, "unread", "web3", undefined, [], [ME]);
+      const button = await screen.findByTestId("buy-resale");
+      expect(button).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByText(/on sale (is|are) yours/)).toBeNull();
     });
 
     it("should keep Notify me first on Polygon, and Buy resale as a link under it", async () => {
