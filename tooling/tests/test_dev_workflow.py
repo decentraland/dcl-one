@@ -99,7 +99,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             prepare(enough, enough)
             self.assertTrue((link / 'keep').is_file())
             self.assertEqual(len(list(shm.iterdir())), 1)
-            self.assertEqual((root / 'exports').read_text().splitlines(), ['CATALYST_TEST_BATCHES=1'])
+            self.assertEqual((root / 'exports').read_text().splitlines(), ['CATALYST_TEST_BATCHES=1', 'CATALYST_TEST_JOBS=2'])
 
 
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
