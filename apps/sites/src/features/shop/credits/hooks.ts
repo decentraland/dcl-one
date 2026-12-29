@@ -5,9 +5,8 @@
 // sweep, 15 s cadence otherwise) and refetched on focus while held; an ordinary session never polls.
 
 import { useQuery } from "@tanstack/react-query";
-import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 
-import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
+import { manaBalanceQuery } from "@/data/lib/shop/mana-balance";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { settlementChainId } from "@dcl/one-ui/apps/shop/checkout/chain/config";
 import { gaslessEnabled } from "@/data/lib/shop/checkout/chain/config";
@@ -49,18 +48,10 @@ export function useCreditPacks(): { packs: CreditPack[]; isLoading: boolean; isE
   return { packs, isLoading: isLoading && data === undefined, isError };
 }
 
-/**
- * MANA the account holds on one chain (the settlement chain by default), over our RPC. A read the RPC never answers fails
- * after a while, as one it refuses: what waits for the balance says so, and can read it again.
- */
+/** MANA the account holds on one chain (the settlement chain by default), over our RPC. */
 export function useManaBalance(address: string | null | undefined, chainId: number = settlementChainId()) {
   const { reader } = useShopServices();
-  return useQuery({
-    queryKey: manaBalanceKey(address, chainId),
-    enabled: !!address,
-    staleTime: 30_000,
-    queryFn: () => bounded(readManaBalanceWei(address!, chainId, reader), READ_TIMEOUT_MS),
-  });
+  return useQuery({ ...manaBalanceQuery(address, chainId, reader), staleTime: 30_000 });
 }
 
 /** Whether MANA purchases go through the relay: the services' setting, else the deployment's, as the MANA rail reads it. */

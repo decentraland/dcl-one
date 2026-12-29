@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, demoIdentity, DemoShell } from "../../checkout/demo";
@@ -543,6 +543,41 @@ describe("LegacyOrderBuy from the keyboard and to a screen reader", () => {
     asksNothing();
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     expect(executeLegacyOrder).toHaveBeenCalledOnce();
+  });
+
+  it("an old balance that covers the price waits for its new read before Buy can start", async () => {
+    vi.mocked(executeLegacyOrder).mockClear();
+    let answer = () => Promise.resolve();
+    const dialog = open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    const again = held<void>();
+    answer = () => again.promise;
+    // As a balance read more than half a minute ago is when the dialog opens: still shown, and being read again.
+    act(() => void pageQueries!.setQueryData(balance, 2n * 10n ** 18n, { updatedAt: Date.now() - 31_000 }));
+    act(() => void pageQueries!.refetchQueries({ queryKey: balance }));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    await vi.waitFor(() => expect(screen.getByTestId("legacy-order-buy-status")).toHaveTextContent("Checking your MANA balance…"));
+    expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Polygon.");
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    asksNothing();
+    await act(async () => again.settle());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(executeLegacyOrder).toHaveBeenCalledOnce();
+  });
+
+  it("offline, says at once that the balance can't be read, and reads it once back online", async () => {
+    onTestFinished(() => onlineManager.setOnline(true));
+    onlineManager.setOnline(false);
+    open({ mana: () => (onlineManager.isOnline() ? Promise.resolve() : Promise.reject(new Error("Failed to fetch"))) });
+    expect(await screen.findByTestId("mana-unread")).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    asksNothing();
+    act(() => onlineManager.setOnline(true));
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    expect(screen.queryByTestId("mana-unread")).toBeNull();
   });
 
   it("a balance read before, then failing to be read again, stops covering the price", async () => {

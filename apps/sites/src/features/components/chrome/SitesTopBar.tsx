@@ -36,11 +36,10 @@ import { chainLabel } from "@shop/model/chain";
 import { BELOW_HUNDREDTH, isBelowHundredth, manaToHundredths } from "@/data/lib/account/wallet";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
-import { bounded, READ_TIMEOUT_MS } from "@web-core/bounded";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { formatMana } from "@shop/checkout/lib/mana-format";
 import { useQuery } from "@tanstack/react-query";
-import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
+import { manaBalanceQuery } from "@/data/lib/shop/mana-balance";
 import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { useWalletAccount, useWalletChain } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -176,16 +175,13 @@ function ProfileNetwork({ provider, label, ethereum, polygon }: { provider: Eip1
   );
 }
 
-function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<ChainReader, "call">) {
+function headerManaQuery(account: string | null, chainId: number, reader: Pick<ChainReader, "call">) {
   return {
-    queryKey: manaBalanceKey(account, chainId),
-    enabled: account !== null,
+    ...manaBalanceQuery(account, chainId, reader),
     // The header reads it on every page, so a read stays fresh for five minutes, a focus included. A Shop purchase, a
     // creator publish and an accepted bid invalidate the key at once; MANA that moves anywhere else (a NAME claim, a
     // rental, a transfer from outside the app) shows on the first focus after those five minutes.
     staleTime: 5 * 60_000,
-    // Bounded: a Shop purchase that waits for this balance shares the read under way, and says when it never answers.
-    queryFn: () => bounded(readManaBalanceWei(account!, chainId, reader), READ_TIMEOUT_MS),
   };
 }
 
@@ -260,8 +256,8 @@ export default function SitesTopBar({
   const chainEnvironment = shopChainEnvironment();
   const ethereum = selectEthereumChain(chainEnvironment);
   const polygon = selectSettlementChain(chainEnvironment);
-  const { data: mana } = useQuery(manaBalanceQuery(headerManaAccount, ethereum, manaReader));
-  const { data: polygonMana } = useQuery(manaBalanceQuery(headerManaAccount, polygon, manaReader));
+  const { data: mana } = useQuery(headerManaQuery(headerManaAccount, ethereum, manaReader));
+  const { data: polygonMana } = useQuery(headerManaQuery(headerManaAccount, polygon, manaReader));
   const manaFormat = useMemo(() => {
     try {
       return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });

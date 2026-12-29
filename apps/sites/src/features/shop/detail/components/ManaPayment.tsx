@@ -14,7 +14,7 @@ export type ManaPayment = {
   covers: boolean;
   /** The balance, when it was read and is less than the price. */
   short: ManaWei | null;
-  /** The balance is being read, for the first time or again after a read that failed. */
+  /** The balance is being read: for the first time, again after a read that failed, or again because it is no longer fresh. */
   reading: boolean;
   failed: boolean;
   retry(): void;
@@ -25,11 +25,14 @@ export function useManaPayment(account: string | null, chainId: ChainId, price: 
   const balance = useManaBalance(account, chainId);
   const read = balance.isSuccess ? (balance.data as ManaWei) : null;
   const failed = balance.isError && !balance.isFetching;
+  const enough = read !== null && read >= price;
+  // An old balance that covered the price may not any more: it starts nothing until its new read answers.
+  const rechecking = balance.isStale && balance.isFetching;
   return {
     held: read,
-    covers: read !== null && read >= price,
-    short: read !== null && read < price ? read : null,
-    reading: !!account && read === null && !failed,
+    covers: enough && !rechecking,
+    short: read !== null && !enough ? read : null,
+    reading: !!account && !failed && (read === null || (enough && rechecking)),
     failed,
     retry: () => void balance.refetch(),
   };

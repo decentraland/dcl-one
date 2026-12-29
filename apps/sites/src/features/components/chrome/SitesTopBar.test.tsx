@@ -1442,6 +1442,40 @@ describe("when the network never answers the header's MANA reads", () => {
   it("should end them as failed, so nothing waits for them for good", async () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS)));
     expect(reads()).toEqual(["error", "error"]);
+    // Each request can be let go too, rather than left open behind the next try.
+    for (const [, , , signal] of callBalance.mock.calls) expect(signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe("when the browser is offline while the header reads its MANA balances", () => {
+  let queries: QueryClient | null = null;
+  function Probe() {
+    queries = useQueryClient();
+    return null;
+  }
+  const reads = () => queries!.getQueryCache().findAll({ queryKey: [MANA_BALANCE_QUERY_KEY] }).filter((query) => query.isActive()).map(({ state }) => `${state.status} ${state.fetchStatus}`);
+
+  beforeEach(() => {
+    const request = vi.fn(async ({ method }: { method: string }) => (method === "eth_accounts" ? [checksummedAccount] : "0x1"));
+    vi.stubGlobal("ethereum", { ...walletEvents(), request });
+    recordSignIn(shopAccount, "web3");
+    callBalance.mockRejectedValue(new Error("Failed to fetch"));
+    onlineManager.setOnline(false);
+    render(
+      <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
+        <Probe />
+        <SitesTopBar active="shop" />
+      </Host>,
+    );
+  });
+
+  afterEach(() => {
+    onlineManager.setOnline(true);
+  });
+
+  // A Shop purchase shares the header's read: one held until the browser is back online would keep it waiting, untold.
+  it("should end them as failed instead of holding them", async () => {
+    await waitFor(() => expect(reads()).toEqual(["error idle", "error idle"]));
   });
 });
 
