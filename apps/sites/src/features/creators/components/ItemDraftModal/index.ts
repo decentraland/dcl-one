@@ -2,3 +2,4 @@
 export { BodyShapePicker } from './BodyShapePicker'
 export { DraftPreviewPane } from './DraftPreviewPane'
 export { DraftProcessor } from './DraftProcessor'
+export { pickRadioWithKeys } from './radioKeys'

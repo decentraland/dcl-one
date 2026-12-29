@@ -46,25 +46,25 @@
 
 .thumbnail {
   flex: none;
-  width: 46px;
-  height: 46px;
-  border-radius: var(--radius-chip);
+  width: 48px;
+  height: 48px;
+  border-radius: var(--dcl-radius-sm);
 }
 
 .subjectText {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
-  line-height: 1.57;
+  line-height: 1.5;
 }
 
 .subjectName {
   overflow: hidden;
   color: var(--dcl-neutrals-snow);
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -73,7 +73,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  color: var(--dcl-neutrals-gray);
+  color: var(--dcl-neutrals-silver);
   font-size: 12px;
 }
 
@@ -120,22 +120,21 @@
   align-items: flex-start;
   gap: 8px;
   padding: 12px 8px;
-  border: 1px solid transparent;
   border-radius: var(--dcl-radius-sm);
   background: var(--color-warning-overlay);
-  color: var(--color-warning-text);
+  color: var(--dcl-neutrals-snow);
   font-size: 12px;
-  line-height: 1.334;
+  line-height: 1.5;
 
   & > svg {
     flex: none;
+    width: 20px;
+    height: 20px;
     color: var(--color-amber);
   }
 
   &[data-severity="error"] {
-    border-color: var(--dcl-system-red-dark-2);
     background: var(--color-error-overlay);
-    color: var(--dcl-system-red-light-2);
   }
   &[data-severity="error"] > svg {
     color: var(--dcl-system-red);
@@ -154,10 +153,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+  line-height: 1.25;
 
   & strong {
-    font-weight: 700;
+    font-weight: 600;
   }
 }
 

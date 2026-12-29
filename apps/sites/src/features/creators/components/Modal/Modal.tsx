@@ -66,8 +66,10 @@ type Props = {
   compact?: boolean
   /** Removes the dialog padding so children can draw edge-to-edge panes; the title bar keeps its own. */
   flush?: boolean
-  /** A wizard's step indicator, drawn in its own band under the title bar on the flat stepper surface. */
+  /** A wizard's step indicator, drawn in its own band under the title bar on the flat surface. */
   steps?: ReactNode
+  /** The flat surface with a ruled title bar, for editor dialogs that draw their own panes (add items). */
+  flat?: boolean
   /** The wizard's current step: the body scrolls back to the top when it changes. */
   stepKey?: string | number
   testId?: string
@@ -85,6 +87,7 @@ export function Modal({
   compact = false,
   flush = false,
   steps,
+  flat = false,
   stepKey,
   testId = 'modal'
 }: Props) {
@@ -196,6 +199,7 @@ export function Modal({
           data-compact={compact || undefined}
           data-flush={flush || undefined}
           data-steps={steps != null || undefined}
+          data-flat={flat || steps != null || undefined}
           onClick={event => event.stopPropagation()}
         >
           {!hideTitle && (

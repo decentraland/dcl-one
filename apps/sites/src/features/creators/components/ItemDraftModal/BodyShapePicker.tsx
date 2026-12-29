@@ -1,8 +1,9 @@
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { FemaleIcon, MaleIcon, TransgenderIcon as BothIcon } from '../Icons'
 import { Tooltip } from '../Tooltip'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { BodyShapeType } from '@/data/lib/creators/items'
+import { pickRadioWithKeys } from './radioKeys'
 import styles from './ItemDraftModal.module.css'
 
 const OPTIONS: Array<{ value: BodyShapeType; icon: ReactNode }> = [
@@ -10,6 +11,7 @@ const OPTIONS: Array<{ value: BodyShapeType; icon: ReactNode }> = [
   { value: BodyShapeType.FEMALE, icon: <FemaleIcon /> },
   { value: BodyShapeType.MALE, icon: <MaleIcon /> }
 ]
+const VALUES = OPTIONS.map(option => option.value)
 
 type Props = {
   value: BodyShapeType
@@ -30,30 +32,14 @@ export function BodyShapePicker({
 }: Props) {
   const { t } = useTranslation()
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (locked) return
-    const index = OPTIONS.findIndex(option => option.value === value)
-    const steps: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }
-    const next =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? OPTIONS.length - 1
-          : steps[event.key] === undefined
-            ? null
-            : (index + steps[event.key] + OPTIONS.length) % OPTIONS.length
-    if (next === null) return
-    event.preventDefault()
-    onChange(OPTIONS[next].value)
-    event.currentTarget.querySelector<HTMLElement>(`[data-testid="${testIdPrefix}-${OPTIONS[next].value}"]`)?.focus()
-  }
-
   return (
     <div
       className={styles.segmented}
       role="radiogroup"
       aria-label={t('add_items_modal.body_shape')}
-      onKeyDown={onKeyDown}
+      onKeyDown={event => {
+        if (!locked) pickRadioWithKeys(event, VALUES, value, onChange)
+      }}
     >
       {OPTIONS.map(({ value: option, icon }) => {
         const selected = option === value

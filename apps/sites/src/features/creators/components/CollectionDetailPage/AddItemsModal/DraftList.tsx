@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import {
   EmoteIcon,
   SmartIcon,
@@ -20,9 +21,15 @@ type Props = {
   onRemove: (id: string) => void
 }
 
-/** Sidebar with one card per file in the batch; only this pane scrolls on long batches. */
+/** One card per file in the batch: a sidebar, or a row above the form on phones. Only this pane scrolls on long batches. */
 export function DraftList({ drafts, selectedId, onSelect, onRemove }: Props) {
   const { t } = useTranslation()
+  const selectedRef = useRef<HTMLButtonElement>(null)
+
+  // Save & Next can move to a card outside the part of the list that shows.
+  useEffect(() => {
+    selectedRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [selectedId])
 
   return (
     <aside className={styles.sidebar} data-testid="draft-list">
@@ -30,6 +37,7 @@ export function DraftList({ drafts, selectedId, onSelect, onRemove }: Props) {
         <button
           className={styles.draftCard}
           key={draft.id}
+          ref={draft.id === selectedId ? selectedRef : undefined}
           type="button"
           data-testid={`draft-${draft.id}`}
           data-file-name={draft.fileName}
@@ -46,13 +54,9 @@ export function DraftList({ drafts, selectedId, onSelect, onRemove }: Props) {
               testId={`draft-thumbnail-${draft.id}`}
               loading={draft.status === 'processing' || (draft.status === 'ready' && isThumbnailGenerating(draft))}
             />
-            {draft.status !== 'failed' && (
-              <span
-                className={styles.draftCheck}
-                data-checked={draft.checked || undefined}
-                data-testid={`draft-check-${draft.id}`}
-              >
-                {draft.checked && <CheckIcon />}
+            {draft.status !== 'failed' && draft.checked && (
+              <span className={styles.draftCheck} data-checked data-testid={`draft-check-${draft.id}`}>
+                <CheckIcon />
               </span>
             )}
           </span>
