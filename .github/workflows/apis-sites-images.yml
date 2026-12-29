@@ -543,8 +543,9 @@ jobs:
 
   notify-dev:
     needs: publish
+    # The build jobs are skipped in this event. Without a status function the job would be skipped with them.
     if: >-
-      github.event_name == 'workflow_run' && needs.publish.result == 'success' &&
+      !cancelled() && github.event_name == 'workflow_run' && needs.publish.result == 'success' &&
       needs.publish.outputs.published == 'true' && vars.DEV_RELEASE_REPOSITORY != ''
     permissions: {}
     runs-on: ubuntu-latest

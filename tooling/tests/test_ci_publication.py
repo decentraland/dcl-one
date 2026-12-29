@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import textwrap
 import unittest
@@ -112,6 +113,29 @@ class ImageSourceTests(unittest.TestCase):
 
 
 class DevNotificationTests(unittest.TestCase):
+    def test_the_job_runs_although_the_build_jobs_are_skipped_in_its_event(self):
+        text = (Path(__file__).parents[2] / '.github/workflows/apis-sites-images.yml').read_text()
+
+        def job(name):
+            return re.search(rf'(?ms)^  {name}:\n(.*?)(?=^  [a-z-]+:\n|\Z)', text).group(1)
+
+        def condition(name):
+            return ' '.join(re.search(r'(?m)^    if: >-\n((?:      .*\n)+)', job(name)).group(1).split())
+
+        # The callback builds nothing: both build jobs are skipped there.
+        self.assertIn("    if: github.event_name != 'workflow_run'\n", job('arches'))
+        self.assertIn('    needs: arches\n', job('build'))
+        self.assertNotIn('\n    if:', job('build'))
+        # A job without a status function is skipped when any job it depends on, directly or not, was skipped.
+        self.assertIn('    needs: [source, build, production-ready]\n', job('publish'))
+        self.assertIn('    needs: publish\n', job('notify-dev'))
+        for name in ('production-ready', 'publish', 'notify-dev'):
+            with self.subTest(job=name):
+                self.assertTrue(condition(name).startswith('!cancelled() && '), condition(name))
+        self.assertEqual(condition('notify-dev'),
+                         "!cancelled() && github.event_name == 'workflow_run' && needs.publish.result == 'success' && "
+                         "needs.publish.outputs.published == 'true' && vars.DEV_RELEASE_REPOSITORY != ''")
+
     def test_dispatch_after_publication_only_and_fall_back_to_the_timer(self):
         workflow = Path(__file__).parents[2] / '.github/workflows/apis-sites-images.yml'
         job = workflow.read_text().split('  notify-dev:', 1)[1]
