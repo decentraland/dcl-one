@@ -74,6 +74,30 @@ function Fixture() {
           {long}
         </Alert>
       </div>
+      {/* Buttons that don't fit side by side, and one whose label is longer than the alert. */}
+      <div style={{ width: 'min(340px, 100%)' }} data-case="actions-wrap">
+        <Alert
+          tone="warning"
+          actions={
+            <>
+              <Button size="sm">Look at the purchase</Button>
+              <Button size="sm" variant="outline">
+                Go back to the cart
+              </Button>
+            </>
+          }
+        >
+          {long}
+        </Alert>
+      </div>
+      <div style={{ width: 'min(240px, 100%)' }} data-case="actions-long">
+        <Alert
+          tone="warning"
+          actions={<Button size="sm">Look at the purchase that is still waiting</Button>}
+        >
+          {long}
+        </Alert>
+      </div>
       {/* As wide as what it holds, like a card of a page that fits its content. */}
       <div style={{ display: 'flex' }}>
         <div data-case="actions-fit">

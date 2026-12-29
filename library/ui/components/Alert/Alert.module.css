@@ -72,6 +72,12 @@
     max-width: 100%;
   }
 
+  /* Beside another, an equal share of the row while each label fits its share. They wrap where they don't fit in one. */
+  .actions > :not(:only-child) {
+    flex-basis: 0;
+    min-width: fit-content;
+  }
+
   .icon {
     flex: none;
     width: 20px;

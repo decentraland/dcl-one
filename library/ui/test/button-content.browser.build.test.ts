@@ -49,6 +49,18 @@ describe('when Button owns content layout in a production bundle', () => {
       ['rgb(204, 29, 44)', 'rgba(0, 0, 0, 0)']
     ])
   })
+  it('should draw an outline button as tall as the filled one beside it', async () => {
+    await ready()
+    // The line is an inset shadow, which starts inside the border: what it draws is the padding box.
+    const [filled, outline] = await b.evaluate<{ height: number; line: number; top: string }[]>(
+      `Array.from(document.querySelectorAll('[data-case="pair"] button'), (button) => ({
+        height: button.getBoundingClientRect().height,
+        line: button.clientHeight,
+        top: getComputedStyle(button).borderTopWidth
+      }))`
+    )
+    expect(outline).toEqual({ height: filled!.height, line: filled!.height, top: '0px' })
+  })
   it('should size the secondary-light icon and loading indicator for each button size', async () => {
     await ready()
     const metrics = await b.evaluate(

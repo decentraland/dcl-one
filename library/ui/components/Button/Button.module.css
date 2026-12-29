@@ -100,6 +100,8 @@
     --button-color: var(--dcl-neutrals-snow);
     --button-hover: transparent;
     --button-pressed: var(--dcl-transparencies-white-10);
+    /* Its line is the shadow, drawn inside the border: with one, it reads smaller than the button beside it. */
+    border-width: 0;
     box-shadow: inset 0 0 0 1.5px var(--dcl-transparencies-white-40);
   }
   .root[data-variant='outlineOnLight'] {
@@ -118,6 +120,7 @@
     --button-color: var(--dcl-feedback-error-subtle);
     --button-border: currentColor;
     --button-hover: var(--dcl-transparencies-white-10);
+    border-width: 1px;
     box-shadow: none;
   }
   .root[data-variant='text'] {
@@ -276,6 +279,7 @@
     --button-color: var(--dcl-text-primary);
     --button-hover: var(--dcl-bg-surface-raised);
     --button-pressed: var(--dcl-bg-surface-raised);
+    border-width: 1px;
   }
   .root[data-icon-only='true'][data-round][data-variant='outline'],
   .root[data-icon-only='true'][data-round][data-variant='outline']:is(
