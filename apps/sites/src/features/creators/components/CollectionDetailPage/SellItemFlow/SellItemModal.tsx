@@ -23,7 +23,7 @@ import {
 } from '@/data/lib/creators/sales'
 import { Button } from '../../Button'
 import { Checkbox } from '../../Checkbox'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { InfoTooltip } from '../../Tooltip'
 import { BeneficiaryInput } from './BeneficiaryInput'
 import { DEFAULT_PRICE_VALUES, PriceField, type PriceFormValues } from './PriceField'
@@ -246,14 +246,14 @@ export function SellItemModal({
           </div>
         </div>
 
-        <div className={styles.footer}>
+        <ModalFooter className={styles.footer}>
           <Button type="button" variant="secondary" disabled={busy} data-testid="sell-cancel" onClick={onClose}>
             {t('sell_item_modal.cancel')}
           </Button>
           <Button type="submit" loading={busy} disabled={!canSubmit} data-testid="sell-submit">
             {t('sell_item_modal.submit')}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

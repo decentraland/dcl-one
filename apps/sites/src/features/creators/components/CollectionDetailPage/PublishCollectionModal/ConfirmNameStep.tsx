@@ -8,6 +8,7 @@ import { Button } from '../../Button'
 import { CollectionNameInput } from '../../CollectionNameInput'
 import { Checkbox } from '../../Checkbox'
 import styles from './PublishCollectionModal.module.css'
+import { ModalFooter } from '../../Modal'
 
 type Props = {
   initialName: string
@@ -118,7 +119,7 @@ export function ConfirmNameStep({
       <Checkbox checked={accepted} disabled={isSaving} onChange={setAccepted} testId="publish-name-accept">
         {t('publish_collection_modal.name_step.checkbox', { name: trimmed || initialName })}
       </Checkbox>
-      <div className={styles.footer}>
+      <ModalFooter className={styles.footer}>
         <Button type="button" variant="secondary" disabled={isSaving} data-testid="publish-cancel" onClick={onCancel}>
           {t('publish_collection_modal.cancel')}
         </Button>
@@ -126,7 +127,7 @@ export function ConfirmNameStep({
           {t('publish_collection_modal.name_step.confirm')}
           <ChevronRightIcon fontSize="small" />
         </Button>
-      </div>
+      </ModalFooter>
     </form>
   )
 }

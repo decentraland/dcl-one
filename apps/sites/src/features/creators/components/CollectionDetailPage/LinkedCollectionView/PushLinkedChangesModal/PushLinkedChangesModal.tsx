@@ -14,7 +14,7 @@ import { useNotifications } from '@/data/lib/creators/notifications'
 import { Button } from '../../../Button'
 import { Checkbox } from '../../../Checkbox'
 import { ConfirmModal } from '../../../ConfirmModal'
-import { Modal } from '../../../Modal'
+import { Modal, ModalFooter } from '../../../Modal'
 import { ProgressModal } from '../../../ProgressModal'
 import styles from '../../PublishCollectionModal/PublishCollectionModal.module.css'
 
@@ -164,14 +164,14 @@ export function PushLinkedChangesModal({ collection, session, items, onClose, on
               {t('push_linked_modal.error')}
             </p>
           )}
-          <div className={styles.footer}>
+          <ModalFooter className={styles.footer}>
             <Button type="button" variant="secondary" data-testid="push-linked-back" onClick={() => setView('confirm')}>
               {t('publish_collection_modal.back')}
             </Button>
             <Button type="submit" disabled={!accepted || !emailValid} data-testid="push-linked-submit">
               {t('push_linked_modal.submit')}
             </Button>
-          </div>
+          </ModalFooter>
         </form>
       </div>
     </Modal>

@@ -41,6 +41,7 @@ import { PaymentMethodCard } from './PaymentMethodCard'
 import publishModal from './PublishCollectionModal.module.css'
 import shared from '../../../styles/shared.module.css'
 import method from './PaymentMethodCard.module.css'
+import { ModalFooter } from '../../Modal'
 
 const SUMMARY_COLUMNS = 'minmax(0, 2fr) 1fr 1fr 1fr'
 // Anchors keep their href for a11y; navigation goes through the host-facing helper.
@@ -350,7 +351,7 @@ export function PaymentStep({
           )}
         </Checkbox>
       </div>
-      <div className={publishModal.footer}>
+      <ModalFooter className={publishModal.footer}>
         <Button type="button" variant="secondary" disabled={isSubmitting} data-testid="publish-back" onClick={onBack}>
           <ChevronLeftIcon fontSize="small" />
           {t('publish_collection_modal.back')}
@@ -364,7 +365,7 @@ export function PaymentStep({
         >
           {t('publish_collection_modal.payment_step.submit')}
         </Button>
-      </div>
+      </ModalFooter>
       {isBuyingCredits && (
         <BuyCreditsModal
           balance={balances.credits}

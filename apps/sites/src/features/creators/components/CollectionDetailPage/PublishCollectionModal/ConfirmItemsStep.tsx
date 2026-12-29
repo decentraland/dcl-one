@@ -17,6 +17,7 @@ import { PublishItemRow } from './PublishItemRow'
 import { cx } from '@/data/lib/creators/cx'
 import publishModal from './PublishCollectionModal.module.css'
 import itemRow from './PublishItemRow.module.css'
+import { ModalFooter } from '../../Modal'
 
 type Props = {
   address: string
@@ -152,7 +153,7 @@ export function ConfirmItemsStep({
       <Checkbox checked={accepted} onChange={setAccepted} testId="publish-items-accept">
         {t('publish_collection_modal.items_step.checkbox')}
       </Checkbox>
-      <div className={publishModal.footer}>
+      <ModalFooter className={publishModal.footer}>
         <Button type="button" variant="secondary" data-testid="publish-back" onClick={onBack}>
           <ChevronLeftIcon fontSize="small" />
           {t('publish_collection_modal.back')}
@@ -161,7 +162,7 @@ export function ConfirmItemsStep({
           {t('publish_collection_modal.items_step.confirm')}
           <ChevronRightIcon fontSize="small" />
         </Button>
-      </div>
+      </ModalFooter>
 
       {thumbnailEditor.modal}
 

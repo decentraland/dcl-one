@@ -3,7 +3,7 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { isCollectionLocked, type Collection } from '@/data/lib/creators/collections'
 import type { Item } from '@/data/lib/creators/items'
 import { Button } from '../../Button'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { Select } from '../../Select'
 import styles from './MoveItemModal.module.css'
 import shared from '../../../styles/shared.module.css'
@@ -61,7 +61,7 @@ export function MoveItemModal({ item, collections, isMoving, isLoading, onConfir
             />
           </label>
         )}
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button
             type="button"
             variant="secondary"
@@ -83,7 +83,7 @@ export function MoveItemModal({ item, collections, isMoving, isLoading, onConfir
           >
             {t('collection_detail_page.item_actions.move_modal.confirm')}
           </Button>
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )

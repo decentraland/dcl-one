@@ -3,7 +3,6 @@
   .main {
     display: flex;
     flex-direction: column;
-    margin-top: 16px;
     min-height: min(700px, 70vh);
   }
 
@@ -11,11 +10,10 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    padding-top: 32px;
     gap: 16px;
     overflow: auto;
 
-    & [data-testid="checkbox-label"] {
+    & [data-checkbox-row] {
       margin-top: auto;
       padding-left: 12px;
     }
@@ -31,7 +29,7 @@
     background: var(--dcl-brand-purple-dark);
     position: sticky;
     bottom: 0;
-    [data-testid="checkbox-label"] ~ & {
+    [data-checkbox-row] ~ & {
       margin-top: 0;
     }
 

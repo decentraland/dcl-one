@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { NAME_ALREADY_IN_USE_ERROR, validateCollectionName } from '@/data/lib/creators/collections'
 import { validateLinkedCollectionName } from '@/data/lib/creators/thirdParty'
-import { Modal } from '../Modal'
+import { Modal, ModalFooter } from '../Modal'
 import { Button } from '../Button'
 import { CollectionNameInput } from '../CollectionNameInput'
 import styles from './CollectionNameModal.module.css'
@@ -85,7 +85,7 @@ export function CollectionNameModal({
             setEditedSinceSubmit(true)
           }}
         />
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button
             type="button"
             variant="secondary"
@@ -98,7 +98,7 @@ export function CollectionNameModal({
           <Button type="submit" data-testid="collection-name-submit" loading={isPending} disabled={!trimmed}>
             {t('collection_name_modal.submit', { variant })}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

@@ -18,7 +18,7 @@ import {
 } from '@/data/lib/creators/mint'
 import { Button } from '../../Button'
 import { ItemFileThumbnail } from '../../ItemThumbnail'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { StepIndicator } from '../../StepIndicator'
 import sell from '../SellItemFlow/SellItemModal.module.css'
 import styles from './SendItemsModal.module.css'
@@ -70,16 +70,21 @@ export function SendItemsModal({
   }
 
   return (
-    <Modal title={t('send_items_modal.title')} compact onClose={onClose} closeDisabled={busy} testId="send-items-modal">
-      <hr className={sell.divider} />
-      <div className={styles.steps}>
+    <Modal
+      title={t('send_items_modal.title')}
+      onClose={onClose}
+      closeDisabled={busy}
+      testId="send-items-modal"
+      stepKey={step}
+      steps={
         <StepIndicator
           current={step === 'select' ? 1 : 2}
           total={2}
           labels={[t('send_items_modal.step_select'), t('send_items_modal.step_confirm')]}
           testId="send-steps"
         />
-      </div>
+      }
+    >
       {/* Keyed by step so the body remounts and the confirm step opens at the top, not where the list was scrolled. */}
       <div
         className={styles.body}
@@ -139,7 +144,7 @@ export function SendItemsModal({
         )}
       </div>
 
-      <div className={sell.footer}>
+      <ModalFooter className={sell.footer}>
         {step === 'select' ? (
           <Button type="button" variant="secondary" data-testid="send-cancel" onClick={onClose}>
             {t('sell_item_modal.cancel')}
@@ -172,7 +177,7 @@ export function SendItemsModal({
             {t('send_items_modal.submit')}
           </Button>
         )}
-      </div>
+      </ModalFooter>
     </Modal>
   )
 }

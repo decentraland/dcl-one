@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { isValidUrnSuffix } from '@/data/lib/creators/thirdParty'
 import { Button } from '../../../Button'
-import { Modal } from '../../../Modal'
+import { Modal, ModalFooter } from '../../../Modal'
 import nameInput from '../../../CollectionNameInput/CollectionNameInput.module.css'
 import styles from './EditUrnModal.module.css'
 import nameModal from '../../../CollectionNameModal/CollectionNameModal.module.css'
@@ -81,14 +81,14 @@ export function EditUrnModal({ kind, urnPrefix, initialSuffix, isPending, error,
             </p>
           )}
         </div>
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button type="button" variant="secondary" data-testid="urn-cancel" disabled={isPending} onClick={onClose}>
             {t('collection_name_modal.cancel')}
           </Button>
           <Button type="submit" data-testid="urn-submit" loading={isPending} disabled={!canSubmit}>
             {t('edit_urn_modal.submit')}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

@@ -12,7 +12,7 @@ import {
 import { Button } from '../../Button'
 import { CollectionNameInput } from '../../CollectionNameInput'
 import { EMPTY_LINKED_CONTRACT, LinkedContractFields } from '../../LinkedContractFields'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import nameInput from '../../CollectionNameInput/CollectionNameInput.module.css'
 import styles from './CreateLinkedCollectionModal.module.css'
 import nameModal from '../../CollectionNameModal/CollectionNameModal.module.css'
@@ -111,7 +111,7 @@ export function CreateLinkedCollectionModal({ isPending, error, onSubmit, onClos
             </p>
           )}
         </div>
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button
             type="button"
             variant="secondary"
@@ -124,7 +124,7 @@ export function CreateLinkedCollectionModal({ isPending, error, onSubmit, onClos
           <Button type="submit" data-testid="linked-collection-submit" loading={isPending} disabled={!canSubmit}>
             {t('create_linked_collection_modal.submit')}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

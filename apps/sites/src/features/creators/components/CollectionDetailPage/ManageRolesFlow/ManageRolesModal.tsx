@@ -5,7 +5,7 @@ import { getRoleAddressError, type RoleKind } from '@/data/lib/creators/collecti
 import type { Friend } from '@/data/lib/creators/friends'
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
 import { Button } from '../../Button'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { BeneficiaryInput } from '../SellItemFlow/BeneficiaryInput'
 import { cx } from '@/data/lib/creators/cx'
 import sell from '../SellItemFlow/SellItemModal.module.css'
@@ -116,7 +116,7 @@ export function ManageRolesModal({
         </button>
       </div>
 
-      <div className={sell.footer}>
+      <ModalFooter className={sell.footer}>
         <Button type="button" variant="secondary" disabled={busy} data-testid="role-cancel" onClick={onClose}>
           {t('sell_item_modal.cancel')}
         </Button>
@@ -130,7 +130,7 @@ export function ManageRolesModal({
         >
           {t('manage_roles_modal.save')}
         </Button>
-      </div>
+      </ModalFooter>
     </Modal>
   )
 }

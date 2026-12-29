@@ -13,7 +13,7 @@ import {
 import { formatCredits } from '@/data/lib/creators/publishFee'
 import { Button } from '../../../Button'
 import { CurrencyAmount } from '../../../CurrencyAmount'
-import { Modal } from '../../../Modal'
+import { Modal, ModalFooter } from '../../../Modal'
 import { artForPack } from '../packArt'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './BuyCreditsModal.module.css'
@@ -191,7 +191,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
           </p>
         )}
 
-        <div className={styles.footer}>
+        <ModalFooter className={styles.footer}>
           <Button
             type="button"
             variant="secondary"
@@ -211,7 +211,7 @@ export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) 
             {t('publish_collection_modal.buy_credits.buy', { credits: formatCredits(totals.credits, locale) })}
             <ChevronRightIcon fontSize="small" />
           </Button>
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )
