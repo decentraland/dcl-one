@@ -140,13 +140,13 @@ clock, so a ghost that plays the arc slower than the player shows a lower gravit
 mode (`/remote_playback edges`, from the recording's `playback`), so `shared` and `two-piece` stand
 side by side, whether one run switches mode or `--before` holds the other mode's run. The first
 second of the ghost (and after a gap or a hard reset) is measured apart from the steady frames,
-and the steady frames split into smooth motion and the windows around take-offs, landings,
-starts, stops, turns and impulses. A value past its bar is marked ✗ at the network levels the bar
+and the steady frames split into smooth motion, the windows around take-offs, landings,
+starts, stops, turns and impulses, and the other moving frames (a curve, a slow change of speed). A value past its bar is marked ✗ at the network levels the bar
 holds at. `--help` defines each row.
 
 | Metric | What it measures | Bar |
 | --- | --- | --- |
-| M1 | Δv over 0.1 s, off the player's own: smooth, events, start | P99 ≤ 0.4 m/s |
+| M1 | Δv over 0.1 s, off the player's own: smooth, other moving, events, start | P99 ≤ 0.4 m/s |
 | M2 | episodes of Δv above 0.13 and 0.4 m/s per second of smooth motion | < 0.5/s; 0/s |
 | M3 | the ghost's speed swing over 1 s of smooth motion, and its share at 10 Hz | ≤ 12 % (strict 5 %) |
 | M4 | the velocities through a 40 ms low-pass, as the eye smooths them | max ≤ 0.4 m/s |
