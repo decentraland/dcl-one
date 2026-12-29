@@ -13,6 +13,8 @@ const STEP_HEIGHT = 0.25;
 const MIN_TREAD = 0.2;
 const MIN_STEPS = 2;
 const MAX_STEPS = 64;
+/** How much narrower than the stairs a step's top may be, for its bevelled sides. */
+const BEVELLED = 0.1;
 
 /** A side profile (metres along the rise, metres up) as wide as the block, in the block's space. */
 function prism(profile: Array<[number, number]>, width: number, rise: Rise, material: string) {
@@ -189,7 +191,8 @@ export const steepness = (size: Size, rise: Rise) =>
  * The smooth ramp a player walks up instead of the steps: as steep as the line over the steps'
  * edges, from the foot of the first step, then level to the back. The first step can reach
  * further down than the others are high, into sloping ground. Null once the block has been
- * reshaped so that such a ramp no longer follows it; it then collides as it looks.
+ * reshaped so that such a ramp no longer follows it, or some step is not as wide as the rest; it
+ * then collides as it looks.
  */
 export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
   const k = rise[0] === 'x' ? 0 : 2;
@@ -200,10 +203,8 @@ export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
   const height = max[1] - min[1];
   // The heights of the steps, by what is level on them: their edges can be bevelled.
   const at = (v: Vec3) => v[k] * sign - front;
-  const treads = solid.faces
-    .filter(f => faceNormal(solid, f)[1] > 0.999)
-    .map(f => solid.vertices[f.loop[0]][1] - min[1])
-    .sort((a, b) => a - b);
+  const level = solid.faces.filter(f => faceNormal(solid, f)[1] > 0.999);
+  const treads = level.map(f => solid.vertices[f.loop[0]][1] - min[1]).sort((a, b) => a - b);
   const [first] = treads;
   const top = Math.min(...solid.vertices.filter(v => max[1] - v[1] < 1e-3).map(at));
   if (!first || first >= height || top <= 0) return null;
@@ -226,6 +227,12 @@ export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
         ];
   if (foot > 1e-3) profile.push([0, foot]);
   const w = 2 - k;
+  const isWide = treads.every(y => {
+    const step = level.filter(f => Math.abs(solid.vertices[f.loop[0]][1] - min[1] - y) < 1e-3);
+    const across = bounds(step.flatMap(f => f.loop.map(v => solid.vertices[v])));
+    return across.min[w] - min[w] < BEVELLED && max[w] - across.max[w] < BEVELLED;
+  });
+  if (!isWide) return null;
   const ramp = prism(profile, max[w] - min[w], rise, '');
   const share = volume(ramp) / volume(solid);
   if (share < 0.6 || share > 1.02) return null;

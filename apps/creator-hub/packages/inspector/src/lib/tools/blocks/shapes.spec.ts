@@ -1,7 +1,17 @@
 import type { Rise } from './shapes';
 import { makeSolid, stairsRamp, stepCount } from './shapes';
+import { cutAround } from './reshape';
 import type { Solid, Vec3 } from './solid';
-import { bounds, dot, isSound, pushPull, raycastSolid, solidProblem, volume } from './solid';
+import {
+  bounds,
+  dot,
+  faceNormal,
+  isSound,
+  pushPull,
+  raycastSolid,
+  solidProblem,
+  volume,
+} from './solid';
 import { faceUvs } from './surface';
 
 const RISES: Rise[] = ['x+', 'x-', 'z+', 'z-'];
@@ -46,6 +56,20 @@ describe('when stairs are reshaped', () => {
     const raised = pushPull(stairs, treads[0].id, 6, true);
     if (!('solid' in raised)) throw new Error(raised.problem);
     expect(stairsRamp(raised.solid, 'x+')).toBeNull();
+  });
+
+  it('should collide as they look once one step is wider than the others', () => {
+    const stairs = makeSolid('stairs', { x: 2, y: 2, z: 4 }, 'x+', 'm');
+    const cut = cutAround(stairs, [-0.8, 0.1, 2], [1, 0, 0]);
+    if (!('solid' in cut)) throw new Error(cut.problem);
+    expect(stairsRamp(cut.solid, 'x+')).not.toBeNull();
+    const side = cut.solid.faces.find(
+      f =>
+        faceNormal(cut.solid, f)[2] > 0.999 && f.loop.every(v => cut.solid.vertices[v][0] <= -0.8),
+    )!;
+    const wide = pushPull(cut.solid, side.id, 0.5);
+    if (!('solid' in wide)) throw new Error(wide.problem);
+    expect(stairsRamp(wide.solid, 'x+')).toBeNull();
   });
 
   it('should make steps deep enough to stand on, and at least two', () => {

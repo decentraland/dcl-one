@@ -308,21 +308,6 @@ export function writeGlb(
   return out;
 }
 
-/** A binary glTF's JSON, or null when the bytes are not one. */
-export function readGlbJson(bytes: Uint8Array): Record<string, unknown> | null {
-  if (bytes.byteLength < 20) return null;
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (dv.getUint32(0, true) !== GLB_MAGIC || dv.getUint32(16, true) !== CHUNK_JSON) return null;
-  try {
-    const json = JSON.parse(
-      new TextDecoder().decode(bytes.subarray(20, 20 + dv.getUint32(12, true))),
-    );
-    return json && typeof json === 'object' ? json : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Mirror x into glTF space and wind every triangle to face the way its normals point. */
 export function toGltfSpace(mesh: ChunkMesh): ChunkMesh {
   const positions = mesh.positions.slice();

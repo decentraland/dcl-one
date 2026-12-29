@@ -68,6 +68,49 @@ describe('when a scene has Blocks files', () => {
     expect(left).toEqual(expect.arrayContaining([block(1), block(2), block(3), texture(2)]));
   });
 
+  const age = () => {
+    const old = new Date(Date.now() - 3_600_000);
+    for (const n of [1, 2, 3, 4]) fs.utimesSync(path.join(dir, block(n)), old, old);
+  };
+  const left = () => fs.readdirSync(path.join(dir, 'assets/blocks')).length;
+
+  it.each([
+    ['the main composite is empty', () => write('assets/scene/main.composite', '')],
+    ['the main composite is cut short', () => write('assets/scene/main.composite', '{"src":"')],
+    ['the main composite is gone', () => fs.rmSync(path.join(dir, 'assets/scene/main.composite'))],
+    ['an item’s composite is cut short', () => write('custom/item/composite.json', '{')],
+  ])('should keep every file when %s', (_, damage) => {
+    damage();
+    age();
+    const before = left();
+    deleteUnusedBlocksFiles(dir);
+    expect(left()).toBe(before);
+    expect(unusedBlocksFiles(dir)).toEqual([]);
+  });
+
+  describe('and folders of it are links', () => {
+    let shared: string;
+    const link = (from: string, to: string) => fs.symlinkSync(to, path.join(dir, from), 'junction');
+    beforeEach(() => {
+      shared = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-blocks-shared-'));
+    });
+    afterEach(() => fs.rmSync(shared, { recursive: true, force: true }));
+
+    it('should keep a block that only code behind a link names', () => {
+      fs.writeFileSync(path.join(shared, 'gate.ts'), `const gate = '${block(4)}'`);
+      link('lib', shared);
+      expect(unusedBlocksFiles(dir)).toEqual([]);
+    });
+
+    it('should leave the files behind a link alone, and not follow one back up', () => {
+      fs.cpSync(path.join(dir, 'assets/blocks'), shared, { recursive: true });
+      fs.rmSync(path.join(dir, 'assets/blocks'), { recursive: true });
+      link('assets/blocks', shared);
+      link('src/scene', dir);
+      expect(unusedBlocksFiles(dir)).toEqual([]);
+    });
+  });
+
   it('should keep lines written after the list', () => {
     ignoreUnusedBlocksFiles(dir);
     fs.appendFileSync(path.join(dir, '.dclignore'), 'notes\n');

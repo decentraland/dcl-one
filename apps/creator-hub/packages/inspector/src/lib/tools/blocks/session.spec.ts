@@ -18,7 +18,7 @@ import { combineShapes } from './combine';
 import type { Combiner } from './combine-client';
 import type { BlocksMode } from './modes';
 import { GLTF, TRANSFORM, startBlocksSession } from './session';
-import { volume } from './solid';
+import { boxSolid, volume } from './solid';
 import { plainMaterial } from './surface';
 
 const combiner: Combiner = {
@@ -29,6 +29,11 @@ const combiner: Combiner = {
   },
   dispose() {},
 };
+
+/** The start of a 4 by 4 pixel PNG, which is all the tool reads of one. */
+const PNG = new Uint8Array(33);
+PNG.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+PNG.set([0, 0, 0, 4, 0, 0, 0, 4, 8, 2], 16);
 
 const until = async (check: () => boolean) => {
   const started = Date.now();
@@ -347,6 +352,55 @@ describe('the Blocks session', () => {
     expect(Object.keys(block().materials)).toEqual(['#00ff00']);
   });
 
+  describe('and another block is clicked before a new look is saved', () => {
+    let first: number;
+    let second: number;
+    beforeEach(async () => {
+      await drawBox();
+      await drawBox(4);
+      await session.perform({ type: 'mode', mode: 'paint' });
+      [first, second] = models().map(m => m.entity);
+      click([5, 2, 4.5]);
+    });
+    const looks = (entity: number) =>
+      Object.values(readBlock(files.get(gltf().get(entity).src)!)!.materials);
+
+    it('should put a texture on the face it was chosen for', async () => {
+      const painted = session.perform({
+        type: 'texture',
+        texture: { name: 'mine.png', bytes: PNG },
+        whole: false,
+      });
+      click([9, 2, 4.5]);
+      await painted;
+      await session.settled!();
+      expect(state().error).toBeNull();
+      expect(looks(first).some(m => m.texture)).toBe(true);
+      expect(looks(second).some(m => m.texture)).toBe(false);
+    });
+
+    it('should put a colour on the face it was picked for, as one save', async () => {
+      const saves = importAsset.mock.calls.length;
+      for (const color of ['#aa0000', '#bb0000', '#cc0000']) {
+        await session.perform({ type: 'color', color, whole: true, resting: true });
+      }
+      expect(state().selected?.material.color).toBe('#cc0000');
+      click([9, 2, 4.5]);
+      expect(state().selected?.material.color).not.toBe('#cc0000');
+      await until(() => importAsset.mock.calls.length > saves);
+      await session.settled!();
+      expect(looks(first).map(m => m.color)).toEqual(['#cc0000']);
+      expect(looks(second).map(m => m.color)).not.toContain('#cc0000');
+      expect(importAsset).toHaveBeenCalledTimes(saves + 1);
+    });
+
+    it('should save a colour still changing when the tool closes', async () => {
+      await session.perform({ type: 'color', color: '#cc0000', whole: true, resting: true });
+      await session.dispose();
+      expect(looks(first).map(m => m.color)).toEqual(['#cc0000']);
+    });
+  });
+
   it('should turn collision off and on without a new file', async () => {
     await drawBox();
     const saves = importAsset.mock.calls.length;
@@ -372,6 +426,30 @@ describe('the Blocks session', () => {
     expect(models()).toHaveLength(1);
   });
 
+  it('should delete what was selected when asked, while a save is under way', async () => {
+    await drawBox();
+    await drawBox(4);
+    await pushMode();
+    const [first, second] = models();
+    send('down', EYE, [5, 2, 4.5]);
+    send('move', EYE, [5, 3, 4.5]);
+    send('up', EYE, [5, 3, 4.5]);
+    const removed = session.perform({ type: 'delete' });
+    click([9, 2, 4.5]);
+    await removed;
+    await session.settled!();
+    expect(models().map(m => m.entity)).toEqual([second.entity]);
+    expect(models().map(m => m.entity)).not.toContain(first.entity);
+  });
+
+  it('should duplicate once for two clicks in a row', async () => {
+    await drawBox();
+    const duplicate = () => session.perform({ type: 'duplicate' });
+    await Promise.all([duplicate(), duplicate()]);
+    expect(models()).toHaveLength(2);
+    expect(state().busy).toBe(false);
+  });
+
   it('should merge blocks picked with shift into one entity', async () => {
     await drawBox();
     await drawBox(4);
@@ -386,6 +464,41 @@ describe('the Blocks session', () => {
     expect(shapes).toHaveLength(2);
     expect(volumeOf(models()[0].src)).toBeCloseTo(8);
     expect(state().usage.bodies).toBe(2);
+  });
+
+  it('should merge once for two clicks in a row', async () => {
+    await drawBox();
+    await drawBox(4);
+    await pushMode();
+    click([5, 2, 4.5]);
+    click([9, 2, 4.5], true);
+    const merge = () => session.perform({ type: 'merge' });
+    await Promise.all([merge(), merge()]);
+    expect(readBlock(files.get(models()[0].src)!)!.shapes).toHaveLength(2);
+    expect(state().busy).toBe(false);
+  });
+
+  it('should not merge a block that would be too small to edit in the other', async () => {
+    await drawBox();
+    await draw([9, 4], [9.5, 4.5], 0.5);
+    const [{ entity }] = models();
+    const transform = (engine.getComponent(TRANSFORM) as any).getMutable(entity);
+    const box = boxSolid({ x: 0.02, y: 0.02, z: 0.01 }, 'm');
+    const materials = { m: plainMaterial('#c4c4c4') };
+    // Large enough to edit at its own scale.
+    const solid = { ...box, vertices: box.vertices.map(v => v.map(n => n * 1.5) as any) };
+    const src = 'assets/blocks/block-00000000000000aa.glb';
+    files.set(src, bakeBlock(canonicalBlock({ shapes: [{ solid }], materials })));
+    transform.scale = { x: 100, y: 100, z: 100 };
+    gltf().getMutable(entity).src = src;
+    await engine.update(1);
+    await session.settled!();
+    await session.perform({ type: 'select', entity });
+    click([9.25, 0.5, 4.25], true);
+    expect(state().selected?.others).toBe(1);
+    await session.perform({ type: 'merge' });
+    expect(state()).toMatchObject({ busy: false, notice: expect.stringMatching(/smallest/) });
+    expect(models()).toHaveLength(2);
   });
 
   it('should open on the block an entity shows', async () => {
@@ -488,6 +601,34 @@ describe('the Blocks session', () => {
     expect(models()).toHaveLength(1);
     expect(importAsset).toHaveBeenCalledTimes(saves + 1);
     expect(volumeOf(models()[0].src)).toBeCloseTo(3);
+  });
+
+  it('should not combine blocks when one was reshaped meanwhile', async () => {
+    await drawBox();
+    await draw([4.5, 3], [5.5, 6], 1);
+    await pushMode();
+    click([4.25, 2, 4.5]);
+    click([5, 0.5, 3], true);
+    const [, { entity }] = models();
+    const other = bakeBlock(
+      canonicalBlock({
+        shapes: [{ solid: boxSolid({ x: 1, y: 1.5, z: 3 }, 'm') }],
+        materials: { m: plainMaterial('#c4c4c4') },
+      }),
+    );
+    const src = 'assets/blocks/block-00000000000000ab.glb';
+    files.set(src, other);
+    const original = combiner.combine;
+    const combine = vi.spyOn(combiner, 'combine').mockImplementation(async request => {
+      gltf().getMutable(entity).src = src;
+      await engine.update(1);
+      await session.settled!();
+      return original(request);
+    });
+    await session.perform({ type: 'combine', kind: 'subtract' });
+    combine.mockRestore();
+    expect(state()).toMatchObject({ busy: false, notice: expect.stringMatching(/changed/) });
+    expect(models()).toHaveLength(2);
   });
 
   it('should leave blocks that do not overlap alone, and say why', async () => {

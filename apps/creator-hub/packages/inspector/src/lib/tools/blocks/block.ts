@@ -1,6 +1,7 @@
 import type { ToolPreviewMesh } from '../../renderer/types';
 import type { GlbMaterial } from '../terrain/glb';
-import { readGlbJson, writeGlb } from '../terrain/glb';
+import { parseGltfJson } from '../../utils/gltf';
+import { writeGlb } from '../terrain/glb';
 import type { Rise } from './shapes';
 import { stairsRamp } from './shapes';
 import type { FaceUv, Solid, Vec3 } from './solid';
@@ -230,7 +231,7 @@ const isMaterial = (m: any): m is BlockMaterial =>
 function readShape(shape: any, materials: Record<string, unknown>): Shape | null {
   const { vertices, faces, nextFaceId } = shape?.solid ?? {};
   if (!Array.isArray(vertices) || !vertices.every(v => isNumbers(v, 3))) return null;
-  if (!Array.isArray(faces)) return null;
+  if (!Array.isArray(faces) || !Number.isInteger(nextFaceId)) return null;
   for (const face of faces) {
     if (!isMaterial(materials[face?.material])) return null;
     if (face.uv !== undefined && !isUv(face.uv)) return null;
@@ -248,7 +249,7 @@ function readShape(shape: any, materials: Record<string, unknown>): Shape | null
 
 /** The editable block a model file carries, or null when it has none this version can edit. */
 export function readBlock(bytes: Uint8Array): Block | null {
-  const extras = readGlbJson(bytes)?.extras as Record<string, any> | undefined;
+  const extras = parseGltfJson(bytes)?.extras as Record<string, any> | undefined;
   const source = extras?.[EXTRAS_KEY];
   if (source?.version !== SOURCE_VERSION) return null;
   const { shapes, materials } = source;

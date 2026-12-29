@@ -11,7 +11,7 @@ import {
 } from '/shared/types/ipc';
 
 import { MAIN_WINDOW_ID } from '../mainWindow';
-import { deleteUnusedBlocksFiles } from './blocks-files';
+import { deleteUnusedBlocksFiles, restoreBlocksFiles } from './blocks-files';
 import { getWindow } from './window';
 
 /**
@@ -125,6 +125,8 @@ export function startProjectWatcher(projectPath: string): void {
   // instead of stacking a second one on the same tree.
   if (watches.has(projectPath)) return;
 
+  // A deploy that crashed may have left block files out of what the realm serves.
+  restoreBlocksFiles(projectPath);
   // The editor is opening: no undo history yet that could bring an old block back.
   try {
     deleteUnusedBlocksFiles(projectPath);

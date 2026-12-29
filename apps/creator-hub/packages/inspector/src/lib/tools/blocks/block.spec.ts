@@ -1,13 +1,13 @@
-import { readGlbJson } from '../terrain/glb';
+import { parseGltfJson } from '../../utils/gltf';
 import type { Block } from './block';
 import { bakeBlock, blockMesh, blockPath, canonicalBlock, isBlockPath, readBlock } from './block';
 import type { Placement } from './place';
 import { closestOnAxis, toLocal, toScene } from './place';
-import { insetFace } from './reshape';
+import { insetFace, moveCorners } from './reshape';
 import { makeSolid } from './shapes';
 import type { Solid, Vec3 } from './solid';
 import { boxSolid, pushPull } from './solid';
-import { plainMaterial } from './surface';
+import { fitUv, plainMaterial } from './surface';
 
 const pulled = (solid: Solid, by: number, newSides = false) => {
   const result = pushPull(solid, 1, by, newSides);
@@ -55,7 +55,7 @@ describe('when saving a block as a model', () => {
   });
 
   it('should carry a hidden collider and one part per material', () => {
-    const json = readGlbJson(bakeBlock(twoColours())) as any;
+    const json = parseGltfJson(bakeBlock(twoColours())) as any;
     expect(json.nodes.map((n: any) => n.name)).toEqual(['block', 'block_collider']);
     expect(json.meshes[0].primitives).toHaveLength(2);
     expect(json.materials.map((m: any) => m.name)).toEqual(['grey', 'brick']);
@@ -63,7 +63,7 @@ describe('when saving a block as a model', () => {
   });
 
   it('should name its texture by file, once', () => {
-    const json = readGlbJson(bakeBlock(twoColours())) as any;
+    const json = parseGltfJson(bakeBlock(twoColours())) as any;
     expect(json.images.map((i: any) => i.uri)).toEqual(['brick-0123456789abcdef.jpg']);
   });
 
@@ -91,6 +91,37 @@ describe('when saving a block as a model', () => {
     const broken = { ...block, shapes: [{ solid: { ...solid, faces: solid.faces.slice(1) } }] };
     expect(readBlock(bakeBlock(broken))).toBeNull();
     expect(readBlock(new Uint8Array(40))).toBeNull();
+  });
+
+  it('should find no block in a source that can’t number its next face', () => {
+    const block = twoColours();
+    const { solid } = block.shapes[0];
+    const unnumbered = { ...solid, nextFaceId: undefined as unknown as number };
+    expect(readBlock(bakeBlock({ ...block, shapes: [{ solid: unnumbered }] }))).toBeNull();
+  });
+
+  it('should read back a bent face with its texture fitted', () => {
+    let solid = boxSolid({ x: 2, y: 2, z: 2 }, 'm');
+    const moves: Array<[Vec3, Vec3]> = [
+      [
+        [1, 2, -1],
+        [0, 0, 0.5],
+      ],
+      [
+        [-1, 2, -1],
+        [2, 0, 0],
+      ],
+    ];
+    for (const [corner, by] of moves) {
+      const moved = moveCorners(solid, [corner], by);
+      if ('problem' in moved) throw new Error(moved.problem);
+      solid = moved.solid;
+    }
+    const faces = solid.faces.map(f => ({ ...f, uv: fitUv(solid, f) }));
+    for (const { uv } of faces) expect(Math.min(...uv.scale)).toBeGreaterThan(0.1);
+    const materials = { m: plainMaterial('#ffffff') };
+    const block = canonicalBlock({ shapes: [{ solid: { ...solid, faces } }], materials });
+    expect(readBlock(bakeBlock(block))?.shapes[0].solid.faces).toHaveLength(faces.length);
   });
 
   it('should find no block in a file of another version', () => {

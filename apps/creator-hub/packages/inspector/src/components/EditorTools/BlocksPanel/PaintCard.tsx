@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { TbBan, TbEraser, TbPhoto } from 'react-icons/tb';
 
 import type { BlocksAction } from '../../../lib/tools/blocks/session';
@@ -15,38 +15,9 @@ import type { Props, Selected } from './cards';
 import overlay from '../shared/Overlay.module.css';
 import styles from './BlocksPanel.module.css';
 
-/** How long the colour rests before it is saved: one undo step per colour, not per pixel. */
-const COLOR_DELAY_MS = 400;
-
 /** White leaves a texture as it is. */
 const NO_TINT = '#ffffff';
 const MOST_SWATCHES = 7;
-
-const FaceColor: React.FC<{ label: string; value: string; onCommit(color: string): void }> = ({
-  label,
-  value,
-  onCommit,
-}) => {
-  const [local, setLocal] = useState(value);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const commitRef = useRef(onCommit);
-  commitRef.current = onCommit;
-  useEffect(() => setLocal(value), [value]);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return (
-    <ColorPicker
-      label={label}
-      value={local}
-      onChange={e => {
-        const next = String((e.target as HTMLInputElement).value).toLowerCase();
-        setLocal(next);
-        clearTimeout(timer.current);
-        if (!/^#[0-9a-f]{6}$/.test(next)) return;
-        timer.current = setTimeout(() => commitRef.current(next), COLOR_DELAY_MS);
-      }}
-    />
-  );
-};
 
 /** The textures the editor ships, staying in place over the settings that scroll. */
 export const Textures: React.FC<Props & { selected: Selected }> = ({
@@ -108,10 +79,17 @@ export const Look: React.FC<Props & { selected: Selected }> = ({ state, perform,
   return (
     <>
       <div className={styles.color}>
-        <FaceColor
+        <ColorPicker
           label={colorLabel}
           value={material.color}
-          onCommit={setColor}
+          onChange={e =>
+            void perform({
+              type: 'color',
+              color: e.target.value.toLowerCase(),
+              whole,
+              resting: true,
+            })
+          }
         />
         <div
           className={styles.swatches}

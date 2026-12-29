@@ -1,37 +1,68 @@
 // Keeps the Blocks tool's unused files out of a deploy. The editor saves every edit of a
 // block as a new model under `assets/blocks` and leaves the old one for undo, so a session of edits
-// holds many files no entity shows. They are deleted when the scene is next opened: by the editor,
-// or here under Bevy, whose scene host counts loading the scene as a step to undo.
+// holds many files no entity shows. They are deleted when the scene is next opened.
 import fs from 'fs';
 import path from 'path';
 import log from 'electron-log/main';
 
 const BLOCKS_DIR = 'assets/blocks';
+const MAIN_COMPOSITE = 'assets/scene/main.composite';
 const BLOCKS_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
 const TEXT_FILE = /\.(tsx?|jsx?|mjs|cjs|json|composite)$/i;
+const COMPOSITE_FILE = /(\.|(^|\/))composite(\.json)?$/i;
 const SECTION_START = '# Creator Hub: unused Blocks files, listed only while it deploys';
 const SECTION_END = '# End of unused Blocks files';
 
+/** `linked` files are the scene's by a link, so other scenes may use them too. */
+type SceneFile = { file: string; linked: boolean };
+
 /** Every file of the scene but its packages, its built code and the dot folders. */
-function sceneFiles(dir: string, folder = ''): string[] {
+function sceneFiles(dir: string, folder = '', linked = false, above: string[] = []): SceneFile[] {
+  const inside = [...above, fs.realpathSync(path.join(dir, folder))];
   return fs.readdirSync(path.join(dir, folder), { withFileTypes: true }).flatMap(entry => {
     const file = folder ? `${folder}/${entry.name}` : entry.name;
-    if (!entry.isDirectory()) return [file];
+    const full = path.join(dir, file);
+    const isLink = entry.isSymbolicLink();
+    const target = isLink ? fs.statSync(full, { throwIfNoEntry: false }) : entry;
+    if (!target) return [];
+    if (!target.isDirectory()) return [{ file, linked: linked || isLink }];
     if (entry.name === 'node_modules' || entry.name.startsWith('.') || file === 'bin') return [];
-    return sceneFiles(dir, file);
+    // A link back to a folder this one is in would never end.
+    if (isLink && inside.includes(fs.realpathSync(full))) return [];
+    return sceneFiles(dir, file, linked || isLink, inside);
   });
+}
+
+function isJson(file: string): boolean {
+  try {
+    JSON.parse(fs.readFileSync(file, 'utf8'));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Block models and textures that no composite, code or JSON of the scene names. Their names carry
  * a hash of their content, so a mention of the name anywhere counts. A texture stays while a model
- * that stays names it.
+ * that stays names it. None while the main composite is missing or a composite is damaged: what the
+ * scene uses is then not known.
  */
 export function unusedBlocksFiles(dir: string): string[] {
   if (!fs.existsSync(path.join(dir, BLOCKS_DIR))) return [];
   const files = sceneFiles(dir);
-  const written = files.filter(file => file.startsWith(`${BLOCKS_DIR}/`) && BLOCKS_FILE.test(file));
+  const written = files
+    .filter(({ file, linked }) => !linked && file.startsWith(`${BLOCKS_DIR}/`))
+    .map(({ file }) => file)
+    .filter(file => BLOCKS_FILE.test(file));
   if (written.length === 0) return [];
+  const texts = files.map(({ file }) => file).filter(file => TEXT_FILE.test(file));
+  if (!texts.includes(MAIN_COMPOSITE)) return [];
+  const damaged = texts.find(file => COMPOSITE_FILE.test(file) && !isJson(path.join(dir, file)));
+  if (damaged) {
+    log.warn('[BlocksFiles] Kept every file: a composite can’t be read', { dir, damaged });
+    return [];
+  }
   const used = new Set<string>();
   const keepNamedBy = (file: string) => {
     const content = fs.readFileSync(path.join(dir, file));
@@ -39,7 +70,7 @@ export function unusedBlocksFiles(dir: string): string[] {
       if (!used.has(other) && content.includes(path.posix.basename(other))) used.add(other);
     }
   };
-  files.filter(file => TEXT_FILE.test(file)).forEach(keepNamedBy);
+  texts.forEach(keepNamedBy);
   [...used].filter(file => file.endsWith('.glb')).forEach(keepNamedBy);
   return written.filter(file => !used.has(file));
 }
@@ -82,6 +113,7 @@ export function ignoreUnusedBlocksFiles(dir: string): string[] {
 /** Changes whenever a file that can name a block file is saved, even with the same content. */
 function textFilesStamp(dir: string): string {
   return sceneFiles(dir)
+    .map(({ file }) => file)
     .filter(file => TEXT_FILE.test(file))
     .map(file => {
       const { mtimeMs, size } = fs.statSync(path.join(dir, file));

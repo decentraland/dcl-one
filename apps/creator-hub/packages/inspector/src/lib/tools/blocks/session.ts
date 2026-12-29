@@ -62,6 +62,7 @@ import {
   raycastSolid,
   round,
   sharpEdges,
+  isSound,
   solidEdges,
   sub,
 } from './solid';
@@ -94,6 +95,8 @@ const REACH = 200;
 const SWAP_MS = 700;
 /** Steeper than this, players slide down instead of walking up. */
 const WALKABLE_DEGREES = 45;
+/** How long a colour rests before it is saved: one undo step per colour, not per pixel. */
+const COLOR_DELAY_MS = 400;
 const COLLIDES = 3; // CL_POINTER | CL_PHYSICS
 
 // Linear colours. Both show on white blocks and snow as well as on dark ground.
@@ -159,7 +162,8 @@ export type BlocksAction =
   | { type: 'whole'; on: boolean }
   | { type: 'options'; options: Partial<BlocksOptions> }
   /** `whole` changes every face of the block. */
-  | { type: 'color'; color: string; whole: boolean }
+  /** `resting` waits for the colour to stop changing. */
+  | { type: 'color'; color: string; whole: boolean; resting?: boolean }
   | { type: 'texture'; texture: TextureChoice | null; whole: boolean }
   | { type: 'uv'; uv: Partial<Pick<FaceUv, 'scale' | 'offset' | 'rotation'>>; whole: boolean }
   | { type: 'fit'; whole: boolean }
@@ -190,6 +194,8 @@ type GltfValue = {
 };
 
 type Ray = { origin: Vec3; dir: Vec3 };
+/** A face, by the block it is on. */
+type Target = { key: string; shape: number; faceId: number };
 /** `id` changes with what is made; `notice` says why it is less than was asked for. */
 type Made = { id: string; blocks: SceneBlock[]; readout: string; notice?: string };
 /** What a shape stands on: the ground, the floor drawn in a hole, or a level at that height. */
@@ -270,7 +276,16 @@ export async function startBlocksSession(
   /** Model files never change, so one read is enough; null for a model with no source. */
   const read = new Map<string, Block | null>();
 
-  let selection: { key: string; shape: number; faceId: number } | null = null;
+  let selection: Target | null = null;
+  /** The face a texture was chosen for, while it loads. */
+  let painting: Target | null = null;
+  /** A colour that may still change, and what it is for. */
+  let resting: {
+    target: Target;
+    color: string;
+    whole: boolean;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   const others = new Set<string>();
   /** Picked edges or corners of the selected shape. */
   let parts: Part[] = [];
@@ -326,6 +341,9 @@ export async function startBlocksSession(
     return solid && face ? { solid, face } : null;
   };
 
+  const isSame = (a: Target | null, b: Target | null) =>
+    !!a && !!b && a.key === b.key && a.shape === b.shape && a.faceId === b.faceId;
+
   const deselect = () => {
     selection = null;
     others.clear();
@@ -342,7 +360,10 @@ export async function startBlocksSession(
       selected:
         b && at
           ? {
-              material: b.block.materials[at.face.material],
+              material: {
+                ...b.block.materials[at.face.material],
+                ...(resting && isSame(resting.target, selection) ? { color: resting.color } : {}),
+              },
               uv: at.face.uv ?? DEFAULT_UV,
               collides: b.collides,
               faces: b.block.shapes.reduce((n, s) => n + s.solid.faces.length, 0),
@@ -620,14 +641,20 @@ export async function startBlocksSession(
   /** Save a block's new shape or look as one undo step, with `also` in the same one. */
   const save = (b: SceneBlock, edited: Block, name = NAMES.box, also: EcsEdit[] = []) => {
     const block = canonicalBlock(edited);
-    if (selection?.key === b.key) {
-      const { shape, faceId } = selection;
-      const place = edited.shapes[shape].solid.faces.findIndex(f => f.id === faceId);
-      selection = { ...selection, faceId: Math.max(0, place) + 1 };
-    }
+    const renumbered = (target: Target): Target => {
+      if (target.key !== b.key) return target;
+      const faces = edited.shapes[target.shape]?.solid.faces ?? [];
+      const place = faces.findIndex(f => f.id === target.faceId);
+      return { ...target, faceId: Math.max(0, place) + 1 };
+    };
+    selection = selection && renumbered(selection);
+    painting = painting && renumbered(painting);
+    if (resting) resting.target = renumbered(resting.target);
     b.block = block;
     return enqueue(async () => {
       const bytes = bakeBlock(block);
+      // A file that can't be read back would leave a block nobody can edit.
+      if (!readBlock(bytes)) throw new Error('That can’t be saved, so it was undone.');
       const src = await blockPath(bytes);
       read.set(src, block);
       const files = { ...(await textures.missing(blockTextures(block))), [src]: bytes };
@@ -1496,14 +1523,15 @@ export async function startBlocksSession(
 
   // --- What the panel asks for -------------------------------------------------------------
 
-  /** Save a new look of the selected face, or of its whole block. */
+  /** Save a new look of a face, the selected one by default, or of its whole block. */
   const restyle = async (
     whole: boolean,
-    change: (block: Block, target: { shape: number; faceId: number } | null) => Block,
+    change: (block: Block, target: Target | null) => Block,
+    target = selection,
   ) => {
-    const b = picked();
-    if (!b || !pickedFace() || drag) return;
-    const block = change(b.block, whole ? null : selection);
+    const b = target && blocks.get(target.key);
+    if (!b || drag?.key === b.key) return;
+    const block = change(b.block, whole ? null : target);
     if (JSON.stringify(canonicalBlock(block)) === JSON.stringify(b.block)) return;
     showPreview(b, block);
     const saved = save(b, block);
@@ -1511,16 +1539,44 @@ export async function startBlocksSession(
     await saved;
   };
 
+  /** Save the colour that rested, on the face it was picked for. */
+  const saveColor = async () => {
+    if (!resting) return;
+    const { target, color, whole, timer } = resting;
+    clearTimeout(timer);
+    resting = null;
+    await restyle(
+      whole,
+      (block, to) => paint(block, to, now => plainMaterial(color, now.texture)),
+      target,
+    );
+  };
+
+  const setColor = async (color: string, whole: boolean, rests: boolean) => {
+    if (!selection) return;
+    if (resting && isSame(resting.target, selection) && resting.whole === whole) {
+      clearTimeout(resting.timer);
+    } else void saveColor();
+    const timer = setTimeout(() => void saveColor(), COLOR_DELAY_MS);
+    resting = { target: selection, color, whole, timer };
+    if (rests) setState({});
+    else await saveColor();
+  };
+
   const setTexture = async (choice: TextureChoice | null, whole: boolean) => {
+    painting = selection;
     setState({ busy: true, notice: null, error: null });
     try {
       const texture = choice && (await textures.take(choice));
-      await restyle(whole, (block, target) =>
-        paint(block, target, now => {
-          if (!texture) return plainMaterial(now.texture ? DEFAULT_COLOR : now.color);
-          // The default grey would only darken a face's first texture.
-          return plainMaterial(now.texture ? now.color : '#ffffff', texture.name);
-        }),
+      await restyle(
+        whole,
+        (block, target) =>
+          paint(block, target, now => {
+            if (!texture) return plainMaterial(now.texture ? DEFAULT_COLOR : now.color);
+            // The default grey would only darken a face's first texture.
+            return plainMaterial(now.texture ? now.color : '#ffffff', texture.name);
+          }),
+        painting,
       );
       if (texture?.note) setState({ notice: texture.note });
     } catch (e) {
@@ -1551,11 +1607,14 @@ export async function startBlocksSession(
     });
   };
 
-  const duplicate = () =>
-    enqueue(async () => {
-      const b = picked();
-      const value = b && b.entity !== null && (await ctx.scene.get<GltfValue>(b.entity, GLTF));
-      if (!b || !value) return;
+  const duplicate = async () => {
+    const b = picked();
+    // Two copies of the same block would stand in the same place.
+    if (!b || state.busy) return;
+    setState({ busy: true });
+    await enqueue(async () => {
+      const value = b.entity !== null && (await ctx.scene.get<GltfValue>(b.entity, GLTF));
+      if (!value) return;
       const { min, max } = sceneBounds(b);
       const [w, d] = [max[0] - min[0], max[2] - min[2]];
       const beside: Vec3[] = [
@@ -1572,23 +1631,30 @@ export async function startBlocksSession(
       copy.key = `block-${nextKey++}`;
       await create(copy, NAMES.box, value);
       blocks.set(copy.key, copy);
-      others.clear();
-      parts = [];
-      selection = { ...selection!, key: copy.key };
-      drawOutline();
+      if (selection?.key === b.key) {
+        others.clear();
+        parts = [];
+        selection = { ...selection, key: copy.key };
+        drawOutline();
+      }
       entities++;
       measure();
     });
+    setState({ busy: false });
+  };
 
-  const remove = () =>
-    enqueue(async () => {
-      const gone = [picked(), ...[...others].map(key => blocks.get(key))];
+  const remove = () => {
+    const gone = [picked(), ...[...others].map(key => blocks.get(key))];
+    return enqueue(async () => {
       const ecs = gone.flatMap((b): EcsEdit[] =>
-        b && b.entity !== null ? [{ op: 'removeEntity', entity: b.entity }] : [],
+        b && b.entity !== null && blocks.has(b.key)
+          ? [{ op: 'removeEntity', entity: b.entity }]
+          : [],
       );
       if (ecs.length > 0) await ctx.commit({ ecs });
       await sync();
     });
+  };
 
   /** The selected block and the others picked with it, or null when they can't become one. */
   const together = async () => {
@@ -1623,7 +1689,20 @@ export async function startBlocksSession(
 
   const merge = async () => {
     const all = await together();
-    if (all) await absorb(all.b, mergeBlocks([all.b, ...all.more]), all.more);
+    if (!all || state.busy) return;
+    const block = mergeBlocks([all.b, ...all.more]);
+    // The others take the first one's scale, which can leave them too small to be shapes.
+    if (!block.shapes.every(({ solid }) => isSound(solid))) {
+      return setState({
+        notice: 'These blocks are scaled too differently. Pick the smallest one first.',
+      });
+    }
+    setState({ busy: true });
+    try {
+      await absorb(all.b, block, all.more);
+    } finally {
+      setState({ busy: false });
+    }
   };
 
   const combine = async (kind: CombineKind) => {
@@ -1631,12 +1710,18 @@ export async function startBlocksSession(
     if (!all || state.busy) return;
     const { b, more } = all;
     const from = b.block;
+    /** Each block with its shape and where it stands, to tell whether one changed meanwhile. */
+    const now = [b, ...more].map(o => ({ o, block: o.block, at: JSON.stringify(o.placement) }));
     setState({ busy: true, notice: null, error: null });
     try {
       const tools = more.flatMap(o => shapesIn(b.placement, o));
       const result = await combiner.combine({ kind, shapes: from.shapes, tools });
       // An undo, or another edit, came first.
-      if (blocks.get(b.key)?.block !== from || more.some(o => !blocks.has(o.key))) return;
+      const isStill = ({ o, block, at }: (typeof now)[number]) =>
+        blocks.has(o.key) && o.block === block && JSON.stringify(o.placement) === at;
+      if (!now.every(isStill)) {
+        return setState({ notice: 'One of these blocks changed meanwhile. Try again.' });
+      }
       if ('problem' in result) return setState({ notice: COMBINE_PROBLEMS[result.problem] });
       const { shapes } = result;
       const materials = allMaterials([from, ...more.map(o => o.block)]);
@@ -1886,9 +1971,7 @@ export async function startBlocksSession(
           setState({ options: { ...state.options, ...action.options } });
           return look();
         case 'color':
-          return restyle(action.whole, (block, target) =>
-            paint(block, target, now => plainMaterial(action.color, now.texture)),
-          );
+          return setColor(action.color, action.whole, !!action.resting);
         case 'texture':
           return setTexture(action.texture, action.whole);
         case 'uv':
@@ -1939,6 +2022,7 @@ export async function startBlocksSession(
       cancelShape();
       cancelMaking();
       endDrag(false);
+      void saveColor();
       disposed = true;
       look();
       for (const stop of stops) stop?.();

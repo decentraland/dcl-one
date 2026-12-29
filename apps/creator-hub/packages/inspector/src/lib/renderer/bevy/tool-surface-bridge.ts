@@ -27,6 +27,7 @@ import type {
   Unsubscribe,
 } from '../types';
 import { dispatchToolKey } from '../tool-keys';
+import { isEngineKeyCopy } from './input-focus-bridge';
 
 /**
  * Bevy's {@link RendererToolSurface}. The engine runs in an iframe and a scene there can
@@ -538,9 +539,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
 
   // After a click on a panel the host window still has the keyboard while the creator points at
-  // the viewport.
+  // the viewport. A release always reaches the tool, so a key held there can't stay held.
   const onHostKey = (event: Event) => {
-    if (ray) onKey(event);
+    if (isEngineKeyCopy(event)) return;
+    if (ray || event.type === 'keyup') onKey(event);
   };
 
   let engineWindow = options.engineWindow;

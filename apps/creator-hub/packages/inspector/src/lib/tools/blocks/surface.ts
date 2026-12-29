@@ -60,10 +60,19 @@ export function faceUvs(solid: Solid, face: SolidFace): Array<[number, number]> 
   });
 }
 
-/** The face's texture sized and placed to cover it exactly once. */
+/** Below this cosine between them, a face is edge-on to its texture. */
+const EDGE_ON = 0.05;
+
+/**
+ * The face's texture sized and placed to cover it exactly once. A piece of a bent face can stand
+ * edge-on to the texture it was given; it then gets the texture straight on.
+ */
 export function fitUv(solid: Solid, face: SolidFace): FaceUv {
-  const uv = face.uv ?? DEFAULT_UV;
-  const axes = uv.axes ?? faceAxes(faceNormal(solid, face));
+  const { axes: held, ...rest } = face.uv ?? DEFAULT_UV;
+  const normal = faceNormal(solid, face);
+  const keeps = held && Math.abs(dot(normalize(cross(...held)), normal)) > EDGE_ON;
+  const uv: FaceUv = keeps ? { ...rest, axes: held } : rest;
+  const axes = uv.axes ?? faceAxes(normal);
   const points = face.loop.map(v => onTexture(uv, axes, solid.vertices[v]));
   const [min, max] = [Math.min, Math.max].map(of => [0, 1].map(k => of(...points.map(p => p[k]))));
   return {

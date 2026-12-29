@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import type { EditorCameraMode, ToolPointerEvent } from '../types';
 import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
 
+import { createInputFocusBridge } from './input-focus-bridge';
 import { createBevyToolSurface, editorMeshOf, instancesCommand } from './tool-surface-bridge';
 
 /**
@@ -121,6 +122,62 @@ describe('createBevyToolSurface', () => {
     key('3');
 
     expect(keys).toEqual(['2']);
+  });
+
+  it('should pass on a release after the pointer left the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(`${event.key} ${event.phase}`));
+    sendRay();
+    const send = (type: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event(type), { key: 'b' }));
+    send('keydown');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    send('keyup');
+    expect(keys).toEqual(['b down', 'b up']);
+  });
+
+  describe('when the engine’s shortcut keys are copied to the host', () => {
+    let stop: () => void;
+    let both: ReturnType<typeof createBevyToolSurface>;
+    let shortcuts: string[];
+    const onShortcut = (event: KeyboardEvent) => void shortcuts.push(event.key);
+    const press = (key: string, repeat = false) =>
+      engineWindow.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, cancelable: true }));
+
+    beforeEach(() => {
+      surface.disconnect();
+      shortcuts = [];
+      both = createBevyToolSurface({
+        editorCamera: editorCamera(),
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        hostWindow: window,
+        iframe: iframe as unknown as HTMLElement,
+        channel,
+      });
+      stop = createInputFocusBridge({ engineWindow: engineWindow as unknown as Window });
+      document.body.addEventListener('keydown', onShortcut);
+      sendRay();
+    });
+    afterEach(() => {
+      stop();
+      both.disconnect();
+      document.body.removeEventListener('keydown', onShortcut);
+    });
+
+    it('should give a tool each press once, and the editor only those no tool used', () => {
+      const keys: string[] = [];
+      both.onKey?.(event => {
+        keys.push(event.key);
+        return event.key === 'x';
+      });
+      press('x');
+      press('x', true);
+      press('g');
+      expect(keys).toEqual(['x', 'g']);
+      expect(shortcuts).toEqual(['g']);
+    });
   });
 
   describe('whenModelShown', () => {
