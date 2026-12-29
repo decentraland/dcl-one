@@ -366,10 +366,10 @@ export type AcceptRentalInput = TxInput & {
   rentOnly?: boolean;
   /**
    * The MANA approval of this rent went through in an earlier call (one that stopped before the rental): what stops the
-   * rental then says that the authorization stays.
+   * rental then says that the approval stays.
    */
   approvedBefore?: boolean;
-  /** This call's own MANA approval confirmed: whatever stops the rental after it, the authorization stays. */
+  /** This call's own MANA approval confirmed: whatever stops the rental after it, the approval stays. */
   onApproved?(): void;
 };
 
@@ -396,7 +396,7 @@ export function listingTuple(rental: RentalListing) {
 export const NOT_TAKEN = "The Rentals contract can't take this LAND from its owner, so it can't be rented right now.";
 
 /** What stopped a rental whose MANA approval had already confirmed also says. */
-export const AUTHORIZATION_STAYS = "The rental wasn't sent, and your MANA authorization stays.";
+export const APPROVAL_STAYS = "The rental wasn't sent, and your MANA approval stays.";
 
 /** What a listing that expired before a wallet step says. */
 export const LISTING_EXPIRED = "This listing expired, so it can't be rented any more.";
@@ -478,7 +478,7 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     if (e instanceof AllowanceClearedError && lapsed(e.cause)) return new AllowanceClearedError(new RentalUnavailableError(`${LISTING_EXPIRED} Nothing was sent.`));
     return e;
   };
-  const stays = AUTHORIZATION_STAYS;
+  const stays = APPROVAL_STAYS;
   // Nothing sent yet by this call, but an earlier one's approval stays.
   const before = input.approvedBefore ? stays : "Nothing was sent.";
   await rentable(before);

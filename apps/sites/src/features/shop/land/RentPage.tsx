@@ -44,7 +44,7 @@ import {
   type RentalListing,
 } from "@shop/land/rentalTerms";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { acceptRentalListing, AUTHORIZATION_STAYS, lookAtRental, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
+import { acceptRentalListing, APPROVAL_STAYS, lookAtRental, NOT_TAKEN, RentalUnavailableError, rentalsCanTake, type RentalTxStage } from "./rentals";
 import { fetchTiles, type TilesResult } from "./tiles";
 import { REVERTED, txOutcome, type TxOutcome } from "./txText";
 import { useLandWallet } from "./useLandWallet";
@@ -117,7 +117,7 @@ type Phase =
   | { kind: "review" }
   /** Another operator being chosen, from Review's Change. */
   | { kind: "operator" }
-  /** `note`: about the account's MANA authorization, such as an earlier one it cleared. */
+  /** `note`: about the account's MANA approval, such as an earlier one it cleared. */
   | { kind: "confirm"; note?: string }
   | { kind: "renting"; at: SendingStep; stage: RentalTxStage; txHash: string | null }
   /** The MANA approval went through (`txHash`): the rent is the tenant's to press. */
@@ -154,7 +154,7 @@ type RentDraft = {
   /** The total, typed again on Confirm. */
   typed: string;
   terms: RentTerms | null;
-  /** A MANA approval of its own confirmed and no rental spent it since: what stops the rental says the authorization stays. */
+  /** A MANA approval of its own confirmed and no rental spent it since: what stops the rental says the approval stays. */
   approved: boolean;
 };
 
@@ -169,9 +169,9 @@ const draftKey = (account: string | null | undefined) => account?.toLowerCase() 
 const RENTAL_STILL_PENDING = "Your rental was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also leave: it goes on either way.";
 const RENTAL_DROPPED = "Your rental was cancelled or replaced in your wallet. Nothing was rented.";
 const RENT_APPROVAL_DROPPED = "Your MANA approval was cancelled or replaced in your wallet, so nothing was rented. Try again to send a new one.";
-const DECLINED_RENTAL = `You declined the request in your wallet. ${AUTHORIZATION_STAYS}`;
-const RENT_ALLOWANCE_SHORT = "Your MANA authorization no longer covers this rental, so the rental wasn't sent. Type the total to authorize it again.";
-const RENT_ALLOWANCE_CLEARED = "Your earlier MANA authorization was cleared. Continue to finish your rental: your wallet will ask for the new one first.";
+const DECLINED_RENTAL = `You declined the request in your wallet. ${APPROVAL_STAYS}`;
+const RENT_ALLOWANCE_SHORT = "Your MANA approval no longer covers this rental, so it wasn't sent. Type the total to approve it again.";
+const RENT_ALLOWANCE_CLEARED = "Your earlier MANA approval was cleared. Continue to finish your rental: your wallet will ask for the new one first.";
 /** Where the dialog's Go to My LAND goes: the LAND the account rents. */
 const MY_RENTED_LAND = "/shop/my-items?section=land&tab=rented";
 
@@ -313,7 +313,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       seenRevision.current = wallet.revision;
       setRevalidation("checking");
       // What each account chose before the change is reviewed and typed again: the listing is read again for this wallet.
-      // What one sent (an approval that went through, an authorization it cleared) stays.
+      // What one sent (an approval that went through, an earlier approval it cleared) stays.
       for (const account of Object.keys(drafts))
         change(account, ({ phase: p }) => ({ typed: "", phase: p.kind === "review" || p.kind === "operator" || (p.kind === "confirm" && p.note === undefined) ? { kind: "select" } : p }));
     }
@@ -539,7 +539,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
     } catch (e) {
       // The account or the wallet changed before the wallet was asked: nothing more was sent, and it is reviewed again.
       if (e instanceof ReviewEndedError) return mine({ phase: { kind: "select", changed: true }, typed: "", terms: null });
-      // The authorization was spent or taken back since: a new one is the tenant's to confirm, never asked for by Rent.
+      // The approval was spent or taken back since: a new one is the tenant's to confirm, never asked for by Rent.
       if (e instanceof AllowanceShortError) return mine({ phase: { kind: "confirm", note: RENT_ALLOWANCE_SHORT }, typed: "", approved: false });
       // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
       if (e instanceof RentalUnavailableError) {
@@ -610,7 +610,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
   else if (byWallet && shown.kind === "select" && shown.changed)
     blockers.push(
       <Alert key="changed" tone="warning" role="alert">
-        Your wallet or the listing changed after you confirmed this rental, so it wasn&apos;t sent. Review it again before renting.{approved ? " Your MANA authorization stays." : ""}
+        Your wallet or the listing changed after you confirmed this rental, so it wasn&apos;t sent. Review it again before renting.{approved ? " Your MANA approval stays." : ""}
       </Alert>,
     );
   else if (byWallet && revalidation === "changed")
@@ -632,13 +632,14 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       </Alert>,
     );
 
+  // A send that ended with nothing on its way is retried with the step's own Continue or Rent, which reads everything again.
+  const retries = shown.kind === "outcome" && (shown.outcome.kind === "declined" || (shown.outcome.kind === "failed" && shown.outcome.retry && !shown.txHash));
   const outcomeAt = (at: SendingStep) =>
     shown.kind === "outcome" && shown.at === at ? (
       <RentOutcome
         key="outcome"
         outcome={shown.outcome}
         txUrl={shown.txHash ? txHref(chainId, shown.txHash) : null}
-        onTryAgain={() => setPhase(at === "confirm" ? { kind: "confirm" } : { kind: "ready" })}
         onPeriods={() => setPhase({ kind: "select" })}
         onRefresh={asset.reload}
       />
@@ -653,7 +654,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
   // Its owner hasn't let the Rentals contract take it: nothing to rent, unless what the account started is still on screen.
   const cant = rentable && notTaken && shown.kind !== "renting" && shown.kind !== "pending" && !renting;
   if (cant) {
-    dialog = <ShopRentDialog item={item} step={{ kind: "cant", reason: shown.kind === "outcome" && shown.outcome.kind === "failed" ? shown.outcome.text : approved ? `${NOT_TAKEN} ${AUTHORIZATION_STAYS}` : NOT_TAKEN }} onClose={close} />;
+    dialog = <ShopRentDialog item={item} step={{ kind: "cant", reason: shown.kind === "outcome" && shown.outcome.kind === "failed" ? shown.outcome.text : approved ? `${NOT_TAKEN} ${APPROVAL_STAYS}` : NOT_TAKEN }} onClose={close} />;
   } else if (byEmail && renting && rentingFor) {
     dialog = (
       <EthereumRent
@@ -750,7 +751,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         typed,
         onTyped: (value) => change(me, () => ({ typed: value })),
         typedError: retypedManaProblem(typed),
-        canContinue: canRent && shown.kind === "confirm" && !!terms && holds(terms) && parseRetypedMana(typed) === terms.totalWei,
+        canContinue: canRent && !!terms && (retries || (shown.kind === "confirm" && holds(terms))) && parseRetypedMana(typed) === terms.totalWei,
         onContinue: () => void send("confirm"),
         busy: shown.kind === "renting" ? STAGE_TEXT[shown.stage] : undefined,
         onBack: () => {
@@ -760,7 +761,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       };
       notice = notices(
         shown.kind === "confirm" && shown.note ? (
-          <Alert key="note" tone="info" role="status">
+          <Alert key="note" tone={shown.note === RENT_ALLOWANCE_SHORT ? "warning" : "info"} role="status">
             {shown.note}
           </Alert>
         ) : null,
@@ -785,7 +786,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         days: stepPeriod.maxDays,
         busy: shown.kind === "renting" ? STAGE_TEXT[shown.stage] : undefined,
         sent: !!shownPending,
-        canRent: canRent && shown.kind === "ready" && !!terms && holds(terms),
+        canRent: canRent && !!terms && (retries || (shown.kind === "ready" && holds(terms))),
         onRent: () => void send("rent"),
         onBack: () => {
           rentAttempts.end();
@@ -819,7 +820,8 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
         canContinue: canRent,
         onContinue: () => setPhase({ kind: "review" }),
       };
-      notice = notices(<DaoShare key="dao" chainId={chainId} />);
+      // What the rent goes to steps aside while a notice says what to act on.
+      notice = notices(blockers.length === 0 ? <DaoShare key="dao" chainId={chainId} /> : null);
     }
     if (step) dialog = <ShopRentDialog item={item} step={step} balance={balanceShown} notice={notice} onClose={close} />;
   }
@@ -835,7 +837,7 @@ function RentView({ drafts, change, settled, ...props }: RentOfProps & { drafts:
       </p>
       {/* What stopped the tenant's rental, such as the listing expiring, stays once the page reads it again with no listing to show the dialog on. */}
       {dialog === null && shown.kind === "outcome" && shown.outcome.kind === "failed" ? <p>{shown.outcome.text}</p> : null}
-      {dialog === null && (shown.kind === "approved" || shown.kind === "ready") && approved ? <p>{AUTHORIZATION_STAYS}</p> : null}
+      {dialog === null && (shown.kind === "approved" || shown.kind === "ready") && approved ? <p>{APPROVAL_STAYS}</p> : null}
     </>
   ) : partOfEstate ? (
     <p>It's not possible to rent a parcel that belongs to an Estate. Rent the Estate instead from its page.</p>
@@ -900,23 +902,17 @@ function DaoShare({ chainId }: { chainId: number }) {
 function RentOutcome({
   outcome,
   txUrl,
-  onTryAgain,
   onPeriods,
   onRefresh,
 }: {
   outcome: Exclude<TxOutcome, { kind: "pending" }>;
   txUrl: string | null;
-  onTryAgain(): void;
   onPeriods(): void;
   onRefresh(): void;
 }) {
   const failed = outcome.kind === "failed";
   const action =
-    outcome.kind === "declined" || (failed && outcome.retry && !txUrl) ? (
-      <Button size="sm" variant="secondary" onClick={onTryAgain}>
-        Try again
-      </Button>
-    ) : failed && !outcome.retry ? (
+    failed && !outcome.retry ? (
       <Button size="sm" variant="secondary" onClick={onPeriods}>
         Back to the periods
       </Button>

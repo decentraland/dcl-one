@@ -20541,7 +20541,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "6f38f40748a51f365ad532622aa1f280b247ec7b949eaa5edf99a5116b279766"
+      "sha256": "1e1e110fa4f5fe5b40c2c336746ff8ccb5f907e28c7e65a19220d37062378c43"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -20777,7 +20777,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopRentDialog.module.css",
-      "sha256": "9058653584673d8fc1b10b6b2a254f10b4d752f49adb4a28de163b8eaf86f58a"
+      "sha256": "8d1d46975c79c288234b4ddf0106f47d460ae0d2516441553f481d8610258bfd"
     },
     {
       "path": "library/ui/apps/shop/ShopRentDialog.tsx",

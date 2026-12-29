@@ -2015,7 +2015,8 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     vi.mocked(reportShopFailure).mockClear();
     fireEvent.click(await enabledButton("Rent"));
     expect(await screen.findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // Rent itself is the retry.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(await enabledButton("Rent")).toBeInTheDocument();
     // Reported once, as the rent of a LAND on its chain, by the account that signs.
     expect(reportShopFailure).toHaveBeenCalledTimes(1);
@@ -2320,7 +2321,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       looks("confirmed");
       vi.mocked(lookAtApproval).mockClear();
       const wallet = await confirm(3n, 0);
-      expect(await screen.findByText(/^Your earlier MANA authorization was cleared\. Continue to finish your rental/)).toBeInTheDocument();
+      expect(await screen.findByText(/^Your earlier MANA approval was cleared\. Continue to finish your rental/)).toBeInTheDocument();
       expect(await enabledButton("Continue")).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
       expect(lookAtClearing).toHaveBeenCalledWith(1, `0x${"1".padStart(64, "0")}`, expect.stringMatching(new RegExp(TENANT, "i")), NET.rentals);
@@ -2334,8 +2335,8 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       looks("dropped");
       await confirm(allowance, 0);
       expect(await screen.findByText(says)).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      // Back on the step that sent it: Rent for the rental, Confirm's Continue for the approval.
+      // The step that sent it retries it: Rent for the rental, Confirm's Continue for the approval.
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       expect(await enabledButton(allowance > 0n ? "Rent" : "Continue")).toBeInTheDocument();
     });
 
@@ -2352,7 +2353,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     });
   });
 
-  it("says that the MANA authorization stays when the owner takes the permission back while it confirms", async () => {
+  it("says that the MANA approval stays when the owner takes the permission back while it confirms", async () => {
     let every = true;
     const wallet = fakeWallet({
       account: TENANT,
@@ -2367,7 +2368,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     };
     renderRent("web3", renting(), { wallet });
     await throughConfirm("7 days", "14");
-    expect(await screen.findByRole("dialog", { name: "This LAND can’t be rented" })).toHaveTextContent(/The rental wasn't sent, and your MANA authorization stays\./);
+    expect(await screen.findByRole("dialog", { name: "This LAND can’t be rented" })).toHaveTextContent(/The rental wasn't sent, and your MANA approval stays\./);
     expect(screen.queryAllByRole("radio")).toEqual([]);
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
   });
@@ -2402,7 +2403,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
         listed = [replaced];
         await act(async () => void ((wallet.chainId = 137), wallet.emit("chainChanged", "0x89")));
         await act(async () => void ((wallet.chainId = 1), wallet.emit("chainChanged", "0x1")));
-        expect(await screen.findByText(/Your wallet or the listing changed after you confirmed this rental, so it wasn't sent\. Review it again before renting\./)).toHaveTextContent(approves ? /Your MANA authorization stays\.$/ : /renting\.$/);
+        expect(await screen.findByText(/Your wallet or the listing changed after you confirmed this rental, so it wasn't sent\. Review it again before renting\./)).toHaveTextContent(approves ? /Your MANA approval stays\.$/ : /renting\.$/);
         expect(screen.queryByRole("button", { name: "Rent" })).toBeNull();
         await pickPeriod(days);
         fireEvent.click(await enabledButton("Continue"));
@@ -2438,26 +2439,52 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       await enabledButton("Rent");
       allowance = left;
       fireEvent.click(await enabledButton("Rent"));
-      expect(await screen.findByText("Your MANA authorization no longer covers this rental, so the rental wasn't sent. Type the total to authorize it again.")).toBeInTheDocument();
+      expect(await screen.findByText("Your MANA approval no longer covers this rental, so it wasn't sent. Type the total to approve it again.")).toBeInTheDocument();
       expect(screen.getByLabelText("Enter 14 to confirm")).toHaveValue("");
       expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
       expect(wallet.sent).toEqual([]);
     });
 
-    it("says the MANA authorization stays when the rental after it is declined, then again after Back", async () => {
+    it("says the MANA approval stays when the rental after it is declined, then again after Back", async () => {
       const wallet = tenantWallet();
       renderRent("web3", renting(), { wallet });
       await throughConfirm("7 days", "14");
       await screen.findByText("Continue to pay the rent.");
       fireEvent.click(await enabledButton("Continue"));
       wallet.reject.add("eth_sendTransaction");
-      const declined = "You declined the request in your wallet. The rental wasn't sent, and your MANA authorization stays.";
+      const declined = "You declined the request in your wallet. The rental wasn't sent, and your MANA approval stays.";
       fireEvent.click(await enabledButton("Rent"));
       expect(await screen.findByText(declined)).toBeInTheDocument();
       fireEvent.click(await enabledButton("Back"));
       fireEvent.click(await enabledButton("Continue"));
       fireEvent.click(await enabledButton("Rent"));
       expect(await screen.findByText(declined)).toBeInTheDocument();
+      expect(sentFns(wallet)).toEqual(["approve"]);
+      // Rent again from there reads everything again, then asks the wallet for the rental alone.
+      wallet.reject.clear();
+      wallet.calls.length = 0;
+      fireEvent.click(await enabledButton("Rent"));
+      await waitFor(() => expect(sentFns(wallet)).toEqual(["approve", "acceptListing"]));
+      expect(wallet.calls.indexOf("eth_call")).toBeGreaterThanOrEqual(0);
+      expect(wallet.calls.indexOf("eth_call")).toBeLessThan(wallet.calls.indexOf("eth_sendTransaction"));
+    });
+
+    it("sends nothing from a declined Rent once the listing was replaced: it goes back to the periods", async () => {
+      const wallet = tenantWallet();
+      let listed = [period(7, 2n * MANA)];
+      renderRent("web3", renting(), { wallet, extra: { ...executed, "GET /shop-api/v1/nfts": () => nfts([parcelResult({ rental: rentalListing({ periods: listed }) })]) as never } });
+      await throughConfirm("7 days", "14");
+      await screen.findByText("Continue to pay the rent.");
+      fireEvent.click(await enabledButton("Continue"));
+      wallet.reject.add("eth_sendTransaction");
+      fireEvent.click(await enabledButton("Rent"));
+      await screen.findByText(/^You declined the request in your wallet\./);
+      wallet.reject.clear();
+      listed = [period(7, 3n * MANA)];
+      await act(async () => void ((wallet.chainId = 137), wallet.emit("chainChanged", "0x89")));
+      await act(async () => void ((wallet.chainId = 1), wallet.emit("chainChanged", "0x1")));
+      fireEvent.click(await enabledButton("Rent"));
+      expect(await screen.findByText(/^Your wallet or the listing changed after you confirmed this rental/)).toBeInTheDocument();
       expect(sentFns(wallet)).toEqual(["approve"]);
     });
 
@@ -2478,7 +2505,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       every = false;
       end = "confirmed";
       expect(await screen.findByRole("dialog", { name: "This LAND can’t be rented" })).toHaveTextContent(
-        "The Rentals contract can't take this LAND from its owner, so it can't be rented right now. The rental wasn't sent, and your MANA authorization stays.",
+        "The Rentals contract can't take this LAND from its owner, so it can't be rented right now. The rental wasn't sent, and your MANA approval stays.",
       );
     });
 
@@ -2657,7 +2684,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(wallet.sent).toEqual([]);
   });
 
-  it("still says the MANA authorization stays once the page reads the expired listing again", async () => {
+  it("still says the MANA approval stays once the page reads the expired listing again", async () => {
     const real = Date.now;
     const rental = rentalListing({ expiration: real() + 60_000 });
     let listed = true;
@@ -2686,7 +2713,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     renderRent("web3", parcelResult({ rental }), { wallet, extra: { "GET /shop-api/v1/nfts": () => nfts([listed ? parcelResult({ rental }) : parcelResult()]) as never } });
     await throughConfirm("7 days", "14");
     expect(await screen.findByText(/This LAND is not listed for rent right now/)).toBeInTheDocument();
-    expect(screen.getByText("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays.")).toBeInTheDocument();
+    expect(screen.getByText("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA approval stays.")).toBeInTheDocument();
     expect(screen.queryAllByRole("radio")).toEqual([]);
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
   });

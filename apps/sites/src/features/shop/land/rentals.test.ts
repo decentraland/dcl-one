@@ -395,7 +395,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing(), { every: () => takes })], writes: [erc20Abi, rentalsAbi] });
       const out = acceptRentalListing({ ...input(wallet), stopBeforeRent: true, onStage: (s) => s === "approving" && (takes = false) }).catch((e: unknown) => e);
       expect(await out).toBeInstanceOf(RentalUnavailableError);
-      expect(String((await out as Error).message)).toMatch(/The rental wasn't sent, and your MANA authorization stays\.$/);
+      expect(String((await out as Error).message)).toMatch(/The rental wasn't sent, and your MANA approval stays\.$/);
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
@@ -405,19 +405,19 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const rental = listing({ expiration: clock + 60_000 });
       const out = acceptRentalListing({ ...input(wallet), rental, stopBeforeRent: true, now: () => clock, onStage: (s) => s === "approving" && (clock += 120_000) }).catch((e: unknown) => e);
       expect(await out).toBeInstanceOf(RentalUnavailableError);
-      expect(String(((await out) as Error).message)).toBe("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays.");
+      expect(String(((await out) as Error).message)).toBe("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA approval stays.");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
     it("says the authorization stays when what stops the rental comes after an approval of an earlier call", async () => {
       const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing(), { every: false })], writes: [erc20Abi, rentalsAbi] });
       const out = acceptRentalListing({ ...input(wallet), approvedBefore: true }).catch((e: unknown) => e);
-      expect(String(((await out) as Error).message)).toBe(`${NOT_TAKEN} The rental wasn't sent, and your MANA authorization stays.`);
+      expect(String(((await out) as Error).message)).toBe(`${NOT_TAKEN} The rental wasn't sent, and your MANA approval stays.`);
       const lapsed = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing())], writes: [erc20Abi, rentalsAbi] });
       let clock = Date.now();
       const rental = listing({ expiration: clock + 60_000 });
       const refused = acceptRentalListing({ ...input(lapsed), rental, approvedBefore: true, now: () => clock, onStage: (s) => s === "awaiting-confirmation" && (clock += 120_000) }).catch((e: unknown) => e);
-      expect(String(((await refused) as Error).message)).toBe("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays.");
+      expect(String(((await refused) as Error).message)).toBe("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA approval stays.");
       expect(lapsed.sent).toHaveLength(0);
     });
   });
@@ -472,7 +472,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       });
       const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
       const done = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental: listing(), periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait, onStage: (s) => s === "approving" && (every = false) });
-      await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA authorization stays.");
+      await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA approval stays.");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
@@ -500,7 +500,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       let nonces = ["0", "0", "0"];
       const { wallet, done } = rent({ nonces: () => nonces }, 0n, (s) => void (s === "approving" && (nonces = ["0", "0", "1"])));
       const failed = await done.catch((e: unknown) => e);
-      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. The rental wasn't sent, and your MANA authorization stays." });
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. The rental wasn't sent, and your MANA approval stays." });
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
@@ -575,7 +575,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       const shown = { fingerprint: FP, asShown: true };
       readEstateAsShown.mockResolvedValueOnce(shown).mockResolvedValueOnce(shown).mockResolvedValue({ fingerprint: FP, asShown: false });
       const { wallet, done } = rent(0n, PARCELS);
-      await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA authorization stays.");
+      await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA approval stays.");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
   });
@@ -695,12 +695,12 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
         return answer;
       };
       const failed = await rent(wallet, () => clock);
-      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays." });
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA approval stays." });
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
     it.each<[string, bigint, number, string]>([
-      ["the rental, once the approval landed", 0n, 2, "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays."],
+      ["the rental, once the approval landed", 0n, 2, "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA approval stays."],
       ["the rental, with MANA approved before", 10n ** 30n, 1, "This listing expired, so it can't be rented any more. The rental wasn't sent."],
       ["the approval", 0n, 1, "This listing expired, so it can't be rented any more. Nothing was sent."],
     ])("says so when it expires as the wallet says its account for %s", async (_what, held, nth, text) => {
