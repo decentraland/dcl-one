@@ -91,7 +91,8 @@ fn fragment(
     // check bounds
     let outside_amt = scene_outside_amount(world_position);
 
-    // 5 cm of tolerance as in bound_material.wgsl, so a wall on the scene's edge is kept whole
+    // 5 cm of tolerance as in bound_material.wgsl: a material the bake does not rebind (text)
+    // carries the player's out-of-bounds setting, which can be 0
     if outside_amt > max(scene_bounds.distance, 0.05) {
         discard;
     }
