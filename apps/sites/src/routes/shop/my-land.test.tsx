@@ -180,7 +180,16 @@ describe("My items › LAND", () => {
     rows = [parcelResult({ x: 99, y: 9 }), ...rows];
     return { ...m, skips: () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip")) };
   }
-  const links = () => screen.getAllByTestId("land-card").map((land) => within(land).getAllByRole("link")[0]!.getAttribute("href"));
+  const links = (cards = screen.getAllByTestId("land-card")) => cards.map((land) => within(land).getAllByRole("link")[0]!.getAttribute("href"));
+  async function waitForLinks(checkCount: (count: number) => void) {
+    // The previous page stays mounted during pagination. Read each card's link once the new page is present.
+    const cards = await waitFor(() => {
+      const visible = screen.getAllByTestId("land-card");
+      checkCount(visible.length);
+      return visible;
+    });
+    return links(cards);
+  }
   const BOUGHT = `/shop/token/${LAND}/${landTokenId(99, 9)}`;
 
   it("reads the LAND it shows again before the next, when the last read of it failed", async () => {
@@ -195,9 +204,9 @@ describe("My items › LAND", () => {
     state.down = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
-    await waitFor(() => expect(links()).toHaveLength(61));
-    expect(new Set(links()).size).toBe(61);
-    expect(links()[0]).toBe(BOUGHT);
+    const loaded = await waitForLinks((count) => expect(count).toBe(61));
+    expect(new Set(loaded).size).toBe(61);
+    expect(loaded[0]).toBe(BOUGHT);
     expect(m.skips()).toEqual(["0", "0", "0", "0", "48"]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -227,7 +236,7 @@ describe("My items › LAND", () => {
     const skips = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).map((r) => r.url.searchParams.get("skip"));
     await screen.findAllByTestId("land-card");
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(links()).toHaveLength(96));
+    await waitForLinks((count) => expect(count).toBe(96));
     fireEvent.click(screen.getByRole("tab", { name: "Rented" }));
     await waitFor(() => expect(screen.queryByTestId("land-card")).toBeNull());
     onlineManager.setOnline(false);
@@ -236,12 +245,13 @@ describe("My items › LAND", () => {
     await screen.findAllByTestId("land-card");
     await waitFor(() => expect(m.client.getQueryCache().findAll({ predicate: isMyLand }).map((q) => q.state.fetchStatus)).toContain("paused"));
     expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    const loadMore = screen.getByRole("button", { name: "Load more" });
+    expect(loadMore).toBeInTheDocument();
     // Asked for now, it waits for that read, and comes after it.
-    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    fireEvent.click(loadMore);
     expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links()).toHaveLength(144));
+    await waitForLinks((count) => expect(count).toBe(144));
     expect(skips()).toEqual(["0", "48", "0", "48", "96"]);
   });
 
@@ -277,8 +287,8 @@ describe("My items › LAND", () => {
     expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
     expect(m.skips()).toEqual(["0"]);
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links()).toHaveLength(61));
-    expect(links()[0]).toBe(BOUGHT);
+    const loaded = await waitForLinks((count) => expect(count).toBe(61));
+    expect(loaded[0]).toBe(BOUGHT);
     expect(m.skips()).toEqual(["0", "0", "48"]);
   });
 
@@ -292,7 +302,7 @@ describe("My items › LAND", () => {
     expect(screen.getByRole("button", { name: "Loading…" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links().length).toBeGreaterThan(48));
+    await waitForLinks((count) => expect(count).toBeGreaterThan(48));
     expect(m.skips()).toEqual(["0", "48"]);
     expect(screen.queryByRole("button", { name: "Loading…" })).toBeNull();
   });
@@ -313,10 +323,10 @@ describe("My items › LAND", () => {
     expect(await screen.findByRole("button", { name: "Loading…" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     act(() => onlineManager.setOnline(true));
-    await waitFor(() => expect(links().length).toBeGreaterThan(48));
+    const loaded = await waitForLinks((count) => expect(count).toBeGreaterThan(48));
     expect(m.skips().filter((skip) => skip === "48")).toEqual(["48"]);
     // Read again first, the one it bought is there.
-    if (reread) expect([links().length, links()[0]]).toEqual([61, BOUGHT]);
+    if (reread) expect([loaded.length, loaded[0]]).toEqual([61, BOUGHT]);
   });
 
   it.each([["owned", "land-card"], ["rented", "rented-land"]])("keeps the LAND it shows, and says nothing, when reading the list again fails: %s", async (tab, testId) => {
