@@ -2,7 +2,7 @@
 import { formatEther, parseEther } from "viem";
 import { passLogin, switchAccount } from "./actor.mts";
 import { fundsOf } from "./funding.mts";
-import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, needsGas, owned, pick, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
+import { asItem, byEmail, CREATOR, DOLLARS, errorSaid, fromStore, INBOX, manaPermission, MOCK_CARD, mustSay, needsGas, owned, pick, seesFunds, seesPermission, signsInByEmail, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits, WHO_PAID } from "./case.mts";
 import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resales, reviewItem, text, type Item, type ItemRow, type Token } from "./shop.mts";
 import { noGas } from "./given.mts";
 import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
@@ -10,27 +10,27 @@ import { buysNew, letsSpendMana, payment, STORE, whenRelayIsDown } from "./stops
 import { fakeRelay, OFFERS, realRelay, restage, stage, type Relayed } from "./stage.mts";
 
 /** `relayOnly`: the wallet may not pay when the relay takes nothing, which is what one of the variants is about. */
-const FIRST = (c: Context, relayOnly = false, starts = () => {}): Step[] => {
+const FIRST = (c: Context, relayOnly = false, starts = () => {}, x = c.b): Step[] => {
   let token!: Token;
-  const pays = (gas: boolean) => buysNew(c.b.address, [{ item: c.item, price: c.price }], gas);
-  const bar = topBar(c, c.b);
+  const pays = (gas: boolean) => buysNew(x.address, [{ item: c.item, price: c.price }], gas);
+  const bar = topBar(c, x);
   return [
-    manaPermission(c, c.b, STORE, "the Collection Store", false),
+    manaPermission(c, x, STORE, "the Collection Store", false),
     {
-      name: "B buys a new item with MANA, and is asked for a permission first", part: "when",
-      actor: "B",
+      name: `${x.name} buys a new item with MANA, and is asked for a permission first`, part: "when",
+      actor: x.name,
       stops: letsSpendMana(STORE, c.price),
       asks: [letsSpendMana(STORE, c.price), ...(relayOnly ? [pays(false)] : payment(pays))],
       async run(s) {
         starts();
-        const bought = await buyOne(c, s, "mana", bar.during, c.b);
+        const bought = await buyOne(c, s, "mana", bar.during, x);
         token = bought.token;
         if (s.permissions() !== 1) throw new Error(`the Shop asked for ${s.permissions()} permissions, not one`);
         return bought.detail;
       },
     },
     bar.step,
-    owned(c, c.b, () => token),
+    owned(c, x, () => token),
   ];
 };
 
@@ -193,7 +193,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
           name: "An item costs more MANA than A holds", part: "given",
           actor: "A",
           async run() {
-            const { mana } = await fundsOf(c.amoy, c.a.address);
+            const { mana } = await fundsOf(c.chain, c.a.address);
             row = await pick(c.sites, "item that A can't afford", "isOnSale=true&first=200", (r) => fromStore(r) && BigInt(r.price) > mana && BigInt(r.price) < parseEther("100"));
             return `“${row.name}” costs ${formatEther(BigInt(row.price))} MANA, and A holds ${Number(formatEther(mana)).toFixed(3)}`;
           },
@@ -255,8 +255,32 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
       },
     ],
   },
-  byEmail("i", "an email account that holds MANA", INBOX, ["A signs in with the code from the email", "A buys the item with MANA, with no wallet window and no gas", "A owns the token"]),
-  byEmail("j", "an email account, and the relay refuses", INBOX, ["A signs in with the code from the email", "A buys the item, and the relay refuses to send it", "Nothing is charged, and the Shop says so"]),
+  {
+    v: "i", title: "an email account that holds MANA", roles: { a: `${one} with an email account` }, email: true, signedOut: ["a"], missing: CREATOR_NOTICE, staged: STAGED_FUNDS,
+    steps: (c) => [signsInByEmail(c), seesFunds(c, c.a, "5"), ...FIRST(c, true, undefined, c.a)],
+  },
+  {
+    v: "j", title: "an email account, and the relay refuses", roles: { a: `${one} with an email account` }, email: true,
+    note: `Staged: the relay's answer. The site's own relay is never asked. ${STAGED_FUNDS} ${STAGED_PERMISSION}`,
+    steps: (c) => [
+      seesFunds(c, c.a, "5"),
+      seesPermission(c, c.a, STORE, "the Collection Store"),
+      {
+        name: "A buys the item, the relay refuses to send it, and the Shop says that nothing was charged", part: "when",
+        actor: "A",
+        asks: [buysNew(c.a.address, [{ item: c.item, price: c.price }])],
+        async run(s) {
+          const got = await fakeRelay(c.a, "refuses");
+          await reviewItem(c.a.page, c.sites, c.item, "mana", s);
+          await payButton(c.a.page).click({ timeout: PAGE_MS });
+          const words = await errorSaid(c.a, s);
+          await s.shot("what the Shop says");
+          if (got.length !== 1) throw new Error(`the page sent it ${got.length} times`);
+          return mustSay(words, /nothing was (charged|sent)|not (been )?charged|weren['’]t charged/i);
+        },
+      },
+    ],
+  },
   byEmail("k", "a social account that holds MANA", "a social account the tests can use", ["A signs in with Google", "A buys the item with MANA, with no wallet window and no gas", "A owns the token"]),
   {
     v: "l", title: "an emote", roles: { a: one }, missing: CREATOR_NOTICE, sends: "alone",
@@ -450,7 +474,21 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
     }],
   },
   waits("f", "A is told when it goes on sale", CREATOR, "A asked to be told about the item", "Its creator puts it on sale", "A gets the notification"),
-  waits("g", "a new item on Ethereum", "a new item on sale on Sepolia, where there is none, and test ETH and MANA there", "A holds ETH and MANA on Sepolia", "A buys the item", "A owns the token"),
+  {
+    v: "g", title: "a new item on Ethereum, which the Shop doesn't sell", roles: { a: "looks at the item" },
+    steps: (c) => [{
+      name: "Its page says “Not for Sale”, and offers no purchase and no cart", part: "then",
+      actor: "A",
+      async run() {
+        const row = await pick(c.sites, "item on Ethereum", "network=ETHEREUM&first=50", (r) => r.category === "wearable");
+        await c.a.page.goto(itemUrl(c.sites, asItem(row)));
+        await c.a.page.getByTestId("detail-not-for-sale").waitFor({ timeout: PAGE_MS });
+        await noBuy(c.a);
+        if (await c.a.page.getByTestId("item-info").getByRole("button", { name: /cart/i }).count()) throw new Error("the page offers to add it to the cart");
+        return `“${row.name}”. ${mustSay(await text(c.a.page, "detail-not-for-sale"), /not for sale/i)}`;
+      },
+    }],
+  },
 ]);
 
 const CHANGES = variants("UC-06", "Something changes while the purchase is open", [
@@ -476,7 +514,9 @@ const CHANGES = variants("UC-06", "Something changes while the purchase is open"
           await appears(c.a.page, s, c.a.page.getByTestId("price-changed"));
           await s.shot("the purchase, with the new price");
           if (c.a.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay before A saw the new price");
-          return `${mustSay(await text(c.a.page, "price-changed"), /price .*changed/i)}. It now costs ${await text(c.a.page, "pay-with-mana-amount")}`;
+          const [told, amount] = [mustSay(await text(c.a.page, "price-changed"), /price .*changed/i), await text(c.a.page, "pay-with-mana-amount")];
+          if (parseEther(amount.replaceAll(",", "")) !== parseEther(c.price) * 2n) throw new Error(`the purchase asks for ${amount} MANA, not twice ${c.price}`);
+          return `${told}. It now costs ${amount} MANA`;
         },
       },
     ],

@@ -433,6 +433,30 @@ describe("when an email account accepts an offer on its wearable", () => {
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });
 
+    it("should no longer say that the permission stays once it was turned off before another try", async () => {
+      approved = false;
+      answer = (fn) => {
+        // Turned off elsewhere as the acceptance fails: the next review reads it as missing.
+        approved = fn !== "accept";
+        return approved ? sent() : refused("invalid_transaction");
+      };
+      await open();
+      press(await review());
+      expect(await screen.findByRole("alert")).toHaveTextContent(STAYS);
+      answer = () => refused("relay_disabled", 503);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByTestId("shop-accept-approval");
+      const again = await retype();
+      // One it gave is read again for a few seconds before it counts as missing.
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      press(again);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("no network fee isn't available right now.");
+      expect(alert).not.toHaveTextContent("stays on");
+      expect(relayedCalls()).toEqual(["setApprovalForAll", "accept", "setApprovalForAll"]);
+    });
+
     it.each([
       ["the permission", false, "Permission not confirmed", "We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Wait a few minutes before you try again."],
       ["the acceptance", true, "Check My items", "We couldn't tell whether the offer for Neon Jacket was accepted. Wait a few minutes and check whether it's still in My items before you try again."],

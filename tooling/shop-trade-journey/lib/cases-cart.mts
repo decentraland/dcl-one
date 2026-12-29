@@ -2,12 +2,13 @@
 import type { Locator } from "playwright-core";
 import { formatEther, parseEther, type Hex } from "viem";
 import { passLogin, sentFromNow } from "./actor.mts";
-import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, STRIPE, variants, waits } from "./case.mts";
+import { asItem, byEmail, DOLLARS, INBOX, later, manaPermission, MOCK_CARD, mustSay, owned, pick, seesFunds, seesPermission, STAGED_FUNDS, STAGED_PERMISSION, STRIPE, variants, waits } from "./case.mts";
 import { mintsIn, succeeded } from "./chain.mts";
 import { CHAIN_MS, CREATOR_NOTICE, lower, PAGE_MS, inMyItems, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, type Item, type ItemRow, type Token } from "./shop.mts";
-import type { Stops } from "./evidence.mts";
+import { appears, catalogue, fillCart, followPurchase, itemsAt, payCartWithMana, resales, shopApi, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import type { Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
+import { SEPOLIA } from "./places.mts";
 import { restage } from "./stage.mts";
 import { accepts, buysNew, either, inAnyOrder, letsSpendMana, MARKETPLACE, once, payment, STORE } from "./stops.mts";
 
@@ -16,6 +17,8 @@ const lines = (x: Person) => x.page.locator("article.shop-cartline");
 /** The cart's line of an item. */
 const lineOf = (x: Person, i: Item) => lines(x).filter({ has: x.page.locator(`a[href*="/item/${i.contract}/${i.itemId}"]`) });
 const payAll = (x: Person) => x.page.locator('[data-testid="pay-with-mana"]:not([disabled])');
+/** Every button that would pay for the cart, whatever with. */
+const payAny = (x: Person) => x.page.locator('button[data-testid^="pay-with-"]:not([disabled])');
 
 /** Items of the harness's collection at its price, in the cart. */
 const filled = (c: Context, x: Person, got: (items: Item[]) => void, count = 2): Step => ({
@@ -63,6 +66,17 @@ const pays = async (x: Person, s: Parameters<Step["run"]>[0]) => {
   await payAll(x).click();
   await followPurchase(x.page, s, "success-done");
 };
+
+/** Waits until what `x` has `sent` gave it one of each of `items`, and throws at more than one. */
+async function gotEach(c: Context, x: Person, s: StepTools, sent: () => Hex[], items: Item[]): Promise<string> {
+  const got = await s.wait("the receipts of one of each item", async () => {
+    const receipts = await succeeded(c.chain, sent());
+    const minted = items.map((i) => mintsIn(receipts, i.contract, x.address).filter((t) => t.itemId === i.itemId).length);
+    return minted.every(Boolean) ? minted : undefined;
+  }, CHAIN_MS);
+  if (got.some((n) => n !== 1)) throw new Error(`${x.name} got ${got.join(" and ")} of the items, in their order, not one of each`);
+  return `${x.name} has one of each`;
+}
 
 const fillsAndPays = "fills the cart and pays";
 const CART = variants("UC-07", "Pay for several items at once", [
@@ -127,7 +141,7 @@ const CART = variants("UC-07", "Pay for several items at once", [
           asks: inAnyOrder(fromStore!, permission!, listing!).flatMap((one) => [one, { maybe: byItself }]),
           async run(s) {
             sent = sentFromNow(c.a);
-            had = (await fundsOf(c.amoy, c.a.address)).mana;
+            had = (await fundsOf(c.chain, c.a.address)).mana;
             await pays(c.a, s);
           },
         },
@@ -135,15 +149,13 @@ const CART = variants("UC-07", "Pay for several items at once", [
           name: "A owns one of each and paid for them once, and the cart is empty", part: "then",
           actor: "A",
           async run(s) {
-            const receipts = await succeeded(c.amoy, sent());
-            const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
-            if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
+            await gotEach(c, c.a, s, () => sent(), [c.item, asItem(listed)]);
             await c.a.page.goto(`${c.sites}/shop/cart`);
             await c.a.page.getByTestId("cart-empty").waitFor({ timeout: PAGE_MS });
             // The relay can send a payment and lose its answer: only the balance tells of that one.
             const total = 2n * parseEther(c.price);
             const spent = await s.wait("A's balance after both payments", async () => {
-              const now = had - (await fundsOf(c.amoy, c.a.address)).mana;
+              const now = had - (await fundsOf(c.chain, c.a.address)).mana;
               return now >= total ? now : undefined;
             }, CHAIN_MS);
             if (spent !== total) throw new Error(`A paid ${formatEther(spent)} MANA, not ${formatEther(total)}`);
@@ -191,7 +203,15 @@ const CART = variants("UC-07", "Pay for several items at once", [
       ];
     },
   },
-  byEmail("h", "an email account, with MANA", INBOX, ["A signs in with the code from the email", "A pays for the cart with MANA, with no wallet window and no gas", "A owns every item"], fillsAndPays),
+  {
+    v: "h", title: "an email account, with MANA", roles: { a: `${fillsAndPays} with an email account` }, email: true, missing: CREATOR_NOTICE, note: TWO, staged: `${STAGED_FUNDS} ${STAGED_PERMISSION}`,
+    steps(c) {
+      let items!: Item[];
+      return [seesFunds(c, c.a, "5"), seesPermission(c, c.a, STORE, "the Collection Store"), filled(c, c.a, (i) => (items = i)), ...paysAll(c, c.a, () => items, false)];
+    },
+  },
+  byEmail("j", "an email account, with Credits", `${INBOX}; ${MOCK_CARD}`, ["A signs in with the code from the email", "A pays for the cart with Credits", "A owns every item"], fillsAndPays),
+  byEmail("k", "an email account short of Credits", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A buys a pack at the card page and comes back", "The cart is paid by itself"], fillsAndPays),
   {
     v: "i", title: "a whole look", roles: { a: "adds a look to the cart" }, missing: CREATOR_NOTICE, blocked: `${DOLLARS}, and every look there has an item with one`,
     steps(c) {
@@ -294,7 +314,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
             await c.a.page.reload();
             await c.a.page.getByRole("button", { name: "Accept the changes" }).waitFor({ timeout: PAGE_MS });
             await s.shot("the cart, with the new price");
-            if (await payAll(c.a).isVisible()) throw new Error("the cart can be paid before A accepts the new price");
+            if (await payAny(c.a).count()) throw new Error("the cart can be paid before A accepts the new price");
             return mustSay((await lines(c.a).allInnerTexts()).join(" ").replace(/\s+/g, " ").match(/Price changed[^.]*\.\d* [A-Z]+|Price changed.*?(MANA|Credits)\b.*?(MANA|Credits)/)?.[0] ?? "nothing about the price", /Price changed/);
           },
         },
@@ -304,7 +324,9 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           async run(s) {
             await c.a.page.getByRole("button", { name: "Accept the changes" }).click();
             await appears(c.a.page, s, payAll(c.a));
-            return "The cart can be paid at the new total";
+            const [total, wanted] = [/\d[\d.,]*/.exec(await text(c.a.page, "pay-with-mana"))?.[0] ?? "0", (parseEther(c.price) * 22n) / 10n];
+            if (parseEther(total.replaceAll(",", "")) !== wanted) throw new Error(`the cart asks for ${total} MANA, not ${formatEther(wanted)}`);
+            return `The cart can be paid at the new total, ${total} MANA`;
           },
         },
       ];
@@ -341,7 +363,8 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           name: "A pays the first, and says no to the second", part: "when",
           actor: "A",
           stops: either(fromStore!, permission!, listing!),
-          asks: [payments[0]!, saysNo],
+          // One that sends nothing declines the first, and the Shop can go on to the second and its permission.
+          asks: c.gas ? [payments[0]!, saysNo] : inAnyOrder(fromStore!, permission!, listing!),
           async run(s) {
             sent = sentFromNow(c.a);
             await appears(c.a.page, s, payAll(c.a));
@@ -351,7 +374,11 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
               c.a.wallet.refuses = () => ++payment > 1;
             }
             await payAll(c.a).click();
-            await appears(c.a.page, s, c.a.page.getByTestId("resume-checkout"), 4 * PAGE_MS);
+            const failed = c.a.page.getByTestId("cart-checkout").filter({ has: c.a.page.getByTestId("buy-error") });
+            await appears(c.a.page, s, failed, 4 * PAGE_MS);
+            await s.shot("what the Shop says of the payment that failed");
+            await failed.getByRole("button", { name: "Cancel", exact: true }).click();
+            await appears(c.a.page, s, c.a.page.getByTestId("resume-checkout"));
             await s.shot("the cart, with one paid and one to pay");
           },
         },
@@ -362,10 +389,7 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           async run(s) {
             await c.a.page.getByTestId("resume-checkout").click();
             await followPurchase(c.a.page, s, "success-done");
-            const receipts = await succeeded(c.amoy, sent());
-            const got = [c.item, asItem(listed)].map((i) => mintsIn(receipts, i.contract, c.a.address).filter((t) => t.itemId === i.itemId).length);
-            if (got.join() !== "1,1") throw new Error(`A got ${got[0]} of the first item and ${got[1]} of the second, not one of each`);
-            return "A has one of each";
+            return gotEach(c, c.a, s, () => sent(), [c.item, asItem(listed)]);
           },
         },
       ];
@@ -403,8 +427,44 @@ const WRONG = variants("UC-08", "A cart with something wrong", [
           await c.a.page.goto(`${c.sites}/shop/cart`);
           const note = lines(c.a).getByText(/own page/);
           await note.first().waitFor({ timeout: PAGE_MS });
-          if (await payAll(c.a).isVisible()) throw new Error("the cart can be paid");
+          if (await payAny(c.a).count()) throw new Error("the cart can be paid");
           return mustSay((await note.first().innerText()).replace(/\s+/g, " "), /bought on its own page/);
+        },
+      },
+    ],
+  },
+  {
+    v: "e", title: "a new item on Ethereum saved from before", roles: { a: "opens an old cart" },
+    note: "Staged: the browser's saved cart holds a new item on Ethereum, which the Shop doesn't sell.",
+    steps: (c) => [
+      {
+        name: "A has a cart from before, with an item on Ethereum in it", part: "given",
+        actor: "A",
+        async run(s) {
+          await fillCart(c.a.page, c.sites, [c.item], s);
+          const row = await pick(c.sites, "item on Ethereum", "network=ETHEREUM&first=50", (r) => r.category === "wearable");
+          const kept = await c.a.page.evaluate(({ contract, itemId, name, chainId }) => {
+            const key = Object.keys(localStorage).find((k) => k.startsWith("dcl-shop-cart:v1:") && localStorage.getItem(k)!.includes("itemId"));
+            if (!key) return null;
+            const cart = JSON.parse(localStorage.getItem(key)!) as { lines: Record<string, unknown>[] };
+            const [line] = cart.lines as { asset: { token: Record<string, unknown> }; display: Record<string, unknown> }[];
+            cart.lines = [{ ...line!, id: `ethereum-${itemId}`, method: null, seen: null, quantity: 1, asset: { ...line!.asset, chainId, contract, token: { ...line!.asset.token, itemId } }, display: { ...line!.display, name, href: `/shop/item/${contract}/${itemId}` } }];
+            localStorage.setItem(key, JSON.stringify(cart));
+            return name;
+          }, { ...asItem(row), name: row.name, chainId: SEPOLIA.chain.id });
+          if (!kept) throw new Error("the browser keeps no cart");
+          return `“${kept}”`;
+        },
+      },
+      {
+        name: "The cart says that the Shop can't sell it, and can't be paid", part: "then",
+        actor: "A",
+        async run() {
+          await c.a.page.goto(`${c.sites}/shop/cart`);
+          const note = lines(c.a).getByText(/can't be bought/);
+          await note.first().waitFor({ timeout: PAGE_MS });
+          if (await payAny(c.a).count()) throw new Error("the cart can be paid");
+          return mustSay((await note.first().innerText()).replace(/\s+/g, " "), /can't be bought in the Shop/);
         },
       },
     ],
@@ -466,8 +526,12 @@ const CREDITS = [
     waits("e", "a card that is declined", STRIPE, "A is on Buy Credits", "A pays with a card that is declined", "A is told, and nothing was charged", { a: buysPack }),
     byEmail("f", "an email account", `${INBOX}; ${STRIPE}`, ["A signs in with the code from the email", "A picks a pack and pays with a test card", "The new balance shows"], buysPack),
   ]),
+  ...variants("UC-09", "Buy a pack of Credits", [
+    waits("g", "an order left halfway goes on from Activity", STRIPE, "A left the card page with an order open", "A opens Activity and goes on with it", "The Credits arrive once", { a: buysPack }),
+  ]),
   ...variants("UC-10", "Receive Credits from the team", [
     waits("a", "a wallet account", "a grant from the team's internal tool", "A has an account", "Someone on the team grants Credits to A", "A's balance goes up, and the bell says so once", { a: "receives them" }),
+    byEmail("b", "an email account", `${INBOX}; a grant from the team's internal tool`, ["A signs in with the code from the email", "Someone on the team grants Credits to A", "A's balance goes up, and the bell says so once"], "receives them"),
   ]),
 ];
 

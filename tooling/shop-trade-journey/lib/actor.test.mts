@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Browser } from "playwright-core";
-import { leaked, openActor, relayFull } from "./actor.mts";
+import { stringToHex } from "viem";
+import { allSent, leaked, openActor, passLogin, relayFull, switchAccount } from "./actor.mts";
+import { untraced } from "./evidence.mts";
+import { WalletRefusal } from "./wallet.mts";
 
 const KEY = `0x${"11".repeat(32)}` as const;
 const SITE = "https://testnet.example.com";
@@ -12,7 +15,8 @@ async function opened(holds: boolean) {
   const routes: { matches: (url: URL) => boolean; handler: (r: Route) => void }[] = [];
   type Source = { frame: { url: () => string }; page: { mainFrame: () => unknown } };
   let toWallet!: (source: Source, req: { method: string }) => Promise<unknown>;
-  const page = { on: () => {}, evaluate: async () => {} };
+  const heard = new Map<string, (x: unknown) => void>();
+  const page = { on: (event: string, hears: (x: unknown) => void) => void heard.set(event, hears), evaluate: async () => {} };
   const context = {
     setDefaultNavigationTimeout: () => {}, exposeBinding: async (_: string, to: typeof toWallet) => void (toWallet = to), addInitScript: async () => {}, newPage: async () => page,
     route: async (matches: (url: URL) => boolean, handler: (r: Route) => void) => void routes.push({ matches, handler }),
@@ -28,7 +32,16 @@ async function opened(holds: boolean) {
     const frame = { url: () => url };
     return toWallet({ frame, page: { mainFrame: () => (main ? frame : {}) } }, { method: "eth_chainId" });
   };
-  return { actor, ask, from };
+  /** A call that the page gives the relay, which then answers, or fails on its way, or neither. */
+  const relays = (path = "/transactions", method = "POST") => {
+    const request = { method: () => method, url: () => `${SITE}${path}` };
+    heard.get("request")!(request);
+    return {
+      answers: (status: number, body?: object) => heard.get("response")!({ request: () => request, status: () => status, json: async () => body ?? JSON.parse("<html>") }),
+      fails: () => heard.get("requestfailed")!(request),
+    };
+  };
+  return { actor, ask, from, relays };
 }
 
 describe("who reaches a window's wallet", () => {
@@ -39,6 +52,28 @@ describe("who reaches a window's wallet", () => {
     assert.match(await refused(`${SITE}/preview`, false), /a frame of https:\/\/testnet\.example\.com is not the Shop's page/);
     assert.match(await refused("https://other.example.com/shop"), /https:\/\/other\.example\.com is not the Shop's page/);
     assert.match(await refused("about:blank"), /is not the Shop's page/);
+  });
+});
+
+describe("a window of an account that signs in by email", () => {
+  const account = { address: `0x${"ab".repeat(20)}` as const, storage: { cookies: [], origins: [] } };
+  const mail = { address: "tests+buyer@example.com", watch: () => Promise.reject(new Error("not here")) };
+  async function byEmail(o: { account?: typeof account; signedIn?: boolean }) {
+    const got = { binding: 0, scripts: 0, routes: [] as ((url: URL) => boolean)[], context: {} as { storageState?: unknown } };
+    const page = { on: () => {}, evaluate: async () => {} };
+    const context = { setDefaultNavigationTimeout: () => {}, exposeBinding: async () => void got.binding++, addInitScript: async () => void got.scripts++, newPage: async () => page, route: async (matches: (url: URL) => boolean) => void got.routes.push(matches) };
+    const browser = { newContext: async (options: object) => ((got.context = options), context) } as unknown as Browser;
+    return { got, actor: await openActor(browser, { name: "A", mail, allowedTo: [], sites: SITE, holds: true, ...o }) };
+  }
+  it("has no wallet for the page to find, answers for the site's signer, and leaves no trace", async () => {
+    const { got, actor } = await byEmail({ account, signedIn: true });
+    assert.deepEqual([got.binding, got.scripts, actor.mail, actor.wallet.address, untraced.has(actor.page)], [0, 0, mail, account.address, true]);
+    assert.equal(got.routes.some((matches) => matches(new URL("/internal/thirdweb-sign", SITE))), true);
+    assert.equal(got.context.storageState, account.storage);
+  });
+  it("starts signed out when its step is to sign in, as the account that it has to be", async () => {
+    const { got, actor } = await byEmail({ account });
+    assert.deepEqual([got.context.storageState, actor.wallet.address], [undefined, account.address]);
   });
 });
 
@@ -71,6 +106,93 @@ describe("a window of a run that may send nothing", () => {
   it("is told from one that sends for real", async () => {
     const { actor, ask } = await opened(false);
     assert.deepEqual([actor.wallet.holds, ask("POST", "/transactions")], [false, "sent"]);
+  });
+});
+
+describe("what a window sent", () => {
+  const [mine, theirs, late] = ["1", "2", "3"].map((n) => `0x${n.repeat(64)}` as const) as [`0x${string}`, `0x${string}`, `0x${string}`];
+  it("holds what its wallet and the relay sent, and nothing for a call that the relay says it never sent", async () => {
+    const { actor, relays } = await opened(false);
+    actor.wallet.sent.push(mine);
+    relays().answers(200, { ok: true, txHash: theirs });
+    relays().answers(503, { ok: false, code: "expectation_failed", not_sent: true });
+    relays().answers(429, { ok: false, code: "rate_limited" });
+    relays("/shop-api/v1/trades").answers(200, { ok: true });
+    relays("/transactions", "GET").answers(200, {});
+    assert.deepEqual(await allSent(actor, 1000), [mine, theirs]);
+    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed" }, { status: 429, hash: null, code: "rate_limited" }]);
+  });
+  it("waits for an answer on its way", async () => {
+    const { actor, relays } = await opened(false);
+    const call = relays();
+    let signed!: () => void;
+    actor.wallet.wanted.push({ asked: { what: "to buy" }, answered: new Promise<void>((done) => (signed = done)) });
+    setTimeout(() => (actor.wallet.sent.push(mine), signed(), call.answers(200, { txHash: late })), 20);
+    assert.deepEqual(await allSent(actor, 5000), [mine, late]);
+  });
+  it("doesn't take another 429 for a call that was never read", async () => {
+    const { actor, relays } = await opened(false);
+    relays().answers(429, { ok: false, code: "quota_reached" });
+    assert.deepEqual(await allSent(actor, 1000), [null]);
+  });
+  it("counts each one that may have gone out and nobody knows", async () => {
+    const { actor, relays } = await opened(false);
+    relays();
+    relays().fails();
+    relays().answers(504);
+    relays().answers(500, { ok: false, code: "unknown" });
+    assert.deepEqual(await allSent(actor, 10), [null, null, null, null]);
+    actor.wallet.lost = 1;
+    actor.wallet.wanted.push({ asked: { what: "to buy" }, answered: new Promise(() => {}) });
+    assert.equal((await allSent(actor, 10)).length, 6);
+  });
+  it("holds nothing that a stand-in for the relay got", async () => {
+    const { actor, relays } = await opened(false);
+    actor.wallet.standIn = { signed: [], got: [] };
+    relays().fails();
+    assert.deepEqual([await allSent(actor, 10), actor.relay], [[], []]);
+  });
+});
+
+describe("passLogin", () => {
+  /** A login page that goes back to the Shop when its wallet is chosen, whether it asked the wallet to sign in or not. */
+  const loginPage = (chosen: () => Promise<unknown> = async () => {}) => {
+    const there = { first: () => there, isVisible: async () => true, waitFor: async () => {}, click: chosen };
+    return { waitForURL: async () => {}, waitForLoadState: async () => {}, waitForTimeout: async () => {}, getByTestId: () => there, getByRole: () => there, locator: () => there, url: () => "https://testnet.example.com/shop" };
+  };
+  const see = { shot: async () => {}, screen: async () => {} };
+  it("lets the wallet sign in from the press that chooses it, and only until the login ends", async () => {
+    const { actor } = await opened(true);
+    for (const ends of [async () => {}, () => Promise.reject(new Error("the page went away"))]) {
+      const seen: (boolean | undefined)[] = [];
+      actor.page = { ...loginPage(async () => (seen.push(actor.wallet.signsIn), ends())), waitForURL: async () => void seen.push(actor.wallet.signsIn) } as never;
+      await passLogin(actor, see).catch(() => {});
+      assert.deepEqual([seen.slice(0, 2), actor.wallet.signsIn], [[undefined, true], undefined]);
+    }
+  });
+  it("waits for a login only until it ends, whether one came or not", async () => {
+    const { actor } = await opened(true);
+    const signs = () => actor.wallet.request({ method: "personal_sign", params: [stringToHex("Decentraland Login\nEphemeral address"), actor.wallet.address] });
+    actor.wallet.allows = () => assert.fail("not expected");
+    actor.page = loginPage() as never;
+    await passLogin(actor, see);
+    await assert.rejects(signs(), WalletRefusal);
+    actor.page = loginPage(() => Promise.reject(new Error("no button"))) as never;
+    await assert.rejects(passLogin(actor, see), /no button/);
+    await assert.rejects(signs(), WalletRefusal);
+    actor.page = loginPage(signs) as never;
+    await passLogin(actor, see);
+    assert.deepEqual(actor.wallet.wanted.map((w) => w.why), ["not expected", "not expected", undefined]);
+  });
+});
+
+describe("the account a wallet is switched to", () => {
+  it("may be asked to sign in once, until it is switched back", async () => {
+    const { actor } = await opened(false);
+    await switchAccount(actor, `0x${"bb".repeat(20)}`);
+    assert.equal(actor.wallet.signsIn, true);
+    await switchAccount(actor);
+    assert.deepEqual([actor.wallet.signsIn, actor.wallet.switchedTo], [undefined, undefined]);
   });
 });
 

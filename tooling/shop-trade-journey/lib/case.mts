@@ -1,23 +1,29 @@
 // What the catalogue's use cases share: how a variant is written, what the ones that can't run yet wait for, and the
 // checks that many of them make.
+import { parseEther } from "viem";
+import { signIn } from "./actor.mts";
 import type { StepTools } from "./evidence.mts";
-import { isOn, permit, type Permission } from "./direct.mts";
+import { isSet, permit, type Permission } from "./direct.mts";
+import { AMOY } from "./places.mts";
 import { inMyItems, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, catalogue, text, type Item, type ItemRow, type Token } from "./shop.mts";
+import { seesAllowance, seesMana } from "./stage.mts";
 
-export const INBOX = "an email inbox the tests can read";
+export const INBOX = "its steps for an account that signs in by email";
 export const MOCK_CARD = "the site's mock card, so test accounts can have Credits";
 export const STRIPE = "Stripe in test mode, with the card flag on";
-export const CREATOR = "a third wallet with an approved collection on Amoy, to act as the creator";
+export const TRANSAK = "Transak, which the site has no settings for";
+export const SALES = "the site's list of sales, which is turned off there";
+export const CREATOR = "the creator's collections on Amoy, approved by a curator";
 export const GAS = "a pass that spends gas: it needs a transfer or a cancellation to really happen on chain";
 export const WHO_PAID = "a pass that spends gas: only a payment that is made shows who paid for it";
 export const TWO_DAYS = "two runs, a day apart: it has to expire by itself";
-export const DOLLARS = "dollar prices can't be checked on this site";
+export const DOLLARS = "dollar prices, which can't be checked on this site";
 
 /** The permission as the case needs it: turned on or off in a run that sends, and only looked at in one that doesn't. */
 export async function startsWith(c: Context, x: Person, p: Permission, on: boolean): Promise<string> {
   const changed = c.gas && (await permit(c, x, p, on));
-  if (!c.gas && (await isOn(c, x, p)) !== on) throw new Error(`the permission is ${on ? "off" : "on"}`);
+  if (!c.gas && !(await isSet(c, x, p, on))) throw new Error(`the permission isn't fully ${on ? "on" : "off"}`);
   return `The permission is ${on ? "on" : "off"}${changed ? ", which it wasn't before" : ""}`;
 }
 /** `x` starts with, or without, the permission for a contract to spend its MANA. */
@@ -56,7 +62,32 @@ export type Variant = Omit<Scenario, "id" | "uc" | "title"> & { v: string; title
 /** A use case's variants, numbered as in the catalogue. */
 export const variants = (uc: string, title: string, list: Variant[]): Scenario[] => list.map(({ v, ...rest }) => ({ ...rest, id: `${uc}${v}`, uc: `${uc}${v}`, title: `${title}: ${rest.title}` }));
 
-/** An email or a social account can't be made without its inbox: the sign-in page is as far as it goes. */
+export const STAGED_FUNDS = "Staged: the MANA of the email account, which holds none. Only this run's window sees it.";
+/** A signs in on the page itself, with the code that comes to its inbox. */
+export const signsInByEmail = (c: Context): Step => ({
+  name: "A signs in with the code from the email", part: "given",
+  actor: "A",
+  run: (s) => signIn(c.a, c.sites, 5_000, s),
+});
+/** The page shows it to hold this much, in a run that sends nothing. */
+export const seesFunds = (c: Context, x: Person, mana: string, at = AMOY): Step => ({
+  name: `${x.name} holds ${mana} MANA`, part: "given",
+  actor: "Staged",
+  async run() {
+    if (!x.wallet.holds) throw new Error("what an account holds is staged only in a run that sends nothing");
+    await seesMana(x.page, x.address, parseEther(mana), at);
+  },
+});
+
+export const STAGED_PERMISSION = "Staged: its permission to spend that MANA, too.";
+/** The page shows it to let `spender` spend 5 MANA, in a run that sends nothing. */
+export const seesPermission = (c: Context, x: Person, spender: string, where: string, at = AMOY): Step => ({
+  name: `${x.name} lets ${where} spend its MANA`, part: "given",
+  actor: "Staged",
+  run: () => seesAllowance(x, spender, parseEther("5"), at),
+});
+
+/** Before its steps are written, the sign-in page is as far as an email or a social account goes. */
 export const emailAccount = (c: Context, then: string[]): Step[] => [
   {
     name: "A opens the sign-in page, which offers an email", part: "given",

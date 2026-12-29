@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
+import { ShopManaText } from "@dcl/one-ui";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
@@ -40,7 +41,9 @@ import {
   setAuthorization,
   type ShopAuthorization,
 } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
+import { formatAmount } from "@shop/checkout/lib/currency";
 import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { formatMana } from "@shop/model/money";
 import { webLock } from "@web-core/web-lock";
 import { isSettlementPending } from "@dcl/one-ui/apps/shop/checkout/purchase/gasless";
 import { purchaseTargetFor, resolveLine, tradeManaPrice } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -80,10 +83,13 @@ import { offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/mod
 import type { MixedPayment } from "@shop/payment/present";
 import { subscribeWallet } from "@web-core/auth/wallet-events";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { AuthorizationAsked } from "../../checkout/components/PurchaseSteps";
+import { manaNetworkOf } from "../../market/components/kit";
 type CombinedPhase =
   | { kind: "review" }
   | { kind: "approve"; auth: ShopAuthorization }
-  | { kind: "working" }
+  /** `sent`: the sale is signed, and on its way. */
+  | { kind: "working"; sent?: boolean }
   | { kind: "success"; txHash: string | null }
   | { kind: "pending" }
   | { kind: "error"; message: string; held?: HeldItem };
@@ -222,6 +228,25 @@ type CombinedBuyRun = {
 };
 
 type Terms = { offer: PurchaseOffer; mixed: MixedPayment; buyer: string };
+
+/** What `run` asks to be authorized to buy `name`, for its dialog's steps: exactly the MANA of the split. Null while it asks nothing. */
+export function splitAuthorization(run: CombinedBuyRun, name: string): AuthorizationAsked | null {
+  if (run.phase.kind !== "approve" || !run.agreed) return null;
+  const { auth } = run.phase;
+  const { credits, manaWei } = run.agreed;
+  return {
+    id: auth,
+    payment: "split",
+    auth,
+    exact: true,
+    amount: manaWei,
+    name,
+    price: <>{formatAmount(credits)} and <ShopManaText network={manaNetworkOf(auth.chainId)} amount={formatMana(manaWei, { group: true })} /></>,
+    grant: run.grant,
+    onAuthorized: run.approved,
+    onCancel: run.declined,
+  };
+}
 
 /**
  * The credits+MANA purchase itself, for the screen that draws it: Buy now's (BuyModal), which shows it on upstream's own
@@ -670,6 +695,7 @@ export function useCombinedBuy({
         onBroadcast: ({ txHash }: { txHash: string }) => {
           sentHash = txHash;
           guard.current.broadcast(id, txHash);
+          setPhase({ kind: "working", sent: true });
         },
         // A revert of its hash settles nothing on its own (see below): what it says goes to the resolver.
         onReverted: ({ txHash }: { txHash: string | null }) => {
@@ -697,6 +723,7 @@ export function useCombinedBuy({
           // Its terms come first (`onDispatch`); bytes with none recorded before them are not sent.
           if (!kept.sale) throw new SplitNotRecorded(NOT_RECORDED);
           recordSale({ ...kept.sale, envelope: splitEnvelope(dispatchedAs) });
+          setPhase({ kind: "working", sent: true });
         },
       };
       const hash =

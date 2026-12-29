@@ -402,6 +402,78 @@ describe("the activity page", () => {
     expect(within(screen.getByTestId("credit-order")).getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
+  it("lists every order that moved money or tried to, and counts only the paid ones as income", async () => {
+    const order = (status: string, createdAt: number) => ({ id: status, provider: "stripe", status, credits: 100, usdCents: 1199, createdAt, packId: "p" });
+    const statuses = ["credited", "processing", "initiated", "reversed", "partially_reversed", "failed", "abandoned"];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: statuses.map((status, i) => order(status, 9 - i)), total: 7 }), sales: () => ({ data: [], total: 0 }) },
+    });
+    await screen.findAllByTestId("credit-order");
+    const rows = screen.getAllByTestId("credit-order").map((row) => [row.querySelector("[data-status]")?.textContent, row.querySelector(".shop-activity__total")?.textContent]);
+    expect(rows).toEqual([
+      ["Completed", "+100 Credits"],
+      ["Processing", "+100 Credits"],
+      ["Unfinished", "100 Credits"],
+      ["Reversed", "100 Credits"],
+      ["Partly reversed", "100 Credits"],
+      ["Failed", "100 Credits"],
+    ]);
+    expect(screen.getAllByRole("button", { name: "Continue" })).toHaveLength(1);
+  });
+
+  describe("the wallet's transactions", () => {
+    const BOUGHT = `0x${"a".repeat(64)}`;
+    const MOVED = `0x${"b".repeat(64)}`;
+    const event = (type: string, id: string, network: string, txHash?: string) => ({ id: `${type}:${id}`, timestamp: 9, network, type, ...(txHash ? { txHash } : {}), contractAddress: BOOK.collection, tokenId: id, details: {} });
+    /** The list's rows, each as its texts and its link. */
+    async function transactions(data: object[], session?: "web2") {
+      renderAt(<ActivityPage />, {
+        ...(session ? { session } : {}),
+        path: "/shop/activity",
+        handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: [] }), sales: () => ({ data: [], total: 0 }), activity: () => ({ data, total: data.length }) },
+      });
+      const list = await screen.findByRole("region", { name: "Wallet transactions" });
+      return within(list)
+        .getAllByRole("listitem")
+        .map((row) => [...[...row.querySelectorAll("span")].map((text) => text.textContent), ...within(row).queryAllByRole("link").map((link) => link.getAttribute("href"))]);
+    }
+
+    it("each is complete, named in words and linked on its own chain; one transaction can move two items", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => errors.mockRestore());
+      const rows = await transactions([
+        event("sale_buyer", "1", "MATIC", BOUGHT),
+        event("sale_seller", "2", "ETHEREUM", BOUGHT),
+        event("bid_placed", "3", "MATIC"),
+        event("transfer_sent", "4", "MATIC", MOVED),
+        event("transfer_sent", "5", "MATIC", MOVED),
+        event("transfer_received", "6", "ETHEREUM", MOVED),
+      ]);
+      expect(rows).toEqual([
+        ["Purchase", "Polygon", "Completed", `https://polygonscan.com/tx/${BOUGHT}`],
+        ["Sale", "Ethereum", "Completed", `https://etherscan.io/tx/${BOUGHT}`],
+        ["Transfer sent", "Polygon", "Completed", `https://polygonscan.com/tx/${MOVED}`],
+        ["Transfer sent", "Polygon", "Completed", `https://polygonscan.com/tx/${MOVED}`],
+        ["Transfer received", "Ethereum", "Completed", `https://etherscan.io/tx/${MOVED}`],
+      ]);
+      expect(errors.mock.calls.join()).not.toContain("same key");
+    });
+
+    it("name no network and link nowhere for a managed wallet", async () => {
+      expect(await transactions([event("sale_buyer", "1", "MATIC", BOUGHT)], "web2")).toEqual([["Purchase", "", "Completed"]]);
+    });
+
+    it("on a deployment of the test networks, are theirs", async () => {
+      (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__ = { settlementChainId: 80002 };
+      onTestFinished(() => void delete (window as { __SHOP_CHAIN__?: unknown }).__SHOP_CHAIN__);
+      expect(await transactions([event("sale_buyer", "1", "MATIC", BOUGHT), event("sale_seller", "2", "ETHEREUM", MOVED)])).toEqual([
+        ["Purchase", "Polygon Amoy", "Completed", `https://amoy.polygonscan.com/tx/${BOUGHT}`],
+        ["Sale", "Sepolia", "Completed", `https://sepolia.etherscan.io/tx/${MOVED}`],
+      ]);
+    });
+  });
+
   describe("continuing a Credit purchase nobody paid", () => {
     /** Continue pressed on that order, up to the hand-off to Stripe. */
     async function continueOrder() {
@@ -422,6 +494,44 @@ describe("the activity page", () => {
       await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://checkout.stripe.com/c/pay/again"));
     }
     afterEach(() => sessionStorage.clear());
+
+    it.each([
+      ["processing", "Your payment is still being processed: there is no need to pay again.", "initiated", "Unfinished"],
+      ["abandoned", "This checkout expired.", "abandoned", "Unfinished"],
+      ["failed", "This payment didn't go through.", "initiated", "Unfinished"],
+      ["failed", null, "failed", "Failed"],
+      ["credited", "Already paid: the Credits are on the way.", "processing", "Processing"],
+      ["credited", null, "credited", "Completed"],
+      ["processing", null, "credited", "Completed"],
+      ["credited", null, "reversed", "Reversed"],
+      ["credited", null, "partially_reversed", "Partly reversed"],
+    ])("answered %s, opens no page and says %s of an order now %s", async (status, text, now, pill) => {
+      const openExternal = vi.fn();
+      let listed = "initiated";
+      const reads = vi.fn(() => ({ orders: [{ id: "o-1", provider: "stripe", credits: 100, usdCents: 1199, status: listed, createdAt: 4, packId: "p" }], total: 1 }));
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        openExternal,
+        handlers: {
+          userPurchases: () => ({ purchases: [], total: 0 }),
+          userCreditOrders: reads,
+          resumePackOrder: () => {
+            listed = now;
+            return { status: 409, body: { ok: false, error: "order is no longer payable", status } };
+          },
+          sales: () => ({ data: [], total: 0 }),
+        },
+      });
+      const row = await screen.findByTestId("credit-order");
+      await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Continue" })));
+      if (status !== "abandoned") await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      const card = () => screen.getByTestId("credit-order");
+      await waitFor(() => expect(within(card()).queryByRole("status")?.textContent ?? null).toBe(text));
+      expect(card()).toHaveTextContent(pill);
+      expect(within(card()).queryAllByRole("button")).toHaveLength(now === "initiated" && status !== "abandoned" ? 1 : 0);
+      expect(reads).toHaveBeenCalledTimes(status === "abandoned" ? 1 : 2);
+      expect(openExternal).not.toHaveBeenCalled();
+    });
 
     it("the browser's Back from Stripe finds it ready to press again", async () => {
       await continueOrder();
@@ -468,17 +578,23 @@ describe("the activity page", () => {
       async function twoOrders() {
         const openExternal = vi.fn();
         const answers: Record<string, (answer: unknown) => void> = {};
-        let orders = [
-          { id: "o-b", credits: 260, usdCents: 2999, status: "initiated", createdAt: 5 },
-          { id: "o-a", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 },
-        ];
+        /** What the server says of each from now on; one with no status is listed no more. */
+        const status: Record<"o-a" | "o-b", string | undefined> = { "o-a": "initiated", "o-b": "initiated" };
         /** What the next read of them waits for, which may answer in its place. */
         let listing: Promise<unknown> | undefined;
-        const listOrders = vi.fn(async () => (await listing) ?? { orders, total: orders.length });
+        const listOrders = vi.fn(async () => {
+          const held = await listing;
+          const orders = [
+            { id: "o-b", credits: 260, usdCents: 2999, status: status["o-b"], createdAt: 5 },
+            { id: "o-a", credits: 100, usdCents: 1199, status: status["o-a"], createdAt: 4 },
+          ].filter((order) => order.status);
+          return held ?? { orders, total: orders.length };
+        });
         const { signInAs } = renderAt(
           <>
             <Link to="/shop/items">Leave</Link>
             <Link to="/shop/activity?section=listings">Listings</Link>
+            <Link to="/shop/activity">Activity</Link>
             <ReadAgain />
             <ActivityPage />
           </>,
@@ -499,6 +615,7 @@ describe("the activity page", () => {
           openExternal,
           listOrders,
           signInAs,
+          status,
           card,
           /** Holds the orders' next reads until released, as they are by then or with `answer`. */
           holdList() {
@@ -508,10 +625,6 @@ describe("the activity page", () => {
               await act(async () => release(answer));
               await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
             };
-          },
-          /** What the server says of order b from now on; without a status, it lists it no more. */
-          settleB(status?: string) {
-            orders = orders.flatMap((order) => (order.id !== "o-b" ? [order] : status ? [{ ...order, status }] : []));
           },
           async press(id: "o-a" | "o-b") {
             delete answers[id];
@@ -545,6 +658,37 @@ describe("the activity page", () => {
         expect(backOfB()).toBe(ITEM);
       });
 
+      it("one that expired after the other was pressed leaves the list", async () => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.press("o-b");
+        page.status["o-a"] = "abandoned";
+        await page.answer("o-a", { status: 409, body: { error: "order is no longer payable", status: "abandoned" } });
+        await waitFor(() => expect(screen.getAllByTestId("credit-order")).toHaveLength(1));
+        expect(page.card("o-b")).toHaveTextContent("Opening…");
+      });
+
+      it.each<[string, (page: Awaited<ReturnType<typeof twoOrders>>) => unknown]>([
+        ["the other is pressed", (page) => page.press("o-b")],
+        [
+          "the buyer leaves the list and comes back",
+          async () => {
+            await act(async () => fireEvent.click(screen.getByRole("link", { name: "Listings" })));
+            await act(async () => fireEvent.click(screen.getByRole("link", { name: "Activity" })));
+          },
+        ],
+      ])("one that expired stays, with no Continue, until %s", async (_, next) => {
+        const page = await twoOrders();
+        await page.press("o-a");
+        page.status["o-a"] = "abandoned";
+        await page.answer("o-a", { status: 409, body: { error: "order is no longer payable", status: "abandoned" } });
+        expect(page.card("o-a")).toHaveTextContent("This checkout expired.");
+        expect(within(page.card("o-a")).queryByRole("button")).toBeNull();
+        await next(page);
+        await waitFor(() => expect(screen.getAllByTestId("credit-order")).toHaveLength(1));
+        expect(page.card("o-b")).toHaveTextContent("260");
+      });
+
       it("one that opens drops the other's way back", async () => {
         leaveB();
         const page = await twoOrders();
@@ -560,6 +704,7 @@ describe("the activity page", () => {
         await page.press("o-a");
         await page.answer("o-a");
         expect(within(page.card("o-a")).getByRole("button", { name: "Opening…" })).toBeDisabled();
+        expect(within(page.card("o-a")).queryByRole("status")).toBeNull();
         expect(within(page.card("o-b")).getByRole("button", { name: "Continue" })).toBeDisabled();
         await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
         for (const id of ["o-a", "o-b"] as const) expect(within(page.card(id)).getByRole("button", { name: "Continue" })).toBeEnabled();
@@ -587,13 +732,18 @@ describe("the activity page", () => {
         const page = await twoOrders();
         await page.press("o-a");
         await page.press("o-b");
-        page.settleB(status);
+        page.status["o-b"] = status;
         await page.answer("o-a", { status: 502, body: { error: "stripe" } });
         await waitFor(() => expect(screen.getAllByTestId("resume-order")).toHaveLength(1));
         await page.answer("o-b");
         expect(page.openExternal).not.toHaveBeenCalled();
         expect(takeTopUpReturn()?.path).toBe("/shop/cart");
         expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+        // Unpaid again by the next read, it can be continued: nothing was left waiting on it.
+        page.status["o-b"] = "initiated";
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "Read again" })));
+        await waitFor(() => expect(screen.getAllByTestId("resume-order")).toHaveLength(2));
+        for (const id of ["o-a", "o-b"] as const) expect(within(page.card(id)).getByRole("button", { name: "Continue" })).toBeEnabled();
       });
 
       it.each([
@@ -605,7 +755,7 @@ describe("the activity page", () => {
         await page.press("o-a");
         await page.press("o-b");
         await page.answer("o-a", { status: 502, body: { error: "stripe" } });
-        page.settleB(status);
+        page.status["o-b"] = status;
         await page.answer("o-b");
         expect(page.openExternal).not.toHaveBeenCalled();
         await release();
@@ -625,7 +775,7 @@ describe("the activity page", () => {
         await readAgain();
         await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
         expect(page.openExternal).not.toHaveBeenCalled();
-        page.settleB("credited");
+        page.status["o-b"] = "credited";
         await release();
         await waitFor(() => expect(screen.getAllByTestId("resume-order")).toHaveLength(1));
         expect(page.openExternal).not.toHaveBeenCalled();
@@ -794,12 +944,33 @@ describe("the success page (receipt)", () => {
     expect(credits).toHaveTextContent("100 Credits Added to your account");
     expect(within(fox!).getByRole("link", { name: "Asian Fox" })).toHaveAttribute("href", "/shop/item/0xabc/1");
     expect(fox!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
-    expect(fox!.querySelector('[data-size="lg"]')).not.toBeNull();
+    // The card's own size: its amount has one too.
+    expect(fox!.querySelector("[data-size]")).toHaveAttribute("data-size", "lg");
     await waitFor(() => expect(fox!.querySelector(`a[href="/shop/items/creator/${BOOK.reseller}"]`)?.parentElement).toHaveTextContent(/^by \S/));
     expect(fox).toHaveTextContent("50");
     // A receipt stored before the page kept the rarity and category still shows.
     expect(old).toHaveTextContent("Old Receipt");
     expect(old).toHaveTextContent("24");
+  });
+
+  it("links an item's creator once their name is known: a link with no name says nothing", async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      await answered;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    });
+    onTestFinished(() => read.mockRestore());
+    saveReceipt({ ...RECEIPT, items: [{ name: "Asian Fox", quantity: 1, method: "credits", credits: 50, creator: `0x${"c7".repeat(20)}` }] });
+    renderAt(<SuccessPage />, { path: "/shop/success" });
+    await act(async () => {});
+    const done = screen.getByTestId("success-done");
+    const links = () => within(done).queryAllByRole("link").filter((a) => a.getAttribute("href")!.startsWith("/shop/items/creator/"));
+    expect(done).toHaveTextContent("Asian Fox");
+    expect(links()).toEqual([]);
+    await act(async () => answer());
+    await waitFor(() => expect(links()).toHaveLength(1));
+    expect(links()[0]).toHaveAccessibleName(/\S/);
   });
 
   it("a managed wallet sees no explorer jargon", () => {

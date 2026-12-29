@@ -6,8 +6,8 @@ import type { Locator, Page } from "playwright-core";
 import type { Hex } from "viem";
 import { waitUntil } from "../../../library/async/index.ts";
 import type { Actor } from "./actor.mts";
-import { onAmoy, type Asked } from "./asked.mts";
-import { acts, duration, maskAddresses, plainError, renderReport, spendOf, totalPol, type RunRecord, type StepRecord, type Tx } from "./report.mts";
+import { onlyAt, type Asked } from "./asked.mts";
+import { acts, coins, duration, maskAddresses, plainError, renderReport, spendOf, testnetOf, totalGas, type RunRecord, type StepRecord, type Tx } from "./report.mts";
 import type { Wanted } from "./wallet.mts";
 
 const SHOT_TIMEOUT_MS = 30_000;
@@ -20,10 +20,10 @@ const ASKED_MS = 500;
 const DECLINED_MS = 1_500;
 /** A dialog that keeps rewriting itself fills no report. */
 const MOST_SCREENS = 20;
-/** For a page's init script: covers each address it writes whole, or that someone types in a field, before it is drawn, so
- * no picture or video shows one. */
+/** For a page's init script: covers each address it writes whole, of a wallet or of the tests' inbox, or that someone types in
+ * a field, before it is drawn, and the code of a sign-in, so no picture or video shows one. */
 export const COVER_ADDRESSES = `(() => {
-  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])/;
+  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@]+[+][^\\s@]+@[^\\s@]+/;
   const field = (node) => node.matches?.("input, textarea") && node.toggleAttribute("data-e2e-address", whole.test(node.value));
   const cover = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -39,7 +39,7 @@ export const COVER_ADDRESSES = `(() => {
   }).observe(document, { childList: true, characterData: true, subtree: true });
   addEventListener("DOMContentLoaded", () => {
     const style = document.createElement("style");
-    style.textContent = "[data-e2e-address]{color:transparent!important;background:#8a8494!important}";
+    style.textContent = "[data-e2e-address],[data-testid^=otp-input]{color:transparent!important;background:#8a8494!important}";
     document.head.append(style);
   });
 })()`;
@@ -49,6 +49,8 @@ export const untraced = new WeakSet<Page>();
 
 /** The run ends here: a wallet that holds declined what the scenario would have sent. */
 export class Held extends Error {}
+/** The run ends here too, and nothing failed: the site hasn't got as far as what the step checks. The run is blocked, with this as why. */
+export class Waiting extends Error {}
 /** What a step expects its wallet to be asked, where a run that sends nothing ends: it throws unless the request is the
  * right one, and says what it was. */
 export type Stops = (asked: Asked) => string;
@@ -56,6 +58,11 @@ export type Stops = (asked: Asked) => string;
 export type Maybe = { maybe: Stops };
 /** What a wallet may be asked in a step, and agree to: each of these, once and in this order, or whatever the step sends itself. */
 export type Asks = (Stops | Maybe)[] | "any";
+/** For "any": whatever binds on the run's testnet. A login binds nothing, and is no part of what a step may ask for. */
+const anyAt = (place: Parameters<typeof onlyAt>[0]) => (asked: Asked): void => {
+  if (!asked.by) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
+  onlyAt(place)(asked);
+};
 /** Judges a step's requests by `asks`, one by one: `left` is how many of the ones that must come haven't yet. */
 export function expecting(asks: (Stops | Maybe)[]): { allows(asked: Asked): void; left(): number } {
   let next = 0;
@@ -153,14 +160,14 @@ export class Evidence {
   #judged = new Map<Actor, number>();
 
   readonly #readFees: ReadFees;
-  readonly #maxPol: number;
+  readonly #maxGas: number;
 
-  /** `dir`: the run's own folder, from newFolder. `maxPol`: the gas, whoever pays it, past which no further step starts. */
-  constructor(dir: string, run: RunRecord, readFees: ReadFees, maxPol: number) {
+  /** `dir`: the run's own folder, from newFolder. `maxGas`: the gas, whoever pays it, past which no further step starts. */
+  constructor(dir: string, run: RunRecord, readFees: ReadFees, maxGas: number) {
     this.dir = dir;
     this.run = run;
     this.#readFees = readFees;
-    this.#maxPol = maxPol;
+    this.#maxGas = maxGas;
   }
 
   async #price(): Promise<void> {
@@ -245,7 +252,7 @@ export class Evidence {
     const acting = named.length ? named : this.#actors;
     const expected = expecting(asks === "any" ? [] : asks);
     // A step of the harness's own has no page that should ask for anything.
-    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? onAmoy : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
+    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? anyAt(testnetOf(this.run)) : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
     let capturing = 0;
     // The pictures taken on the way are not the step's own time.
     const timed = (work: () => Promise<void>) =>
@@ -314,14 +321,15 @@ export class Evidence {
     const started = Date.now();
     let failure: unknown;
     try {
-      const spent = totalPol(spendOf(this.run, []));
+      const spent = totalGas(spendOf(this.run, []));
       // What was left open costs more later than its cancelling does now.
-      if (spent > this.#maxPol && !cleans) throw new Error(`stopped before this step: the run already spent ${spent.toFixed(3)} POL on gas, over its limit of ${this.#maxPol}`);
+      if (spent > this.#maxGas && !cleans) throw new Error(`stopped before this step: the run already spent ${coins(spent, testnetOf(this.run))} on gas, over its limit of ${this.#maxGas}`);
       record.detail = (await run(tools)) ?? undefined;
       record.ok = true;
     } catch (e) {
       failure = e;
       record.error = plainError(e);
+      if (e instanceof Waiting) record.aside = true;
     }
     // What a page asks for until the last picture is taken is still this step's.
     await this.#settled();
@@ -356,6 +364,8 @@ export class Evidence {
           if (!stops || !acting.includes(a)) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
           return stops(asked);
         });
+        // One is where the step stops. Another has to be another of the things that it takes, and not the same again.
+        if (declined.length > 1) for (const { w } of declined) expected.allows(w.asked);
         record.detail = said[0]!;
         record.stopped = true;
         failure = new Held(record.detail);
@@ -364,6 +374,7 @@ export class Evidence {
       }
     } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
     else if (record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    if (failure instanceof Waiting && record.aside) this.run.blocked = record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {
       for (const hash of a.wallet.sent.slice(sent)) record.tx.push({ hash, by: `${a.name}'s wallet` });
@@ -375,7 +386,7 @@ export class Evidence {
     await this.#price();
     this.save();
     console.log(`${this.run.uc} • ${name} … ${record.ok ? "ok" : record.stopped ? "stopped before sending" : record.aside ? "side check failed" : "FAILED"} (${duration(record.ms)})${record.detail ? ` ${maskAddresses(record.detail)}` : ""}${record.error ? `\n  ${maskAddresses(record.error.split("\n")[0]!)}` : ""}`);
-    if (failure && (onFailure === "ends" || record.stopped)) throw failure;
+    if (failure && (onFailure === "ends" || record.stopped || failure instanceof Waiting)) throw failure;
   }
 
   /** Makes the planned step called `name` the next one: what a run that broke still has to clean up. */

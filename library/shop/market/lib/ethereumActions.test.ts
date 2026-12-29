@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { CHAIN } from "../../model/chain";
 import { landNetwork } from "../../land/contracts";
 import { RENTALS_ABI } from "../../land/rentalsAbi";
-import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace, ERC721_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "./contracts";
 import { actionCall, actionGasCeiling, ETHEREUM_ACTIONS, type EthereumAction, type EthereumActionArgs, type EthereumActionName } from "./ethereumActions";
 import { IntentMismatchError, type MismatchReason } from "./intentParts";
 import { checkEthereumPurchaseIntent, checkSendIntent, stepsOf, type EthereumPurchaseIntent, isRefusedContract, type OnChainTrade, type SendRequest, type SendStep } from "./sendIntent";
@@ -28,6 +28,9 @@ const listing = (over: Partial<OnChainTrade> = {}): OnChainTrade => ({
 });
 const removal = (over: Partial<EthereumActionArgs["unlist"]> = {}): EthereumAction => ({ name: "unlist", args: { marketplace: MARKETS[0]!, token: { contract: LAND, tokenId: 7n }, trade: listing(), ...over } });
 const removing = (trade: Partial<OnChainTrade>) => removal({ trade: listing(trade) });
+
+const ORDER = `0x${"7a".repeat(32)}` as Hex;
+const orderRemoval = (over: Partial<EthereumActionArgs["removeOrder"]> = {}): EthereumAction => ({ name: "removeOrder", args: { seller: ACCOUNT, marketplace: LEGACY_MARKETPLACE[CHAIN_ID]!.address, token: { contract: LAND, tokenId: 7n }, order: ORDER, ...over } });
 
 const NET = landNetwork(CHAIN_ID);
 const permission = (over: Partial<EthereumActionArgs["allowSales"]> = {}): EthereumAction => ({ name: "allowSales", args: { owner: ACCOUNT, collection: LAND, marketplace: LATEST, ...over } });
@@ -77,6 +80,20 @@ const ROWS: { [N in EthereumActionName]: { good: EthereumAction; call: Hex; else
       ["one priced in another token", removing({ received: [{ ...listing().received[0]!, contractAddress: OTHER }] }), "received"],
       ["a swap for another NFT", removing({ received: [listing().sent[0]!] }), "received"],
       ["one with two prices", removing({ received: [listing().received[0]!, listing().received[0]!] }), "received"],
+    ],
+  },
+  removeOrder: {
+    good: orderRemoval(),
+    call: encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [LAND, 7n] }),
+    elsewhere: orderRemoval({ marketplace: LATEST }),
+    refused: [
+      ["somebody else's listing", orderRemoval({ seller: OTHER }), "from"],
+      ["the older marketplace of another chain", orderRemoval({ marketplace: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address }), "venue"],
+      ["no collection", orderRemoval({ token: { contract: "0x", tokenId: 7n } }), "contract"],
+      ["a token id below zero", orderRemoval({ token: { contract: LAND, tokenId: -1n } }), "intent"],
+      ["a token id past the contract's", orderRemoval({ token: { contract: LAND, tokenId: 1n << 256n } }), "intent"],
+      ["no order", orderRemoval({ order: ZERO_WORD }), "intent"],
+      ["an order id that is none", orderRemoval({ order: "0x7a" }), "intent"],
     ],
   },
   withdrawRental: {
@@ -177,6 +194,10 @@ describe.each(Object.keys(ETHEREUM_ACTIONS) as EthereumActionName[])("the action
   it.each(rows.refused)("should refuse %s", (_, action, why) => {
     expect(reason(() => actionCall(action, CHAIN_ID, ACCOUNT))).toBe(why);
   });
+});
+
+it("should let taking a listing down use at most 150,000 gas, one signed or an older one", () => {
+  expect([ETHEREUM_ACTIONS.unlist.gasCeiling, ETHEREUM_ACTIONS.removeOrder.gasCeiling]).toEqual([150_000n, 150_000n]);
 });
 
 /** The table under the bound sender's own check, which every action goes through. */

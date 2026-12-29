@@ -8,10 +8,10 @@ import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
-import { hashKey, QueryClient, QueryClientContext, QueryClientProvider, useQueryClient, type Query, type QueryKey, type UseInfiniteQueryResult } from "@tanstack/react-query";
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 
-import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -94,16 +94,13 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
 export function WalletRequired({ what }: { what: string }) {
   const { host, account } = useShopWallet();
   return (
-    <div className="mk-note" role="status" data-testid="shop-wallet-required">
-      <p>
-        {what} needs a web3 wallet to sign{account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.
-      </p>
-      {host?.onConnectWallet ? (
-        <Button size="sm" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
-        </Button>
-      ) : null}
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-wallet-required"
+      actions={host?.onConnectWallet ? <Button size="sm" onClick={() => host.onConnectWallet?.()}>Connect a wallet</Button> : undefined}
+    >
+      {what} needs a web3 wallet to sign{account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.
+    </Alert>
   );
 }
 
@@ -119,23 +116,27 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   if (!provider) return <WalletRequired what={what} />;
   if (wallet.accountMismatch && wallet.walletAccount && wallet.account)
     return (
-      <div className="mk-note mk-note--warning" role="alert" data-testid="shop-account-mismatch">
-        <p>
-          Your wallet is on {shortAddr(wallet.walletAccount)}, but you are signed in as {shortAddr(wallet.account)}. {what} signs with your wallet, so switch it back to{" "}
-          {shortAddr(wallet.account)}, or sign in as {shortAddr(wallet.walletAccount)}.
-        </p>
-        {wallet.host?.onSwitchAccount ? (
-          <Button size="sm" variant="secondary" onClick={() => wallet.host?.onSwitchAccount?.()}>
-            Sign in as {shortAddr(wallet.walletAccount)}
-          </Button>
-        ) : null}
-      </div>
+      <Alert
+        tone="warning"
+        role="alert"
+        data-testid="shop-account-mismatch"
+        actions={
+          wallet.host?.onSwitchAccount ? (
+            <Button size="sm" variant="secondary" onClick={() => wallet.host?.onSwitchAccount?.()}>
+              Sign in as {shortAddr(wallet.walletAccount)}
+            </Button>
+          ) : undefined
+        }
+      >
+        Your wallet is on {shortAddr(wallet.walletAccount)}, but you are signed in as {shortAddr(wallet.account)}. {what} signs with your wallet, so switch it back to{" "}
+        {shortAddr(wallet.account)}, or sign in as {shortAddr(wallet.walletAccount)}.
+      </Alert>
     );
   return null;
 }
 
-/** `valueClassName`: styles the figure alone, such as a price that wraps. */
-export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. `tip={false}`: a total of both networks, whose mark names neither. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals, tip }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number; tip?: boolean }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
@@ -143,6 +144,7 @@ export function ManaAmount({ wei, network = "polygon", className, valueClassName
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
+      tip={tip}
     />
   );
 }
@@ -151,87 +153,17 @@ export function manaNetworkOf(chainId: number): "polygon" | "ethereum" {
   return isPolygon(chainId) ? "polygon" : "ethereum";
 }
 
-const SOURCE_TEXT: Record<string, string> = {
-  "nft-indexer": "the NFT index",
-  "trade-events": "the trade events index",
-  coupons: "the coupons index",
-  "catalyrst-fed": "federation",
-};
-
-type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
-
-/**
- * The lists whose next page was asked for, and what it waits for: the pages shown, read again first (`pages`), or its own request
- * (`request`). A press stays with its list until that request ends, also while another list is shown, or none.
- */
-const pressed = new WeakMap<Query, "pages" | "request">();
-
-/**
- * The next page of the list under `queryKey`: whether it is on its way, whether it failed (the list keeps what it shows, with
- * the failure after it), and how to ask for it. Asked for while the pages shown are read again, it waits for them: it would
- * take that read's place. When their last read failed they are read again first, as a page after them would count them as just
- * read. Called beside the query, so that both are of the same render.
- */
-export function useNextPage(queryKey: QueryKey, { fetchStatus, isRefetchError, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch }: Pages) {
-  const client = useQueryClient();
-  const list = client.getQueryCache().get(hashKey(queryKey)) as Query;
-  const [step, setStep] = useState<"none" | "asked" | "reread" | "failed">(() => (pressed.get(list) === "pages" ? "asked" : "none"));
-  // Another list has its own press, or none.
-  const [shown, setShown] = useState(list);
-  if (shown !== list) {
-    setShown(list);
-    setStep(pressed.get(list) === "pages" ? "asked" : "none");
-  }
-  // Once the list is read again by itself, that failure is over: another one is not of a page asked for.
-  if (step === "failed" && !isRefetchError) setStep("none");
-  // One asked for offline waits for a connection in the list's own query, which isn't fetching then. So may the list alone, read
-  // again: only the press tells them apart.
-  const waits = fetchStatus === "paused" && pressed.get(list) === "request";
-  // Decided once drawn, not in the press: a read that has just begun may not be on the page yet. One paused offline hasn't ended.
-  useEffect(() => {
-    if (step === "none" || step === "failed" || fetchStatus !== "idle") return;
-    if (!isRefetchError) {
-      // Its request says the rest: it has begun, or waits for a connection, by the next render.
-      setStep("none");
-      pressed.set(list, "request");
-      void fetchNextPage().finally(() => pressed.delete(list));
-    } else if (step === "asked") {
-      setStep("reread");
-      void refetch();
-    } else {
-      setStep("failed");
-      pressed.delete(list);
-    }
-  }, [step, list, fetchStatus, isRefetchError, fetchNextPage, refetch]);
-  const loading = step === "asked" || step === "reread" || waits || isFetchingNextPage;
-  const load = () => {
-    pressed.set(list, "pages");
-    setStep("asked");
-  };
-  return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load };
-}
-
-/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
+/** A read failed: a 503 unavailable envelope is an index still catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
   // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
   const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
-    <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
-      {outage ? (
-        <p>
-          We can't load {named} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
-          Nothing is missing from your account; try again later.
-        </p>
-      ) : (
-        <p>We couldn't load {named}.</p>
-      )}
-      {onRetry ? (
-        <Button size="sm" variant="secondary" onClick={onRetry}>
-          Try again
-        </Button>
-      ) : null}
-    </div>
+    <Alert tone={outage ? "warning" : "error"} role="alert" data-testid={outage ? "shop-outage" : "shop-error"} actions={onRetry ? <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button> : undefined}>
+      {outage
+        ? `We can't load ${named} right now: our index is still catching up. Nothing is missing from your account; try again later.`
+        : `We couldn't load ${named}.`}
+    </Alert>
   );
 }
 
@@ -249,22 +181,29 @@ export function NetworkNotice({ chainId }: { chainId: number }) {
   const wallet = useShopWallet();
   if (wallet.chainId === null || wallet.chainId === chainId) return null;
   return (
-    <div className="mk-note" role="status" data-testid="shop-network-notice">
-      <p>
-        Your wallet is on {chainLabel(wallet.chainId)}. This runs on {chainLabel(chainId)}.
-      </p>
-      <Button size="sm" variant="secondary" disabled={wallet.pendingChainId != null} onClick={() => void wallet.switchTo(chainId)}>
-        {wallet.pendingChainId != null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
-      </Button>
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-network-notice"
+      actions={
+        <Button size="sm" variant="secondary" disabled={wallet.pendingChainId != null} onClick={() => void wallet.switchTo(chainId)}>
+          {wallet.pendingChainId != null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
+        </Button>
+      }
+    >
+      Your wallet is on {chainLabel(wallet.chainId)}. This runs on {chainLabel(chainId)}.
+    </Alert>
   );
 }
 
 export type WriteState = { kind: "idle" } | { kind: "working"; label: string } | { kind: "done"; hash: string | null; label: string } | { kind: "failed"; error: unknown };
 
+/** Whether a write without an answer went out, or may have: it isn't known to have failed. */
+const unanswered = (error: unknown): error is MetaTransactionError => error instanceof MetaTransactionError && !error.notSent;
+const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
+
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
-  if (error instanceof MetaTransactionError && !error.notSent) {
+  if (unanswered(error)) {
     return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
   }
   const limit = relayLimitText(error);
@@ -288,16 +227,11 @@ export function WriteStatus({ state }: { state: WriteState }) {
         <Spinner variant="light" size={16} aria-hidden /> {state.label}
       </p>
     );
-  if (state.kind === "done")
-    return (
-      <p className="mk-write mk-write--done" role="status">
-        {state.label}
-      </p>
-    );
+  if (state.kind === "done") return <Alert className="mk-write" tone="success">{state.label}</Alert>;
   return (
-    <p className="mk-write mk-write--failed" role="alert">
+    <Alert className="mk-write" tone={mayStillComplete(state.error) ? "warning" : "error"} role="alert">
       {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
-    </p>
+    </Alert>
   );
 }
 
