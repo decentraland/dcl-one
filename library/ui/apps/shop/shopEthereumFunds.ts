@@ -119,6 +119,14 @@ export function formatUsdAbout(wei: bigint, rate: ShopUsdRate | null | undefined
   return cents === null ? null : `≈\u00a0${formatUsd(cents)}`
 }
 
+/**
+ * " · you have 0.05" after a figure, joined so that a narrow row breaks only before "you" ("Up to 0.0064 ETH ·" /
+ * "you have 0.05"): the dot stays with the figure and the balance stays whole.
+ */
+export function youHave(held: string): string {
+  return `\u00a0· you\u00a0have\u00a0${held}`
+}
+
 /** A MANA balance cut to two decimals; under a hundredth it reads "< 0.01". */
 function manaBalance(wei: bigint): string {
   if (wei > 0n && wei < WEI_PER_CENT_MANA) return '< 0.01'
@@ -131,7 +139,7 @@ function manaCheck({ needed, balance }: ShopEthereumFunds['mana']): ShopEthereum
   const decimals = balance >= needed ? coveringDecimals(needed, balance, MANA_DECIMALS) : MANA_DECIMALS
   const need = decimals === MANA_DECIMALS ? formatManaPrice(needed as ManaWei) : formatMana(ceilAt(needed, decimals) as ManaWei, { group: true })
   const held = decimals === MANA_DECIMALS ? manaBalance(balance) : formatMana(balance as ManaWei, { group: true, decimals })
-  return { state: balance >= needed ? 'ready' : 'short', detail: `${need} needed · you have ${held}` }
+  return { state: balance >= needed ? 'ready' : 'short', detail: `${need} needed${youHave(held)}` }
 }
 
 function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: ShopUsdRate | null): ShopEthereumCheck {
@@ -143,7 +151,7 @@ function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: Sho
     // A connected wallet picks the most it pays itself: only the fee it is likely to cost is known to be needed.
     const shown = formatEthFee({ likely: eth.likelyFee, max: eth.likelyFee }, eth.balance)
     const usd = formatUsdAbout(shown.maxWei, ethUsd)
-    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH${usd ? ` (${usd})` : ''} · you have ${shown.held}` }
+    return { state: eth.balance >= eth.likelyFee ? 'ready' : 'short', detail: `About ${shown.max} ETH${usd ? ` (${usd})` : ''}${youHave(shown.held)}` }
   }
   const shown = formatEthFee({ likely: eth.likelyFee, max: eth.maxFee }, eth.balance)
   const usd = formatUsdAbout(shown.likelyWei, ethUsd)
@@ -152,7 +160,7 @@ function ethCheck(eth: ShopEthereumFunds['eth'], walletFee: boolean, ethUsd: Sho
     state: eth.balance >= eth.maxFee ? 'ready' : 'short',
     // Two lines, each figure with its unit, the dollars right after the one they convert; the same two without a rate, so
     // the row keeps its height when one arrives.
-    detail: `About ${shown.likely} ETH${usd ? ` (${usd})` : ''}\nUp to ${shown.max} ETH · you have ${shown.held}`
+    detail: `About ${shown.likely} ETH${usd ? ` (${usd})` : ''}\nUp to ${shown.max} ETH${youHave(shown.held)}`
   }
 }
 

@@ -11,7 +11,7 @@ import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
-import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, youHave, type ShopEthereumUsd } from './shopEthereumFunds'
 import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import { BLOCKED, type ShopEthereumItem, type ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
@@ -621,7 +621,8 @@ function Body({
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
-                up to {shown.max} · you have {shown.held}
+                up to {shown.max}
+                {youHave(shown.held)}
               </span>
             </dd>
           </div>

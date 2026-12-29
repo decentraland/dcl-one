@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatEth, formatEthFee, formatUsdAbout, shopEthereumChecks, type ShopEthereumFunds } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, shopEthereumChecks, youHave, type ShopEthereumFunds } from './shopEthereumFunds'
 
 const MANA = 10n ** 18n
 const ETH = 10n ** 18n
@@ -122,6 +122,12 @@ describe('formatUsdAbout', () => {
   })
 })
 
+describe('youHave', () => {
+  it('should leave the space before "you" as the only place a row can break', () => {
+    expect(youHave('0.05').split(' ')).toEqual(['\u00a0·', 'you\u00a0have\u00a00.05'])
+  })
+})
+
 describe('shopEthereumChecks', () => {
   const funds = (over: Partial<ShopEthereumFunds> = {}): ShopEthereumFunds => ({
     mana: { needed: 120n * MANA, balance: 150n * MANA },
@@ -131,15 +137,15 @@ describe('shopEthereumChecks', () => {
 
   it('should be ready when the account holds the price and the most the fee can be', () => {
     expect(shopEthereumChecks(funds())).toEqual({
-      mana: { state: 'ready', detail: '120 needed · you have 150' },
-      eth: { state: 'ready', detail: 'About 0.0012 ETH\nUp to 0.0038 ETH · you have 0.021' },
+      mana: { state: 'ready', detail: '120 needed\u00a0· you\u00a0have\u00a0150' },
+      eth: { state: 'ready', detail: 'About 0.0012 ETH\nUp to 0.0038 ETH\u00a0· you\u00a0have\u00a00.021' },
       ready: true
     })
   })
 
   it('should be short on ETH below the most the fee can be, even above its likely figure', () => {
     const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }))
-    expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH\nUp to 0.0038 ETH · you have 0.002' })
+    expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH\nUp to 0.0038 ETH\u00a0· you\u00a0have\u00a00.002' })
     expect(checks.ready).toBe(false)
   })
 
@@ -152,7 +158,7 @@ describe('shopEthereumChecks', () => {
 
   it('should be short on MANA one wei below the price', () => {
     const checks = shopEthereumChecks(funds({ mana: { needed: 120n * MANA, balance: 120n * MANA - 1n } }))
-    expect(checks.mana).toEqual({ state: 'short', detail: '120 needed · you have 119.99' })
+    expect(checks.mana).toEqual({ state: 'short', detail: '120 needed\u00a0· you\u00a0have\u00a0119.99' })
     expect(checks.ready).toBe(false)
   })
 
@@ -178,14 +184,14 @@ describe('shopEthereumChecks', () => {
         eth: { likelyFee: milli(0.0009), maxFee: milli(0.00101), balance: milli(0.00105) }
       })
     )
-    expect(checks.mana).toEqual({ state: 'ready', detail: '1.001 needed · you have 1.005' })
-    expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.0009 ETH\nUp to 0.00101 ETH · you have 0.00105' })
+    expect(checks.mana).toEqual({ state: 'ready', detail: '1.001 needed\u00a0· you\u00a0have\u00a01.005' })
+    expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.0009 ETH\nUp to 0.00101 ETH\u00a0· you\u00a0have\u00a00.00105' })
     expect(checks.ready).toBe(true)
   })
 
   it('should keep a short row short at its usual decimals', () => {
     const checks = shopEthereumChecks(funds({ mana: { needed: milli(1.005), balance: milli(1.001) } }))
-    expect(checks.mana).toEqual({ state: 'short', detail: '1.01 needed · you have 1' })
+    expect(checks.mana).toEqual({ state: 'short', detail: '1.01 needed\u00a0· you\u00a0have\u00a01' })
   })
 
   it('should be not ready with one row ready and the other not checked', () => {
@@ -197,16 +203,16 @@ describe('shopEthereumChecks', () => {
 
   it('should round a price up and cut a balance', () => {
     const checks = shopEthereumChecks(funds({ mana: { needed: 120n * MANA + 1n, balance: MANA / 1000n } }))
-    expect(checks.mana.detail).toBe('120.01 needed · you have < 0.01')
+    expect(checks.mana.detail).toBe('120.01 needed\u00a0· you\u00a0have\u00a0< 0.01')
   })
 
   describe('when ETH/USD is known', () => {
     const ethUsd = { rate: 340_012_345_678n, decimals: 8 }
 
     it('should show the likely fee in USD too, rounded up to the cent, right after it, and the most on a line of its own', () => {
-      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\nUp to 0.0038 ETH · you have 0.021' })
+      expect(shopEthereumChecks(funds(), { ethUsd }).eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\nUp to 0.0038 ETH\u00a0· you\u00a0have\u00a00.021' })
       const short = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }), { ethUsd })
-      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\nUp to 0.0038 ETH · you have 0.002' })
+      expect(short.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\nUp to 0.0038 ETH\u00a0· you\u00a0have\u00a00.002' })
     })
 
     // The figure beside the dollars reads rounded up: the dollars are worked out from it as it reads, never from the fee
@@ -238,13 +244,13 @@ describe('shopEthereumChecks', () => {
 
     it("should show it beside a wallet's likely fee", () => {
       const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.0004) } }), { walletFee: true, ethUsd })
-      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈\u00a0$4.09) · you have 0.0004' })
+      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0012 ETH (≈\u00a0$4.09)\u00a0· you\u00a0have\u00a00.0004' })
     })
 
     it('should show the ETH alone without a rate, and say nothing in USD of what it could not read', () => {
-      expect(shopEthereumChecks(funds(), { ethUsd: null }).eth.detail).toBe('About 0.0012 ETH\nUp to 0.0038 ETH · you have 0.021')
-      expect(shopEthereumChecks(funds(), { ethUsd: { rate: 0n, decimals: 8 } }).eth.detail).toBe('About 0.0012 ETH\nUp to 0.0038 ETH · you have 0.021')
-      expect(shopEthereumChecks(funds(), { walletFee: true, ethUsd: null }).eth.detail).toBe('About 0.0012 ETH · you have 0.021')
+      expect(shopEthereumChecks(funds(), { ethUsd: null }).eth.detail).toBe('About 0.0012 ETH\nUp to 0.0038 ETH\u00a0· you\u00a0have\u00a00.021')
+      expect(shopEthereumChecks(funds(), { ethUsd: { rate: 0n, decimals: 8 } }).eth.detail).toBe('About 0.0012 ETH\nUp to 0.0038 ETH\u00a0· you\u00a0have\u00a00.021')
+      expect(shopEthereumChecks(funds(), { walletFee: true, ethUsd: null }).eth.detail).toBe('About 0.0012 ETH\u00a0· you\u00a0have\u00a00.021')
       expect(shopEthereumChecks(funds({ eth: null }), { ethUsd }).eth.detail).toBe("We couldn't work out the network fee")
       expect(shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: null } }), { ethUsd }).eth.detail).toBe("We couldn't check your ETH balance")
     })
@@ -255,7 +261,7 @@ describe('shopEthereumChecks', () => {
 
     it('should be ready with the fee it is likely to cost, below the most, and show that fee alone', () => {
       const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.0012), maxFee: milli(0.0038), balance: milli(0.002) } }), wallet)
-      expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH · you have 0.002' })
+      expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.0012 ETH\u00a0· you\u00a0have\u00a00.002' })
       expect(checks.ready).toBe(true)
     })
 
@@ -266,13 +272,13 @@ describe('shopEthereumChecks', () => {
 
     it('should keep a short balance reading below the fee', () => {
       const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.00101), maxFee: milli(0.003), balance: milli(0.00099) } }), wallet)
-      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0011 ETH · you have 0.0009' })
+      expect(checks.eth).toEqual({ state: 'short', detail: 'About 0.0011 ETH\u00a0· you\u00a0have\u00a00.0009' })
       expect(checks.ready).toBe(false)
     })
 
     it('should read a covering balance as covering where the figures would round past each other', () => {
       const checks = shopEthereumChecks(funds({ eth: { likelyFee: milli(0.00101), maxFee: milli(0.003), balance: milli(0.00105) } }), wallet)
-      expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.00101 ETH · you have 0.00105' })
+      expect(checks.eth).toEqual({ state: 'ready', detail: 'About 0.00101 ETH\u00a0· you\u00a0have\u00a00.00105' })
     })
 
     it('should still show what it could not read as not checked', () => {

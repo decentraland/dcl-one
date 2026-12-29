@@ -633,6 +633,8 @@ describe('ShopEthereumSend', () => {
     // At four decimals both read "up to 0.0011".
     expect(screen.getByText('You confirmed').nextElementSibling).toHaveTextContent('up to 0.00101 ETH')
     expect(screen.getByText('Network fee now').nextElementSibling).toHaveTextContent('about 0.001 ETHup to 0.00104 · you have 0.021')
+    // It breaks, if it must, only before "you": the dot stays with the figure and the balance stays whole.
+    expect(screen.getByText('Network fee now').nextElementSibling?.textContent).toContain('0.00104\u00a0· you\u00a0have\u00a00.021')
   })
 
   it('should warn when the ETH no longer covers the new fee, and offer Buy ETH', () => {

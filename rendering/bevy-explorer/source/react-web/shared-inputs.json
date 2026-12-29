@@ -20489,7 +20489,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "ac3c47a025827ce77d3cd19913cd3dcb980516d9ac0e173cddac45c8616188fa"
+      "sha256": "7e5639136a8b1894db94cb6e01964d699eb4ae7e7aa8a6ac9a088873e6ac97df"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
@@ -21029,7 +21029,7 @@
     },
     {
       "path": "library/ui/apps/shop/shopEthereumFunds.ts",
-      "sha256": "986b45d299110982f37bab51c80e5d18b742880e7c4b7bb5ef49bb1c268da1b8"
+      "sha256": "35b2a53b3aeeca4cb3af1122df6eea27acbb2db705ff8209b8518ec48f408ae7"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",
