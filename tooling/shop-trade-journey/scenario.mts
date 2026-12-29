@@ -19,7 +19,7 @@ import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow } from "./lib/direct.mts";
+import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
@@ -102,8 +102,8 @@ const tidies = (c: Context, people: Person[]): Step => ({
 });
 
 /** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends
- * by turning the permissions off. `sent`: gets what its windows sent, however it ends, with a null for what may have gone out and nobody knows. */
-async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: (Hex | null)[]): Promise<{ run: RunRecord; dir: string; full: string | null }> {
+ * by turning the permissions off. `sent`: gets what each of its windows sent, by account, however it ends, with a null for what may have gone out and nobody knows. */
+async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: Map<Hex, (Hex | null)[]>): Promise<{ run: RunRecord; dir: string; full: string | null }> {
   const { origin, commit } = o.site;
   const on = placeFor(scenario);
   const { chain, maxGas } = o.at[on.name];
@@ -193,7 +193,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     }
     return { run, dir, full: relayFull(people) };
   } finally {
-    sent.push(...(await Promise.all(opened.map((x) => allSent(x, 0)))).flat());
+    for (const x of opened) sent.set(x.address, [...(sent.get(x.address) ?? []), ...(await allSent(x, 0))]);
     await browser.close();
   }
 }
@@ -293,10 +293,11 @@ async function main(): Promise<boolean> {
   // batch stopped.
   const people = gas && scenarios.some((s) => s !== PREFLIGHT) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
   const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
-  const sent: Record<Place["name"], (Hex | null)[]> = { Amoy: [], Sepolia: [] };
-  const putBack = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
-    const back = await permissionsNow({ chain: setup.at[p.name].chain, item: setup.item }, name, testnetWallet({ key, allowedTo: allowedTo(setup) }));
-    return () => back(sent[p.name]);
+  const sent: Record<Place["name"], Map<Hex, (Hex | null)[]>> = { Amoy: new Map(), Sepolia: new Map() };
+  const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
+    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup) })];
+    const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
+    return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
   const atItsTurn = turns<BatchRow>(INDEXED_MS);
@@ -315,7 +316,7 @@ async function main(): Promise<boolean> {
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
     const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
     // One that sends may have used up what the next one waits for, or freed it.
-    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => sent[on.name].length }) : (asked[n] ?? (await run()));
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await run()));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
@@ -328,13 +329,10 @@ async function main(): Promise<boolean> {
     }
   });
   let permissionsLeft = false;
-  await all.finally(async () => {
-    for (const back of putBack) {
-      const { said, left } = await back();
-      console.log([said, ...left].join("\n"));
-      permissionsLeft ||= left.length > 0;
-    }
-  });
+  await all.finally(() => putBack(were.map((w) => w()), ({ said, left }) => {
+    console.log([said, ...left].join("\n"));
+    permissionsLeft ||= left.length > 0;
+  }));
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.
   return !permissionsLeft && rows.some((r) => r && !("pending" in r)) && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));

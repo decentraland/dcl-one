@@ -93,10 +93,11 @@ describe("what a window sent", () => {
     actor.wallet.sent.push(mine);
     relays().answers(200, { ok: true, txHash: theirs });
     relays().answers(503, { ok: false, code: "expectation_failed", not_sent: true });
+    relays().answers(429, { ok: false, code: "rate_limited" });
     relays("/shop-api/v1/trades").answers(200, { ok: true });
     relays("/transactions", "GET").answers(200, {});
     assert.deepEqual(await allSent(actor, 1000), [mine, theirs]);
-    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed" }]);
+    assert.deepEqual(actor.relay, [{ status: 200, hash: theirs }, { status: 503, hash: null, code: "expectation_failed" }, { status: 429, hash: null, code: "rate_limited" }]);
   });
   it("waits for an answer on its way", async () => {
     const { actor, relays } = await opened(false);
@@ -132,6 +133,15 @@ describe("passLogin", () => {
     return { waitForURL: async () => {}, waitForLoadState: async () => {}, waitForTimeout: async () => {}, getByTestId: () => there, getByRole: () => there, locator: () => there, url: () => "https://testnet.example.com/shop" };
   };
   const see = { shot: async () => {}, screen: async () => {} };
+  it("lets the wallet sign in from the press that chooses it, and only until the login ends", async () => {
+    const { actor } = await opened(true);
+    for (const ends of [async () => {}, () => Promise.reject(new Error("the page went away"))]) {
+      const seen: (boolean | undefined)[] = [];
+      actor.page = { ...loginPage(async () => (seen.push(actor.wallet.signsIn), ends())), waitForURL: async () => void seen.push(actor.wallet.signsIn) } as never;
+      await passLogin(actor, see).catch(() => {});
+      assert.deepEqual([seen.slice(0, 2), actor.wallet.signsIn], [[undefined, true], undefined]);
+    }
+  });
   it("waits for a login only until it ends, whether one came or not", async () => {
     const { actor } = await opened(true);
     const signs = () => actor.wallet.request({ method: "personal_sign", params: [stringToHex("Decentraland Login\nEphemeral address"), actor.wallet.address] });

@@ -19,7 +19,8 @@ export type Asked = {
   /** The call it makes there, by the wallet or by the relay for it. */
   call?: { name: string; args: readonly unknown[] };
   /** A signed listing or offer, which stays open until someone takes it, it expires or it is cancelled. */
-  trade?: { gives: Asset[]; gets: Asset[]; expires: number; /** How many times it can be taken. */ uses: number; /** What else has to be so on the chain for it to be taken. */ conditions: number };
+  trade?: { gives: Asset[]; gets: Asset[]; expires: number; /** How many times it can be taken. */ uses: number; /** What else has to be so on the chain for it to be taken. */ conditions: number;
+    /** From when it can be taken. */ starts: number; /** Only by those of a list that the request doesn't show. */ reserved: boolean };
   /** A signed rental listing, which stays open the same way. */
   rental?: { contract: string; tokenId: string; perDay: bigint[]; days: { least: bigint; most: bigint }[]; to: string; expires: number };
 };
@@ -150,8 +151,11 @@ export function askedToSign({ domain, primaryType, message }: TypedData, by: By)
   const at = { by, ...(contract ? { contract } : {}) };
   const place = placeOf(by.chain);
   if (primaryType === "Trade" && message.sent && message.received) {
-    const { expiration, uses, externalChecks } = (message.checks ?? {}) as { expiration?: unknown; uses?: unknown; externalChecks?: unknown[] };
-    const trade = { gives: assets(message.sent, place), gets: assets(message.received, place), expires: Number(expiration ?? 0), uses: Number(uses ?? 0), conditions: externalChecks?.length ?? 0 };
+    const { expiration, uses, externalChecks, effective, allowedRoot } = (message.checks ?? {}) as { expiration?: unknown; uses?: unknown; externalChecks?: unknown[]; effective?: unknown; allowedRoot?: unknown };
+    const trade = {
+      gives: assets(message.sent, place), gets: assets(message.received, place), expires: Number(expiration ?? 0), uses: Number(uses ?? 0), conditions: externalChecks?.length ?? 0,
+      starts: Number(effective ?? 0), reserved: !/^(0x0*)?$/.test(String(allowedRoot ?? "")),
+    };
     const offer = trade.gives[0]?.kind === "MANA";
     return { what: offer ? `to sign an offer of ${told(trade.gives)} for ${told(trade.gets)}` : `to sign a listing of ${told(trade.gives)} for ${told(trade.gets)}`, ...at, trade };
   }

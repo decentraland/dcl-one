@@ -65,6 +65,8 @@ async function picks(page: Page, select: string, value: string): Promise<void> {
   await option.click();
 }
 
+/** How many there can be of a common item. */
+export const COMMON_SUPPLY = 100_000;
 /** Adds an item with this model to the draft on the page, as a common hat. */
 export async function addsItem(page: Page, item: NewItem, model: Buffer, see: Pick<StepTools, "shot">): Promise<void> {
   await page.getByTestId("add-items-input").setInputFiles({ name: `${item.name}.glb`, mimeType: "model/gltf-binary", buffer: model });

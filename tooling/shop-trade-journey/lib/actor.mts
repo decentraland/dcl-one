@@ -107,7 +107,9 @@ export async function openActor(
       const { txHash: hash, message, code, not_sent } = (body ?? {}) as { txHash?: unknown; message?: unknown; code?: unknown; not_sent?: unknown };
       const sent = typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? (hash as Hex) : null;
       relay.push(sent ? { status: response.status(), hash: sent } : { status: response.status(), hash: null, ...(typeof message === "string" ? { message } : {}), ...(typeof code === "string" ? { code } : {}) });
-      tell(sent ?? (not_sent === true ? "none" : null));
+      // One turned away for asking too often was never read. The relay doesn't say `not_sent` then, for a page that asks again
+      // about the same call: here each of those has its own answer.
+      tell(sent ?? (not_sent === true || (response.status() === 429 && code === "rate_limited") ? "none" : null));
     };
     response.json().then(add, () => add(null));
   });

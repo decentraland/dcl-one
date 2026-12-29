@@ -2,7 +2,7 @@
 // chain RPC is a recorded fake.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { custom, encodeFunctionData, erc20Abi, HttpRequestError, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
+import { custom, encodeFunctionData, erc20Abi, HttpRequestError, RpcRequestError, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
 import { answer, keyFrom, testnetWallet, WalletRefusal, type TestnetWallet } from "./wallet.mts";
 
@@ -351,8 +351,8 @@ describe("testnetWallet", () => {
   });
   it("counts a transaction that the node never answered for, and none that was never sent", async () => {
     const silent = new HttpRequestError({ url: "https://rpc.example.com" });
-    for (const [fails, why, lost] of [["eth_sendRawTransaction", silent, 1], ["eth_sendRawTransaction", new Error("nonce too low"), 0], ["eth_getBlockByNumber", silent, 0], ["eth_estimateGas", silent, 0]] as const) {
-      const { transport } = fakeRpc();
+    for (const [fails, why, lost] of [["eth_sendRawTransaction", silent, 1], ["eth_sendRawTransaction", new RpcRequestError({ url: "https://rpc.example.com", body: {}, error: { code: -32000, message: "insufficient funds for gas * price + value" } }), 0], ["eth_getBlockByNumber", silent, 0], ["eth_estimateGas", silent, 0], ["eth_getTransactionCount", silent, 0]] as const) {
+      const { calls, transport } = fakeRpc();
       const cut = (chainId: number) => (o: never) => {
         const t = transport(chainId)(o);
         return { ...t, request: async (r: { method: string }) => {
@@ -361,8 +361,11 @@ describe("testnetWallet", () => {
         } };
       };
       const wallet = testnetWallet({ key: KEY, transport: cut as never });
-      await assert.rejects(wallet.sendOwn({ to: `0x${"aa".repeat(20)}`, data: "0x" }));
+      // As a page that names the gas, so that nothing is read for it.
+      const page = () => wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to: `0x${"aa".repeat(20)}`, data: "0x", gas: "0x5208" }] });
+      await assert.rejects(fails === "eth_estimateGas" ? wallet.sendOwn({ to: `0x${"aa".repeat(20)}`, data: "0x" }) : page(), why === silent ? /./ : /exceeds the balance of the account/);
       assert.deepEqual([wallet.lost, wallet.sent], [lost, []], `${fails}: ${why.name}`);
+      assert.ok(!calls.some((c) => c.method === "eth_sendRawTransaction"), fails);
     }
   });
   it("lets a sign-in alone ask for a login, and only for one", async () => {

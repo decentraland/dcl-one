@@ -16,7 +16,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { leaked, openActor, signIn, type Actor } from "./lib/actor.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { AMOY_COLLECTION_MANAGER, AMOY_MANA } from "./lib/contracts.mts";
-import { addsItem, asksToPublish, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
+import { addsItem, asksToPublish, COMMON_SUPPLY, COVER_EMAIL, hasArrived, isInReview, isPublished, onSale, opensCollection, putsOnSale, readsAnswers, rowOf, takesFurther, type Found, type NewCollection, type NewItem } from "./lib/create.mts";
 import { journeyEnv, taggedInbox } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder, untraced, type Asks, type Stops, type StepTools } from "./lib/evidence.mts";
 import { amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, topUp, type ChainClient } from "./lib/funding.mts";
@@ -158,7 +158,7 @@ async function makes(o: Setup, wanted: NewCollection): Promise<RunRecord> {
             await does({
               name: `The creator puts “${item.name}” on sale for ${item.credits === 1 ? "a Credit" : `${item.credits} Credits`}`, part: "when",
               maybe: opensSales(facts.contract),
-              asks: [sellsNew({ contract: facts.contract, itemId }, item.credits)],
+              asks: [sellsNew({ contract: facts.contract, itemId }, item.credits, COMMON_SUPPLY)],
               async run(s) {
                 const gave = permissions(s);
                 await putsOnSale(page, item, s).finally(gave);

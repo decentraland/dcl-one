@@ -373,7 +373,7 @@ for each run, and the videos of the latest and of the runs that failed. An older
 in. A batch of 20 or more goes by use case, folded, with a button for each result. `--top <batch>` shows another batch in
 full, `--note <text>` adds a line at the top, and a `catalogue.html` already in the folder gets a link. It deletes from the
 folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs, or that has runs of its own.
-It refuses to write through a link, and to show a run whose folder is one.
+It refuses a link where it writes, or in a run that it shows.
 
 A step pictures the forms as they open and as they are filled, and any other screen its dialog shows on the way. The test
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says

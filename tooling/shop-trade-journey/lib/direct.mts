@@ -70,17 +70,16 @@ export async function permitOnly(c: Chain, x: Sender, wanted: Permission[]): Pro
   for (const p of all(c)) await permit(c, x, p, wanted.some((w) => w.what === p.what && w.for === p.for && w.of === p.of));
 }
 const named = (p: Permission) => `${contractName(p.for)} ${p.what === "MANA" ? "to spend its MANA" : "to move its items"}`;
+/** How the permissions of a wallet went back: `left`, the ones that may not be as they were. */
+type Back = { said: string; left: string[] };
 /** Every permission of a wallet as it is now. The function it returns puts them all back, one that fails or not, and says
- * how many it had to, and which ones `left` as they shouldn't be. It first waits for what the batch `sent`: a permission
- * that isn't mined yet would be read as it was. Null: one that may have gone out, and nobody knows which. */
-export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"]): Promise<(sent: (Hex | null)[]) => Promise<{ said: string; left: string[] }>> {
+ * how many it had to. `late`: how many of what the wallet sent may still be mined, and change one. */
+export async function permissionsNow(c: Chain, name: string, wallet: Person["wallet"]): Promise<(late?: number) => Promise<Back>> {
   const x = { name, address: wallet.address, wallet };
   const list = all(c);
   const were = await Promise.all(list.map((p) => given(c, x, p)));
-  return async (sent) => {
+  return async (late = 0) => {
     let changed = 0;
-    const mined = await Promise.all(sent.map((hash) => hash !== null && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).then(() => true, () => false)));
-    const late = mined.filter((m) => !m).length;
     const left = late ? [`${name}'s permissions may not stay as they were: ${late === 1 ? "a transaction" : `${late} transactions`} of the batch may still be mined`] : [];
     for (const [n, p] of list.entries()) {
       try {
@@ -93,6 +92,16 @@ export async function permissionsNow(c: Chain, name: string, wallet: Person["wal
     }
     return { said: changed ? `${name}'s permissions: ${changed} put back` : `${name}'s permissions: none to put back`, left };
   };
+}
+
+/** Puts back the permissions of each wallet, one wallet after another. It first waits for what they all `sent`, at the same
+ * time: a permission that isn't mined yet would be read as it was. Null: one that may have gone out, and nobody knows which. */
+export async function putBack(wallets: { chain: Pick<Chain["chain"], "waitForTransactionReceipt">; sent: (Hex | null)[]; back: (late: number) => Promise<Back> }[], tell: (b: Back) => void): Promise<void> {
+  const late = await Promise.all(wallets.map(async ({ chain, sent }) => {
+    const mined = await Promise.all(sent.map((hash) => hash !== null && chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).then(() => true, () => false)));
+    return mined.filter((m) => !m).length;
+  }));
+  for (const [n, { back }] of wallets.entries()) tell(await back(late[n]!));
 }
 
 export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise<void> =>
