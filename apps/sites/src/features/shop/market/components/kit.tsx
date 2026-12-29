@@ -152,13 +152,6 @@ export function manaNetworkOf(chainId: number): "polygon" | "ethereum" {
   return isPolygon(chainId) ? "polygon" : "ethereum";
 }
 
-const SOURCE_TEXT: Record<string, string> = {
-  "nft-indexer": "the NFT index",
-  "trade-events": "the trade events index",
-  coupons: "the coupons index",
-  "catalyrst-fed": "federation",
-};
-
 type Pages = Pick<UseInfiniteQueryResult, "fetchStatus" | "isRefetchError" | "isFetchingNextPage" | "isFetchNextPageError" | "fetchNextPage" | "refetch">;
 
 /**
@@ -212,7 +205,7 @@ export function useNextPage(queryKey: QueryKey, { fetchStatus, isRefetchError, i
   return { loading, failed: !loading && (isFetchNextPageError || (step === "failed" && isRefetchError)), load };
 }
 
-/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
+/** A read failed: a 503 unavailable envelope is an index still catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
   // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
@@ -220,7 +213,7 @@ export function LoadFailure({ error, what, onRetry }: { error: unknown; what: st
   return (
     <Alert tone={outage ? "warning" : "error"} role="alert" data-testid={outage ? "shop-outage" : "shop-error"} actions={onRetry ? <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button> : undefined}>
       {outage
-        ? `We can't load ${named} on this node right now: ${SOURCE_TEXT[outage.source] ?? outage.source} is still catching up. Nothing is missing from your account; try again later.`
+        ? `We can't load ${named} right now: our index is still catching up. Nothing is missing from your account; try again later.`
         : `We couldn't load ${named}.`}
     </Alert>
   );

@@ -201,18 +201,18 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
         <div className="shop-landtoken__header shop-landtoken__header--empty" />
         {nft.isLoading ? null : (
           <div className="shop-landtoken__container">
-            <div className="shop-landtoken__notice" role={nft.error ? "alert" : "status"}>
-              <p>{nft.error ? (outage?.message ?? "This LAND could not be loaded.") : "This LAND was not found."}</p>
-              {nft.error ? (
-                <Button variant="secondary" size="md" onClick={() => nft.refetch()}>
-                  Try again
-                </Button>
-              ) : (
+            {nft.error ? (
+              <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={() => nft.refetch()}>Try again</Button>}>
+                {outage ? "This LAND cannot be shown right now. This is a delay in our index." : "This LAND could not be loaded."}
+              </Alert>
+            ) : (
+              <div className="shop-landtoken__notice" role="status">
+                <p>This LAND was not found.</p>
                 <Link className="shop-landtoken__link" to={backTo}>
                   BROWSE LAND
                 </Link>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </div>

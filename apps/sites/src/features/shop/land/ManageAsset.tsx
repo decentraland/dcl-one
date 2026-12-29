@@ -176,7 +176,7 @@ export default function ManageAsset(props: ManageAssetProps) {
     return (
       <div className="shop-land-page shop-land-page--notice">
         <Alert tone={outage ? "warning" : "error"} role="alert" actions={<Button size="sm" variant="secondary" onClick={asset.reload}>Try again</Button>}>
-          {outage ? `This asset cannot be shown right now: ${outage.message}` : "This asset could not be loaded."}
+          {outage ? "This asset cannot be shown right now. This is a delay in our index." : "This asset could not be loaded."}
         </Alert>
       </div>
     );

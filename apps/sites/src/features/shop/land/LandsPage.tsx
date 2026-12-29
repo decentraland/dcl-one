@@ -396,7 +396,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </ul>
           ) : outage ? (
             <Alert tone="warning" actions={<Button size="sm" variant="secondary" onClick={listing.reload}>Try again</Button>}>
-              LAND listings cannot be shown right now: {outage.message} This is a delay in our index, not an empty market.
+              LAND listings cannot be shown right now. This is a delay in our index, not an empty market.
             </Alert>
           ) : listing.status === "error" ? (
             <Alert tone="error" actions={<Button size="sm" variant="secondary" onClick={listing.reload}>Try again</Button>}>

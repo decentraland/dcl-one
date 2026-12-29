@@ -49,7 +49,9 @@ import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
 const MANA = 10n ** 18n;
 const timing = { poll: { retries: 2, delayMs: 0 }, wait: { pollMs: 0, timeoutMs: 50 }, watchMs: 5 };
 const tiles = async () => ({ tiles: sampleTiles(), lastModified: null });
-const nfts = (results: unknown[], status = 200): Answer => ({ status, body: status === 200 ? { data: results, total: results.length } : { error: "Service Unavailable", message: "nft-indexer is catching up", source: "nft-indexer" } });
+/** Why a server's index can't answer, written for whoever runs it: no page shows it. */
+const REASON = "LAND and estate ownership reads the land-authz index, which is not published yet (EXAMPLE_SETTING)";
+const nfts = (results: unknown[], status = 200): Answer => ({ status, body: status === 200 ? { data: results, total: results.length } : { error: "Service Unavailable", message: REASON, source: "nft-indexer" } });
 
 function readerOf(wallet: ReturnType<typeof fakeWallet>) {
   return { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
@@ -590,7 +592,8 @@ describe("/shop/lands", () => {
 
   it("says the index is catching up instead of showing an empty market", async () => {
     renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([], 503) });
-    expect(await screen.findByText(/nft-indexer is catching up.*not an empty market/)).toBeInTheDocument();
+    expect(await screen.findByText("LAND listings cannot be shown right now. This is a delay in our index, not an empty market.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/land-authz|EXAMPLE_SETTING|nft-indexer/);
     expect(tone(/not an empty market/)).toBe("warning");
     expect(screen.queryByText("No LAND matches these filters")).toBeNull();
   });
@@ -1118,7 +1121,8 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
         <ManageAsset client={client} loadTiles={tiles} />
       </ShopHarness>,
     );
-    expect(await screen.findByText("This asset cannot be shown right now: nft-indexer is catching up")).toBeInTheDocument();
+    expect(await screen.findByText("This asset cannot be shown right now. This is a delay in our index.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/land-authz|EXAMPLE_SETTING|nft-indexer/);
     expect(tone(/cannot be shown right now/)).toBe("warning");
   });
 

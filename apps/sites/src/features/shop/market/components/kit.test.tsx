@@ -38,7 +38,8 @@ describe("LoadFailure", () => {
   it("shows a failed read as an error, and an index that is catching up as a warning", () => {
     const { rerender } = render(<LoadFailure error={new Error("down")} what="Your items" />);
     expect(drawn(/^We couldn't load your items\.$/)).toEqual(["error", "alert"]);
-    rerender(<LoadFailure error={new ShopApiError("behind", 503, "/v1/nfts", { source: "nft-indexer" })} what="Your items" />);
-    expect(drawn(/^We can't load your items on this node right now: the NFT index is still catching up\./)).toEqual(["warning", "alert"]);
+    rerender(<LoadFailure error={new ShopApiError("behind", 503, "/v1/nfts", { source: "sales-index", message: "the sales index is not published yet" })} what="Your items" />);
+    expect(drawn(/^We can't load your items right now: our index is still catching up\./)).toEqual(["warning", "alert"]);
+    expect(document.body).not.toHaveTextContent(/sales.index|not published/);
   });
 });
