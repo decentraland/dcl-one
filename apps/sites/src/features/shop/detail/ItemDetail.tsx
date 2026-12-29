@@ -426,6 +426,11 @@ export default function ItemDetail() {
   const salesKey = marketplace && validContract && saleItemId && saleNetwork ? ([contractAddress, saleItemId, saleNetwork] as const) : null;
   const resalesQ = useShopQuery(salesKey && ["item-resales", ...salesKey], (signal) => fetchItemResales(...salesKey!, shopReads(signal)), { staleMs: 0 });
   const classicQ = useShopQuery(salesKey && ["classic-orders", ...salesKey], (signal) => fetchClassicItemOrders(...salesKey!, shopReads(signal)), { staleMs: 0 });
+  // Which item's resales failed to be read, until they are: a retry forgets the error, and what shows meanwhile stays.
+  const salesId = salesKey ? JSON.stringify(salesKey) : null;
+  const [unreadSales, setUnreadSales] = useState<string | null>(null);
+  const unreadNow = resalesQ.error || classicQ.error ? salesId : resalesQ.data && classicQ.data ? null : unreadSales;
+  if (unreadNow !== unreadSales) setUnreadSales(unreadNow);
   const listedResale =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
   // With no token row only its resale names the token, and the item's list stops at its cheapest ones: past them, it is looked for alone.
@@ -939,7 +944,7 @@ export default function ItemDetail() {
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const othersResale = [...resales, ...(classicQ.data ?? [])].some((r) => !sameAddress(r.seller, account));
   // Without someone else's copy in what is read so far, the rest says whether there is one to buy.
-  const readsResales = canBuyResale && !othersResale && !listingsRead.loaded && !listingsRead.failed;
+  const readsResales = canBuyResale && !othersResale && !listingsRead.loaded && (unreadNow === null || unreadNow !== salesId);
   const offersResale = canBuyResale && hasResales && !readsResales;
   // Every copy on sale is this account's own: there is none it can buy.
   const onlyOwnResales = offersResale && !othersResale && listingsRead.loaded;
@@ -965,9 +970,10 @@ export default function ItemDetail() {
   // Notify me tells of the creator's sale, and an item on Ethereum has none: there, a copy on resale is what one can buy,
   // so it is the main action, and comes first.
   const notifies = !!pageItemId && !isTokenRoute && network !== "ethereum";
-  const resaleLeads = offersResale && !isTokenRoute && network === "ethereum";
+  const isEthereumItem = !isTokenRoute && network === "ethereum";
+  const resaleLeads = offersResale && isEthereumItem;
   // It goes above Make offer, so its place is kept: a button that came later would push the other from under the pointer.
-  const awaitsResales = readsResales && !isTokenRoute && network === "ethereum";
+  const awaitsResales = readsResales && isEthereumItem;
   // LAND and a NAME are one of a kind, not a copy of an item.
   const isCopy = isTokenRoute && !isLand && current.category !== "ens";
   // Only an item, and so its copies, has one.
@@ -975,7 +981,7 @@ export default function ItemDetail() {
   const notForSaleHint = (
     isCopy
       ? ["itemDetail.copyNotForSale"]
-      : network === "ethereum" && !isTokenRoute
+      : isEthereumItem
         ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
         : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
   )
@@ -999,8 +1005,10 @@ export default function ItemDetail() {
   /** Whether Notify me or a resale goes under Make offer. */
   const hasLinks = notifies || (!!buyResale && !resaleLeads);
   // What the buttons need said, once and under them all: why there is no copy to buy, and where an offer on Ethereum is made.
+  // A copy can be on sale in both order books: it is still one.
+  const ownCopies = new Set([...resales, ...(classicQ.data ?? [])].map((r) => r.tokenId)).size;
   const saysOfButtons = [
-    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: resales.length + (classicQ.data?.length ?? 0) }) : null,
+    onlyOwnResales ? pdpText("itemDetail.ownResales", { count: ownCopies }) : null,
     makeOffer && picksCopy ? pdpText(onlyOwnResales ? "itemDetail.offerOnOther" : "itemDetail.offerOnCopy") : null,
   ].filter(Boolean);
   const buttonsNote =

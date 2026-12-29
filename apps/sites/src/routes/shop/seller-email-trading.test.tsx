@@ -258,11 +258,11 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect([wallet.sent.length, posted.length]).toEqual([0, 1]);
     });
 
-    it.each<[string, boolean, string[], string | null]>([
-      ["the permission it just gave stays on", false, ["setApprovalForAll"], STAYS],
-      ["nothing of the permission it gave before", true, [], null],
-      ["the permission stays on, when the relay's answer to it was lost but the network has it", false, ["setApprovalForAll"], STAYS],
-    ])("should say, when the item leaves the account before it is listed, %s", async (which, held, calls, stays) => {
+    it.each<[string, { held: boolean; lost?: boolean }, string[], string | null]>([
+      ["the permission it just gave stays on", { held: false }, ["setApprovalForAll"], STAYS],
+      ["nothing of the permission it gave before", { held: true }, [], null],
+      ["the permission stays on, when the relay's answer to it was lost but the network has it", { held: false, lost: true }, ["setApprovalForAll"], STAYS],
+    ])("should say, when the item leaves the account before it is listed, %s", async (_, { held, lost }, calls, stays) => {
       approved = held;
       const { wallet, host } = emailAccount();
       const posted: unknown[] = [];
@@ -270,7 +270,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const row = nftReads(() => (left ? { ...jacket(wallet, false), nft: { ...jacket(wallet, false).nft, owner: BOOK.reseller } } : jacket(wallet, false)));
       onRelay = () => {
         left = true;
-        if (!which.includes("was lost")) return;
+        if (!lost) return;
         approved = true;
         throw new TypeError("Failed to fetch");
       };

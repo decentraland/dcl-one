@@ -857,7 +857,10 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** Each read of the earlier order book. */
     const listed = vi.fn();
     beforeEach(() => listed.mockClear());
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly string[] = []) => {
+    /** The copies on resale can't be read while it's on. */
+    let down = false;
+    afterEach(() => void (down = false));
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = []) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
@@ -868,13 +871,13 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
           "/v3/catalog/unified": async (url: URL) => {
             const secondary = url.searchParams.get("listingType") === "secondary";
+            if (secondary && (copies === "unread" || down)) throw new Error("The copies can't be read.");
             if (secondary) await read;
-            if (secondary && copies === "unread") throw new Error("The copies can't be read.");
             const data = secondary ? rows.slice(1) : rows;
             return { data, total: data.length };
           },
           "/v1/items": { data: [{ ...ITEM_META, ...chain }], total: 1 },
-          "/v1/orders": () => (listed(), { data: orders.map((owner, i) => ({ id: `order-${i}`, tokenId: String(90 + i), owner, contractAddress: COLLECTION, price: "1000000000000000000", expiresAt: null })), total: orders.length }),
+          "/v1/orders": () => (listed(), { data: orders.map((order, i) => ({ id: `order-${i}`, ...(typeof order === "string" ? { tokenId: String(90 + i), owner: order } : order), contractAddress: COLLECTION, price: "1000000000000000000", expiresAt: null })), total: orders.length }),
         },
       });
     };
@@ -947,6 +950,7 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       ["one, on Ethereum", ETHEREUM, [ME], [], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one in the earlier order book", ETHEREUM, [], [EARLIER_ME], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one in each", ETHEREUM, [ME], [EARLIER_ME], "primary", "The only copies on sale are yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
+      ["the same one in both", ETHEREUM, [ME], [{ owner: EARLIER_ME, tokenId: "42" }], "primary", "The only copy on sale is yours. To make an offer, pick another copy from its owners.", "No new copies are for sale."],
       ["one, on Polygon", MATIC, [ME], [], "text", "The only copy on sale is yours.", "This item isn't listed for sale right now. Get notified when it becomes available."],
     ] as const)("should turn Buy resale off, and say why, while every copy on sale is the visitor's own: %s", async (_, chain, sellers, orders, variant, reason, text) => {
       show(chain, true, "web3", undefined, sellers, orders);
@@ -994,6 +998,24 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(!!screen.queryByTestId("resales-loading")).toBe(chain === ETHEREUM);
       await act(async () => answer());
       expect(await screen.findByTestId("buy-resale")).not.toHaveAttribute("aria-disabled");
+    });
+
+    it.each([
+      ["Ethereum", ETHEREUM],
+      ["Polygon", MATIC],
+    ] as const)("should keep Buy resale where it is while what couldn't be read is tried again, on %s", async (_, chain) => {
+      let answer = () => {};
+      down = true;
+      show(chain, true, "web3", new Promise<void>((resolve) => (answer = resolve)), [OTHER], [ME]);
+      const button = await screen.findByTestId("buy-resale");
+      down = false;
+      fireEvent.click(within(await screen.findByRole("tabpanel", { name: /Listings/ })).getByRole("button", { name: "Try again" }));
+      await act(async () => {});
+      expect(within(screen.getByRole("tabpanel", { name: /Listings/ })).queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(screen.getByTestId("buy-resale")).toBe(button);
+      expect(screen.queryByTestId("resales-loading")).toBeNull();
+      await act(async () => answer());
+      expect(screen.getByTestId("buy-resale")).toBe(button);
     });
 
     it.each([
