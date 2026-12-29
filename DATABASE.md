@@ -11851,9 +11851,16 @@ Invariants:
   still counts in the duplicate-listing refusal: it may still execute, or
   be verified later. The routes that list, price or report
   the status of trades refuse with the `trade-events-index` envelope until
-  the index is current on both networks. `/v1/trades` and
-  `/v1/trades/{id}` serve the stored records, which carry no status, so
-  they wait for the trades mirror only.
+  the index is current on both networks. `/v1/trades` serves the stored
+  records, which carry no status, and `/v1/trades/{id}` serves one with its
+  status, so they wait for the trades mirror only.
+- A single trade's status (`trade_events::status_of`) is one statement by the
+  trade's key: `sold` or `cancelled` from a published verdict, `open` when the
+  open-listing reads would list it (their same predicate), else `unknown`.
+  `/v1/trades/{id}` returns it. A Credits authorization or price for a named
+  trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
+  left for the chain to check. `POST /v1/purchase-offers` refuses the same two
+  from the verdict it already reads.
 
 ## Shop open-trade listing legs
 

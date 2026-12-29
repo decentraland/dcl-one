@@ -15,7 +15,7 @@ import { sameAsset, type AssetId } from "@shop/model/asset";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { OfferEntry } from "../market/components/OfferEntry";
 import { UntilPressed } from "../market/ReportedGate";
-import { useEmailTrading, useTradesOnEthereum } from "../market/emailTrading";
+import { useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
@@ -55,6 +55,7 @@ import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/sugges
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { useEthereumPay, useSendsOnEthereum } from "./lib/useEthereumPay";
 import { useEthereumByEmail } from "../market/ethereum/capability";
+import { useEthereumAfterSignIn, useSignerAway } from "../market/signerAway";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import { isSendable } from "@shop/market/lib/sendable";
 import { useReadOnClose } from "./lib/useReadOnClose";
@@ -340,6 +341,7 @@ export default function ItemDetail() {
   const publicAccess = useMarketplaceAccess("everyone");
   const marketplacePublic = publicAccess === "on";
   const marketplaceWeb3 = useMarketplaceAccess("web3") === "on";
+  const signerAway = useSignerAway();
 
   const contractAddress = (routeSegment(params.contractAddress) ?? "").toLowerCase();
   const routeItemId = routeSegment(params.itemId) ?? null;
@@ -376,7 +378,9 @@ export default function ItemDetail() {
   const onPage = isTokenRoute ? tokenQ.data : itemQ.data;
   const sendsOnEthereum = useSendsOnEthereum(onPage?.chainId != null ? { chainId: onPage.chainId, contractAddress } : null);
   // An email account gives a token on Ethereum from its own address (TransferDialog), a NAME too: no buyer's reclaim is involved.
-  const byEmail = useEthereumByEmail();
+  const sendsNow = useEthereumByEmail();
+  const sendsLater = useEthereumAfterSignIn();
+  const byEmail = sendsNow || sendsLater;
   const marketplaceAccess = useMarketplaceAccess("resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
@@ -689,7 +693,11 @@ export default function ItemDetail() {
   // An email account sells, re-prices and takes down its own Polygon wearable or emote here while the web Shop lets it
   // (`dapps-shop-email-trading`), and accepts offers on it, and on its token on Ethereum; the links of the token's other
   // Marketplace pages stay a web3 wallet's.
-  const tradesOnEthereum = useTradesOnEthereum(isTokenRoute ? current : null);
+  // With its signer gone it sees the same, and so does a wallet account with no wallet here: each dialog says what to do
+  // first (market/signerAway.ts).
+  const tradesNow = useTradesOnEthereum(isTokenRoute ? current : null);
+  const tradesLater = useTradesAfterSignIn(isTokenRoute ? current : null);
+  const tradesOnEthereum = tradesNow || tradesLater;
   const emailTrades = useEmailTrading(isTokenRoute ? { chainId: current.chainId, category: current.category } : null) === "on";
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // A resale signed on Ethereum, bought from the wallet in its own dialog, as LAND's is.
@@ -873,14 +881,15 @@ export default function ItemDetail() {
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
   // switch, from an email account's own address; selling and editing are a web3 wallet's, and an email account's where it
   // may trade (`emailTrades`).
+  const byWallet = marketplaceWeb3 || (marketplacePublic && signerAway === "web3");
   const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
-  const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
-  const canReprice = !reported && (marketplaceWeb3 || emailTrades);
+  const canTransfer = byWallet || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
+  const canReprice = !reported && (byWallet || emailTrades);
   // On Ethereum an email account takes its listing down and lists it again: each is a step of its own there.
   const canSell = !reported && (canReprice || tradesOnEthereum);
   // On Ethereum an email account takes its listing down from its own address (RemoveEthereumListing), a NAME's too: no buyer's
   // reclaim is involved.
-  const canRemove = marketplaceWeb3 || emailTrades || (byEmail && current.chainId === landChainId());
+  const canRemove = byWallet || emailTrades || (byEmail && current.chainId === landChainId());
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || canSell;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -1243,7 +1252,8 @@ export default function ItemDetail() {
                   ) : isName ? null : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {isName ? (
+                  {/* With the actions above it, never alone and then moved down by them. */}
+                  {isName && publicAccess !== "pending" ? (
                     <Button variant="text" size="lg" className="shop-detail__manage-action" href={CREATOR_HUB_HREF} data-testid="owner-creator-hub">
                       {MANAGE_IN_CREATOR_HUB}
                     </Button>

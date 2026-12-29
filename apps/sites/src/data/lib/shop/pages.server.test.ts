@@ -691,7 +691,7 @@ describe("the cards of the pages people share", () => {
       name: "Night Garden", published: true, thumbnailHash: HASH, updatedAt: 1795806953419, ...over,
     },
   });
-  /** `GET /v1/lists/{id}` as the node serializes `ListOut` (shop/src/market/lists.rs): no `isDefaultList`. */
+  /** `GET /v1/lists/{id}` as the node serializes `ListOut` (services/catalyst/shop/src/market/lists.rs): no `isDefaultList`. */
   const listRow = (over: object = {}) => ({
     ok: true,
     data: {

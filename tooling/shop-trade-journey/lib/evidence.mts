@@ -240,6 +240,8 @@ export class Evidence {
     const record: StepRecord = { name, actor, at: Date.now(), permissions: 0, ok: false, ms: 0, waits: [], notes: [], tx: [], shots: [], ...(onFailure === "aside" ? { aside: true } : {}) };
     this.run.steps.push(record);
     const before = this.#actors.map((a) => ({ a, sent: a.wallet.sent.length, relay: a.relay.length, cut: a.cut.length }));
+    // One given before is for no purchase of this step.
+    for (const a of this.#actors) a.wallet.credits = [];
     // The page asked for these by itself, before anything that this step does.
     const early = new Set(this.#news().map(({ w }) => w));
     const cleans = this.run.planned[this.run.steps.length - 1]!.part === "after";

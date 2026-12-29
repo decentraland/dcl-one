@@ -29,7 +29,10 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   them to sign in first. The Shop's Marketplace tabs and the site's LAND link show only once signed in.
   Apart from those pages, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
   sites recorded (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension
-  alone. One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
+  alone. A recorded account whose signer isn't in this browser (an email account whose in-app signer is gone, a wallet
+  account with no wallet here) still sees the actions it would have with it, on what it owns: each one's dialog asks it to
+  sign in again or to connect a wallet, and nothing is signed meanwhile (`apps/sites/src/features/shop/market/signerAway.ts`).
+  One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
 - Credits are the main payment option, and a card shows only its Credits price, except on the web Shop for an item on
