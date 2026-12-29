@@ -20,8 +20,8 @@ use common::{
         LIGHT_INTENSITY_BY_TIME, LIGHT_UNIT_LUX,
     },
     structs::{
-        AppConfig, PrimaryUser, SceneGlobalLight, TimeOfDay, PRIMARY_AVATAR_LIGHT_LAYER,
-        SPOT_SHADOW_MAX_DISTANCE,
+        AppConfig, IsolatedView, PrimaryUser, SceneGlobalLight, TimeOfDay, ISOLATED_RENDERLAYER,
+        PRIMARY_AVATAR_LIGHT_LAYER, SPOT_SHADOW_MAX_DISTANCE,
     },
     util::TryPushChildrenEx,
 };
@@ -47,47 +47,43 @@ pub struct LightsPlugin;
 
 impl Plugin for LightsPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(LightSwitches {
-            lights: true,
-            shadows: true,
-            point_shadows: false,
-        })
-        .insert_resource(point_shadow_map(false))
-        .add_console_command::<LightCommand, _>(light_command)
-        .add_preview_console_command::<SetLightSwitch, _>(set_light_switch)
-        .add_preview_debug_inputs(DebugSection {
-            title: "Light sources",
-            query: "/scene_lights",
-            fields: &[
-                ("SDK lights", "count"),
-                ("Visible SDK lights", "visible"),
-                ("Active shadow casters", "casters"),
-                ("Shadow caster slots", "casterSlots"),
-                ("Shadow caster range from the player (m)", "casterRange"),
-                ("Nearest caster distance (m)", "nearestCaster"),
-            ],
-            actions: &[],
-            inputs: &[
-                DebugInput {
-                    label: "Lights",
-                    field: "lights",
-                    command: "/set_scene_lights lights {value}",
-                    kind: DebugInputKind::Toggle,
-                },
-                DebugInput {
-                    label: "Shadows",
-                    field: "shadows",
-                    command: "/set_scene_lights shadows {value}",
-                    kind: DebugInputKind::Toggle,
-                },
-                DebugInput {
-                    label: "Point light shadows",
-                    field: "pointShadows",
-                    command: "/set_scene_lights point-shadows {value}",
-                    kind: DebugInputKind::Toggle,
-                },
-            ],
-        });
+        app.init_resource::<LightSwitches>()
+            .insert_resource(point_shadow_map(false))
+            .add_console_command::<LightCommand, _>(light_command)
+            .add_preview_console_command::<SetLightSwitch, _>(set_light_switch)
+            .add_preview_debug_inputs(DebugSection {
+                title: "Light sources",
+                query: "/scene_lights",
+                fields: &[
+                    ("SDK lights", "count"),
+                    ("Visible SDK lights", "visible"),
+                    ("Active shadow casters", "casters"),
+                    ("Shadow caster slots", "casterSlots"),
+                    ("Shadow caster range from the player (m)", "casterRange"),
+                    ("Nearest caster distance (m)", "nearestCaster"),
+                ],
+                actions: &[],
+                inputs: &[
+                    DebugInput {
+                        label: "Lights",
+                        field: "lights",
+                        command: "/set_scene_lights lights {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                    DebugInput {
+                        label: "Shadows",
+                        field: "shadows",
+                        command: "/set_scene_lights shadows {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                    DebugInput {
+                        label: "Point light shadows",
+                        field: "pointShadows",
+                        command: "/set_scene_lights point-shadows {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                ],
+            });
         app.add_crdt_lww_component::<PbLightSource, LightSource>(
             SceneComponentId::LIGHT_SOURCE,
             ComponentPosition::Any,
@@ -100,27 +96,39 @@ impl Plugin for LightsPlugin {
             SceneComponentId::SUN,
             ComponentPosition::RootOnly,
         );
-        app.add_systems(
-            Update,
-            (
-                update_directional_light,
-                update_point_lights,
-                manage_shadow_casters,
+        app.init_resource::<IsolatedView>()
+            .add_systems(
+                Update,
+                (update_directional_light, update_point_lights)
+                    .chain()
+                    .in_set(SceneSets::PostLoop),
             )
-                .chain()
-                .in_set(SceneSets::PostLoop),
-        );
+            // an isolated view gives its lamps their layer in this set
+            .add_systems(
+                Update,
+                manage_shadow_casters.in_set(SceneSets::RestrictedActions),
+            );
     }
 }
 
 #[derive(Resource)]
-struct LightSwitches {
+pub struct LightSwitches {
     lights: bool,
     shadows: bool,
     /// Lets point lights take shadow caster slots too. Off by default: a point light's shadow
     /// renders six faces, so scene shadows go to spot lights; this is a tester's aid, not a
     /// setting.
     point_shadows: bool,
+}
+
+impl Default for LightSwitches {
+    fn default() -> Self {
+        Self {
+            lights: true,
+            shadows: true,
+            point_shadows: false,
+        }
+    }
 }
 
 /// Inspect the SDK lights and their shadow budget.
@@ -538,9 +546,10 @@ pub fn update_directional_light(
     containing_scene: ContainingScene,
     player: Query<Entity, With<PrimaryUser>>,
     time: Res<TimeOfDay>,
+    isolated: Res<IsolatedView>,
 ) {
     // the colour from the ramp at the phase, the direction and intensity from the time
-    let hours = time.elapsed_secs() / 3600.0;
+    let hours = IsolatedView::light_hour(isolated.asked, &time);
     let sun_direction = sun_direction(hours);
     let (dir_direction, dir_illuminance) = directional_light(hours);
     let dir = sample_ramp(&DIRECTIONAL_COLOR_RAMP, time_to_phase(day_fraction(hours)));
@@ -558,9 +567,16 @@ pub fn update_directional_light(
         sun_direction,
         ambient_color: Color::WHITE,
         ambient_brightness: 1.0,
-        sun_hidden: false,
+        sun_hidden: isolated.asked,
         layers: RenderLayers::default(),
+        isolated: isolated.asked,
     };
+
+    if isolated.asked {
+        // the texture cameras keep the sun of layer 0
+        global_light.layers = global_light.layers.union(&ISOLATED_RENDERLAYER);
+        return;
+    }
 
     let Ok(player) = player.single() else {
         return;
@@ -834,13 +850,15 @@ pub fn shadow_caster_slots(
     spots.into_iter().take(max).map(|(e, _, _)| e).collect()
 }
 
-fn manage_shadow_casters(
+/// Lights the most important lamps up to the limit, and gives the nearest of them shadows.
+pub fn manage_shadow_casters(
     read_lights: Populated<(
         Entity,
         &GlobalTransform,
         &LightEntity,
         &ChildOf,
         Has<SpotLight>,
+        Option<&RenderLayers>,
     )>,
     mut write_lights: Query<(
         Option<&mut PointLight>,
@@ -852,6 +870,7 @@ fn manage_shadow_casters(
     containing_scene: ContainingScene,
     config: Res<AppConfig>,
     switches: Res<LightSwitches>,
+    isolated: Res<IsolatedView>,
     mut lights: Local<Vec<(Entity, bool, FloatOrd, bool, LightKind, f32)>>,
 ) {
     let (player, player_gt) = player.into_inner();
@@ -863,8 +882,10 @@ fn manage_shadow_casters(
     lights.extend(
         read_lights
             .iter()
-            .map(|(entity, gt, light, parent, is_spot)| {
+            .map(|(entity, gt, light, parent, is_spot, layers)| {
+                // a lamp out of an isolated view takes no place among the lit ones
                 let enabled = light.enabled
+                    && !isolated.hides(layers)
                     && parent_visibility
                         .get(parent.parent())
                         .is_ok_and(|pv| pv.get());

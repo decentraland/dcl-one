@@ -9,10 +9,12 @@ import {
   addBindProp,
   addBindVariable,
   bindEvent,
+  removeInteractionStates,
   removeRoot,
   removeStateVariable,
   renameRoot,
   retypeStateVariable,
+  spliceDuplicate,
   spliceAddWidget,
   spliceInsertComponent,
   toggleTopLevel,
@@ -193,6 +195,124 @@ describe('when binding a handler the file already has', () => {
     expect(state.parsed!.root.bindings).toContainEqual(
       expect.objectContaining({ variable: 'close' }),
     );
+  });
+});
+
+describe('when a handler names state only as its own parameter', () => {
+  const file = (component: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n\n/** @ui-action */\nfunction close({ state, props }: any) {}\n\nexport const Panel = ${component}\n`;
+  const CALL = '() => close({ state, props })';
+
+  it('should declare the state the file lacks and bind it', async () => {
+    await write(PANEL, file('() => <UiEntity />'));
+
+    await bindEvent(await open(PANEL), 'onMouseDown', CALL);
+
+    expect(await read(PANEL)).toContain('export const state: State = {}');
+    expect(await read(PANEL)).toContain(`onMouseDown={${CALL}}`);
+    expect(state.error).toBeNull();
+  });
+
+  it.each([
+    ['a local', '() => {\n  const { state } = useThing()\n  return <UiEntity />\n}'],
+    ['a nested parameter', '() => <UiEntity key={list.map(state => state.id).join()} />'],
+  ])('should still refuse when the component has it as %s', async (_, component) => {
+    await write(PANEL, file(component));
+
+    await bindEvent(await open(PANEL), 'onMouseDown', CALL);
+
+    expect(await read(PANEL)).toBe(file(component));
+    expect(state.error).toContain('state');
+  });
+});
+
+describe('when state has a type that takes any key', () => {
+  const file = (type: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n\nconst state: ${type} = { score: 0 }\n\nexport const Panel = () => <UiEntity />\n`;
+
+  it.each(['any', 'Record<string, any>', 'Record<string, number>', '{ [key: string]: unknown }'])(
+    'should add a number to %s',
+    async type => {
+      await write(PANEL, file(type));
+      await open(PANEL);
+
+      expect(await addBindVariable('lives', 'number')).toBe(true);
+
+      expect(await read(PANEL)).toContain('lives: 0');
+    },
+  );
+
+  it('should refuse a string where the values are numbers', async () => {
+    await write(PANEL, file('Record<string, number>'));
+    await open(PANEL);
+
+    expect(await addBindVariable('title', 'string')).toBe(false);
+    await retypeStateVariable('score', 'string');
+
+    expect(await read(PANEL)).toBe(file('Record<string, number>'));
+  });
+});
+
+describe('when a GUI has an event', () => {
+  it('should follow a rename in the type of the event', async () => {
+    await write(HUD, component('Hud'));
+    await open(HUD);
+    await addBindAction('onTap');
+    await vi.waitFor(async () => expect(await read(HUD)).toBe(state.source));
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read('src/ui/Menu.tsx')).toContain('Parameters<typeof Menu>');
+    expect(await read('src/ui/Menu.tsx')).not.toContain('Hud');
+  });
+
+  it('should name the copy in the type of the event of a duplicate', async () => {
+    await write(HUD, component('Hud'));
+    const entity = await open(HUD);
+    await addBindAction('onTap');
+    await vi.waitFor(async () => expect(await read(HUD)).toBe(state.source));
+
+    await spliceDuplicate(entity);
+
+    expect(state.filename).not.toBe(HUD);
+    expect(await read(state.filename!)).not.toMatch(/\bHud\b/);
+  });
+});
+
+describe('when a color is the first variable of a new GUI', () => {
+  it('should write a type that needs no import', async () => {
+    await write(HUD, component('Hud'));
+    await open(HUD);
+
+    await addBindVariable('tint', 'Color4');
+    expect(state.source).not.toContain('Color4');
+    expect(state.bindingSurface.variables).toContainEqual(
+      expect.objectContaining({ name: 'tint', type: 'Color4' }),
+    );
+
+    await addBindVariable('score', 'number');
+    await retypeStateVariable('score', 'Color4');
+    expect(state.source).not.toContain('Color4');
+  });
+});
+
+describe('when two elements share their interaction states', () => {
+  const file = (elements: string) =>
+    `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\nimport { useInteraction } from './interaction'\n\nexport const Hud = () => {\n  const box = useInteraction({ base: { key: 'a' } })\n  return (\n    <UiEntity>\n${elements}\n    </UiEntity>\n  )\n}\n`;
+  const child = () => state.parsed!.root.children[0].entity as unknown as number;
+
+  it('should keep the states of the other copy, and drop them with the last one', async () => {
+    await write(HUD, file('      <UiEntity {...box} />'));
+    await open(HUD);
+    await spliceDuplicate(child());
+
+    await removeInteractionStates(child());
+    expect(state.source).toContain('const box = useInteraction(');
+    expect(state.source.match(/\{\.\.\.box\}/g)).toHaveLength(1);
+
+    const other = state.parsed!.root.children[1].entity as unknown as number;
+    await removeInteractionStates(other);
+    expect(state.source).not.toContain('box');
   });
 });
 

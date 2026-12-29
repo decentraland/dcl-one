@@ -140,12 +140,6 @@
   height: 12px;
 }
 
-.OptionList.AddComponent {
-  min-width: 155px;
-  white-space: nowrap;
-  max-height: max-content;
-}
-
 .MoreOptionsContent.EntityHeaderMenu {
   min-width: 190px;
 }

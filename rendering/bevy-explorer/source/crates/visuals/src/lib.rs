@@ -45,8 +45,8 @@ use bevy_console::ConsoleCommand;
 use common::{
     sets::SetupSets,
     structs::{
-        sun_cascades, AppConfig, CameraLook, ConfigValue, DofConfig, FogSetting, PrimaryCamera,
-        PrimaryCameraRes, PrimaryUser, SceneGlobalLight, StageLight, TimeOfDay,
+        sun_cascades, AppConfig, CameraLook, ConfigValue, DofConfig, FogSetting, IsolatedView,
+        PrimaryCamera, PrimaryCameraRes, PrimaryUser, SceneGlobalLight, StageLight, TimeOfDay,
         AMBIENT_BRIGHTNESS_DEFAULT, PRIMARY_AVATAR_LIGHT_LAYER,
     },
 };
@@ -257,6 +257,11 @@ fn apply_global_light(
 ) {
     let (scene_global_light, environment) = scene_light;
     let (shadow_bias, light_hold, mut held_direction) = shadow;
+    // the light of an isolated view comes and goes at once
+    let view_changed = prev.1.isolated != scene_global_light.isolated;
+    if view_changed {
+        *prev = (TRANSITION_TIME, scene_global_light.clone());
+    }
     // the transition has settled once the previous output exactly matches the target
     let settled = prev.0 >= TRANSITION_TIME && prev.1 == *scene_global_light;
 
@@ -294,6 +299,7 @@ fn apply_global_light(
                 + prev.1.ambient_brightness * old_amount,
             sun_hidden: scene_global_light.sun_hidden,
             layers: scene_global_light.layers.clone(),
+            isolated: scene_global_light.isolated,
         }
     };
 
@@ -321,7 +327,10 @@ fn apply_global_light(
     // the sky follows the clock: the lookup's phase, the scrolls and the next dither step. a
     // scene's own sky colours blend over the lookup, and its cloud colour, opacity and speed
     // replace the preset's
-    let clock_fraction = day_fraction(time_of_day.elapsed_secs() / 3600.0);
+    let clock_fraction = day_fraction(IsolatedView::light_hour(
+        scene_global_light.isolated,
+        &time_of_day,
+    ));
     atmosphere.phase = time_to_phase(clock_fraction);
     atmosphere.tick = atmosphere.tick.wrapping_add(1);
     let band = |color: Option<Vec3>| color.map(|c| c.extend(1.0)).unwrap_or(Vec4::ZERO);
@@ -369,6 +378,7 @@ fn apply_global_light(
     // units as the preset's either way
     let (new_fog_color, new_fog_density) = match setting.graphics.fog {
         FogSetting::Off => (fog_color(clock_fraction), 0.0),
+        FogSetting::On if scene_global_light.isolated => (fog_color(clock_fraction), 0.0),
         FogSetting::On => (
             environment
                 .fog_color
@@ -420,6 +430,7 @@ fn apply_global_light(
         envmap_settings.authored_lower_hemisphere = authored_lower;
     }
     let skip_writes = settled
+        && !view_changed
         && !direction_jumped
         && !environment.is_changed()
         && !setting.is_changed()

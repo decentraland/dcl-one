@@ -1,13 +1,13 @@
 ---
 name: engine-pr-ready
-description: Use before asking the engine's code owner to review a pull request that changes the Explorer engine (rendering/bevy-explorer/source, its patches or vendored crates), and before marking such a draft ready. Checks the change against the engine review bar the way the code owner does - existing paths it duplicates, scope, unanswered bot findings, the description, measurements and platform runs - and fixes what it finds.
+description: Use before requesting the code owner's review of a pull request that changes the Explorer engine (rendering/bevy-explorer/source, its patches or vendored crates), and before marking such a draft ready. Applies the engine review bar and fixes what it finds.
 ---
 
 # Make an engine pull request ready for its code owner
 
 The code owner reviews engine changes against [the review bar](../../../rendering/bevy-explorer/docs/guidelines/review.md). This skill applies that bar first, so the code owner's time goes to design and engine behaviour. Work from the pull request's head merged with `main`, and read the guidelines from `main`.
 
-Each step ends with the change fixed or a written reason in the description. Do not request the code owner's review while a step is open.
+Each step ends with the change fixed or a written reason in the description.
 
 ## 1. Existing paths (R3)
 
@@ -43,7 +43,7 @@ The description is the record that survives the squash merge. Read it against th
 ## 6. Structure and prose (R17, R23)
 
 - Name every `Cargo.lock` change, new feature, dependency and public item, with its reason; make public items with no outside caller private.
-- Search the added lines for implementation provenance: `git diff origin/main... -U0 | grep -i -n unity`. Remove what [public prose](../../../rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose) does not allow.
+- Run the pre-publication search in [public prose](../../../rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose) and remove what it does not allow from the lines the pull request adds or changes and from the pull request's text.
 
 ## 7. Request the review
 

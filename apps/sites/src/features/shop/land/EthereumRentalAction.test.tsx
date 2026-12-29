@@ -214,11 +214,10 @@ describe("when an email account manages a LAND it rents out", () => {
     expect(screen.getByTestId("shop-remove-rental-done")).toBeInTheDocument();
   });
 
-  it("should offer no removal of a sale signed with the older marketplace", async () => {
+  it("should offer the removal of an older listing, and no new price for it", async () => {
     manage(parcelResult({ order: { ...saleOrder("5000000000000000000"), tradeId: undefined } as never }));
-    expect(await screen.findByText(/on sale with an older kind of listing, so it can't be removed from this account\./)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Remove listing" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Remove listing|Edit listing/ })).toBeNull();
+    expect(await screen.findByRole("link", { name: "Remove listing" })).toHaveAttribute("href", expect.stringMatching(/\/cancel$/));
+    expect(screen.queryByRole("button", { name: /Edit listing/ })).toBeNull();
   });
 
   it("should offer to read the contract again when it couldn't", async () => {
@@ -267,6 +266,7 @@ describe("when an email account manages a LAND it rents out", () => {
   it("should list nothing for rent from here, and say what needs a web3 wallet", async () => {
     manage(parcelResult());
     expect(await screen.findByRole("note")).toHaveTextContent("Listing it for rent or for sale needs a web3 wallet.");
+    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
     expect(screen.queryByRole("button", { name: /List for rent|Edit listing/ })).toBeNull();
     expect(screen.getByRole("button", { name: "List for sale" })).toBeDisabled();
     expect(screen.queryByRole("link", { name: "List for sale" })).toBeNull();

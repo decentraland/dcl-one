@@ -1011,6 +1011,71 @@ fn a_web2_account_is_asked_for_a_wallet_and_gas_on_a_polygon_legacy_order_but_no
     assert_eq!(eligibility(&web3).guidance, None);
 }
 
+/// A line priced at `amount` MANA settles through the relay only at or above its minimum: each price is held to the
+/// minimum at that very amount, and at one wei more.
+#[test]
+fn a_mana_price_below_the_relays_minimum_is_only_a_wallets_own_transaction_to_pay() {
+    let b = book();
+    let above = |amount: ManaWei| ManaWei::new(amount.get() + n(1));
+    // 2.3 MANA; $1 at $0.50 per MANA; that less its 30% coupon.
+    let (mint, order, discounted) = (
+        store_price(ItemKind::Wearable),
+        ManaWei::from_mana(2),
+        ManaWei::new(n(14) * n(10).pow(n(17))),
+    );
+    let relayed = |line: &Authoritative, minimum| {
+        line.clone()
+            .with_relay_minimum(minimum, Some(&rate()))
+            .relayed()
+    };
+    for (facts, amount) in [
+        (store_mint_facts(&b, web2(&b), ItemKind::Wearable), mint),
+        (creator_order_facts(&b, web2(&b), ItemKind::Wearable), order),
+        (
+            discounted_order_facts(&b, web2(&b), ItemKind::Wearable),
+            discounted,
+        ),
+    ] {
+        let line = derive(facts);
+        assert!(relayed(&line, amount), "{amount}");
+        assert!(!relayed(&line, above(amount)), "{amount}");
+        // Credits stay on offer; MANA does not, for an account that pays it only through the relay.
+        assert_eq!(eligibility(&line).allowed, vec![Credits, Mana]);
+        let low = line.with_relay_minimum(above(amount), Some(&rate()));
+        assert_eq!(eligibility(&low).allowed, vec![Credits]);
+        assert_eq!(eligibility(&low).reasons, vec![Reason::CreditsFirst]);
+        assert_eq!(eligibility(&low).guidance, None);
+    }
+    // A line only MANA pays asks that account for a wallet, which pays the gas itself.
+    let resale = |session| {
+        derive(wearable_resale_facts(
+            &b,
+            session,
+            b.reseller,
+            ItemKind::Wearable,
+        ))
+        .with_relay_minimum(above(order), Some(&rate()))
+    };
+    assert_eq!(eligibility(&resale(web2(&b))).allowed, vec![Mana]);
+    assert_eq!(
+        eligibility(&resale(web2(&b))).guidance,
+        Some(WalletGuidance {
+            chain_id: ChainId::POLYGON,
+            native_gas_required: true,
+            account: Some(b.buyer)
+        })
+    );
+    // A web3 wallet pays either line as before.
+    assert_eq!(eligibility(&resale(web3(&b))).guidance, None);
+    let cheap = derive(store_mint_facts(&b, web3(&b), ItemKind::Wearable))
+        .with_relay_minimum(above(mint), Some(&rate()));
+    assert_eq!(eligibility(&cheap).allowed, vec![Credits, Mana]);
+    // A dollar price with no rate has no MANA quote to weigh: nothing is said of it.
+    let unpriced = derive(creator_order_facts(&b, web2(&b), ItemKind::Wearable))
+        .with_relay_minimum(above(order), None);
+    assert!(unpriced.relayed());
+}
+
 fn buy_resale_call(b: &Book) -> ExternalCall {
     ExternalCall::LegacyExecuteOrder {
         venue: b.legacy,

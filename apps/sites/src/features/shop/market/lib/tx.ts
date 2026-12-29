@@ -122,8 +122,12 @@ export class WalletUnreadError extends RefusedBeforeWallet {
   }
 }
 
-/** The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know it. */
+/**
+ * The wallet names no account: it is locked, or not connected to this site. It keeps `Error`'s name, as failure reports know
+ * it, and a refusal's code, so whoever pressed is told to unlock it.
+ */
 class NoWalletAccountError extends Error {
+  readonly code = 4100;
   constructor() {
     super("Connect your wallet to continue.");
   }
