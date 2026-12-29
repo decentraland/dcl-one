@@ -12,17 +12,18 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::State;
 use crate::access::{self, CollectionEdit, CollectionLock, CollectionManage, CollectionSync};
 use crate::chain_state;
 use crate::collections::deployment::Onchain;
 use crate::collections::listing::ListQuery;
+use crate::curation::forum_posts;
 use crate::curation::slack::Notice;
 use crate::http::{ApiError, Subject};
 use crate::items::listing::ItemsOut;
 use crate::items::save::{forget_unnamed, lock_hashes};
 use crate::limits::Listing;
 use crate::validator;
+use crate::{SharedState, State};
 
 const CHAIN_UNKNOWN: &str = "The collection's chain state is not available. Try again later.";
 
@@ -193,14 +194,11 @@ pub async fn delete(state: &State, manage: &CollectionManage) -> Result<(), ApiE
     Ok(())
 }
 
-/// What a standard publish answers: the collection's body and its items;
-/// `completed` when this call gave the items their on-chain ids.
+/// What a standard publish answers: the collection's body and its items.
 #[derive(Debug, Serialize)]
 pub struct Published {
     pub collection: Value,
     pub items: ItemsOut,
-    #[serde(skip)]
-    pub completed: bool,
 }
 
 fn not_published(id: Uuid) -> ApiError {
@@ -275,10 +273,11 @@ async fn snapshot(
 /// RPC can't tell or none is set (the client retries both), 409 for a place
 /// at or past the chain's count. A collection whose items all hold their ids
 /// answers as it is.
-/// Its items are answered as their listing answers `listing`'s reader, after
-/// the ids are kept and the notices sent.
+/// The curators are told on Slack and on the forum as soon as the ids are
+/// kept: no later call tells them. Its items are then answered as their
+/// listing answers `listing`'s reader.
 pub async fn publish(
-    state: &State,
+    state: &SharedState,
     sync: &CollectionSync,
     listing: &Listing<'_>,
 ) -> Result<Published, ApiError> {
@@ -311,8 +310,6 @@ pub async fn publish(
     } else {
         None
     };
-    let mut first_publication = false;
-    let mut validation = None;
     if missing {
         for (place, (item, _)) in before.items.iter().enumerate() {
             let place = place as u64;
@@ -366,38 +363,31 @@ pub async fn publish(
         .bind(state.settings.network.item_urn(&contract, ""))
         .execute(&mut *tx)
         .await?;
+        let mut notices = Vec::new();
         if first && !now.approved {
-            validation = validator::on_publish(&mut tx, state, id, &items, sync.signer()).await?;
+            notices.push(Notice::Published { items: items.len() });
+            notices.extend(validator::on_publish(&mut tx, state, id, &items, sync.signer()).await?);
         }
+        let name: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COALESCE(chain.name, c.name) FROM {} WHERE c.id = $1",
+            chain_state::collections_as_copied()
+        )))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
-        first_publication = first;
+        for notice in notices {
+            state
+                .notices
+                .send(&state.guarded, id, &name, sync.signer(), notice);
+        }
+        forum_posts::open(state, id, None);
     }
     let read = sync.full_read();
     let collection = state.items.collection(&read).await?;
-    let name = collection["name"].as_str().unwrap_or_default();
-    if first_publication && collection.get("is_approved") != Some(&Value::Bool(true)) {
-        state.notices.send(
-            &state.guarded,
-            id,
-            name,
-            sync.signer(),
-            Notice::Published {
-                items: before.items.len(),
-            },
-        );
-    }
-    if let Some(notice) = validation {
-        state
-            .notices
-            .send(&state.guarded, id, name, sync.signer(), notice);
-    }
     let items = state
         .items
         .collection_items(&read, &ListQuery::parse(None), Some(listing))
         .await?;
-    Ok(Published {
-        collection,
-        items,
-        completed: missing,
-    })
+    Ok(Published { collection, items })
 }

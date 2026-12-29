@@ -16,11 +16,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::State;
+use crate::SharedState;
 use crate::access::{self, ThirdPartyPublish};
 use crate::chain_state;
 use crate::cheques::Offer;
+use crate::curation::forum_posts;
 use crate::curation::rows::ItemCurationOut;
+use crate::curation::slack::Notice;
 use crate::http::{ApiError, Refusal};
 use crate::items::body::FullItemOut;
 use crate::third_parties;
@@ -119,7 +121,7 @@ struct Named {
 
 /// Publishes `request`'s items under `grant`.
 pub async fn publish(
-    state: &State,
+    state: &SharedState,
     grant: &ThirdPartyPublish,
     request: &Request,
 ) -> Result<ThirdPartyPublished, ApiError> {
@@ -280,8 +282,21 @@ pub async fn publish(
     crate::items::sent::items_sent(&mut tx, &request.items).await?;
     crate::curation::record_collection_curation(&mut tx, grant, "pending", None).await?;
     crate::review::on_third_party_publish(&mut tx, state, grant.id()).await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM builder.collections WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
     let ids: Vec<Uuid> = named.iter().map(|item| item.id).collect();
+    // Before the answer is read: no later call tells the curators.
+    state.notices.send(
+        &state.guarded,
+        id,
+        &name,
+        grant.signer(),
+        Notice::ThirdPartyPublished { items: ids.len() },
+    );
+    forum_posts::open(state, id, Some(ids.clone()));
     let mut collection = state.items.collection(&grant.full_read()).await?;
     if let Some(fields) = collection.as_object_mut() {
         fields.remove("is_programmatic");
