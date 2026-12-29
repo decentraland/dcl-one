@@ -233,11 +233,12 @@ stopped before sending, or that it wasn't reached.
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge. That and the new accounts of some cases are all that a run without
-  gas leaves behind.
+  some from the site's mock card first, at no charge.
 - The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
   (`lib/card.mts`). They charge nobody, and a window opens no card page of another mode. When Stripe asks for a person, the
   use case is blocked: nothing here gets around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
+- A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
+  the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the

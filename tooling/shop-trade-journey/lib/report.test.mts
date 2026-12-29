@@ -16,6 +16,11 @@ const PLANNED: UseCase["planned"] = [{ name: "A lists it", part: "when" }, { nam
 describe("maskAddresses", () => {
   it("masks an address and keeps a transaction hash", () => assert.equal(maskAddresses(`${ADDRESS} sent ${HASH}`), `0xabab…abab sent ${HASH}`));
   it("cuts call data, which can hold an address", () => assert.equal(maskAddresses(`data: 0x70a08231${"0".repeat(24)}${ADDRESS.slice(2)}`), "data: 0x70a08231…"));
+  it("cuts the link of a card page, also inside a run's record", () => {
+    const says = `navigated to "https://checkout.stripe.com/c/pay/cs_test_a1B2#frag" (cs_test_a1B2)`;
+    assert.equal(maskAddresses(says), `navigated to "Stripe's card page" (a card page)`);
+    assert.deepEqual(JSON.parse(maskAddresses(JSON.stringify({ error: says }))), { error: maskAddresses(says) });
+  });
 });
 
 describe("plainError", () => {
