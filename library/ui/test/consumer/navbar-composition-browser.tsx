@@ -101,6 +101,7 @@ function CompositionExample() {
         }
       >
         <NavBar
+          theme={params.has('light') ? 'light' : 'dark'}
           className={params.has('class-sticky') ? 'caller-sticky' : undefined}
           surface={
             new URLSearchParams(window.location.search).get('surface') === 'overlay'
@@ -143,7 +144,11 @@ function CompositionExample() {
               : undefined
           }
           balanceAction={
-            geometry ? (
+            params.has('light') ? (
+              <a id="balance-action" href="/credits" style={{ color: 'var(--dcl-text-primary)' }}>
+                Credits
+              </a>
+            ) : geometry ? (
               geometryAction
             ) : (
               <Button id="balance-action" variant="secondary" size="sm">
@@ -152,7 +157,11 @@ function CompositionExample() {
             )
           }
           accountControl={
-            params.has('details') ? (
+            params.has('light') ? (
+              <a id="account-control" href="/account" style={{ color: 'var(--dcl-text-primary)' }}>
+                Account
+              </a>
+            ) : params.has('details') ? (
               <details id="wallet-details">
                 <summary id="wallet-summary">Wallet options</summary>
                 <button id="wallet-inside">Inside wallet</button>

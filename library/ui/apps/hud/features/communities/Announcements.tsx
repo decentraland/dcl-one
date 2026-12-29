@@ -9,7 +9,7 @@ import { Avatar, TextArea, Trash, VerifiedBadge, showConfirmation } from '../../
 import heartOutline from '../../assets/communities/favourite-outline.png'
 import heartSolid from '../../assets/communities/favourite-solid.png'
 import emptyImage from '../../assets/communities/announcements-img.png'
-import deleteImage from '../../assets/confirmation/delete.png'
+import deleteImage from '../../assets/modal/illustration-delete.png'
 import { splitName } from '@explorer-core/lib/identity'
 import type { CommunityPost } from '@explorer-core/engine/protocol'
 import { CharRing } from '../chat/CharRing'
@@ -60,7 +60,7 @@ function AnnouncementCard({
   // the like's mark grows and fades once
   const [burst, setBurst] = useState(0)
   const askDelete = (): void => {
-    void showConfirmation({ text: 'Are you sure you want to delete this Announcement?', image: deleteImage, confirmLabel: 'DELETE', cancelLabel: 'CANCEL' }).then((yes) => {
+    void showConfirmation({ text: 'Are you sure you want to delete this announcement?', image: deleteImage, confirmLabel: 'DELETE', cancelLabel: 'CANCEL' }).then((yes) => {
       if (yes) onDelete()
     })
   }

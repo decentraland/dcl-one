@@ -187,7 +187,7 @@ describe('ScrollThumb', () => {
     expect(['web', 'dark', 'solid', 'outline'].filter((tone) => track.classList.contains(tone))).toEqual([])
   })
 
-  it('marks the dark tone at md, and no other tone or size', () => {
+  it('marks the dark tone at md and sm, and no other tone or size', () => {
     const track = (ui: ReactElement): HTMLElement => {
       const { container, unmount } = render(ui)
       const el = container.querySelector('[aria-hidden="true"]') as HTMLElement
@@ -195,9 +195,11 @@ describe('ScrollThumb', () => {
       return el
     }
     expect(track(<Plain tone="dark" size="md" />)).toHaveAttribute('data-size', 'md')
+    expect(track(<Plain tone="dark" size="sm" />)).toHaveAttribute('data-size', 'sm')
     expect(track(<Plain tone="dark" />)).not.toHaveAttribute('data-size')
     expect(track(<Plain tone="dark" size="lg" />)).not.toHaveAttribute('data-size')
     expect(track(<Plain size="md" />)).not.toHaveAttribute('data-size')
+    expect(track(<Plain size="sm" />)).not.toHaveAttribute('data-size')
   })
 
   it('moves the pill with a scroll that does not come from it, such as the keyboard', () => {
@@ -280,6 +282,16 @@ describe('ScrollThumb stylesheet', () => {
     expect(rule(".dark[data-size='md']:not(.x),\n.dark[data-size='md']:not(.x) .thumb")).toMatch(/\bwidth: var\(--dcl-space-12\);/)
     expect(rule(".dark[data-size='md'].x,\n.dark[data-size='md'].x .thumb")).toMatch(/\bheight: var\(--dcl-space-12\);/)
     expect(rule(".dark[data-size='md'] .thumb")).toMatch(/border-color: var\(--dcl-transparencies-white-60\);/)
+  })
+
+  it('should draw the dark tone at sm 10px across, with a Snow rim', () => {
+    const rule = (selectors: string): string => {
+      const start = css.indexOf(`\n${selectors} {`)
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    }
+    expect(rule(".dark[data-size='sm']:not(.x),\n.dark[data-size='sm']:not(.x) .thumb")).toMatch(/\bwidth: 10px;/)
+    expect(rule(".dark[data-size='sm'].x,\n.dark[data-size='sm'].x .thumb")).toMatch(/\bheight: 10px;/)
+    expect(rule(".dark[data-size='sm'] .thumb")).toMatch(/border-color: var\(--dcl-neutrals-snow\);/)
   })
 
   it('should give the default inset no specificity', () => {

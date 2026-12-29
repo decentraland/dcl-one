@@ -64,14 +64,11 @@ describe('the Backpack on a host with the in-world Shop', () => {
     expect(webPage).not.toHaveBeenCalled()
   })
 
-  it("an empty category points to the Shop with a button that opens its home, in place of the Marketplace's link", async () => {
+  it("an empty category's Explore the Shop opens its home", async () => {
     const session = inWorldSession()
     renderBackpack(session)
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
-    // the top bar has a Shop button of its own
-    const empty = screen.getByText(/There are no items in this category\./)
-    expect(screen.queryByRole('link', { name: 'Marketplace' })).toBeNull()
-    await userEvent.click(within(empty).getByRole('button', { name: 'Shop' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Explore the Shop' }))
     await waitFor(() => expect(session.shop.openSection).toHaveBeenCalledWith('overview'))
     expect(webPage).not.toHaveBeenCalled()
   })
@@ -79,7 +76,7 @@ describe('the Backpack on a host with the in-world Shop', () => {
   it("the outfits banner's GET A NAME opens the Shop's Names", async () => {
     const session = inWorldSession()
     renderBackpack(session)
-    await userEvent.click(screen.getByRole('tab', { name: 'Saved Outfits' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     expect(screen.queryByRole('link', { name: 'GET A NAME' })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'GET A NAME' }))
     await waitFor(() => expect(session.shop.openSection).toHaveBeenCalledWith('names'))
@@ -165,14 +162,14 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
     )
   }
 
-  it("the name editor's CLAIM NAME closes it and opens the Shop's Names", async () => {
+  it("the name editor's Get a NAME closes it and opens the Shop's Names", async () => {
     const session = inWorldSession()
     session.profile = fakeProfileState({ data: { address: '0xbeef7cd7', name: 'bevyboy#7cd7', hasClaimedName: false, isGuest: false }, ownedNames: [] })
     renderHud(session)
     act(() => {
       openNameEdit()
     })
-    await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     await waitFor(() => expect(session.shop.openSection).toHaveBeenCalledWith('names'))
     expect(hasOpenPopup()).toBe(false)
     expect(sent()).toContain('name_claim_requested')
@@ -200,7 +197,7 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
       openPopup(() => <div>unsaved edits</div>, { confirmClose: keep })
       openNameEdit()
     })
-    await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
     await waitFor(() => expect(keep).toHaveBeenCalledTimes(1))
     // the popup's answer has been taken: a Shop opened in spite of it would have opened by now
     await act(async () => {})
@@ -224,9 +221,9 @@ describe('the claim-a-NAME buttons on a host with the in-world Shop', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Edit profile' }))
     await userEvent.type(screen.getByLabelText('About me'), '!')
     const claimFromEditor = async (): Promise<void> => {
-      await userEvent.click(screen.getByRole('button', { name: 'CLAIM NAME' }))
-      const editor = (await screen.findByText('Edit Username')).closest('[role="dialog"]') as HTMLElement
-      await userEvent.click(within(editor).getByRole('button', { name: 'CLAIM NAME' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Get a NAME' }))
+      const editor = (await screen.findByText('Edit username')).closest('[role="dialog"]') as HTMLElement
+      await userEvent.click(within(editor).getByRole('button', { name: 'Get a NAME' }))
     }
 
     await claimFromEditor()
@@ -253,7 +250,7 @@ describe('the same links on a host without the in-world Shop', () => {
 
   it("the outfits banner's GET A NAME is a link to the web page where a NAME is claimed", async () => {
     renderBackpack(fakeSession())
-    await userEvent.click(screen.getByRole('tab', { name: 'Saved Outfits' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     expect(screen.queryByRole('button', { name: 'GET A NAME' })).toBeNull()
     const link = screen.getByRole('link', { name: 'GET A NAME' })
     expect(link).toHaveAttribute('href', WEB_NAMES)

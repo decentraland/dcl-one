@@ -223,6 +223,13 @@ describe("the Transak order read", () => {
     for (const network of ["matic", "bsc", "", null, 1]) expect((await read({ network })).network).toBeUndefined();
   });
 
+  it("keeps what the order bought, in capitals, and nothing when the node doesn't say", async () => {
+    const read = (data: Record<string, unknown>) => fetchTransakOrder("order-1", order({ ok: true, data: { meta: { orderId: "order-1" }, data: { id: "order-1", status: "COMPLETED", ...data } } }));
+    expect((await read({ cryptoCurrency: "ETH" })).cryptoCurrency).toBe("ETH");
+    expect((await read({ cryptoCurrency: "eth" })).cryptoCurrency).toBe("ETH");
+    for (const cryptoCurrency of [undefined, null, 1]) expect(await read({ cryptoCurrency })).not.toHaveProperty("cryptoCurrency");
+  });
+
   it("still reads a single envelope, and refuses a reply with no status", async () => {
     expect(await fetchTransakOrder("order-1", order({ ok: true, data: { id: "order-1", status: "PROCESSING" } }))).toMatchObject({ status: "PROCESSING" });
     await expect(fetchTransakOrder("order-1", order({ ok: true, data: { meta: { orderId: "order-1" } } }))).rejects.toThrow("no status");

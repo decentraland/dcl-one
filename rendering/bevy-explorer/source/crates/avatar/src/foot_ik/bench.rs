@@ -1,5 +1,6 @@
 //! Times `apply_foot_ik` over rigged avatars on a floor of 30 colliders: avatars that walk (no
-//! idle emote, so the IK weight is zero) and avatars that stand idle. Run in release:
+//! idle emote, so the IK weight is zero) and avatars that stand idle. Remote cases include camera measurement and selection.
+//! At 20 rigs both budgets skip partitioning. Run in release:
 //! `cargo test --release -p avatar --lib -- --ignored --nocapture --test-threads=1 foot_ik::bench::`
 
 use std::time::Duration;
@@ -88,9 +89,15 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
     avatar
 }
 
-fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
+fn measure(case: &str, avatars: usize, idle: bool, runs: u32, limit: Option<usize>) {
     let mut world = World::new();
     world.init_resource::<FootIkConfig>();
+    world.init_resource::<crate::remote_ik::AvatarCamera>();
+    world.insert_resource(crate::remote_ik::IkLimit(limit.unwrap_or_default()));
+    world.init_resource::<common::structs::AppConfig>();
+    world
+        .resource_mut::<common::structs::AppConfig>()
+        .max_avatars_unlimited = avatars >= crate::remote_ik::IkLimit::default().0;
     world.init_resource::<Time>();
     world.init_resource::<ScenePointers>();
     world.init_resource::<LiveScenes>();
@@ -99,14 +106,39 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
         .resource_mut::<Time>()
         .advance_by(Duration::from_millis(16));
     spawn_floor(&mut world);
+    if limit.is_some() {
+        world.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteDistance>();
+        world.register_required_components::<common::structs::ForeignAvatar, crate::remote_ik::RemoteIk>();
+        world.spawn((
+            common::structs::PrimaryCamera::default(),
+            Transform::default(),
+        ));
+    }
+    let columns = if limit.is_some() {
+        avatars.isqrt().max(1)
+    } else {
+        10
+    };
+    let rows = if limit.is_some() {
+        avatars.div_ceil(columns)
+    } else {
+        10
+    };
+    let spacing = if limit.is_some() { 1. } else { 2. };
     let spawned: Vec<Entity> = (0..avatars)
         .map(|index| {
             let at = Vec3::new(
-                (index % 10) as f32 * 2.0 - 9.0,
+                ((index % columns) as f32 - (columns - 1) as f32 * 0.5) * spacing,
                 0.0,
-                (index / 10) as f32 * 2.0 - 9.0,
+                ((index / columns) as f32 - (rows - 1) as f32 * 0.5) * spacing,
             );
-            spawn_avatar(&mut world, at, idle)
+            let root = spawn_avatar(&mut world, at, idle);
+            if limit.is_some() {
+                world
+                    .entity_mut(root)
+                    .insert(common::structs::ForeignAvatar);
+            }
+            root
         })
         .collect();
 
@@ -117,13 +149,25 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
         .iter()
         .all(|&avatar| world.entity(avatar).contains::<FootIkRig>()));
 
+    let mut distance = IntoSystem::into_system(crate::remote_ik::measure);
+    distance.initialize(&mut world);
+    let mut ranking = IntoSystem::into_system(crate::remote_ik::rank);
+    ranking.initialize(&mut world);
     let mut apply = IntoSystem::into_system(apply_foot_ik);
     apply.initialize(&mut world);
     for _ in 0..runs / 10 {
+        if limit.is_some() {
+            distance.run((), &mut world);
+            ranking.run((), &mut world);
+        }
         apply.run((), &mut world);
     }
     let start = Instant::now();
     for _ in 0..runs {
+        if limit.is_some() {
+            distance.run((), &mut world);
+            ranking.run((), &mut world);
+        }
         apply.run((), &mut world);
     }
     let nanos = start.elapsed().as_secs_f64() * 1e9 / f64::from(runs);
@@ -133,7 +177,23 @@ fn measure(case: &str, avatars: usize, idle: bool, runs: u32) {
 #[test]
 #[ignore = "benchmark"]
 fn apply_foot_ik_frames() {
-    measure("100 rigged avatars that walk", 100, false, 20_000);
-    measure("1 rigged avatar that walks", 1, false, 300_000);
-    measure("100 rigged avatars that stand idle", 100, true, 3_000);
+    measure("100 rigged avatars that walk", 100, false, 20_000, None);
+    measure("1 rigged avatar that walks", 1, false, 300_000, None);
+    measure("100 rigged avatars that stand idle", 100, true, 3_000, None);
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn remote_feet_by_count() {
+    for count in [20, 100, 1000] {
+        for limit in [0, crate::remote_ik::IkLimit::default().0] {
+            measure(
+                &format!("{count} remote idle avatars, limit {limit}"),
+                count,
+                true,
+                1000,
+                Some(limit),
+            );
+        }
+    }
 }

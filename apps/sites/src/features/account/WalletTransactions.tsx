@@ -4,8 +4,6 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 
 import { formatManaAmount, isHistoryUnavailable, WALLET_NETWORKS, type WalletNetwork } from "@/data/lib/account/wallet";
 
-import { shortAddress } from "@/data/lib/catalyst/format/address";
-
 import { useManaTransfers } from "./useWallet";
 
 type WalletTransactionsProps = {
@@ -23,7 +21,6 @@ export function WalletTransactions({ account, network, display }: WalletTransact
       ...transfer,
       amount: formatManaAmount(transfer.amount),
       href: explorerTxUrl(chainId, transfer.hash),
-      counterpartyLabel: shortAddress(transfer.counterparty),
       counterpartyHref: explorerAddressUrl(chainId, transfer.counterparty),
     })),
   );
@@ -31,7 +28,7 @@ export function WalletTransactions({ account, network, display }: WalletTransact
     ? rows
       ? "Couldn't refresh transactions. The history shown may be out of date."
       : isHistoryUnavailable(transfers.error)
-        ? "Transaction history is not available on this node."
+        ? "Transaction history is not available right now."
         : "We couldn't load your transactions. Please try again later."
     : undefined;
 

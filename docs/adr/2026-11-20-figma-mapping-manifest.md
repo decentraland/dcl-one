@@ -13,6 +13,8 @@ The check reads little of a capture: for each mapped node, its name, its kind, i
 
 `library/ui/figma-mapping-manifest.json` holds exactly that data for the nodes the mappings name. `pnpm figma manifest refresh` writes it from the live file with `FIGMA_TOKEN` and `FIGMA_FILE_KEY`; `pnpm figma manifest verify` compares it with the live file and writes nothing. `check-mappings` reads the manifest, fails on a mapping it does not hold and on an entry no mapping names, and runs in `ui-library.yml` on every pull request without a capture or credentials.
 
+Without a capture the resolver also identifies a component set by name with the manifest. A design file's instances carry the set's name and variant properties but not the library's node ids, and a mapping alone cannot confirm them: it may declare another name, and it cannot tell a property it ignores from one the design does not have. A name equal to one manifest set's name, with exactly the variant properties of one of its variants, continues as that set's node id. The comparison is exact and has no aliases; a name that no set or more than one set fits keeps the rules for the names the mappings declare, including their refusals. The result says it was identified by name. Those rules accept a name with only some of the variant properties: an attribute whose property was not given is left out of the usage, and a mapping lists under `// required=` the properties whose absence would drop a prop the component needs, without which the name is refused.
+
 The manifest holds node ids and plain names. Its parser refuses a Figma URL, a key-shaped string, a repeated node and any field outside its schema, and the key guard scans it like every tracked file.
 
 The manifest is outside `library/ui/figma`, so it is not a port input: refreshing it needs no port verification record. The record keeps its seven checks; its `check-mappings` entry now reports a run against the manifest.
@@ -20,6 +22,9 @@ The manifest is outside `library/ui/figma`, so it is not a port input: refreshin
 ## Consequences
 
 - A mapping and its manifest entry land in the same pull request, and CI enforces that they agree.
+- Every mapped set resolves by name as it does by node id, as of the last refresh, and a test compares both for every variant.
+- A property the mapping ignores no longer hides the component: the resolver returns it with a warning that names the property.
+- A library without a manifest resolves by the declared names only. A manifest that cannot be read is reported on each resolve and refuses nothing by itself.
 - Mapping a component no longer needs its page in the pinned capture.
 - The Review gallery and the foundations still come from the pinned capture. A mapped component can be absent from the gallery.
 - The manifest states what Figma defined when it was refreshed. `manifest verify` is the drift check and needs credentials, so it runs by hand or from a trusted workflow, never on a pull request.

@@ -3,7 +3,7 @@
 // camera's, which useMapCamera writes on the viewport.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { GRID, PARCELS_CHUNK_PARCELS, PARCELS_PER_TILE, parcelsChunks, satelliteChunkCenter, tileUrl } from '@explorer-core/features/map/atlas'
+import { GRID, PARCELS_CHUNK_PARCELS, PARCELS_PER_TILE, baseChunkUrl, parcelsChunks, satelliteChunkCenter } from '@explorer-core/features/map/atlas'
 import { clusterMarkers, type Cluster } from '@explorer-core/features/map/clusters'
 import { PARCEL_UNITS, parcelCenter, parcelKey, playerMarkerPosition, type Vec2 } from '@explorer-core/features/map/mapCoords'
 import type { MapLayer } from '@explorer-core/features/map/mapLayersStore'
@@ -14,6 +14,7 @@ import { useOptionalSession } from '../session/SessionContext'
 import type { PlayerPose } from '../session/useEngineSession'
 import { CAT_PINS, MARKER_ART, SEA_ART, SEA_CENTER, SEA_SIZE } from './mapArt'
 import { SatelliteDetailLayer } from './SatelliteDetailLayer'
+import { useBaseChunkSource } from './useBaseChunkSource'
 import type { MapCamera } from './useMapCamera'
 import styles from './MapCanvas.module.css'
 
@@ -24,12 +25,14 @@ const DRAG_THRESHOLD = 10
 
 type Bounds = MapCamera['visible']
 
-const SATELLITE_CHUNKS = Array.from({ length: GRID * GRID }, (_, i) => {
-  const col = Math.floor(i / GRID)
-  const row = i % GRID
-  const center = satelliteChunkCenter(col, row)
-  return { key: `${col},${row}`, url: tileUrl(col, row), x: center.x * PARCEL_UNITS, y: center.y * PARCEL_UNITS, size: PARCELS_PER_TILE * PARCEL_UNITS }
-})
+/** The base chunks, read from `prefix` (`baseChunkPrefix`) or, with none, from the community's. */
+const satelliteChunks = (prefix: string | null): readonly Chunk[] =>
+  Array.from({ length: GRID * GRID }, (_, i) => {
+    const col = Math.floor(i / GRID)
+    const row = i % GRID
+    const center = satelliteChunkCenter(col, row)
+    return { key: `${col},${row}`, url: baseChunkUrl(col, row, prefix), x: center.x * PARCEL_UNITS, y: center.y * PARCEL_UNITS, size: PARCELS_PER_TILE * PARCEL_UNITS }
+  })
 
 // The satellite imagery (x -3060..3340, y -3360..3040) carries a border beyond the city; these
 // cover it with the island's ground, leaving the city and its two strips of extra parcels. They
@@ -273,8 +276,8 @@ export interface MapCanvasProps {
   camera: MapCamera
   open: boolean
   layers: ReadonlySet<MapLayer>
-  /** The player is in Genesis City, so they have a place on this map. */
-  genesis: boolean
+  /** The player has a place on this map: the realm draws Genesis City's imagery. */
+  hasPlace: boolean
   pose: { current: PlayerPose }
   liveEvents: readonly EventMarker[]
   pois: readonly PlaceMarker[]
@@ -302,7 +305,7 @@ export interface MapCanvasProps {
 }
 
 export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
-  const { camera, open, layers, genesis, pose, selected } = props
+  const { camera, open, layers, hasPlace, pose, selected } = props
   const [highlight, setHighlight] = useState<Vec2 | null>(null)
   const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
   const dragged = useRef(false)
@@ -310,6 +313,9 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
 
   const parcelsOn = layers.has('parcels')
   const parcels = useParcelsChunks(parcelsOn)
+  // none until the manifest has said where they are, so none loads from the wrong place
+  const baseSource = useBaseChunkSource()
+  const baseChunks = useMemo(() => (baseSource.ready ? satelliteChunks(baseSource.prefix) : []), [baseSource])
 
   // stable, so the pointer moving over the map re-renders no pin
   const { onPlace } = props
@@ -394,7 +400,7 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
       {parcelsOn && <Atlas chunks={parcels} visible={camera.visible} loadingTile />}
       {layers.has('satellite') && (
         <>
-          <Atlas chunks={SATELLITE_CHUNKS} visible={camera.visible} loadingTile={false} />
+          <Atlas chunks={baseChunks} visible={camera.visible} loadingTile={false} />
           <SatelliteDetailLayer camera={camera} enabled={props.satelliteDetail === true} />
           <div className={styles.world}>
             {EDGE_PATCHES.map((patch, i) => (
@@ -439,7 +445,7 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
           onCluster={zoomIn}
         />
       )}
-      {genesis && <PlayerMarker pose={pose} active={open} />}
+      {hasPlace && <PlayerMarker pose={pose} active={open} />}
       {layers.has('pois') && (
         <PinLayer
           markers={props.pois}

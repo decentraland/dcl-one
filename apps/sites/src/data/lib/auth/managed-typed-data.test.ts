@@ -1,6 +1,8 @@
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
+import { deployedOffChainMarketplaces, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
+
 import type { RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract } from "../creators/chain/contracts";
 
@@ -91,6 +93,29 @@ describe("the typed data an email account's in-app wallet signs", () => {
       check(metaTx({ name: "Decentraland Marketplace", version: "2", verifyingContract: POLYGON_LEGACY_MARKETPLACE, salt: salt(137) })),
     ).resolves.toBeUndefined();
     expect(asked).toEqual([]);
+  });
+
+  describe("when it takes a listing down from the first Polygon marketplace", () => {
+    const first = { name: "Decentraland Marketplace", version: "1", verifyingContract: "0x02080031b45a3c67d338dd4a2cc309d28756a160", salt: salt(137) };
+    const cancelOrder = encodeFunctionData({ abi: parseAbi(["function cancelOrder(address nftAddress, uint256 assetId)"]), args: [COLLECTION, 1n] });
+
+    it("signs that call there, and no other", async () => {
+      const { asked, rpc } = node();
+      const check = managedTypedDataCheck(rpc);
+      await expect(check(metaTx(first, SALTED, cancelOrder))).resolves.toBeUndefined();
+      const execute = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nftAddress, uint256 assetId, uint256 price)"]), args: [COLLECTION, 1n, 1n] });
+      for (const call of [execute, MANA_PRICE, "0x"]) await expect(check(metaTx(first, SALTED, call))).rejects.toEqual(refused(/only for Decentraland's contracts/));
+      expect(asked).toEqual([]);
+    });
+
+    it("doesn't sign that call for Ethereum, where the account sends it from its own address", async () => {
+      const ethereum = { name: "Decentraland Marketplace", version: "1", verifyingContract: LEGACY_MARKETPLACE[1]!.address, salt: salt(1) };
+      await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx(ethereum, SALTED, cancelOrder))).rejects.toMatchObject({ name: "WalletError", code: 4100 });
+    });
+
+    it("refuses that call on any other contract", async () => {
+      await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx({ ...first, verifyingContract: STRANGER }, SALTED, cancelOrder))).rejects.toEqual(refused(/only for Decentraland's contracts/));
+    });
   });
 
   it("takes the chain from chainId as well as from the salt, as a number or a hex or decimal string", async () => {
@@ -190,11 +215,54 @@ describe("the typed data an email account's in-app wallet signs", () => {
       }
     });
 
-    it("refuses an open-ended MANA approval, even to the marketplace", async () => {
-      const check = managedTypedDataCheck(node().rpc);
-      for (const amount of [maxUint256, 10n ** 27n + 1n]) {
-        await expect(check(metaTx(mana, SALTED, approve(POLYGON_MARKETPLACE_V3, amount)))).rejects.toEqual(refused(/what one purchase or fee needs/));
-      }
+    describe("in full, as the Shop's Authorize step asks", () => {
+      const amoyMana = { name: "Decentraland MANA(PoS)", version: "1", verifyingContract: AMOY_MANA, salt: salt(80002) };
+      // Each network's own contracts that sell for MANA, by address: what is signed is not read off the table that decides it.
+      const POLYGON_SELLERS = {
+        "the store": "0x214ffc0f0103735728dc66b61a22e4f163e275ae",
+        "marketplace V3": POLYGON_MARKETPLACE_V3,
+        "marketplace V2": "0xa40b1d129b8906888720686f3a01921ddf37716f",
+        "marketplace V1": "0x540fb08edb56aae562864b390542c97f562825ba",
+      };
+      const AMOY_SELLERS = {
+        "the store": "0xe36abc9ec616c83caaa386541380829106149d68",
+        "marketplace V3": "0x36fd1434a6c4b8ade80c9847c1d15033ce34488c",
+        "marketplace V2": "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7",
+        "marketplace V1": "0x6ab20ae56673ed65f520b7be332aeb61b3ed727d",
+      };
+      const networks = [
+        { network: "Polygon", chainId: 137, domain: mana, sellers: POLYGON_SELLERS, foreign: AMOY_SELLERS, legacy: [POLYGON_LEGACY_MARKETPLACE, POLYGON_BIDS] },
+        { network: "Amoy", chainId: 80002, domain: amoyMana, sellers: AMOY_SELLERS, foreign: POLYGON_SELLERS, legacy: [AMOY_LEGACY_MARKETPLACE, AMOY_BIDS] },
+      ];
+      const inFull = (domain: Record<string, unknown>, spender: string, amount = maxUint256) => managedTypedDataCheck(node().rpc)(metaTx(domain, SALTED, approve(spender, amount)));
+
+      describe.each(networks)("on $network", ({ chainId, domain, sellers, foreign, legacy }) => {
+        it.each(Object.entries(sellers))("signs it to %s", async (_name, spender) => {
+          await expect(inFull(domain, spender)).resolves.toBeUndefined();
+        });
+
+        it.each(Object.entries(sellers))("refuses any other amount above a billion MANA to %s", async (_name, spender) => {
+          for (const amount of [10n ** 27n + 1n, maxUint256 - 1n]) await expect(inFull(domain, spender, amount)).rejects.toEqual(refused(/what one purchase or fee needs/));
+        });
+
+        it.each([ContractName.CreditsManager, ContractName.CollectionManager, ContractName.ThirdPartyRegistry])("refuses it to %s, which is approved exactly what it takes", async (name) => {
+          await expect(inFull(domain, getContract(name, chainId).address)).rejects.toEqual(refused(/what one purchase or fee needs/));
+        });
+
+        it("refuses it to anyone else, and to the other network's contracts", async () => {
+          const others = [STRANGER, ACCOUNT, domain.verifyingContract, getContract(ContractName.Forwarder, chainId).address, getContract(ContractName.Committee, chainId).address, ...legacy, ...Object.values(foreign)];
+          for (const spender of others) await expect(inFull(domain, spender), spender).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+        });
+      });
+
+      it.each([
+        ["Ethereum", 1, ETHEREUM_MANA, ETHEREUM_MARKETPLACE_V3],
+        ["Sepolia", 11155111, "0xfa04d2e2ba9aec166c93dfeeba7427b2303befa9", "0x257db44ac97789c16ab277eae87dcde0c246cc9f"],
+      ])("refuses it on %s, to Decentraland's marketplace too", async (_network, chainId, token, marketplace) => {
+        for (const spender of [marketplace, ...Object.values(POLYGON_SELLERS)]) {
+          await expect(inFull({ name: "MANAToken", version: "1", verifyingContract: token, salt: salt(chainId) }, spender)).rejects.toEqual(refused(/only on Polygon/));
+        }
+      });
     });
 
     it("refuses any other MANA call, and typed data on MANA that is no meta-transaction", async () => {
@@ -384,5 +452,65 @@ describe("the typed data an email account's in-app wallet signs", () => {
     await expect(check(metaTx({ ...base, chainId: 1, salt: salt(137) }, both))).rejects.toEqual(refused(/Polygon/));
     await expect(check(metaTx({ ...base, chainId: 137, salt: salt(1) }, both))).rejects.toEqual(refused(/Polygon/));
     await expect(check(metaTx({ ...base, chainId: 137, salt: salt(137) }, both))).resolves.toBeUndefined();
+  });
+});
+
+describe("a grant of every NFT of a collection", () => {
+  const grant = (operator: string) => encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [operator as Address, true] });
+  const onContract = (address: string, chainId = 137) => ({ name: "Decentraland Collection", version: "2", verifyingContract: address, salt: salt(chainId) });
+
+  it("is signed only to the chain's current marketplace: an older one is refused before the chain is asked", async () => {
+    const { asked, rpc } = node();
+    const check = managedTypedDataCheck(rpc);
+    const older = deployedOffChainMarketplaces(137).filter((m) => m.address.toLowerCase() !== POLYGON_MARKETPLACE_V3);
+    expect(older.length).toBeGreaterThan(0);
+    for (const { address } of older) await expect(check(metaTx(onContract(COLLECTION), SALTED, grant(address)))).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+    expect(asked).toEqual([]);
+    await expect(check(metaTx(onContract(COLLECTION), SALTED, grant(POLYGON_MARKETPLACE_V3)))).resolves.toBeUndefined();
+  });
+
+  it("is signed only on a collection a factory deployed, even at the address of another Decentraland contract", async () => {
+    const store = getContract(ContractName.CollectionStore, 137).address;
+    const manager = getContract(ContractName.CollectionManager, 137).address;
+    for (const address of [POLYGON_MARKETPLACE_V3, store, manager]) {
+      const { asked, rpc } = node(FALSE);
+      await expect(managedTypedDataCheck(rpc)(metaTx(onContract(address), SALTED, grant(POLYGON_MARKETPLACE_V3))), address).rejects.toEqual(
+        refused(/Decentraland's contracts/),
+      );
+      expect(asked.length, address).toBeGreaterThan(0);
+    }
+    // Under the contract's own domain, which is no collection's, it isn't asked at all.
+    const { asked, rpc } = node(TRUE);
+    const own = metaTx({ name: "DecentralandMarketplacePolygon", version: "1.0.0", verifyingContract: POLYGON_MARKETPLACE_V3, salt: salt(137) }, SALTED, grant(POLYGON_MARKETPLACE_V3));
+    await expect(managedTypedDataCheck(rpc)(own)).rejects.toEqual(refused(/Decentraland's contracts/));
+    expect(asked).toEqual([]);
+  });
+
+  it("is refused while no factory says it deployed the collection, or none can be read", async () => {
+    await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx(onContract(COLLECTION), SALTED, grant(POLYGON_MARKETPLACE_V3)))).rejects.toEqual(
+      refused(/Decentraland's contracts/),
+    );
+    await expect(
+      managedTypedDataCheck(node(new Error("The RPC answered 503")).rpc)(metaTx(onContract(COLLECTION), SALTED, grant(POLYGON_MARKETPLACE_V3))),
+    ).rejects.toEqual(refused(/couldn't check/));
+  });
+
+  it.each<[string, () => string]>([
+    ["a grant of every NFT", () => grant(POLYGON_MARKETPLACE_V3)],
+    ["a transfer of the account's own item", () => encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ACCOUNT as Address, STRANGER as Address, 1n] })],
+  ])("is refused, before the chain is asked, as %s under another primary type on a collection's domain", async (_, call) => {
+    const { asked, rpc } = node();
+    const typed = { ...metaTx(onContract(COLLECTION), SALTED, call()), primaryType: "Foo" };
+    await expect(managedTypedDataCheck(rpc)(typed)).rejects.toEqual(refused(/calls it can read/));
+    expect(asked).toEqual([]);
+    // The same call as a meta-transaction is read and checked as usual.
+    await expect(managedTypedDataCheck(rpc)(metaTx(onContract(COLLECTION), SALTED, call()))).resolves.toBeUndefined();
+  });
+
+  it("is withdrawn anywhere without a lookup: a revocation grants nothing", async () => {
+    const { asked, rpc } = node(FALSE);
+    const revoke = encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, false] });
+    await expect(managedTypedDataCheck(rpc)(metaTx({ name: "DecentralandMarketplacePolygon", version: "1.0.0", verifyingContract: POLYGON_MARKETPLACE_V3, salt: salt(137) }, SALTED, revoke))).resolves.toBeUndefined();
+    expect(asked).toEqual([]);
   });
 });

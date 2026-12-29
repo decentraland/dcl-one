@@ -20,6 +20,7 @@ use crate::interfaces::{
 use crate::{Address, PermissionDecision};
 
 use crate::gatekeeper::errors::ApiError;
+use crate::gatekeeper::room_metadata::{AdminRole, end_admin_role_on};
 
 pub const PLATFORM_BANNED_MSG: &str = "Access denied, platform-banned user";
 pub const SCENE_BANNED_MSG: &str = "User is banned from this scene";
@@ -90,6 +91,19 @@ fn scene_admin_id(place_id: &str, admin: &str) -> Uuid {
 fn scene_source(place_id: &str, version: NaiveDateTime) -> String {
     serde_json::to_string(&(place_id, version.and_utc().timestamp_micros()))
         .expect("scene source identity contains a string and integer")
+}
+
+/// Whether `admin`'s grant on `place_id` is active, also for a transaction.
+pub(in crate::gatekeeper) async fn holds_grant(
+    db: impl sqlx::PgExecutor<'_>,
+    place_id: &str,
+    admin: &Address,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
+        .bind(place_id)
+        .bind(admin)
+        .fetch_one(db)
+        .await
 }
 
 #[derive(Clone)]
@@ -193,11 +207,13 @@ impl Moderation {
         Ok(scene_admin_id(place_id, admin.as_str()))
     }
 
+    /// Ends the grant and, with it, the presenter role it carried.
     pub async fn remove_admin(
         &self,
         place_id: &str,
         admin: &Address,
         lobby: Option<&str>,
+        role: Option<&AdminRole<'_>>,
     ) -> Result<u64, ApiError> {
         let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
         let at = super::lobby::prepare(&mut tx, lobby).await?;
@@ -211,6 +227,11 @@ impl Moderation {
         .execute(&mut *tx)
         .await?;
         super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), false, at).await?;
+        if let Some(role) = role
+            && res.rows_affected() > 0
+        {
+            end_admin_role_on(&mut tx, role, admin).await?;
+        }
         tx.commit().await?;
         Ok(res.rows_affected())
     }
@@ -233,13 +254,7 @@ impl Moderation {
 
     /// A database fault is an undetermined authority, not "not an admin".
     pub async fn admin_decision(&self, place_id: &str, admin: &Address) -> PermissionDecision {
-        let found: Result<bool, sqlx::Error> =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active)")
-                .bind(place_id)
-                .bind(admin)
-                .fetch_one(&self.pool)
-                .await;
-        match found {
+        match holds_grant(&self.pool, place_id, admin).await {
             Ok(true) => PermissionDecision::Allowed,
             Ok(false) => {
                 PermissionDecision::refused("signer is not an owner or admin of this scene")
@@ -282,6 +297,8 @@ impl Moderation {
         Ok((rows.into_iter().map(|(addr, _)| addr).collect(), total))
     }
 
+    /// A repeated ban takes the new author and time and asks for the removal
+    /// again; the player gets one notice until an unban.
     pub async fn scene_ban(
         &self,
         place_id: &str,
@@ -293,22 +310,25 @@ impl Moderation {
     ) -> Result<(), ApiError> {
         let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
         let at = super::lobby::prepare(&mut txn, lobby).await?;
-        let version:NaiveDateTime=sqlx::query_scalar("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at")
+        let (version, inserted): (NaiveDateTime, bool) = sqlx::query_as("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at, (xmax = 0)")
             .bind(place_id).bind(banned).bind(banned_by).bind(at).fetch_one(&mut *txn).await?;
         super::super::removal::scene(&mut txn, place_id, banned.as_str(), version, rooms).await?;
-        self.social()?
-            .notify_moderation_notification(
-                &mut txn,
-                &ModerationNotification {
-                    source_id: scene_source(place_id, version),
-                    recipient: banned.clone(),
-                    occurred_at: version,
-                    event: Notice::UserBannedFromScene {
-                        place_title: place_title.into(),
+        let social = self.social()?;
+        if inserted {
+            social
+                .notify_moderation_notification(
+                    &mut txn,
+                    &ModerationNotification {
+                        source_id: scene_source(place_id, version),
+                        recipient: banned.clone(),
+                        occurred_at: version,
+                        event: Notice::UserBannedFromScene {
+                            place_title: place_title.into(),
+                        },
                     },
-                },
-            )
-            .await?;
+                )
+                .await?;
+        }
         super::lobby::apply(
             &mut txn,
             lobby,
@@ -626,6 +646,7 @@ impl Moderation {
             )
             .await?;
         txn.commit().await?;
+        crate::jobs::notify(&self.pool, crate::interfaces::CONNECTED_BANS).await;
         crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         Ok(ban_from_row(row))
     }
@@ -730,20 +751,28 @@ impl Moderation {
     ) -> Result<(), sqlx::Error> {
         let ip_address = input.ip_address.filter(|s| !s.is_empty());
         let device_id = input.device_id.filter(|s| !s.is_empty());
-        sqlx::query(
+        // An ordinary token mint must not wake every connector.
+        let banned_device: bool = sqlx::query_scalar(
             "INSERT INTO social.player_connections (address, ip_address, device_id, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $4) \
              ON CONFLICT (address) DO UPDATE SET \
                ip_address = COALESCE(EXCLUDED.ip_address, social.player_connections.ip_address), \
                device_id = COALESCE(EXCLUDED.device_id, social.player_connections.device_id), \
-               updated_at = EXCLUDED.updated_at",
+               updated_at = EXCLUDED.updated_at
+             RETURNING $3::text IS NOT NULL AND EXISTS (
+               SELECT 1 FROM social.user_bans WHERE banned_device_id = $3
+                 AND lifted_at IS NULL AND (expires_at IS NULL OR expires_at > $4)
+             )",
         )
         .bind(&input.address)
         .bind(&ip_address)
         .bind(&device_id)
         .bind(now_utc())
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
+        if banned_device {
+            crate::jobs::notify(&self.pool, crate::interfaces::CONNECTED_BANS).await;
+        }
         Ok(())
     }
 }
@@ -980,6 +1009,28 @@ pub struct UpsertPlayerConnection {
 
 #[async_trait::async_trait]
 impl super::BanStatus for Moderation {
+    async fn ban_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, crate::AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "WITH active AS NOT MATERIALIZED (
+                SELECT banned_address, banned_device_id FROM social.user_bans
+                WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+             )
+             SELECT banned_address FROM active WHERE banned_address = ANY($1::text[])
+             UNION ALL
+             SELECT address FROM social.player_connections
+             WHERE address = ANY($1::text[]) AND NULLIF(device_id, '') IN
+                 (SELECT banned_device_id FROM active WHERE banned_device_id IS NOT NULL)",
+        )
+        .bind(wallets)
+        .bind(now_utc())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| crate::AuthorityNotEstablished::store_unavailable("social.user_bans", &e))
+    }
+
     async fn ban(
         &self,
         actor: &Address,

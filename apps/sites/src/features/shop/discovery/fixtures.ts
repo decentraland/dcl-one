@@ -190,6 +190,19 @@ export function catalogRow(row: UnifiedListingRaw, onSale = true): RawCollection
   };
 }
 
+/** A `/v2/catalog` row of an item on Ethereum: nobody sells it new, and its cheapest copy on sale costs `mana`. */
+export function ethereumRow(itemId: string, name: string, mana: number | null) {
+  const wei = mana === null ? null : `${mana}${"0".repeat(18)}`;
+  return {
+    ...catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", itemId, name }, false),
+    price: "0",
+    minListingPrice: wei,
+    maxListingPrice: wei,
+    ...(wei ? { minListingPriceCurrency: "MANA", maxListingPriceCurrency: "MANA" } : {}),
+    listings: wei ? 1 : 0,
+  };
+}
+
 export const COLLECTION_META = { contractAddress: COLLECTION, name: "Nacho Collection", creator: CREATOR, size: 3, isOnSale: true, chainId: 137, network: "MATIC" };
 
 export const ITEM_META = {
@@ -262,6 +275,8 @@ export function defaultAnswers(): Record<string, (url: URL) => unknown> {
       const rows = [PRIMARY_WEARABLE, STORE_EMOTE, L1_MINT].map((r) => catalogRow(r, onSale !== "false"));
       return { data: rows, total: rows.length };
     },
+    // No item on Ethereum has a copy on sale.
+    "/v2/catalog": () => ({ data: [], total: 0 }),
     "/v3/catalog/trending": () => ({ data: [PRIMARY_WEARABLE, STORE_EMOTE] }),
     "/v3/catalog/related": () => ({ data: [STORE_EMOTE] }),
     "/v3/catalog/suggested": () => ({ data: [], personalized: false, algorithm: "fixture" }),
@@ -298,7 +313,8 @@ export function catalogTransport(scenario: CatalogScenario = "ok", overrides: Ca
     if (scenario === "loading") return new Promise<never>(() => {});
     if (scenario === "error") return { status: 500, body: JSON.stringify({ error: "boom" }) };
     if (scenario === "outage") return { status: 503, body: OUTAGE_BODY };
-    const answer = answers[path];
+    // No token is reported unless a test says so: the path names the token, so it has no default of its own.
+    const answer = answers[path] ?? (path.startsWith("/v1/reported-tokens/") ? { ok: true, data: { reported: false } } : undefined);
     if (answer === undefined) return { status: 404, body: JSON.stringify({ error: `no fixture for ${path}` }) };
     if (scenario === "empty") return { status: 200, body: JSON.stringify(path.endsWith("/suggested") ? { data: [], personalized: false } : { data: [], total: 0 }) };
     // An answer may be a promise: a test holds a read open to see the page before it lands.

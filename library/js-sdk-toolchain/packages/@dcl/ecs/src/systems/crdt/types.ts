@@ -197,7 +197,11 @@ export type NativeReceiving = {
    * entity it has not been told this of, so the first for any entity is handed back.
    */
   used(entity: number): void
-  /** `entity` is no longer in use, nor is any earlier version of it. */
+  /**
+   * `entity` is no longer in use, nor is any earlier version of it. It is also said of an entity
+   * in use whose messages are to be handed back from now on: one whose timestamps the engine has
+   * as other ones than the core, because it is, or was, a child of an entity peers know of.
+   */
   removed(entity: number): void
   /**
    * Go on through what has arrived. A number: that many of the messages `mark` counted come

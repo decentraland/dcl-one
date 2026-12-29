@@ -15,11 +15,9 @@ way the mirror's upsert does; the `event_moderation` row stays and is inert
 for a local event. A local event this node has edited since (an
 `explore.events_local` row) is never overwritten by a re-run.
 
-With `EVENTS_MIRROR_UPSTREAM=true` after the import, the mirror keeps
-adding events created upstream later as `'upstream'` rows; the next
-`run events --since last` converts them. At cutover, set
-`EVENTS_MIRROR_UPSTREAM=false`. Omitting it under `NODE_POSTURE=mirror` restores
-the upstream.
+Use `run events --since last` to pick up events created after the initial
+import. Current servers do not poll the upstream. Stop older importers before
+the final import.
 
 ## Steps
 
@@ -34,7 +32,7 @@ the upstream.
 
 Notes:
 
-- The recurrence worker sets `explore.event.recurrence_checked_at` locally. An imported event starts with a NULL check time.
+- The recurrence worker sets `explore.event.recurrence_checked_at` locally. Each import of an event writes its ten source dates and clears the check time, so the worker extends them near their end, also after a second import.
 
 - `raw.total_attendees` is 0 and `raw.latest_attendees` is empty: the RSVPs
   become local rows, which the read path counts on top of the preview.
@@ -54,20 +52,21 @@ Notes:
   Do not infer ownership from payload shape. Without that evidence, historical
   cancellation coverage remains unverified and activation is not ready.
 - Posters on the upstream bucket (`events-assets-<hex>.decentraland.*/poster[-vertical]/<file>`)
-  become `/poster[-vertical]/<file>`, the path local writes store. The poster
-  bytes are not in the database. The node reads them through from
-  `EVENTS_POSTER_UPSTREAM_URL` only while `EVENTS_MIRROR_UPSTREAM` is on, so
-  `migrate.py blobs events` copies every poster the node's events name, as that
-  path or as the production bucket's full URL a mirror-written row keeps, from
-  the bucket into the store and indexes it in `explore.poster` (`origin =
-  'upstream'`, as the read-through writes it). A local upload stays; an
-  upstream row whose blob the store lacks is copied again and repointed. A
-  poster the bucket no longer holds is reported and stays unindexed (404, as
-  the read-through answers). The copy reads the bucket directly, so it also
-  runs with the mirror off: run it after each `run events` and before events
-  API traffic switches to the node (`services/catalyst/docs/events.md`,
-  "Cutover by import"); `blobs events --verify` lists named posters not
-  indexed or whose blob the store lacks.
+  become `/poster[-vertical]/<file>`, the path local writes store. Retain the
+  original URL in the export so you can identify the source bucket after
+  normalization. If several buckets supply the same path, compare their bytes
+  and resolve any conflict before importing.
+  `EVENTS_POSTER_UPSTREAM_URL` controls fallback independently of
+  `EVENTS_MIRROR_UPSTREAM`. Set the URL to an empty string during verification
+  so a request cannot fetch a missing poster from another server.
+- Run `migrate.py blobs events` after each `run events` and before routing
+  traffic to the node. It reads the source directly and indexes the files in
+  `explore.poster` with `origin = 'upstream'`. It preserves local uploads and
+  repairs upstream entries whose files are missing. For multiple approved
+  buckets, assemble one export by path and use `--from-dir`. A missing source
+  file leaves a new path unindexed. Run `blobs events --verify` to find named
+  posters without an index entry or a stored file. See
+  `services/catalyst/docs/events.md`, “Cutover by import”.
 - `deleted_at` is `timestamp` (UTC) upstream; the other event and schedule
   timestamps are `timestamptz`. `profile_settings.created_at/updated_at` are
   `timestamp` (gatsby `Type.TimeStampTZ`) and are read as UTC.

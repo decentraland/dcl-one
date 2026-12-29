@@ -188,6 +188,29 @@ function SingleDropdownDemo({
   )
 }
 
+const plots = Array.from({ length: 24 }, (_, index) => ({
+  value: `plot-${index + 1}`,
+  label: `Plot ${index + 1}`
+}))
+
+function CompactDropdownDemo() {
+  const [value, setValue] = useState<string | null>('plot-3')
+  return (
+    <div className={layout.field}>
+      <Dropdown
+        variant="white"
+        size="compact"
+        label="Plot"
+        labelHidden
+        placeholder="Select an option"
+        options={plots}
+        value={value}
+        onChange={setValue}
+      />
+    </div>
+  )
+}
+
 const languages = [
   { code: 'en', label: 'English', flag: flagEn },
   { code: 'es', label: 'Español', flag: flagEs },
@@ -265,7 +288,7 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
     },
     {
       id: 'details',
-      title: 'Hint, description, counter and suffix',
+      title: 'Hint, description, counter, suffix and date',
       render: () => (
         <div className={layout.stack}>
           <div className={layout.field}>
@@ -279,6 +302,9 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
           </div>
           <div className={layout.field}>
             <Input label="Price" defaultValue="12" suffix="MANA" />
+          </div>
+          <div className={layout.field}>
+            <Input label="Expiration date" type="date" defaultValue="2027-01-24" />
           </div>
         </div>
       )
@@ -371,7 +397,7 @@ function StartingDayDemo() {
         previousMonth: 'Previous month',
         nextMonth: 'Next month',
         keyboardHint:
-          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
+          'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.'
       }}
       onSelect={setValue}
     />
@@ -1017,13 +1043,14 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'states',
-        title: 'Off, on, disabled and hidden label',
+        title: 'Off, on, disabled, hidden label and a label in capitals',
         render: () => (
           <div className={layout.stack}>
             <Switch label="Notifications" />
             <Switch label="Background music" defaultChecked />
             <Switch label="Unavailable" disabled />
             <Switch label="Voice chat" labelHidden defaultChecked />
+            <Switch label="Voice streaming" labelStyle="caps" />
           </div>
         )
       },
@@ -1364,6 +1391,13 @@ export const formEntries: GalleryEntry[] = [
             description="The network the purchase settles on."
           />
         )
+      },
+      {
+        id: 'white-compact',
+        title:
+          'White, compact, with more options than its panel holds (the Explorer profile editor)',
+        note: "Not in the design system: a 36px trigger in regular type for a dense form. Its panel is the White dropdown-panel, whose options scroll beside the dark Scrollbar at size sm, 4px from the panel's edge.",
+        render: () => <CompactDropdownDemo />
       },
       {
         id: 'semi-transparent',

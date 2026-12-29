@@ -86,6 +86,29 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
+  it("draws a received request as a card of separate controls: the member's profile, REJECT, ACCEPT and the menu", async () => {
+    renderPage({
+      list: [community({ id: 'c8', name: 'Mine', role: 'owner' })],
+      invites: invites({ requestsReceived: [{ community: community({ id: 'c8', name: 'Mine', role: 'owner' }), requests: [person(1, { hasClaimedName: true })], total: 1 }] })
+    })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    const profile = screen.getByRole('button', { name: "View Person1's profile" })
+    const card = profile.parentElement!
+    // the picture is the shared 48px ProfilePic, decoration beside the name
+    expect(profile.querySelector('[data-size="48"]')).not.toBeNull()
+    expect(within(card).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual(["View Person1's profile", 'REJECT', 'ACCEPT', 'More options for Person1'])
+    // no control sits inside another
+    expect(card.querySelector('button button')).toBeNull()
+    const menu = within(card).getByRole('button', { name: 'More options for Person1' })
+    expect(menu).toHaveAttribute('aria-haspopup', 'menu')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveAttribute('data-square', 'md')
+    expect(menu).toHaveAttribute('data-variant', 'transparentLight')
+    await userEvent.click(menu)
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('focuses Reject before Accept on an invitation card', async () => {
     renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
@@ -93,6 +116,7 @@ describe('the browser’s Invites & Requests', () => {
 
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveTextContent('Reject')
     await userEvent.tab()
     expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
   })
@@ -103,10 +127,10 @@ describe('the browser’s Invites & Requests', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Accept invite' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
     await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
-    expect(screen.getByText('Are you sure you want to delete your invitation to the [Invited] Community?')).toBeInTheDocument()
-    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to the [Invited] Community?' }).querySelector('[data-rim] img')).not.toBeNull()
+    expect(screen.getByText('Are you sure you want to delete your invitation to Invited?')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to Invited?' }).querySelector('img[data-rim]')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'rejected')
   })
 
@@ -190,7 +214,7 @@ describe("the community card's invite and Members sections", () => {
     await userEvent.click(screen.getByRole('button', { name: 'ACCEPT INVITE' }))
     expect(p.onAcceptInvite).toHaveBeenCalledWith('c3', 'i3')
     await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(p.onRejectInvite).toHaveBeenCalledWith('c3', 'i3')
   })
 
@@ -337,11 +361,15 @@ describe('the session’s invites and requests', () => {
     expect(h.driver.sentOf('getCommunityMemberSection')).toEqual([{ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 1 }])
     act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4 }))
     expect(h.session().communities.pendingCount).toBe(4)
-    act(() => h.driver.emit(invites({ failed: ['invites'] })))
+    act(() => h.driver.emit(invites({ failed: ['invites'], partial: true })))
     expect(await screen.findByText(INVITES_LOAD_ERROR.invites)).toBeInTheDocument()
     expect(h.session().communities.invites?.invites).toEqual([])
-    // the full read sets the counter too
-    expect(h.session().communities.pendingCount).toBe(0)
+    // a list that could not be read leaves the counter as it was; a full read sets it
+    expect(h.session().communities.pendingCount).toBe(4)
+    act(() => h.driver.emit(invites({ invites: [community({ id: 'c3' })], partial: true })))
+    expect(h.session().communities.pendingCount).toBe(4)
+    act(() => h.driver.emit(invites({ invites: [community({ id: 'c3' })], failed: ['requestsSent'] })))
+    expect(h.session().communities.pendingCount).toBe(1)
     act(() => h.driver.emit({ kind: 'communityInviteSent', id: 'c8', address: '0xa', ok: true }))
     expect(await screen.findByText(INVITE_SENT)).toBeInTheDocument()
   })
@@ -350,8 +378,12 @@ describe('the session’s invites and requests', () => {
     const h = renderSession()
     await enterAsGuest(h)
     expect(h.session().communities.requestsReceived).toEqual({})
-    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c8: 3, c9: 0 } }))
-    expect(h.session().communities.requestsReceived).toEqual({ c8: 3, c9: 0 })
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c7: 1, c8: 3 } }))
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', count: 4, received: { c8: 4, c9: 0 } }))
+    expect(h.session().communities.requestsReceived).toEqual({ c8: 4, c9: 0 })
+    // a count that failed leaves what is known
+    act(() => h.driver.emit({ kind: 'communityInvitesCount', received: { c8: 3 } }))
+    expect(h.session().communities).toMatchObject({ pendingCount: 4, requestsReceived: { c8: 3, c9: 0 } })
     // the section lists only the communities with requests
     act(() => h.driver.emit(invites({ requestsReceived: [{ community: community({ id: 'c9', role: 'owner' }), requests: [person(1)], total: 1 }] })))
     expect(h.session().communities.requestsReceived).toEqual({ c9: 1 })

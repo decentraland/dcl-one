@@ -75,6 +75,11 @@ describe('summarizeCollections', () => {
     expect(summarizeCollections(list)).toEqual({ counts, linkedTotal: 2 })
   })
 
+  it('leaves the linked total unknown while the node cannot tell the linked collections', () => {
+    const list = { results: [], total: 10, limit: 1, page: 1, pages: 10, counts, isLinkedUnavailable: true }
+    expect(summarizeCollections(list)).toEqual({ counts })
+  })
+
   it('has nothing to summarize without counts', () => {
     expect(summarizeCollections({ results: [], total: 0, limit: 1, page: 1, pages: 0 })).toBeUndefined()
   })

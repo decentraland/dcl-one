@@ -26,11 +26,12 @@
 //! than a revert) is a failure of that contract, never "nothing owned", and
 //! is remembered `FAILED_TTL`. The dedicated routes and the by-owner list
 //! answer it with the old lambdas' 502 `FetcherError`; the explorer leaves
-//! that contract's items out (`OnFailure`). The NFT worker answers as the
+//! that contract's items out (`OnFailure`). A provider whose items could not
+//! be read is a failure of the same kind. The NFT worker answers as the
 //! old fetcher read it: a non-2xx answer reports nothing for that network,
 //! a transport failure or an unreadable body is a failure.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,6 +46,8 @@ use serde_json::{Value, json};
 use crate::content::queries::{
     active_entity_docs_by_pointers, active_entity_docs_by_prefix, retain_non_denylisted,
 };
+use crate::content::validator::synced::checks_item;
+use crate::db::read_scope;
 use crate::shared::cache::TtlMap;
 use crate::shared::query_params::{
     JsPagination, parse_pagination_js, parse_query_string, qs_get_array, qs_get_string,
@@ -57,9 +60,10 @@ use super::{MarketplaceState, SharedState, bad_request};
 
 const COLLECTION_ENTITIES_TTL: Duration = Duration::from_secs(300);
 const OWNED_TTL: Duration = Duration::from_secs(60);
-/// A holdings read that failed is answered from memory this long, so a
-/// burst of requests does not ask the failing endpoint again.
-const FAILED_TTL: Duration = Duration::from_secs(5);
+/// A holdings or items read that failed is answered from memory this long, so
+/// a burst of requests does not repeat it. A test ends it itself
+/// ([`Caches::forget_failures`]).
+const FAILED_TTL: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 5 });
 const OWNED_MAX_ENTRIES: usize = 4096;
 
 sol! {
@@ -96,6 +100,14 @@ const MULTICALLS_PER_REQUEST: usize = 4;
 const RPC_BATCH: usize = 50;
 const CONTRACT_LEG_CONCURRENCY: usize = 8;
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// The same for a check of worn items whose reader does without an answer
+/// ([`Unchecked::Shown`]).
+const WORN_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+/// A check of worn items that ends without an answer after this long keeps
+/// such readers from asking its network again for `UNANSWERED_TTL`.
+const SLOW_CHECK: Duration = Duration::from_secs(2);
+/// A test ends it itself ([`Caches::forget_failures`]).
+const UNANSWERED_TTL: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 15 });
 const RPC_BODY_CAP: usize = 16 * 1024 * 1024;
 /// A JSON-RPC answer quoted in an error is cut to this many bytes.
 const ERROR_TEXT_CAP: usize = 512;
@@ -106,21 +118,44 @@ type OwnedKey = (String, String, u64);
 /// why they could not be read.
 type ContractRead = (String, Result<Vec<String>, String>);
 
-/// The third-party readers' memo: each provider's mapped entities (5 min),
-/// the owner's tokens per network (60 s, a failed read `FAILED_TTL`).
+/// Why a provider's items could not be read, and the cut that read met.
+type UnreadItems = (Arc<str>, Option<read_scope::SharedCut>);
+
+/// The third-party readers' memo: each provider's mapped entities (5 min) and
+/// the owner's tokens per network (60 s); a failed read of either `FAILED_TTL`.
 pub struct Caches {
     collection_entities: TtlMap<String, Arc<Vec<Value>>>,
+    unread_entities: TtlMap<String, UnreadItems>,
     owned: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
     failed: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
+    /// Networks whose last check of worn items was slow and had no answer.
+    unanswered: TtlMap<String, ()>,
 }
 
 impl Default for Caches {
     fn default() -> Self {
         Self {
             collection_entities: TtlMap::bounded(COLLECTION_ENTITIES_TTL, 256),
+            unread_entities: TtlMap::bounded(FAILED_TTL, 256),
             owned: TtlMap::bounded(OWNED_TTL, OWNED_MAX_ENTRIES),
             failed: TtlMap::bounded(FAILED_TTL, OWNED_MAX_ENTRIES),
+            unanswered: TtlMap::new(UNANSWERED_TTL),
         }
+    }
+}
+
+#[cfg(test)]
+impl Caches {
+    /// Ends every [`FAILED_TTL`] and [`UNANSWERED_TTL`] at once.
+    pub(super) fn forget_failures(&self) {
+        self.unread_entities.clear();
+        self.failed.clear();
+        self.unanswered.clear();
+    }
+
+    /// Reads every provider's items again.
+    pub(super) fn forget_items(&self) {
+        self.collection_entities.clear();
     }
 }
 
@@ -722,15 +757,28 @@ struct RpcCall {
     data: Bytes,
 }
 
-/// `eth_call` each call at `latest`. A call the node answers with a revert
-/// is `None`, as the old checkers read a missing `result` as not owned; any
-/// other JSON-RPC error (a rate limit such as -32005, a node timeout) fails
-/// the batch.
+/// [`eth_call_each`], where a call's error fails the batch.
 async fn eth_call_batch(
     state: &MarketplaceState,
     rpc: &str,
     calls: &[RpcCall],
 ) -> Result<Vec<Option<Bytes>>, String> {
+    eth_call_each(state, rpc, calls, RPC_TIMEOUT)
+        .await?
+        .into_iter()
+        .collect()
+}
+
+/// `eth_call` each call at `latest`. A call the node answers with a revert
+/// is `None`, as the old checkers read a missing `result` as not owned; any
+/// other JSON-RPC error (a rate limit such as -32005, a node timeout), or a
+/// result that is not data, is that call's error.
+async fn eth_call_each(
+    state: &MarketplaceState,
+    rpc: &str,
+    calls: &[RpcCall],
+    timeout: Duration,
+) -> Result<Vec<Result<Option<Bytes>, String>>, String> {
     let requests: Vec<(&str, Value)> = calls
         .iter()
         .map(|c| {
@@ -740,28 +788,28 @@ async fn eth_call_batch(
             )
         })
         .collect();
-    rpc_batch(state, rpc, &requests)
+    Ok(rpc_batch(state, rpc, &requests, timeout)
         .await?
         .into_iter()
         .map(|answer| match answer {
-            Ok(result) => Ok(result
+            Ok(result) => result
                 .as_str()
                 .and_then(|h| hex::decode(h.trim_start_matches("0x")).ok())
-                .map(Bytes::from)),
+                .map(|data| Some(Bytes::from(data)))
+                .ok_or_else(|| format!("eth_call: answered {}", clipped(&result.to_string()))),
             Err(error) if is_revert(&error) => Ok(None),
             Err(error) => Err(format!("eth_call: {}", clipped(&error.to_string()))),
         })
-        .collect()
+        .collect())
 }
 
-/// A JSON-RPC error that is the call reverting: code 3, or the `execution
-/// reverted` message nodes answer with -32000.
+/// A JSON-RPC error that is the called contract's own failure, as the node
+/// words it, or any that names a revert.
 fn is_revert(error: &Value) -> bool {
-    error.get("code").and_then(Value::as_i64) == Some(3)
-        || error
-            .get("message")
-            .and_then(Value::as_str)
-            .is_some_and(|m| m.to_ascii_lowercase().contains("revert"))
+    let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    crate::auth::rpc_validator::is_revert(code, message)
+        || message.to_ascii_lowercase().contains("revert")
 }
 
 /// `text` cut to `ERROR_TEXT_CAP` bytes, for an error or a log line.
@@ -784,6 +832,7 @@ async fn rpc_batch(
     state: &MarketplaceState,
     rpc: &str,
     requests: &[(&str, Value)],
+    timeout: Duration,
 ) -> Result<Vec<Result<Value, Value>>, String> {
     if !state.upstream_allowed(rpc) {
         return Err("the RPC endpoint is not a publicly routable http(s) URL".to_string());
@@ -801,7 +850,7 @@ async fn rpc_batch(
         let resp = state
             .http
             .post(rpc)
-            .timeout(RPC_TIMEOUT)
+            .timeout(timeout)
             .json(&body)
             .send()
             .await
@@ -831,12 +880,12 @@ async fn rpc_batch(
             if idx < base || idx >= base + chunk.len() {
                 continue;
             }
-            out[idx] = Some(match item.get("result") {
-                Some(result) => Ok(result.clone()),
-                None => Err(item
-                    .get("error")
-                    .cloned()
-                    .unwrap_or_else(|| json!("no result"))),
+            // Some nodes send `"result": null` beside the error.
+            let error = item.get("error").filter(|error| !error.is_null());
+            out[idx] = Some(match (error, item.get("result")) {
+                (Some(error), _) => Err(error.clone()),
+                (None, Some(result)) => Ok(result.clone()),
+                (None, None) => Err(json!("no result")),
             });
         }
     }
@@ -932,12 +981,13 @@ impl TpwElement {
     }
 }
 
-/// What a holdings read does with a provider contract it could not read.
+/// What a holdings read does with a provider contract, or a provider's items,
+/// it could not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnFailure {
     /// Fail the whole read: the dedicated routes' 502 `FetcherError`.
     Fail,
-    /// Leave that contract's items out (logged): the explorer.
+    /// Leave those items out (logged): the explorer.
     Skip,
 }
 
@@ -969,6 +1019,26 @@ impl FetchFailure {
     }
 }
 
+pub(super) enum CollectionIdError {
+    InvalidUrn,
+    WrongType,
+}
+
+/// The two Lambdas filters resolve only the first five parts. The suffix
+/// can name a collection or item and never changes the selected provider.
+pub(super) fn resolve_provider(id: &str) -> Result<String, CollectionIdError> {
+    let prefix = id
+        .match_indices(':')
+        .nth(4)
+        .map_or(id, |(end, _)| &id[..end]);
+    crate::content::validator::parse_urn(prefix)
+        .ok()
+        .flatten()
+        .ok_or(CollectionIdError::InvalidUrn)?
+        .into_third_party_name()
+        .ok_or(CollectionIdError::WrongType)
+}
+
 /// The provider name from a collection or asset URN on a supported registry network.
 pub(super) fn collection_provider(id: &str) -> Option<&str> {
     let mut parts = id.split(':');
@@ -997,9 +1067,9 @@ pub(super) fn collection_provider(id: &str) -> Option<&str> {
 /// only the provider identified by `only_provider`. A name no approved
 /// provider has is `ThirdPartyNotFound`, as the old lambdas threw; a registry
 /// index that cannot answer is the index's own failure, never an empty list.
-/// A contract that could not be read fails the fetch or is left out, per
-/// `on_failure`. An `owner` that is not an Ethereum address holds nothing
-/// (lamb2 takes any `:address`) and no holdings reader is asked.
+/// A contract or a provider's items that could not be read fail the fetch or
+/// are left out, per `on_failure`. An `owner` that is not an Ethereum address
+/// holds nothing (lamb2 takes any `:address`) and no holdings reader is asked.
 pub async fn fetch_all_third_party_wearables(
     state: &MarketplaceState,
     owner: &str,
@@ -1046,13 +1116,13 @@ pub async fn fetch_all_third_party_wearables(
                 .map(|p| p.id.as_str())
                 .collect();
             (
-                collection_entity_lists(state, hit.into_iter()).await,
+                collection_entity_lists(state, hit.into_iter(), on_failure).await?,
                 holdings,
             )
         }
         None => {
-            let lists =
-                collection_entity_lists(state, providers.iter().map(|p| p.id.as_str())).await;
+            let ids = providers.iter().map(|p| p.id.as_str());
+            let lists = collection_entity_lists(state, ids, on_failure).await?;
             let mut candidates = candidates_from_mappings(lists.iter().flat_map(|l| l.iter()));
             candidates.retain(|(network, contract), _| {
                 contracts_by_network
@@ -1170,24 +1240,54 @@ fn elements_from(lists: &[Arc<Vec<Value>>], owned_nft_urns: &[String]) -> Vec<Tp
         .collect()
 }
 
+/// The providers' items, each list kept for [`COLLECTION_ENTITIES_TTL`]. A
+/// failed read is never an empty list: it is remembered [`FAILED_TTL`], and
+/// fails the whole or leaves that provider out, per `on_failure`.
 async fn collection_entity_lists<'a>(
     state: &MarketplaceState,
     providers: impl Iterator<Item = &'a str>,
-) -> Vec<Arc<Vec<Value>>> {
-    futures::future::join_all(providers.map(|id| {
-        let id = id.to_string();
-        async move {
-            state
-                .third_party
-                .collection_entities
-                .get_or_fetch_shared(id.clone(), || async {
-                    Ok::<_, ()>(Arc::new(fetch_collection_entities(state, &id).await))
-                })
-                .await
-                .unwrap_or_default()
+    on_failure: OnFailure,
+) -> Result<Vec<Arc<Vec<Value>>>, FetchFailure> {
+    let caches = &state.third_party;
+    let reads = futures::future::join_all(providers.map(|id| async move {
+        let id = id.to_owned();
+        if let Some((error, cut)) = caches.unread_entities.get_fresh(&id) {
+            if let Some(cut) = &cut {
+                read_scope::count_shared_cut(cut);
+            }
+            return Err(error);
         }
+        let read = || async {
+            let read = async {
+                let read = fetch_collection_entities(state, &id).await;
+                read.inspect_err(|e| {
+                    read_scope::observe(e);
+                })
+            };
+            let (read, cut) = read_scope::cut_during(read).await;
+            read.map(Arc::new).map_err(|e| {
+                tracing::warn!(provider = %id, error = %e, "third-party items read failed");
+                let error: Arc<str> = format!("the items of {id}: {e}").into();
+                let unread = (error.clone(), cut);
+                caches.unread_entities.insert(id.clone(), unread);
+                error
+            })
+        };
+        caches
+            .collection_entities
+            .get_or_fetch_shared(id.clone(), read)
+            .await
     }))
-    .await
+    .await;
+    let mut lists = Vec::with_capacity(reads.len());
+    for read in reads {
+        match (read, on_failure) {
+            (Ok(list), _) => lists.push(list),
+            (Err(error), OnFailure::Fail) => return Err(FetchFailure::Fetch(error.to_string())),
+            (Err(_), OnFailure::Skip) => {}
+        }
+    }
+    Ok(lists)
 }
 
 fn has_mappings(entity: &Value) -> bool {
@@ -1200,15 +1300,15 @@ fn has_mappings(entity: &Value) -> bool {
 
 /// The provider's active entities that carry mappings, 1,000 per page in
 /// pointer order.
-async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str) -> Vec<Value> {
+async fn fetch_collection_entities(
+    state: &MarketplaceState,
+    collection_id: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
     const PAGE: i64 = 1000;
     const PAGE_CONCURRENCY: usize = 4;
     use futures::stream::StreamExt;
     // A page is short by its own length; its denylisted entities leave it after.
-    let Ok(mut first) = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await
-    else {
-        return Vec::new();
-    };
+    let mut first = active_entity_docs_by_prefix(&state.pool, collection_id, 0, PAGE).await?;
     let short = crate::market::casts::len_i64(first.entities.len()) < PAGE;
     retain_non_denylisted(&mut first.entities, &state.denylist);
     let mut out: Vec<Value> = first
@@ -1218,16 +1318,14 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
         .filter(has_mappings)
         .collect();
     if short || first.total <= PAGE {
-        return out;
+        return Ok(out);
     }
     let rest = (PAGE..first.total)
         .step_by(crate::market::casts::page(PAGE))
         .map(|offset| active_entity_docs_by_prefix(&state.pool, collection_id, offset, PAGE));
     let mut pages = futures::stream::iter(rest).buffered(PAGE_CONCURRENCY);
     while let Some(page) = pages.next().await {
-        let Ok(mut page) = page else {
-            break;
-        };
+        let mut page = page?;
         let short = crate::market::casts::len_i64(page.entities.len()) < PAGE;
         retain_non_denylisted(&mut page.entities, &state.denylist);
         out.extend(
@@ -1240,7 +1338,7 @@ async fn fetch_collection_entities(state: &MarketplaceState, collection_id: &str
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 fn tpw_passes_filter(e: &TpwElement, categories: &[String], name: &Option<String>) -> bool {
@@ -1317,10 +1415,18 @@ pub async fn user_third_party_collection_wearables(
     Path((address, collection_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let Some(provider) = collection_provider(&collection_id) else {
-        return bad_request(&format!(
-            "Invalid collection id: {collection_id} not a valid URN"
-        ));
+    let provider = match resolve_provider(&collection_id) {
+        Ok(provider) => provider,
+        Err(CollectionIdError::InvalidUrn) => {
+            return bad_request(&format!(
+                "Invalid collection id: {collection_id} not a valid URN"
+            ));
+        }
+        Err(CollectionIdError::WrongType) => {
+            return bad_request(
+                "Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN",
+            );
+        }
     };
     let (params, pagination) = match pagination_object(request.uri().query().unwrap_or("")) {
         Ok(p) => p,
@@ -1329,7 +1435,7 @@ pub async fn user_third_party_collection_wearables(
     // The fetcher's order, unsorted, as lamb2 pages it
     // (decentraland/lamb2:src/controllers/handlers/third-party-wearables-handler.ts:102-105).
     let elements =
-        match fetch_all_third_party_wearables(&state, &address, Some(provider), OnFailure::Fail)
+        match fetch_all_third_party_wearables(&state, &address, Some(&provider), OnFailure::Fail)
             .await
         {
             Ok(elements) => elements,
@@ -1479,47 +1585,96 @@ pub(crate) fn is_third_party_urn(urn: &str) -> bool {
     worn_third_party(urn).is_some()
 }
 
-/// The worn third-party URNs `owner` may keep, in the order the old lambdas
+/// What the reader does with the items the chain did not answer for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unchecked {
+    /// Shows them, so it waits `WORN_RPC_TIMEOUT` per request, and does not
+    /// ask a network that was slow a moment ago.
+    Shown,
+    /// Fails, so it always asks, and waits `RPC_TIMEOUT`.
+    Refused,
+}
+
+/// Remembers, once dropped, that `network` was slow and had no answer. A
+/// reader that stops waiting drops it too.
+struct Asking<'a> {
+    slow: &'a TtlMap<String, ()>,
+    network: &'a str,
+    since: tokio::time::Instant,
+    answered: bool,
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if !self.answered && self.since.elapsed() >= SLOW_CHECK {
+            self.slow.insert(self.network.to_string(), ());
+        }
+    }
+}
+
+/// A check of worn linked items.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// What `owner` keeps. An item the chain did not answer for is kept when
+    /// its deployment was checked for it ([`checks_item`]).
+    pub kept: Vec<String>,
+    /// Why the chain did not answer for some of them.
+    pub unanswered: Option<String>,
+}
+
+/// The worn third-party URNs `owner` may keep, each once, in the order the old lambdas
 /// answered them (`tpw-ownership-checker.ts`): the linked items whose NFT is
 /// on L1, then those on L2. A linked item is
 /// kept when its entity's mappings include the NFT and the chain confirms it
 /// (`ownerOf` is the owner, or an ERC-1155 `balanceOf` above zero); any
 /// other URN is not kept. A linked item on a network with no RPC endpoint
-/// reads as not owned (logged). `Err` when an endpoint failed.
+/// reads as not owned (logged). `Err` when the entities could not be read.
 pub async fn sanitize_third_party_urns(
     state: &MarketplaceState,
     owner: &str,
     urns: &[String],
-) -> Result<Vec<String>, String> {
+    unchecked: Unchecked,
+) -> Result<Checked, String> {
     let mut linked: Vec<(&String, LinkedItem)> = Vec::new();
-    for urn in urns {
+    let mut seen: HashSet<&String> = HashSet::new();
+    for urn in urns.iter().filter(|urn| seen.insert(*urn)) {
         if let Some(WornThirdParty::Linked(item)) = worn_third_party(urn) {
             linked.push((urn, item));
         }
     }
     let items: Vec<&LinkedItem> = linked.iter().map(|(_, item)| item).collect();
-    let owned = linked_items_owned(state, owner, &items).await?;
+    let (owned, unanswered) = linked_items_owned(state, owner, &items, unchecked).await?;
     let kept = |l1: bool| {
         linked
             .iter()
             .zip(&owned)
-            .filter(move |((_, item), owned)| item.on_l1 == l1 && **owned)
+            .filter(move |((urn, item), owned)| {
+                item.on_l1 == l1 && owned.unwrap_or_else(|| checks_item(urn))
+            })
             .map(|((urn, _), _)| (*urn).clone())
     };
-    Ok(kept(true).chain(kept(false)).collect())
+    Ok(Checked {
+        kept: kept(true).chain(kept(false)).collect(),
+        unanswered,
+    })
 }
 
-/// Per item, whether `owner` holds its NFT (`third-party-item-checker.ts`).
+/// Per item, whether `owner` holds its NFT (`None`: the chain did not
+/// answer), and why the first one was not answered.
+type Held = (Vec<Option<bool>>, Option<String>);
+
+/// Whether `owner` holds each item's NFT (`third-party-item-checker.ts`).
 async fn linked_items_owned(
     state: &MarketplaceState,
     owner: &str,
     items: &[&LinkedItem],
-) -> Result<Vec<bool>, String> {
+    unchecked: Unchecked,
+) -> Result<Held, String> {
     let Ok(owner) = Address::from_str(owner) else {
-        return Ok(vec![false; items.len()]);
+        return Ok((vec![Some(false); items.len()], None));
     };
     if items.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let mut pointers: Vec<String> = items.iter().map(|i| i.asset_urn.to_lowercase()).collect();
     pointers.sort();
@@ -1536,18 +1691,20 @@ async fn linked_items_owned(
             Some((id, e.pointer("/metadata/mappings")?.clone()))
         })
         .collect();
-    confirm_linked_items(state, owner, items, &mappings).await
+    Ok(confirm_linked_items(state, owner, items, &mappings, unchecked).await)
 }
 
-/// Per item, whether its entity's `mappings` include its NFT and the chain
-/// confirms `owner` holds it.
+/// Whether each item's entity `mappings` include its NFT and the chain
+/// confirms `owner` holds it. Only a mapped one can be left unanswered.
 async fn confirm_linked_items(
     state: &MarketplaceState,
     owner: Address,
     items: &[&LinkedItem],
     mappings: &HashMap<String, Value>,
-) -> Result<Vec<bool>, String> {
-    let mut owned = vec![false; items.len()];
+    unchecked: Unchecked,
+) -> Held {
+    let mut owned = vec![Some(false); items.len()];
+    let mut unanswered = None;
     // The mapped items, grouped by the network their NFT is on.
     let mut by_network: BTreeMap<&str, Vec<(usize, Address, U256)>> = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
@@ -1576,48 +1733,104 @@ async fn confirm_linked_items(
             );
             continue;
         };
-        let contracts: Vec<Address> = checks
-            .iter()
-            .map(|(_, c, _)| *c)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let probes: Vec<RpcCall> = contracts.iter().copied().map(erc1155_probe).collect();
-        let answers = eth_call_batch(state, &rpc, &probes).await?;
-        let erc1155: BTreeSet<Address> = contracts
-            .iter()
-            .zip(&answers)
-            .filter(|(_, answer)| decodes_1155_balance(Some(answer)))
-            .map(|(c, _)| *c)
-            .collect();
-        let calls: Vec<RpcCall> = checks
-            .iter()
-            .map(|(_, contract, id)| RpcCall {
-                to: *contract,
-                data: if erc1155.contains(contract) {
-                    IERC1155::balanceOfCall {
-                        account: owner,
-                        id: *id,
-                    }
-                    .abi_encode()
-                    .into()
-                } else {
-                    IERC721::ownerOfCall { tokenId: *id }.abi_encode().into()
-                },
-            })
-            .collect();
-        let answers = eth_call_batch(state, &rpc, &calls).await?;
-        for ((i, contract, _), answer) in checks.iter().zip(answers) {
-            owned[*i] = answer.as_ref().is_some_and(|b| {
-                if erc1155.contains(contract) {
-                    IERC1155::balanceOfCall::abi_decode_returns(b).is_ok_and(|n| !n.is_zero())
-                } else {
-                    IERC721::ownerOfCall::abi_decode_returns(b).is_ok_and(|h| h == owner)
+        let slow = &state.third_party.unanswered;
+        let was_slow = slow.get_fresh(&network.to_string()).is_some();
+        let held = if was_slow && unchecked == Unchecked::Shown {
+            Err(format!(
+                "{network}: the RPC endpoint did not answer a moment ago"
+            ))
+        } else {
+            let mut asking = Asking {
+                slow,
+                network,
+                since: tokio::time::Instant::now(),
+                answered: false,
+            };
+            let timeout = match unchecked {
+                Unchecked::Shown => WORN_RPC_TIMEOUT,
+                Unchecked::Refused => RPC_TIMEOUT,
+            };
+            let held = nfts_held(state, &rpc, owner, &checks, timeout).await;
+            asking.answered = held.is_ok();
+            held
+        };
+        let held = held.unwrap_or_else(|e| vec![Err(e); checks.len()]);
+        for ((i, _, _), held) in checks.iter().zip(held) {
+            owned[*i] = match held {
+                Ok(held) => Some(held),
+                Err(e) => {
+                    unanswered.get_or_insert(e);
+                    None
                 }
-            });
+            };
         }
     }
-    Ok(owned)
+    (owned, unanswered)
+}
+
+/// Per `(_, contract, token id)`, whether the chain behind `rpc` says `owner`
+/// holds it, or the error it answered for that contract.
+async fn nfts_held(
+    state: &MarketplaceState,
+    rpc: &str,
+    owner: Address,
+    checks: &[(usize, Address, U256)],
+    timeout: Duration,
+) -> Result<Vec<Result<bool, String>>, String> {
+    let contracts: Vec<Address> = checks
+        .iter()
+        .map(|(_, c, _)| *c)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let probes: Vec<RpcCall> = contracts.iter().copied().map(erc1155_probe).collect();
+    let answers = eth_call_each(state, rpc, &probes, timeout).await?;
+    let mut erc1155: BTreeSet<Address> = BTreeSet::new();
+    let mut unknown: BTreeMap<Address, String> = BTreeMap::new();
+    for (contract, answer) in contracts.into_iter().zip(answers) {
+        match answer {
+            Ok(answer) if decodes_1155_balance(Some(&answer)) => {
+                erc1155.insert(contract);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                unknown.insert(contract, e);
+            }
+        }
+    }
+    let calls: Vec<RpcCall> = checks
+        .iter()
+        .map(|(_, contract, id)| RpcCall {
+            to: *contract,
+            data: if erc1155.contains(contract) {
+                IERC1155::balanceOfCall {
+                    account: owner,
+                    id: *id,
+                }
+                .abi_encode()
+                .into()
+            } else {
+                IERC721::ownerOfCall { tokenId: *id }.abi_encode().into()
+            },
+        })
+        .collect();
+    let answers = eth_call_each(state, rpc, &calls, timeout).await?;
+    let held = checks
+        .iter()
+        .zip(answers)
+        .map(|((_, contract, _), answer)| {
+            if let Some(e) = unknown.get(contract) {
+                return Err(e.clone());
+            }
+            Ok(answer?.is_some_and(|b| {
+                if erc1155.contains(contract) {
+                    IERC1155::balanceOfCall::abi_decode_returns(&b).is_ok_and(|n| !n.is_zero())
+                } else {
+                    IERC721::ownerOfCall::abi_decode_returns(&b).is_ok_and(|h| h == owner)
+                }
+            }))
+        });
+    Ok(held.collect())
 }
 
 /// The old lambdas' `FetcherError` label.
@@ -1765,6 +1978,10 @@ mod tests {
     const MULTI_1155: Address = address!("0x0000000000000000000000000000000000001155");
     /// A plain ERC-721 whose multicalls the endpoint throttles (-32005).
     const THROTTLED_721: Address = address!("0x00000000000000000000000000000000000000f1");
+    /// Every call to it runs out of the node's gas.
+    const COSTLY_721: Address = address!("0x00000000000000000000000000000000000000f2");
+    /// Every call to it stops at an invalid opcode.
+    const BROKEN_721: Address = address!("0x00000000000000000000000000000000000000f3");
     /// The fake chain's head: a polygon-sized history no log scan could cover.
     const HEAD: u64 = 80_000_000;
     /// Past one request's 2,000 tokens, so the walk is paged.
@@ -1879,6 +2096,12 @@ mod tests {
                     hex::decode(p["data"].as_str().unwrap().trim_start_matches("0x")).unwrap();
                 if throttled(&data) {
                     return error(-32005, "rate limit exceeded");
+                }
+                if to == COSTLY_721 {
+                    return error(-32000, "out of gas");
+                }
+                if to == BROKEN_721 {
+                    return error(-32000, "invalid opcode: INVALID");
                 }
                 match chain_call(to, &data) {
                     Some(ret) => result(json!(ret)),
@@ -2218,8 +2441,17 @@ mod tests {
         assert!(is_revert(
             &json!({ "code": -32000, "message": "Execution Reverted: no token" })
         ));
+        assert!(is_revert(
+            &json!({ "code": -32000, "message": "invalid opcode: INVALID" })
+        ));
+        assert!(is_revert(
+            &json!({ "code": -32015, "message": "VM execution error." })
+        ));
         assert!(!is_revert(
             &json!({ "code": -32005, "message": "rate limit exceeded" })
+        ));
+        assert!(!is_revert(
+            &json!({ "code": -32000, "message": "out of gas" })
         ));
     }
 
@@ -2240,15 +2472,203 @@ mod tests {
         .collect();
         let state = state_with(with_rpcs(""));
         assert_eq!(
-            confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
-            Ok(vec![false])
+            confirm_linked_items(&state, OWNER, &[&item], &mappings, Unchecked::Shown).await,
+            (vec![Some(false)], None)
         );
         let (rpc, _) = serve_chain().await;
         let state = state_with(with_rpcs(&format!("80002={rpc}")));
         assert_eq!(
-            confirm_linked_items(&state, OWNER, &[&item], &mappings).await,
-            Ok(vec![true])
+            confirm_linked_items(&state, OWNER, &[&item], &mappings, Unchecked::Shown).await,
+            (vec![Some(true)], None)
         );
+    }
+
+    /// Items of `contracts` on Amoy, token 7, each mapped by its entity.
+    fn linked_to(contracts: &[Address]) -> (Vec<LinkedItem>, HashMap<String, Value>) {
+        let items: Vec<LinkedItem> = contracts
+            .iter()
+            .map(|contract| LinkedItem {
+                asset_urn: format!("urn:decentraland:amoy:collections-thirdparty:tp:c1:{contract}"),
+                network: "amoy".into(),
+                contract: contract.to_string().to_lowercase(),
+                token_id: "7".into(),
+                on_l1: false,
+            })
+            .collect();
+        let mappings = items
+            .iter()
+            .map(|item| {
+                let any = json!({ "amoy": { item.contract.clone(): [{ "type": "any" }] } });
+                (item.asset_urn.clone(), any)
+            })
+            .collect();
+        (items, mappings)
+    }
+
+    /// A contract that fails on its own terms holds nothing, and one the node
+    /// has no answer for leaves only its own item unanswered.
+    #[tokio::test]
+    async fn a_contract_without_an_answer_leaves_the_others_checked() {
+        let (rpc, _) = serve_chain().await;
+        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        let (items, mappings) = linked_to(&[COSTLY_721, PLAIN_721, BROKEN_721, EMPTY_721]);
+        let items: Vec<&LinkedItem> = items.iter().collect();
+        let (owned, unanswered) =
+            confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown).await;
+        assert_eq!(owned, [None, Some(true), Some(false), Some(true)]);
+        assert!(unanswered.is_some_and(|e| e.contains("out of gas")));
+    }
+
+    /// The first check waits for a silent endpoint, the next ones do not,
+    /// unless their reader has no use for an item that was not checked.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_endpoint_is_waited_for_once() {
+        use axum::routing::post;
+        let silent = post(async || std::future::pending::<()>().await);
+        let rpc = serve(axum::Router::new().route("/", silent)).await;
+        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        let (items, mappings) = linked_to(&[PLAIN_721]);
+        let items: Vec<&LinkedItem> = items.iter().collect();
+        for (unchecked, waits) in [
+            (Unchecked::Shown, WORN_RPC_TIMEOUT),
+            (Unchecked::Shown, Duration::ZERO),
+            (Unchecked::Refused, RPC_TIMEOUT),
+        ] {
+            let asked = tokio::time::Instant::now();
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, unchecked).await;
+            assert_eq!(owned, [None]);
+            assert!(unanswered.is_some());
+            assert_eq!(asked.elapsed().as_secs(), waits.as_secs());
+        }
+    }
+
+    /// A check that failed late, or whose reader left, is not made again at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_check_without_an_answer_is_not_repeated() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        let late = post(async || {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            StatusCode::GATEWAY_TIMEOUT
+        });
+        let rpc = serve(axum::Router::new().route("/", late)).await;
+        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        let (items, mappings) = linked_to(&[PLAIN_721]);
+        let items: Vec<&LinkedItem> = items.iter().collect();
+        for (patience, ends) in [(3, false), (60, true)] {
+            state.third_party.forget_failures();
+            let check = || confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown);
+            let first = tokio::time::timeout(Duration::from_secs(patience), check()).await;
+            assert_eq!(first.is_ok(), ends);
+            let asked = tokio::time::Instant::now();
+            assert_eq!(check().await.0, [None]);
+            assert_eq!(asked.elapsed(), Duration::ZERO, "after {patience} s");
+        }
+    }
+
+    /// Neither an error beside a null `result` nor a null alone says that the
+    /// item is not owned.
+    #[tokio::test]
+    async fn a_null_result_is_no_answer() {
+        use axum::routing::post;
+        let limited = json!({ "code": -32005, "message": "limit exceeded" });
+        for error in [limited, Value::Null] {
+            let null = post(async move |axum::Json(calls): axum::Json<Vec<Value>>| {
+                let answers = calls
+                    .iter()
+                    .map(|call| json!({ "id": call["id"], "result": null, "error": error }));
+                axum::Json(answers.collect::<Vec<_>>())
+            });
+            let rpc = serve(axum::Router::new().route("/", null)).await;
+            let state = state_with(with_rpcs(&format!("80002={rpc}")));
+            let (items, mappings) = linked_to(&[PLAIN_721]);
+            let items: Vec<&LinkedItem> = items.iter().collect();
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown).await;
+            assert_eq!(owned, [None]);
+            assert!(unanswered.is_some());
+        }
+    }
+
+    /// An endpoint that refuses at once costs no wait, so every check asks it.
+    #[tokio::test]
+    async fn a_refusing_endpoint_is_asked_every_time() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let posts = Arc::new(AtomicUsize::new(0));
+        let counted = posts.clone();
+        let refuse = post(async move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            StatusCode::TOO_MANY_REQUESTS
+        });
+        let rpc = serve(axum::Router::new().route("/", refuse)).await;
+        let state = state_with(with_rpcs(&format!("80002={rpc}")));
+        let (items, mappings) = linked_to(&[PLAIN_721]);
+        let items: Vec<&LinkedItem> = items.iter().collect();
+        for asked in 1..=2 {
+            let (owned, unanswered) =
+                confirm_linked_items(&state, OWNER, &items, &mappings, Unchecked::Shown).await;
+            assert_eq!(owned, [None]);
+            assert!(unanswered.is_some());
+            assert_eq!(posts.load(Ordering::SeqCst), asked);
+        }
+    }
+
+    /// Without the items' entities nothing says what they are mapped to, so
+    /// the check itself fails.
+    #[tokio::test]
+    async fn worn_items_whose_entities_cannot_be_read_fail_the_check() {
+        let state = state_with(crate::market::Settings::for_tests());
+        let worn = format!(
+            "urn:decentraland:amoy:collections-thirdparty:tp:c1:hat:amoy:{}:7",
+            PLAIN_721.to_string().to_lowercase()
+        );
+        let checked =
+            sanitize_third_party_urns(&state, &OWNER.to_string(), &[worn], Unchecked::Shown).await;
+        assert!(checked.is_err_and(|e| e.starts_with("third-party item entities")));
+    }
+
+    /// A linked item worn more than once is asked and answered once, in the order first worn.
+    #[tokio::test]
+    async fn a_repeated_linked_item_is_checked_once() {
+        let (rpc, posts) = serve_chain().await;
+        let settings = with_rpcs(&format!("80002={rpc}"));
+        let Some(state) = crate::market::tests::support::state_with_db(settings).await else {
+            return;
+        };
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let asset = |item: &str| {
+            let tag = uuid::Uuid::new_v4().simple().to_string();
+            format!("urn:decentraland:amoy:collections-thirdparty:tp:c{tag}:{item}")
+        };
+        let contract = PLAIN_721.to_string().to_lowercase();
+        let (hat, shoes) = (asset("hat"), asset("shoes"));
+        for urn in [&hat, &shoes] {
+            crate::market::lambdas_tests::deploy(
+                &state.pool,
+                &format!("bafy{urn}"),
+                "wearable",
+                urn,
+                json!({ "id": urn, "mappings": { "amoy": { &contract: [{ "type": "any" }] } } }),
+                &[],
+            )
+            .await;
+        }
+        let worn = |asset: &str| format!("{asset}:amoy:{contract}:7");
+        let urns: Vec<String> = (0..60).flat_map(|_| [worn(&shoes), worn(&hat)]).collect();
+        let kept =
+            sanitize_third_party_urns(&state, &OWNER.to_string(), &urns, Unchecked::Shown).await;
+        let all = Checked {
+            kept: vec![worn(&shoes), worn(&hat)],
+            unanswered: None,
+        };
+        assert_eq!(kept, Ok(all));
+        // One batch of probes and one of owners.
+        assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

@@ -19,7 +19,17 @@ import { setViewportElement } from '../../lib/logic/viewport-rect';
 import { snapPositionValue } from '../../lib/babylon/decentraland/snap-manager';
 import { ROOT } from '../../lib/sdk/tree';
 import type { CustomAsset } from '../../lib/logic/catalog';
-import { getAssetById, isFileOnly, isGround, isSmart, type Asset } from '../../lib/logic/catalog';
+import {
+  COMPOSITE_PATH,
+  getVersionedCompositePath,
+  getAssetById,
+  isFileOnly,
+  isGround,
+  isSmart,
+  type Asset,
+} from '../../lib/logic/catalog';
+import { hasOutdatedCopies } from '../../lib/sdk/smart-item-updates';
+import { getDataLayerInterface } from '../../redux/data-layer';
 import { useImportAssetToFilesystem } from '../../hooks/useImportAssetToFilesystem';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
@@ -59,6 +69,7 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
+import { groundHeightAt, raycastGround } from '../../lib/logic/ground';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
 import {
@@ -74,6 +85,7 @@ import { TransformInput } from './TransformInput';
 import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
+import { EditorToolOverlay } from '../EditorTools';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -256,9 +268,14 @@ const Renderer: React.FC = () => {
             y: -(((clientOffset.y - rect.top) / rect.height) * 2 - 1),
           }
         : undefined;
-    const point = (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
+    const ray = (await sdk!.renderer.getPointerRay?.(ndc)) ?? null;
+    const hit = ray ? raycastGround(ray) : null;
+    const point = hit ?? (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
     // Plain {x,y,z} throughout — no Babylon Vector3, so this works for any renderer.
-    return snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
+    const snapped = snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
+    // Snapping moves the item off the hit, so it stands on the ground where it lands.
+    const ground = groundHeightAt(snapped.x, snapped.z);
+    return { ...snapped, y: ground === null ? 0 : fixedNumber(ground) };
   };
 
   const addAsset = async (
@@ -305,6 +322,15 @@ const Renderer: React.FC = () => {
     canvasRef.current?.focus();
   };
 
+  // See `hasOutdatedCopies`: the composite in the folder belongs to the older copies.
+  const getCompositeRename = async (asset: Asset) => {
+    const dataLayer = getDataLayerInterface();
+    if (!sdk || !dataLayer || asset.version === undefined) return undefined;
+    if (!(await hasOutdatedCopies(sdk.engine, dataLayer, asset))) return undefined;
+    const compositePath = getVersionedCompositePath(asset.version);
+    return (path: string) => (path === COMPOSITE_PATH ? compositePath : path);
+  };
+
   const importCustomAsset = async (asset: CustomAsset) => {
     const position = await getDropPosition();
     const result = await importCustomAssetToFilesystem(asset);
@@ -347,7 +373,9 @@ const Renderer: React.FC = () => {
     const position = await getDropPosition();
 
     setIsLoading(true);
-    const result = await importCatalogAssetToFilesystem(asset);
+    const result = await importCatalogAssetToFilesystem(asset, {
+      renameContent: await getCompositeRename(asset),
+    });
     if (!isMounted()) return;
     setIsLoading(false);
 
@@ -389,8 +417,10 @@ const Renderer: React.FC = () => {
     if (kind === 'image') position.y += 0.5;
 
     setIsLoading(true);
+    const renameContent = await getCompositeRename(template);
     const result = await importCatalogAssetToFilesystem(template, {
       skipContent: path => isTemplateMedia(kind, path),
+      renameContent,
     });
     if (!isMounted()) return;
     setIsLoading(false);
@@ -530,9 +560,11 @@ const Renderer: React.FC = () => {
       <TransformInput />
       {!hiddenPanels[PanelName.METRICS] && <Metrics />}
       <SceneMinimap />
+      <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts
           viewport={viewportRef}
+          areaSelect={!!sdk?.renderer.areaSelect}
           onResetCamera={resetCamera}
           onZoomIn={zoomIn}
           onZoomOut={zoomOut}

@@ -334,14 +334,22 @@ async fn camera_requests_use_process_metrics_and_the_former_scrape_url_returns_4
     let (app, dir) = app().await;
     let app = dcl_metrics::http::instrument(app, "catalyst");
 
-    for (path, status) in [
-        ("/health/live", StatusCode::OK),
-        ("/metrics", StatusCode::NOT_FOUND),
-    ] {
+    let routes = [
+        ("GET", "/health/live", StatusCode::OK),
+        ("GET", "/metrics", StatusCode::NOT_FOUND),
+        ("POST", "/api/images", StatusCode::UNAUTHORIZED),
+        (
+            "POST",
+            "/api/images-json",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+    ];
+    for (method, path, status) in routes {
         let response = app
             .clone()
             .oneshot(
                 Request::builder()
+                    .method(method)
                     .uri(format!("/camera-reel-service{path}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -356,12 +364,19 @@ async fn camera_requests_use_process_metrics_and_the_former_scrape_url_returns_4
         .lines()
         .filter(|line| line.starts_with("dcl_http_requests_total{"))
         .collect();
-    assert_eq!(counts.len(), 2, "{canonical}");
-    for (route, status) in [("/health/live", "200"), ("unmatched", "404")] {
+    assert_eq!(counts.len(), routes.len(), "{canonical}");
+    for (method, path, status) in routes {
+        let route = if path == "/metrics" {
+            "unmatched"
+        } else {
+            path
+        };
+        let status = status.as_u16();
         assert!(
             counts
                 .iter()
                 .any(|line| line.contains("component=\"camera-reel\"")
+                    && line.contains(&format!("method=\"{method}\""))
                     && line.contains(&format!("route=\"{route}\""))
                     && line.contains(&format!("status_code=\"{status}\""))
                     && line.ends_with(" 1")),

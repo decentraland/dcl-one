@@ -63,6 +63,7 @@ export enum Method {
   SET_SCENE_SETTINGS = 'set_scene_settings',
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
+  UPDATE_SMART_ITEMS = 'update_smart_items',
   SET_RECORDING = 'set_recording',
 }
 
@@ -136,6 +137,7 @@ export type Params = {
   [Method.SET_SCENE_SETTINGS]: Record<string, unknown>;
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
+  [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -181,6 +183,7 @@ export type Result = {
   [Method.SET_SCENE_SETTINGS]: { settings: Record<string, unknown> };
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
+  [Method.UPDATE_SMART_ITEMS]: void;
   [Method.SET_RECORDING]: { ok: true };
 };
 
@@ -396,6 +399,12 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
   // events before resolving, so the host can close the session right after.
   setRecording = (enabled: boolean) => {
     return this.request('set_recording', { enabled });
+  };
+
+  // Asks the editor to update the scene's outdated smart items. It answers at once, and tells how
+  // the update goes with `notify_smart_items`.
+  updateSmartItems = () => {
+    return this.request('update_smart_items', {} as Record<string, never>);
   };
 
   getSceneSettings = () => {

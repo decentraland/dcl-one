@@ -3,18 +3,20 @@
 //       ui3/src/marketplace/pages/{MkAccountCollectionsSection,MkOnSaleOnRentAccountSections}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Chip, EmptyState } from "@dcl/one-ui";
+import { Alert, Button, Chip, EmptyState, ShopManaText, Table } from "@dcl/one-ui";
 import { StoreDelta } from "@dcl/one-ui/apps/shop/store";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount, shortAddr } from "../../market/components/kit";
+import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount } from "../../market/components/kit";
 import { useMarketplace, useMarketplaceAccess, useMyStoreAccess, useShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { defaultSleep } from "@dcl/one-ui/apps/shop/checkout/chain/rpc";
 import { fetchOpenOrderById } from "@shop/market/lib/api";
+import { AccountCell } from "../../components/AccountName";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
@@ -23,7 +25,7 @@ import { periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
 import type { PublishableItem } from "@shop/market/collections";
-import { fetchSalesPage } from "@shop/market/sales";
+import { fetchSalesPage, saleNetwork } from "@shop/market/sales";
 import type { StoreCollection, StoreItem, StoreStats } from "@shop/market/storeStats";
 
 const PERIODS: { key: StorePeriod; label: string }[] = [
@@ -33,8 +35,9 @@ const PERIODS: { key: StorePeriod; label: string }[] = [
 ];
 const SALES_PER_PAGE = 5;
 
-function mana(wei: bigint) {
-  return <ManaAmount wei={wei as ManaWei} />;
+/** A total adds up both networks and takes Ethereum's mark; an amount on one network takes that one's. */
+function mana(wei: bigint, network: "ethereum" | "polygon" = "ethereum", tip?: boolean) {
+  return <ManaAmount wei={wei as ManaWei} network={network} tip={tip} />;
 }
 
 export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend: ReturnType<typeof useStoreStats>["trend"]; period: StorePeriod }) {
@@ -50,9 +53,9 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
       <div className="mk-stat" data-testid="store-tile-earnings">
         <span className="mk-stat__label">Earnings</span>
         <span className="mk-stat__value">
-          {mana(stats.earningsWei)} <StoreDelta delta={trend.earnings} period={period} />
+          {mana(stats.earningsWei, "ethereum", false)} <StoreDelta delta={trend.earnings} period={period} />
         </span>
-        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : "Paid to you in MANA"}</span>
+        <span className="mk-stat__foot">{stats.partial ? "Estimate: the period has more sales than were read" : <>Paid to you in <ShopManaText network="ethereum" tip={false} /></>}</span>
       </div>
       <div className="mk-stat" data-testid="store-tile-listed">
         <span className="mk-stat__label">Listed in the Shop</span>
@@ -70,19 +73,19 @@ export function StoreTiles({ stats, trend, period }: { stats: StoreStats; trend:
         <div className="mk-stat">
           <span className="mk-stat__label">Resales of your items</span>
           <span className="mk-stat__value">{stats.royalties.resales}</span>
-          <span className="mk-stat__foot">{formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} MANA traded</span>
+          <span className="mk-stat__foot"><ShopManaText network="ethereum" amount={formatMana(stats.royalties.volumeWei as ManaWei, { group: true })} tip={false} /> traded</span>
         </div>
       ) : null}
     </div>
   );
 }
 
-function itemState(item: StoreItem) {
+function itemState(item: StoreItem, network: "ethereum" | "polygon") {
   switch (item.state) {
     case "discounted":
       return item.priceCredits !== null ? `On sale for ${item.priceCredits} credits` : "On sale";
     case "classic":
-      return item.manaWei ? `Listed for ${formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} MANA only` : "Listed in MANA only";
+      return item.manaWei ? <>Listed for <ShopManaText network={network} amount={formatMana((parseManaWei(item.manaWei) ?? 0n) as ManaWei, { group: true })} /> only</> : "Listed in MANA only";
     case "unlisted":
       return "Not listed";
     case "soldout":
@@ -92,93 +95,85 @@ function itemState(item: StoreItem) {
   }
 }
 
-function CollectionRows({ collection, catalogue }: { collection: StoreCollection; catalogue: PublishableItem[] }) {
-  const [open, setOpen] = useState(false);
+/** An open collection's items, under its row. */
+function CollectionItems({ collection, catalogue }: { collection: StoreCollection; catalogue: PublishableItem[] }) {
   const [action, setAction] = useState<{ kind: "list" | "issue"; key: string } | null>(null);
   const itemFor = (key: string) => catalogue.find((i) => `${i.contractAddress.toLowerCase()}-${i.blockchainItemId}` === key);
   return (
-    <Fragment>
-      <tr data-testid="store-collection">
-        <td>
-          <Button variant="inline" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {collection.name}
-          </Button>
-          {collection.exhausted ? <span className="mk-badge"> sold out</span> : null}
-        </td>
-        <td className="mk-num">{collection.items.length}</td>
-        <td className="mk-num">{collection.listed}</td>
-        <td className="mk-num">{collection.sold}</td>
-        <td className="mk-num">{mana(collection.earningsWei)}</td>
-        <td className="mk-num">
-          {collection.claimed.toLocaleString("en-US")} / {collection.runTotal.toLocaleString("en-US")}
-        </td>
-      </tr>
-      {open
-        ? collection.items.map((item) => {
-            const publishable = itemFor(item.key);
-            const acting = action?.key === item.key ? action.kind : null;
-            return (
-              <tr key={item.key} data-testid="store-item">
-                <td colSpan={6}>
-                  <div className="mk-row">
-                    <div className="mk-row__main">
-                      <Link className="mk-link" to={shopPath("itemDetail", { contractAddress: collection.contractAddress, itemId: item.itemId })}>
-                        {item.name}
-                      </Link>
-                      <span className="mk-row__sub" data-testid="store-item-state">
-                        {itemState(item)} · {item.sold} sold · {item.left.toLocaleString("en-US")} left
-                      </span>
-                    </div>
-                    <div className="mk-row__actions">
-                      {publishable && item.state === "unlisted" && acting !== "list" ? (
-                        <Button size="sm" onClick={() => setAction({ kind: "list", key: item.key })}>
-                          Put on sale
-                        </Button>
-                      ) : null}
-                      {item.state === "classic" ? (
-                        <a className="mk-link" href="#store-import">
-                          Move into the Shop
-                        </a>
-                      ) : null}
-                      {publishable && item.left > 0 && acting !== "issue" ? (
-                        <Button size="sm" variant="secondary" onClick={() => setAction({ kind: "issue", key: item.key })}>
-                          Issue copies
-                        </Button>
-                      ) : null}
-                    </div>
-                    {publishable && acting === "list" ? <PrimaryListModal item={publishable} onClose={() => setAction(null)} /> : null}
-                    {publishable && acting === "issue" ? <IssueModal item={publishable} onClose={() => setAction(null)} /> : null}
-                  </div>
-                </td>
-              </tr>
-            );
-          })
-        : null}
-    </Fragment>
+    <ul className="mk-store-items" aria-label={collection.name}>
+      {collection.items.map((item) => {
+        const publishable = itemFor(item.key);
+        const acting = action?.key === item.key ? action.kind : null;
+        return (
+          <li key={item.key} className="mk-row" data-testid="store-item">
+            <div className="mk-row__main">
+              <Link className="mk-link" to={shopPath("itemDetail", { contractAddress: collection.contractAddress, itemId: item.itemId })}>
+                {item.name}
+              </Link>
+              <span className="mk-row__sub" data-testid="store-item-state">
+                {itemState(item, saleNetwork(collection.network))} · {item.sold} sold · {item.left.toLocaleString("en-US")} left
+              </span>
+            </div>
+            <div className="mk-row__actions">
+              {publishable && item.state === "unlisted" && acting !== "list" ? (
+                <Button size="sm" onClick={() => setAction({ kind: "list", key: item.key })}>
+                  Put on sale
+                </Button>
+              ) : null}
+              {item.state === "classic" ? (
+                <a className="mk-link" href="#store-import">
+                  Move into the Shop
+                </a>
+              ) : null}
+              {publishable && item.left > 0 && acting !== "issue" ? (
+                <Button size="sm" variant="secondary" onClick={() => setAction({ kind: "issue", key: item.key })}>
+                  Issue copies
+                </Button>
+              ) : null}
+            </div>
+            {publishable && acting === "list" ? <PrimaryListModal item={publishable} onClose={() => setAction(null)} /> : null}
+            {publishable && acting === "issue" ? <IssueModal item={publishable} onClose={() => setAction(null)} /> : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
 export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; catalogue: PublishableItem[] }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (address: string) => setOpen((now) => new Set(now.has(address) ? [...now].filter((a) => a !== address) : [...now, address]));
   if (stats.collections.length === 0)
     return <EmptyState appearance="shop" titleAs="h2" variant="inline" title="No collections yet" subtitle="Publish a collection in the Builder to sell it here." data-testid="shop-empty" />;
   return (
-    <table className="mk-table" aria-label="Collections">
-      <thead>
-        <tr>
-          <th>Collection</th>
-          <th className="mk-num">Items</th>
-          <th className="mk-num">Listed</th>
-          <th className="mk-num">Sold</th>
-          <th className="mk-num">Earned</th>
-          <th className="mk-num">Claimed</th>
-        </tr>
-      </thead>
-      <tbody>
-        {stats.collections.map((c) => (
-          <CollectionRows key={c.contractAddress} collection={c} catalogue={catalogue} />
-        ))}
-      </tbody>
-    </table>
+    <Table
+      label="Collections"
+      minWidth={560}
+      columns={[
+        {
+          id: "name",
+          header: "Collection",
+          rowHeader: true,
+          cell: (c) => (
+            <span data-testid="store-collection">
+              <Button variant="inline" aria-expanded={open.has(c.contractAddress)} onClick={() => toggle(c.contractAddress)}>
+                {c.name}
+              </Button>
+              {c.exhausted ? <span className="mk-badge"> sold out</span> : null}
+            </span>
+          ),
+        },
+        { id: "items", header: "Items", align: "end", cell: (c) => c.items.length },
+        { id: "listed", header: "Listed", align: "end", cell: (c) => c.listed },
+        { id: "sold", header: "Sold", align: "end", cell: (c) => c.sold },
+        { id: "earned", header: "Earned", align: "end", cell: (c) => mana(c.earningsWei, saleNetwork(c.network)) },
+        { id: "claimed", header: "Claimed", align: "end", cell: (c) => `${c.claimed.toLocaleString("en-US")} / ${c.runTotal.toLocaleString("en-US")}` },
+      ]}
+      rows={stats.collections}
+      rowKey={(c) => c.contractAddress}
+      rowDetail={(c) => (open.has(c.contractAddress) ? <CollectionItems collection={c} catalogue={catalogue} /> : null)}
+      empty={null}
+    />
   );
 }
 
@@ -198,26 +193,19 @@ export function SalesHistory({ address }: { address: string }) {
         <EmptyState appearance="shop" titleAs="h2" variant="inline" title="No sales in this period yet." data-testid="shop-empty" />
       ) : (
         <>
-          <table className="mk-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Kind</th>
-                <th>Buyer</th>
-                <th className="mk-num">Price</th>
-              </tr>
-            </thead>
-            <tbody>
-              {query.data.rows.map((row) => (
-                <tr key={row.id} data-testid="store-sale-row">
-                  <td>{formatDate(row.timestamp)}</td>
-                  <td>{row.type === "mint" ? "New copy" : row.type === "bid" ? "Accepted bid" : "Resale"}</td>
-                  <td>{shortAddr(row.buyer)}</td>
-                  <td className="mk-num">{mana((parseManaWei(row.price) ?? 0n) as bigint)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <Table
+            label="Recent sales"
+            minWidth={440}
+            columns={[
+              { id: "date", header: "Date", cell: (row) => <span data-testid="store-sale-row">{formatDate(row.timestamp)}</span> },
+              { id: "kind", header: "Kind", cell: (row) => (row.type === "mint" ? "New copy" : row.type === "bid" ? "Accepted bid" : "Resale") },
+              { id: "buyer", header: "Buyer", cell: (row) => <AccountCell address={row.buyer} /> },
+              { id: "price", header: "Price", align: "end", cell: (row) => mana((parseManaWei(row.price) ?? 0n) as bigint, saleNetwork(row.network)) },
+            ]}
+            rows={query.data.rows}
+            rowKey={(row) => row.id}
+            empty={null}
+          />
           <div className="mk-actions">
             <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>
               Previous
@@ -271,9 +259,7 @@ export function MyStoreView({ address }: { address: string }) {
         ))}
       </div>
       {data.needsSigner ? (
-        <p className="mk-note" role="status">
-          Your sign-in has expired. Sign in again to see your collections.
-        </p>
+        <Alert tone="warning">Your sign-in has expired. Sign in again to see your collections.</Alert>
       ) : data.isLoading ? (
         <Loading label="Loading your store…" />
       ) : data.error ? (
@@ -305,23 +291,21 @@ function OrderFromLink({ address }: { address: string }) {
   const [state, setState] = useState<"looking" | "gone" | "failed" | null>(orderId ? "looking" : null);
   useEffect(() => {
     if (!orderId || access !== "on") return;
-    let live = true;
+    const left = new AbortController();
     setState("looking");
-    fetchOpenOrderById(shopClient(), address, orderId).then(
+    fetchOpenOrderById(shopClient(), address, orderId, { signal: left.signal, sleep: defaultSleep }).then(
       (order) => {
-        if (!live) return;
+        if (left.signal.aborted) return;
         if (order?.tokenId) navigate(shopPath("tokenCancel", { contractAddress: order.contractAddress.toLowerCase(), tokenId: order.tokenId }), { replace: true });
         else setState("gone");
       },
-      () => live && setState("failed"),
+      () => !left.signal.aborted && setState("failed"),
     );
-    return () => {
-      live = false;
-    };
+    return () => left.abort();
   }, [address, orderId, navigate, access]);
   if (!state) return null;
   return (
-    <p className="mk-note" role="status" data-testid="shop-order-from-link">
+    <Alert tone={access === "off" || state === "failed" ? "warning" : "info"} data-testid="shop-order-from-link">
       {access === "off"
         ? "Resale listings can't be managed in the Shop right now."
         : state === "looking"
@@ -329,7 +313,7 @@ function OrderFromLink({ address }: { address: string }) {
         : state === "gone"
           ? "The listing from your link is no longer open, so there is nothing to cancel."
           : "We couldn't open the listing from your link. Find it in your items to cancel it."}
-    </p>
+    </Alert>
   );
 }
 

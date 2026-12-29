@@ -50,4 +50,20 @@
     transform-origin: 0 0;
     pointer-events: none;
   }
+
+  .art[data-plain] {
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-brand-melon);
+  }
+
+  .art[data-plain] .flap {
+    width: 42.2%;
+    height: 42.7%;
+  }
+
+  /* 1.17px once it is scaled. */
+  .art[data-plain] .frame {
+    border: 2.35px solid var(--dcl-primary-primary);
+    border-radius: calc(var(--dcl-radius-md) * 2);
+  }
 }

@@ -1,7 +1,8 @@
 //! `GET`/`HEAD /v1/storage/contents/{hash}` and its `exists` check: an item
-//! file by hash, to anyone once published and to its signers before; and
+//! file by hash, to anyone once published and to its signers before;
 //! `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}`, the same file to
-//! the holder of a preview grant ([`crate::preview_grant`]).
+//! the holder of a preview grant ([`crate::preview_grant`]); and the
+//! validator's pictures of a collection's reviews, to its review readers.
 
 use axum::Json;
 use axum::body::Body;
@@ -13,11 +14,11 @@ use serde_json::json;
 
 use crate::SharedState;
 use crate::access::{self, FileRead};
-use crate::auth::MaybeSigned;
+use crate::auth::{MaybeSigned, Signed};
 use crate::content::formatters::{ParsedRange, parse_range_header};
+use crate::drafts::OpenedFile;
 use crate::http::ApiError;
 use crate::preview_grant;
-use crate::storage::OpenedContent;
 
 const PUBLIC: &str = "public,max-age=31536000,immutable";
 const PRIVATE: &str = "private, no-store";
@@ -109,6 +110,37 @@ pub async fn get_storage_content(
     }
 }
 
+/// `GET` and `HEAD /v1/collections/:id/pictures/:hash`, signed: a picture
+/// the validator rendered for a review of the collection
+/// ([`access::read_picture`]) while the review flow is on, answered as a
+/// signed file read is.
+pub async fn get_validation_picture(
+    State(state): State<SharedState>,
+    Signed(signer): Signed,
+    Path((id, hash)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refusal) = crate::limits::spend_review(&state, signer.as_str(), true) {
+        return refusal.into_response();
+    }
+    if let Err(refusal) = super::review::flow_on(&state).await {
+        return refusal.into_response();
+    }
+    let read = match access::read_picture(&state, &signer, &id, &hash).await {
+        Ok(Some(read)) => read,
+        Ok(None) => return refused(),
+        Err(error) => return error.into_response(),
+    };
+    match state.items.open_file(&read).await {
+        Ok(Some(opened)) => serve(&state, opened, &read, &method, &headers)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+        Ok(None) => refused(),
+        Err(error) => error.into_response(),
+    }
+}
+
 /// The path prefix of [`get_granted_content`] inside either mount.
 const GRANTED_PREFIX: &str = "/v1/storage/preview/";
 
@@ -166,14 +198,15 @@ pub async fn granted_headers(request: Request, next: Next) -> Response {
 
 async fn serve(
     state: &crate::State,
-    mut opened: OpenedContent,
+    mut opened: OpenedFile,
     read: &FileRead,
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let total = opened.size;
+    let total = opened.content.size;
     let internal = |e: crate::storage::StorageError| ApiError::internal(e.to_string());
     let head = opened
+        .content
         .read_range(0, SNIFF_BYTES - 1)
         .await
         .map_err(internal)?;

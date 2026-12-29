@@ -556,8 +556,11 @@ impl Drop for HeartbeatGuard {
     }
 }
 
-fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> HeartbeatGuard {
-    HeartbeatGuard(tokio::spawn(async move {
+fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> Option<HeartbeatGuard> {
+    if repo.status_publisher {
+        return None;
+    }
+    Some(HeartbeatGuard(tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(10));
         loop {
             tick.tick().await;
@@ -565,7 +568,7 @@ fn heartbeat_while_busy(repo: Arc<LiveDeploymentRepository>) -> HeartbeatGuard {
                 .set_sync_heartbeat(chrono::Utc::now().timestamp_millis())
                 .await;
         }
-    }))
+    })))
 }
 
 fn backoff(ms: f64, exponent: f64, max_ms: u64) -> f64 {

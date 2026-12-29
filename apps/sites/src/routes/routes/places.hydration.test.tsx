@@ -88,7 +88,7 @@ async function documentData(url: string) {
   return { root, places: places.data };
 }
 
-function tree(data: Awaited<ReturnType<typeof documentData>>) {
+function tree(data: Awaited<ReturnType<typeof documentData>>, entry = "/places") {
   const client = new QueryClient(QUERY_CLIENT_CONFIG);
   clients.push(client);
   const router = createMemoryRouter(
@@ -102,7 +102,7 @@ function tree(data: Awaited<ReturnType<typeof documentData>>) {
         children: [{ id: "places", path: "places", Component: Page, loader: clientLoader }],
       },
     ],
-    { initialEntries: ["/places"], hydrationData: { loaderData: { root: data.root, places: data.places } } },
+    { initialEntries: [entry], hydrationData: { loaderData: { root: data.root, places: data.places } } },
   );
   routers.push(router);
   return {
@@ -121,12 +121,7 @@ describe("when hydrating the real Places document", () => {
     const rows = Array.from({ length: 48 }, (_, index) =>
       destination({ id: `scene-${index}`, title: `Scene ${index}`, contact_name: "SDK" }),
     );
-    vi.mocked(fetchDestinations).mockImplementation(async (params) => ({
-      data: params?.limit === 40 ? [] : rows,
-      total: 96,
-      received: params?.limit === 40 ? 0 : 48,
-      copy: null,
-    }));
+    vi.mocked(fetchDestinations).mockResolvedValue({ data: rows, total: 96, received: 48, copy: null });
     const data = await documentData("https://example.org/places");
     expect(data.root.sid).toBe(data.places.sid);
     expect(data.root.sid).toEqual(expect.any(String));
@@ -152,7 +147,7 @@ describe("when hydrating the real Places document", () => {
     if (observable) await waitFor(() => expect(observe).toHaveBeenCalled());
     expect(recover).not.toHaveBeenCalled();
     expect(Boolean(within(container).queryByRole("button", { name: "Load more places" }))).toBe(!observable);
-    expect(fetchDestinations).toHaveBeenCalledTimes(2);
+    expect(fetchDestinations).toHaveBeenCalledTimes(1);
     expect(browser.client.getQueryData(["places", "browse", "all", ""])).toBeTruthy();
     expect(browser.client.getQueryData(["places", "live"])).toBeTruthy();
     if (!observable) {
@@ -166,8 +161,9 @@ describe("when hydrating the real Places document", () => {
         story: "misc/browse-places",
       }),
     );
-    await act(async () => within(container).getByRole("link", { name: "Scene 0" }).click());
-    expect(track).toHaveBeenCalledWith("place_card_clicked", { place_id: "scene-0" }, { sid: data.root.sid, story: "misc/browse-places" });
+    // The first four are also in Live Now.
+    await act(async () => within(container).getByRole("link", { name: "Scene 4" }).click());
+    expect(track).toHaveBeenCalledWith("place_card_clicked", { place_id: "scene-4" }, { sid: data.root.sid, story: "misc/browse-places" });
     expect(recover).not.toHaveBeenCalled();
   });
 
@@ -197,7 +193,7 @@ describe("when hydrating the real Places document", () => {
   async function hydrateLive(url: string) {
     const live = [destination({ id: "busy", title: "Busy", user_count: 6 }), destination({ id: "quiet", title: "Quiet", user_count: 2 })];
     vi.mocked(fetchDestinations).mockImplementation(async (params) =>
-      params?.limit === 40 ? { data: live, total: 2, received: 2, copy: null } : { data: [], total: 0, received: 0, copy: null },
+      params?.categories ? { data: [], total: 0, received: 0, copy: null } : { data: live, total: 2, received: 2, copy: null },
     );
     const data = await documentData(url);
     const container = document.createElement("div");
@@ -244,11 +240,32 @@ describe("when hydrating the real Places document", () => {
     });
   });
 
+  it("renders and hydrates a direct minUsers=0 link without changing the document flag", async () => {
+    serveFlags("5");
+    const quiet = destination({ id: "quiet", title: "Quiet", user_count: 2 });
+    vi.mocked(fetchDestinations).mockResolvedValue({ data: [quiet], total: 1, received: 1, copy: null });
+    const entry = "/places?minUsers=0";
+    const data = await documentData("https://example.org" + entry);
+    expect(data.places.liveMinUsers).toBe(5);
+    const container = document.createElement("div");
+    container.innerHTML = renderToString(tree(data, entry).element);
+    document.body.append(container);
+    const quietLink = () => within(within(container).getByRole("group", { name: "Live Now" })).getByRole("link", { name: "Quiet" });
+    expect(quietLink()).toBeTruthy();
+    const recover = vi.fn();
+    const browser = tree(data, entry);
+    await act(async () => {
+      hydrated = hydrateRoot(container, browser.element, { onRecoverableError: recover });
+    });
+    expect(recover).not.toHaveBeenCalled();
+    expect(quietLink()).toBeTruthy();
+  });
+
   it("should hydrate Live Now under the flag's head count and keep it on a client navigation", async () => {
     serveFlags("5");
     const live = [destination({ id: "busy", title: "Busy", user_count: 6 }), destination({ id: "quiet", title: "Quiet", user_count: 2 })];
     vi.mocked(fetchDestinations).mockImplementation(async (params) =>
-      params?.limit === 40 ? { data: live, total: 2, received: 2, copy: null } : { data: [], total: 0, received: 0, copy: null },
+      params?.categories ? { data: [], total: 0, received: 0, copy: null } : { data: live, total: 2, received: 2, copy: null },
     );
     const data = await documentData("https://example.org/places");
     expect(data.places.liveMinUsers).toBe(5);
@@ -266,6 +283,10 @@ describe("when hydrating the real Places document", () => {
     });
     expect(recover).not.toHaveBeenCalled();
     expect(within(rail()).getByRole("link", { name: "Busy" })).toBeTruthy();
+    expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull();
+    await act(async () => browser.router.navigate("/places?minUsers=0"));
+    expect(within(rail()).getByRole("link", { name: "Quiet" })).toBeTruthy();
+    await act(async () => browser.router.navigate("/places?minUsers="));
     expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull();
     // This server's flags would now answer 0; the document keeps the head count it was rendered with.
     serveFlags("0");

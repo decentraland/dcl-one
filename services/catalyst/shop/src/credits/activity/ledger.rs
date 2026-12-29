@@ -86,7 +86,7 @@ pub(super) async fn start(pool: &PgPool, live: bool, at: i64, activation: i64) -
                  AND (kind<>'sale' OR data?'funding' OR data->>'method' IN ('Credits','Credits + MANA')))
                  OR EXISTS(SELECT FROM credits.alerts a
                  LEFT JOIN credits.shop_activity_input i ON i.live AND i.alert_id=a.id
-                 WHERE a.kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary')
+                 WHERE a.kind IN ('pack_credited','pack_reversed','purchase_settled','dispute_won','repeated_expiry','daily_summary','iap_credited','iap_refunded','iap_restored')
                    AND ((a.kind IN ('purchase_settled','dispute_won') AND a.status='pending')
                      OR (i.epoch=$1 AND i.activity_owned AND NOT i.delivered AND NOT i.processed)))")
                 .bind(epoch).fetch_one(&mut *tx).await? {
@@ -495,29 +495,37 @@ pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> 
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let (omit, incomplete) = super::chain::recap_omissions(&mut tx, live, day).await?;
-    let mut result:Value=sqlx::query_scalar("WITH e AS MATERIALIZED (SELECT kind,data FROM credits.shop_activity
+    let (omit, gaps) = super::chain::recap_omissions(&mut tx, live, day).await?;
+    let mut result:Value=sqlx::query_scalar("WITH e AS MATERIALIZED (SELECT kind,data,
+            kind='sale' AND coalesce(data->>'method','') NOT IN
+              ('MANA','Credits','sharedCredits','Credits + MANA','sharedCreditsWithMana','other') AS unclassified
+            FROM credits.shop_activity
             WHERE live=$1 AND identity<>ALL($3) AND (canonical IS NOT NULL OR (NOT data?'block' AND NOT data?'orphan'))
               AND coalesce(canonical_time,occurred) >= $2 AND coalesce(canonical_time,occurred) < $2 + 86400::bigint),
-        assets AS (SELECT line->>'label' label,count(*) n FROM e
+        assets AS (SELECT coalesce(nullif(line->>'label',''),'Item') label,count(*) n FROM e
             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(data->'lines')='array' THEN data->'lines' END) line WHERE kind='sale' GROUP BY 1)
         SELECT jsonb_build_object('sales',count(*) FILTER(WHERE kind='sale'),
         'buyers',count(DISTINCT data->>'address') FILTER(WHERE kind='sale'),
         'unknownBuyers',count(*) FILTER(WHERE kind='sale' AND data->>'address' IS NULL),
         'collections',count(*) FILTER(WHERE kind='collection'),
-        'credits',count(*) FILTER(WHERE data->>'method'='Credits'),
-        'mana',count(*) FILTER(WHERE data->>'method'='MANA'),
-        'split',count(*) FILTER(WHERE data->>'method'='Credits + MANA'),
-        'other',count(*) FILTER(WHERE data->>'method'='other'),
-        'unknown',count(*) FILTER(WHERE data->>'method'='unknown'),
+        'credits',count(*) FILTER(WHERE kind='sale' AND data->>'method' IN ('Credits','sharedCredits')),
+        'mana',count(*) FILTER(WHERE kind='sale' AND data->>'method'='MANA'),
+        'split',count(*) FILTER(WHERE kind='sale' AND data->>'method' IN ('Credits + MANA','sharedCreditsWithMana')),
+        'other',count(*) FILTER(WHERE kind='sale' AND data->>'method'='other'),
+        'unknown',count(*) FILTER(WHERE unclassified),
+        'unverified', (SELECT jsonb_agg(ref ORDER BY ref) FROM
+            (SELECT DISTINCT jsonb_build_array(data->>'network',data->>'hash') ref FROM e
+             WHERE kind='sale' AND (unclassified OR data->>'address' IS NULL) AND data->>'hash' IS NOT NULL
+             ORDER BY ref LIMIT 3) samples),
         'packs',coalesce(sum((data->>'quantity')::bigint) FILTER(WHERE kind='pack_credited'),0),
         'gross',coalesce(sum((data->>'chargedCents')::bigint) FILTER(WHERE kind='pack_credited' AND lower(data->>'currency')='usd'),0),
         'reversals',count(*) FILTER(WHERE kind='pack_reversed'),
         'reversed',coalesce(sum((data->>'amount')::bigint) FILTER(WHERE kind='pack_reversed' AND lower(data->>'currency')='usd'),0),
-        'items',(SELECT jsonb_object_agg(label,n) FROM assets WHERE label IS NOT NULL)) FROM e")
+        'items',(SELECT jsonb_object_agg(label,n) FROM assets)) FROM e")
         .bind(live).bind(day).bind(omit).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    result["incomplete"] = json!(incomplete);
+    result["incomplete"] = json!(!gaps.is_empty());
+    result["coverageGaps"] = json!(gaps);
     Ok(result)
 }
 
@@ -525,6 +533,19 @@ pub(super) async fn recap(pool: &PgPool, live: bool, day: i64) -> Result<Value> 
 // time its effects were committed. Read completed facts regardless of the
 // legacy webhook's delivery status so a shadow comparison never claims it.
 pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) -> Result<()> {
+    intake_phase(pool, s, start, now, false).await.map(|_| ())
+}
+
+// The private financial report must not wait behind network reads. Keep
+// the public source unacknowledged until both scans have had their turn.
+pub(super) async fn intake_phase(
+    pool: &PgPool,
+    s: &Settings,
+    start: i64,
+    now: i64,
+    before_scan: bool,
+) -> Result<bool> {
+    let mut deferred = false;
     // A claim can commit before admission. Even a multi-day outage
     // must close that decision when its source leaves the intake scan.
     if s.live {
@@ -537,6 +558,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
               WHERE i.live AND i.epoch=$1 AND i.activity_owned AND NOT i.processed
               AND i.transition<=$2 AND a.id=i.alert_id
               RETURNING i.alert_id,CASE WHEN a.kind='daily_summary' THEN 'daily_financial:'||a.dedupe_key
+                  WHEN a.kind IN ('iap_credited','iap_refunded','iap_restored') THEN a.kind||':'||a.id::text
                   WHEN i.logical_key LIKE 'alert:%' THEN a.kind||':'||a.dedupe_key ELSE i.logical_key END AS card)
              UPDATE credits.alerts SET status='failed',finished_at=timezone('UTC',now()),last_error=$3
              WHERE id IN (SELECT alert_id FROM overdue WHERE NOT EXISTS (
@@ -572,6 +594,7 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
         let mut data = fact.payload;
         let mut id = format!("{}:{}", fact.kind, fact.dedupe_key);
         let occurred = match fact.kind.as_str() {
+            "iap_credited" | "iap_refunded" | "iap_restored" => fact.created,
             super::super::daily_summary::DAILY_SUMMARY => {
                 // Retain the original operator report and its accounting basis
                 // separately from the activity channel's purchase counts.
@@ -622,6 +645,11 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
                 };
                 let day = closed.and_utc().timestamp();
                 if day < start || day + 86400 > fact.created {
+                    continue;
+                }
+                if before_scan && now - fact.created < 60 {
+                    processed.pop();
+                    deferred = true;
                     continue;
                 }
                 data = recap(pool, s.live, day).await?;
@@ -723,5 +751,5 @@ pub(super) async fn intake(pool: &PgPool, s: &Settings, start: i64, now: i64) ->
     sqlx::query("INSERT INTO credits.shop_activity_input(live,alert_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT(live,alert_id) DO UPDATE SET processed=true")
         .bind(s.live).bind(processed).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(deferred)
 }

@@ -4,7 +4,8 @@
 //  - impulses, and the horizontal part of forces, build a push velocity of their own (`side`) that fades at
 //    LEGACY_DRAG per second, LEGACY_DRAG + LEGACY_GROUND_FRICTION on the ground, on every axis and either way, capped at
 //    MAX_EXTERNAL_SPEED as a whole vector. Its vertical part is dropped on the ground. The glider leaves it alone.
-//  - an upward impulse stops the player's fall and leaves the ground, and near the ground it gives the jumps back.
+//  - an upward impulse stops the player's fall and leaves the ground, and near the ground it gives the jumps back
+//    (handOver reports it; vertical.ts, legacyHandOver, gives them).
 //  - while a force has a vertical part, and until the rise it gave ends, the vertical speed is taken from the model
 //    (`lift`, see handOver): stepped on a fixed tick of LEGACY_TICK, it gains (F - g) * tick while not rising and
 //    (F - 4g) * tick while rising, with no fade. Gliding, the force is LEGACY_GLIDE_FORCE times as strong and the speed
@@ -78,21 +79,21 @@ export function legacyVerticalSpeed(): number {
   return side.y + lift;
 }
 
-type ModelSpeeds = { vy: number, vg: number, ve: number, jumpCount: number, y: number };
+type ModelSpeeds = { vy: number, vg: number, ve: number, y: number };
 
 // Before the model's tick: an upward impulse stops the fall (the model's and `lift`'s) and, near the ground, gives the
-// jumps back. While `lift` carries the vertical speed it takes the model's on every tick, but a jump of the model's own
-// rises in the model, under its gravity, while `lift` adds the force: together they slow at 4g - F, or less while the
-// jump key is held, as gravity and the force would on one speed. When `lift` stops, the model takes the fall it is left
-// with.
-export function handOver(s: ModelSpeeds, groundDistance: number) {
+// jumps back, which the caller does (vertical.ts, legacyHandOver). While `lift` carries the vertical speed it takes the
+// model's on every tick, but a jump of the model's own rises in the model, under its gravity, while `lift` adds the
+// force: together they slow at 4g - F, or less while the jump key is held, as gravity and the force would on one speed.
+// When `lift` stops, the model takes the fall it is left with. Returns whether the jumps are given back.
+export function handOver(s: ModelSpeeds, groundDistance: number): boolean {
   model = s;
+  const jumpsBack = upward && groundDistance <= LEGACY_JUMP_RESET_DISTANCE;
   if (upward) {
     s.vy = Math.max(0, s.vy);
     s.vg = Math.max(0, s.vg);
     s.ve = Math.max(0, s.ve);
     lift = Math.max(0, lift);
-    if (groundDistance <= LEGACY_JUMP_RESET_DISTANCE) s.jumpCount = 0;
   }
   const rises = holds && s.vy > 0;
   // a jump sets the vertical speed: it replaces what `lift` carried
@@ -112,6 +113,7 @@ export function handOver(s: ModelSpeeds, groundDistance: number) {
     lift = 0;
   }
   held = holds;
+  return jumpsBack;
 }
 
 // Steps the legacy pushes over the tick `h`, after the models: returns their mean velocity over it, which the reply adds.

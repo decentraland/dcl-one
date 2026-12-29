@@ -7,6 +7,7 @@ import { decodeFunctionResult, encodeFunctionData, type Abi, type ContractFuncti
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { MAX_PRIORITY_FEE_PER_GAS } from "@shop/market/lib/sendIntent";
 import { rpc as ask, RpcError } from "../lib/rpc";
+import type { ReceiptLog } from "../lib/tx";
 import { withDeadline } from "./deadline";
 
 /** How long one call may take: most are made holding the account's send lock. */
@@ -25,6 +26,13 @@ const blockTag = (block: bigint) => `0x${block.toString(16)}`;
 
 export async function headBlock(chainId: EthereumChainId): Promise<bigint> {
   return quantity(await rpc(chainId, "eth_blockNumber", []), "eth_blockNumber");
+}
+
+/** When `block` was made, in seconds: the clock a contract goes by. A node that doesn't have it yet says so (`onceBlockIsThere`). */
+export async function blockTime(chainId: EthereumChainId, block: bigint): Promise<bigint> {
+  const found = await rpc<{ timestamp?: unknown } | null>(chainId, "eth_getBlockByNumber", [blockTag(block), false]);
+  if (!found) throw new RpcError("block not found", -32000);
+  return quantity(found.timestamp, "eth_getBlockByNumber");
 }
 
 /** Waits between two asks of the same thing: the browser's timer, or a test's. */
@@ -80,6 +88,13 @@ export async function estimateGasAt(chainId: EthereumChainId, tx: { from: string
   return quantity(await rpc(chainId, "eth_estimateGas", [{ from: tx.from, to: tx.to, data: tx.data, value: "0x0" }, blockTag(block)]), "eth_estimateGas");
 }
 
+/** The code at `address`: "0x" for an account of its own key. */
+export async function codeAt(chainId: EthereumChainId, address: string, block: bigint): Promise<string> {
+  const code = await rpc(chainId, "eth_getCode", [address, blockTag(block)]);
+  if (typeof code !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(code)) throw new RpcError("RPC eth_getCode answered no code", null);
+  return code.toLowerCase();
+}
+
 export async function balanceAt(chainId: EthereumChainId, account: string, block: bigint): Promise<bigint> {
   return quantity(await rpc(chainId, "eth_getBalance", [account, blockTag(block)]), "eth_getBalance");
 }
@@ -120,11 +135,11 @@ export async function knowsTransaction(chainId: EthereumChainId, hash: Hex): Pro
   return true;
 }
 
-export type Receipt = { status: "success" | "reverted"; fee: bigint | null; blockNumber: bigint };
+export type Receipt = { status: "success" | "reverted"; fee: bigint | null; blockNumber: bigint; logs: readonly ReceiptLog[] };
 
 /** A transaction's receipt, or null while the node has none. */
 export async function receiptOf(chainId: EthereumChainId, hash: Hex): Promise<Receipt | null> {
-  const raw = await rpc<{ transactionHash?: unknown; status?: unknown; blockNumber?: unknown; gasUsed?: unknown; effectiveGasPrice?: unknown } | null>(
+  const raw = await rpc<{ transactionHash?: unknown; status?: unknown; blockNumber?: unknown; gasUsed?: unknown; effectiveGasPrice?: unknown; logs?: unknown } | null>(
     chainId,
     "eth_getTransactionReceipt",
     [hash],
@@ -135,7 +150,12 @@ export async function receiptOf(chainId: EthereumChainId, hash: Hex): Promise<Re
   if (status !== 0n && status !== 1n) throw new RpcError("RPC answered a receipt with no status", null);
   const used = typeof raw.gasUsed === "string" && QUANTITY.test(raw.gasUsed) ? BigInt(raw.gasUsed) : null;
   const price = typeof raw.effectiveGasPrice === "string" && QUANTITY.test(raw.effectiveGasPrice) ? BigInt(raw.effectiveGasPrice) : null;
-  return { status: status === 1n ? "success" : "reverted", fee: used !== null && price !== null ? used * price : null, blockNumber: quantity(raw.blockNumber, "eth_getTransactionReceipt") };
+  return { status: status === 1n ? "success" : "reverted", fee: used !== null && price !== null ? used * price : null, blockNumber: quantity(raw.blockNumber, "eth_getTransactionReceipt"), logs: Array.isArray(raw.logs) ? raw.logs.filter(isLog) : [] };
+}
+
+function isLog(log: unknown): log is ReceiptLog {
+  const { address, topics, data } = (log ?? {}) as Partial<Record<keyof ReceiptLog, unknown>>;
+  return typeof address === "string" && typeof data === "string" && Array.isArray(topics) && topics.every((topic) => typeof topic === "string");
 }
 
 /**

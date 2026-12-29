@@ -86,7 +86,9 @@ type TipPosition = {
 }
 
 const GAP = 12
-const EDGE = 8
+/** Distance a `keepInViewport` tip keeps from the window's edges, in pixels. */
+export const TOOLTIP_VIEWPORT_EDGE = 8
+const EDGE = TOOLTIP_VIEWPORT_EDGE
 const CLOSE_DELAY = 120
 const OPPOSITE: Record<TooltipSide, TooltipSide> = {
   right: 'left',

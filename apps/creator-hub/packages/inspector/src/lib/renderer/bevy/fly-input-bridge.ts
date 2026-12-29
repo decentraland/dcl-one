@@ -4,7 +4,7 @@ import type { FlyInput } from '@dcl/inspector-bevy-protocol';
  * Fly-camera movement keys, captured on the host side.
  *
  * The engine runs in a same-origin iframe, so while the viewport holds focus its
- * key events go to the ENGINE window. The engine turns WASD / Space into player
+ * key events go to the ENGINE window. The engine turns WASD / arrows / Space into player
  * InputActions, which the basic-controller portable reads to WALK THE AVATAR —
  * and it keeps doing so while the editor's fly camera is active, because the
  * agent's `InputModifier` is only one candidate among the scenes containing the
@@ -35,7 +35,7 @@ export interface FlyInputBridgeOptions {
   /** Called with the full held state whenever any key changes. */
   onChange: (input: FlyInput) => void;
   /** True while the editor camera is the free fly-camera. Movement keys (WASD /
-   * Space) are captured only then; in the player camera they walk the avatar. */
+   * arrows / Space) are captured only then; in the player camera they walk the avatar. */
   isFreeCamera: () => boolean;
   /** True while editing is on (the default). Gates E/Q only (see above). */
   isEditingEnabled?: () => boolean;
@@ -46,6 +46,10 @@ const MOVEMENT_KEYS: Record<string, keyof FlyInput> = {
   KeyS: 'backward',
   KeyA: 'left',
   KeyD: 'right',
+  ArrowUp: 'forward',
+  ArrowDown: 'backward',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
   Space: 'up',
 };
 
@@ -67,8 +71,9 @@ const RELEASED: FlyInput = {
 export function createFlyInputBridge(options: FlyInputBridgeOptions): () => void {
   const { engineWindow, onChange, isFreeCamera } = options;
   const isEditingEnabled = options.isEditingEnabled ?? (() => true);
-  // E and Space both mean "up", so each key is tracked on its own and the flags
-  // sent to the agent are derived — releasing E while Space is held keeps rising.
+  // Several keys share a direction (E and Space mean "up", W and ArrowUp
+  // "forward"), so each key is tracked on its own and the flags sent to the agent
+  // are derived — releasing E while Space is held keeps rising.
   const held = new Set<string>();
 
   const derive = (): FlyInput => {

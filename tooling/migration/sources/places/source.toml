@@ -8,13 +8,14 @@ Imports the catalogue as local authority (explore.place origin = 'local',
 raw.source = 'places', raw.local = true), the operator decisions as the
 overlays the node re-applies (place_moderation, place_ranking, set_by =
 'migration:places'), the world-scene place identities, favorites and likes.
-Run it with PLACES_MIRROR_UPSTREAM unset: a mirror pass re-adopts every id
+Run it with PLACES_MIRROR_UPSTREAM=false: a mirror pass re-adopts every id
 upstream still lists as origin = 'upstream' and writes upstream's counters
 over the zeroed ones, so imported likes would count twice. See MAPPING.md.
 
-Not migrated: disabled places other than opt_out and moderation (overwritten
-and undeployed history), world-scene places as catalogue rows (they become
-explore.world_scene_place identities), worlds without an enabled scene,
+Explicit overwrites and undeployments disable matching imports.
+Not migrated: retired places absent from the target, world-scene places as
+catalogue rows (they become explore.world_scene_place identities), worlds
+without an enabled scene,
 categories (static on the node), place_positions (index of the positions
 array), entities_places, check_scenes_logs, tasks, world_undeployments,
 world_scene_undeployments, world_deployment_position_watermarks (upstream
@@ -23,6 +24,8 @@ ratings history (only the standing rating becomes an overlay).
 
 Deletes: place_moderation and place_ranking rows this migration wrote
 (set_by = 'migration:places') once upstream no longer holds that decision.
+The retired_place step disables earlier imports and queues cleanup in
+place_removal_pending without sending historical removal notices.
 Upstream timestamps (timestamp without time zone) are read as UTC.
 """
 
@@ -48,6 +51,20 @@ columns = [
   { name = "mod_disabled", type = "boolean" },
   { name = "mod_rating", type = "text" },
   { name = "ranking_overlay", type = "jsonb" },
+]
+
+[[step]]
+name = "retired_place"
+targets = ["explore.place", "explore.place_removal_pending"]
+extract = "retired_place.extract.sql"
+load = "retired_place.load.sql"
+key = ["id"]
+columns = [
+  { name = "id", type = "text" },
+  { name = "base_position", type = "text" },
+  { name = "deployed_at", type = "timestamptz" },
+  { name = "reason", type = "text" },
+  { name = "disabled_at", type = "text" },
 ]
 
 [[step]]

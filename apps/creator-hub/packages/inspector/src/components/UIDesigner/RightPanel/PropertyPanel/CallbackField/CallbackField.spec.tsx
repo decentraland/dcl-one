@@ -5,15 +5,15 @@ import type { FieldConfig } from '../field-configs';
 import { CallbackField, thunkExprFor } from './CallbackField';
 
 const store = vi.hoisted(() => ({
-  bindAttribute: vi.fn(),
+  bindEvent: vi.fn(),
   unbindAttribute: vi.fn(),
-  addBindAction: vi.fn(async () => {}),
+  addBindAction: vi.fn(async () => true),
   actions: [{ name: 'onPress' }, { name: 'onRelease' }],
 }));
 
 vi.mock('../../../code/store', () => ({
   useCodeState: () => ({ bindingSurface: { variables: [], actions: store.actions } }),
-  bindAttribute: store.bindAttribute,
+  bindEvent: store.bindEvent,
   unbindAttribute: store.unbindAttribute,
   addBindAction: store.addBindAction,
 }));
@@ -41,7 +41,7 @@ const options = () => [...document.querySelectorAll('[role="option"]')];
 const optionNamed = (text: string) => options().find(o => o.textContent === text) as HTMLElement;
 
 beforeEach(() => {
-  store.bindAttribute.mockClear();
+  store.bindEvent.mockClear();
   store.unbindAttribute.mockClear();
   store.addBindAction.mockClear();
   store.actions = [{ name: 'onPress' }, { name: 'onRelease' }];
@@ -94,7 +94,7 @@ describe('when the menu is open', () => {
 
     fireEvent.click(optionNamed('onPress()'));
 
-    expect(store.bindAttribute).toHaveBeenCalledWith(
+    expect(store.bindEvent).toHaveBeenCalledWith(
       7,
       'onMouseDown',
       '() => onPress({ state, props })',
@@ -108,7 +108,7 @@ describe('when the menu is open', () => {
     fireEvent.click(optionNamed('None'));
 
     expect(store.unbindAttribute).toHaveBeenCalledWith(7, 'onMouseDown');
-    expect(store.bindAttribute).not.toHaveBeenCalled();
+    expect(store.bindEvent).not.toHaveBeenCalled();
   });
 
   it('should still offer a handler that is already bound', () => {
@@ -135,12 +135,22 @@ describe('when adding an action from inside the menu', () => {
 
     await vi.waitFor(() => expect(store.addBindAction).toHaveBeenCalledWith('onMouseDown'));
     await vi.waitFor(() =>
-      expect(store.bindAttribute).toHaveBeenCalledWith(
+      expect(store.bindEvent).toHaveBeenCalledWith(
         7,
         'onMouseDown',
         '() => onMouseDown({ state, props })',
       ),
     );
+  });
+
+  it('should close without binding when the event is refused', async () => {
+    store.addBindAction.mockResolvedValueOnce(false);
+    openAdd();
+
+    fireEvent.click(screen.getByText('ADD'));
+
+    await vi.waitFor(() => expect(screen.queryByText('ADD')).toBeNull());
+    expect(store.bindEvent).not.toHaveBeenCalled();
   });
 
   it('should refuse a name that is not a valid identifier', () => {

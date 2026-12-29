@@ -153,6 +153,13 @@ export async function holdNetwork(
       inFlight++
       paused(request)
         .catch(async (error: unknown) => {
+          // A request of a window being closed here dies with it: there is nothing left to answer.
+          if (
+            request.frameId &&
+            opened.has(request.frameId) &&
+            (closing.has(request.frameId) || !open.has(request.frameId))
+          )
+            return
           // Recorded with the request it was for, and the request failed rather than left paused, so the step that made
           // it fails on what went wrong, not on a page that never settles.
           failures.push(

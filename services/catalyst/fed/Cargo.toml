@@ -2,10 +2,12 @@
 name = "catalyst-fed"
 version = "0.1.0"
 edition = "2024"
-description = "Federation signing (EIP-712) for the catalyst node"
+description = "Federation signing, replay protection and nonce cleanup for Catalyst"
 publish = false
 
 [dependencies]
+catalyst-jobs = { path = "../jobs" }
+chrono.workspace = true
 dcl-auth.workspace = true
 sqlx.workspace = true
 serde.workspace = true
@@ -15,12 +17,14 @@ hex.workspace = true
 sha2.workspace = true
 rand.workspace = true
 alloy = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
-# Signing helpers for dependents' federation tests.
+# Signing and nonce cleanup helpers for dependents' federation tests.
 [features]
-test-support = ["dep:alloy"]
+test-support = ["dep:alloy", "dep:tokio"]
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 alloy.workspace = true
 
 [lints]

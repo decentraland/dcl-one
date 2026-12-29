@@ -28,7 +28,8 @@ and 144 fps (`crates/avatar/src/replication_sim/cells.rs`). The table gives the 
 network (median over the cells), the jerks and the jump apex errors (sums over the cells), and
 the position P95 of `glide_n2` and `jog_n4`. To compare two receivers, run the same command on each
 checkout and pass the earlier output as `--before`: only the cells both have are counted, and
-positions are taken at each cell's single best shift, so both receivers are measured the same way.
+positions and jerks are taken at each cell's single best shift, so both receivers are measured the
+same way.
 
 Each cell's scenario lasts a few seconds, so a cell is mostly the start of a session, and a
 network's rarer events (a burst of loss every 15 s) may not fall in it. For a long session, the
@@ -135,7 +136,7 @@ Two players through the deployed Pulse server, one watching the other. This is d
 3. In B, select A with `/movement_profile <A's name or wallet>` (without one it reads the first
    remote player), then read `/foreign_movement` while A moves: `timeline.delay_target_ms` is the
    delay B's receiver holds for A, `timeline.extrapolating` whether it is playing past the newest
-   state, `timeline.far_tier` whether A is in the far band.
+   state, `interval` the measured gap between A's deltas (about 0.2 s in the far band).
 4. Play the scenarios above with A's keys and watch A in B's window: starts, stops and reversals
    without stepping back, popping or running past a stop.
 

@@ -40,9 +40,12 @@ const inTheGap = async (entry: ManifestEntry) => {
   gap.open()
   await gap.done
 }
-/** The pings of the window a flow opens (test/flow/popup-alive), which stops only once it is closed. */
+/**
+ * The pings of the window a flow opens (test/flow/popup-alive), which stops only once it is closed. It says it is alive
+ * once its first ping was answered, so the flow never ends before one.
+ */
 let pings = 0
-const POPUP = `<script>opener.postMessage('alive', '*'); setInterval(() => fetch('/popup/alive'), 50)</script>`
+const POPUP = `<script>const ping = () => fetch('/popup/alive'); ping().then(() => opener.postMessage('alive', '*')); setInterval(ping, 50)</script>`
 
 /** The request for the page (`/`) that is answered as a download, by its count in the run: the browser loads nothing. */
 let downloadedLoad: number | undefined
@@ -259,6 +262,15 @@ describe('when a flow keeps the rules', () => {
   )
 
   it(
+    'should take each image with the mouse off what a press drew under it',
+    async () => {
+      const manifest = await run('test/flow/uncovers')
+      expect(manifest.captures.at(-1)?.effects).toEqual({ hovered: 0 })
+    },
+    HARNESS_START_TIMEOUT * 2
+  )
+
+  it(
     'should turn touch input off for a desktop after a phone, so its pages hover',
     async () => {
       const manifest = await run('test/flow/pressed,test/flow/hovers', {
@@ -312,6 +324,21 @@ describe('when a flow breaks a rule', () => {
       'step 2 (under): button "Under" is covered by div[data-testid=veil]'
     ],
     ['expects a text its step never shows', 'never-shown', 'step 2 (go):\ndoes not show "Arrived"'],
+    [
+      'names only texts shown before its action',
+      'already-shown',
+      'step 2 (go):\nshowed its texts before its action: name one the action brings'
+    ],
+    [
+      'names only texts that came while its target was not ready',
+      'shown-as-it-waits',
+      'step 2 (go):\nshowed its texts before its action: name one the action brings'
+    ],
+    [
+      'expects a control checked that already was',
+      'already-checked',
+      'step 2 (pick):\nhad its control checked before its action'
+    ],
     [
       'leaves the app on a step that does not hand off',
       'early-handoff',

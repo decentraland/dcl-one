@@ -68,6 +68,8 @@ function Card({
   additional,
   initial,
   storedOnly = false,
+  isPortable,
+  noScene = false,
   onChoose
 }: {
   label: string
@@ -75,6 +77,10 @@ function Card({
   additional?: string
   /** Leave "This visit" out: the choice is about a stored rule. */
   storedOnly?: boolean
+  /** Leave "Always for Realm" out: the engine applies no realm rule to a portable. */
+  isPortable: boolean
+  /** Leave "This visit" and "Always for Scene" out: the player stands in no scene to answer for. */
+  noScene?: boolean
   initial: PermissionRuleLevel
   onChoose: (allow: boolean, level: PermissionRuleLevel) => void
 }): React.JSX.Element {
@@ -91,7 +97,9 @@ function Card({
       {additional ? <div className={styles.additional}>{additional}</div> : null}
 
       <div className={styles.options} role="radiogroup" aria-label="Apply this decision">
-        {LEVELS.filter((opt) => !storedOnly || opt.value !== 'visit').map((opt) => (
+        {LEVELS.filter(
+          ({ value }) => !((storedOnly || noScene) && value === 'visit') && !(noScene && value === 'scene') && !(isPortable && value === 'realm')
+        ).map((opt) => (
           <label key={opt.value} className={styles.option}>
             <input
               className={styles.input}
@@ -133,12 +141,23 @@ export function PermissionDialog(mode: Mode): React.JSX.Element {
         }
         additional={request.additional}
         initial="visit"
+        isPortable={request.isPortable}
         onChoose={onResolve}
       />
     )
   }
   const { subject, initial, storedOnly, onRule } = mode
-  return <Card label="Scene permission review" prompt={describeSubject(subject)} initial={initial} storedOnly={storedOnly} onChoose={onRule} />
+  return (
+    <Card
+      label="Scene permission review"
+      prompt={describeSubject(subject)}
+      initial={initial}
+      storedOnly={storedOnly}
+      isPortable={subject.realm == null}
+      noScene={subject.scene == null}
+      onChoose={onRule}
+    />
+  )
 }
 
 /** A visit answer or a scene rule: "The scene X may / may not / asks before it can …" (a visit

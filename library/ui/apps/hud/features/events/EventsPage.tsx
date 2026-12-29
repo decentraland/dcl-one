@@ -1,5 +1,5 @@
-// Events — a full-screen MainMenuShell page: the calendar of the coming days with the highlighted
-// events beside it, and one day's events in a grid. Every visit opens on the calendar at today.
+// Events — a full-screen MainMenuShell page headed Events: the calendar of the coming days with the
+// highlighted events beside it, and one day's events in a grid. Every visit opens on the calendar at today.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EventData } from '@explorer-core/engine/protocol'
@@ -7,7 +7,6 @@ import { track } from '@explorer-core/lib/analytics'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import type { EventsState, FriendsState, ProfileState } from '../session/useEngineSession'
-import addIcon from '../../assets/events/add-icn.png'
 import { openEventDetail, type EventJumpIn } from './EventDetail'
 import { addDays, dayKey, eventAnalytics, startOfDay } from './eventFormat'
 import { EventsByDay } from './EventsByDay'
@@ -15,7 +14,7 @@ import { EventsCalendar, type EventCardContext } from './EventsCalendar'
 import { calendarColumns, dayEvents, highlightedEvents } from './eventsStore'
 import { useEventActions } from './useEventActions'
 import styles from './EventsPage.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, GeneralAdd, TitleBar, ToggleIconTextButton } from '@dcl/one-ui'
 
 /** The days a calendar shows; the highlighted carousel takes the last one's place. */
 export const CALENDAR_DAYS = 5
@@ -88,7 +87,7 @@ export function EventsPage({
   const highlighted = useMemo(() => highlightedEvents(store), [store])
   const days = highlighted.length > 0 ? calendarDays - 1 : calendarDays
   const columns = useMemo(() => calendarColumns(store, startDay, days), [store, startDay, days])
-  const dayList = useMemo(() => dayEvents(store), [store])
+  const dayList = useMemo(() => (view.kind === 'day' ? dayEvents(store, view.day) : []), [store, view])
 
   if (!shown) return null
 
@@ -98,7 +97,7 @@ export function EventsPage({
     remindedWhenRead: store.remindedWhenRead,
     actions,
     onOpen: (event: EventData) => {
-      openEventDetail(event.id, inModal ? actions.jumpIn : undefined)
+      openEventDetail(event.id, inModal ? actions.jumpIn : undefined, event.next_start_at)
       // away from the Events page the calendar reports as the lobby's
       track('event_card_clicked', { ...eventAnalytics(event), source: inModal ? 'lobby' : 'explore' })
     }
@@ -108,20 +107,32 @@ export function EventsPage({
   const page = (
     <div className={inModal ? `${styles.page} ${styles.compact}` : styles.page}>
       <MenuBackdrop />
-      <header className={styles.header}>
-        <div className={styles.headerFrame}>
-          <h1 className={styles.title}>Events</h1>
-          <Button appearance="hud" size="bare" radius="pill" variant="glass" className={styles.today} aria-label="Go to today" onClick={() => showCalendar(startOfDay(new Date()))}>
-            Today
-          </Button>
-          {!inModal && (
-            <Button appearance="hud" size="bare" radius="md" variant="scrim" className={styles.create} onClick={() => actions.createEvent(true)}>
-              <MaskIcon src={addIcon} size={12} />
-              CREATE EVENT
+      <TitleBar
+        variant="events"
+        title="Events"
+        headingLevel={1}
+        className={styles.header}
+        controls={{
+          date: (
+            <ToggleIconTextButton
+              product="explorer"
+              size="md"
+              label="Today"
+              icon={null}
+              selected={false}
+              className={styles.today}
+              aria-label="Go to today"
+              onClick={() => showCalendar(startOfDay(new Date()))}
+            />
+          ),
+          // the lobby's modal offers no create
+          create: inModal ? null : (
+            <Button variant="outline" size="md" startIcon={<GeneralAdd size={20} />} onClick={() => actions.createEvent(true)}>
+              Create event
             </Button>
-          )}
-        </div>
-      </header>
+          )
+        }}
+      />
       <div className={styles.content}>
         <div className={styles.frame}>
           {view.kind === 'calendar' ? (

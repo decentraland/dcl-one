@@ -29,7 +29,7 @@ function tabStops(root: HTMLElement | null): HTMLElement[] {
   return all.filter((el) => !radio(el) || stop.get(el.name) === el)
 }
 /** The buttons a step's first focus goes to (a scrolling row or a field may come before them, and is reached by Tab):
- *  its actions' first (ShopModal's row), before a close-button or an avatar's STOP drawn above them. */
+ *  its actions' first (ShopModal's row), before a close-button drawn above them. */
 const BUTTONS = 'button:not([disabled])'
 const ACTION = `[data-dialog-actions] ${BUTTONS}`
 
@@ -116,9 +116,7 @@ export function ShellDialog({ title, step, view, quiet, onEscape, onOutside, chi
       quietFocus={quiet}
       onKeyDown={onKeyDown}
     >
-      {/* What a window through the dialog (the purchase dialog's avatar, shop/purchaseAvatar) is cut out of: the scrim
-          and the card. The dialog itself stays whole over the page, so a press in the window lands on it, never on
-          the page under it. */}
+      {/* The scrim over the whole page, and the stage at the HUD's scale with the card. */}
       <div className={styles.layers} data-shell-dialog-layers="">
         <div className={styles.scrim} aria-hidden="true" onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={pointerCancel} onClick={pressOutside} />
         <div

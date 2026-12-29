@@ -6,9 +6,9 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, GeneralAdd, GeneralMenu, GeneralRightArrow, GeneralStream, MaskIcon, ProfilePic, ScrollThumb, Skeleton, Spinner, Switch, Tag, TextArrow, TitleBar, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Avatar, Chip, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
+import { Avatar, People, Search, SearchField, VerifiedBadge } from '../../design'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { knownUserColor } from '../session/profileStore'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -27,15 +27,9 @@ import { useOptionalSession } from '../session/SessionContext'
 import styles from './CommunitiesPage.module.css'
 import { LoadMore } from './LoadMore'
 import { getHudScale } from '@explorer-core/lib/hudScale'
-import { Mark } from '../../design/Glyphs'
 import { useRetriedPicture } from '../../design/Avatar'
 import { nativeProfileImage } from '@hud-host'
-import addIcon from '../../assets/events/add-icn.png'
 import arrowLeftIcon from '../../assets/events/arrow-left.png'
-import arrowRightIcon from '../../assets/events/arrow-right.png'
-import playersIcon from '../../assets/events/players-icn.png'
-import streamIcon from '../../assets/voice/stream-large.png'
-import streamListeningIcon from '../../assets/voice/stream-listening.png'
 import discoverArt from '../../assets/communities/discover-communities.png'
 
 /** The wait after the last keystroke before searching, so typing sends one read. */
@@ -54,9 +48,9 @@ function CommunityThumb({ community, className }: { community: Pick<Community, '
   )
 }
 
-/** One of My Communities: its picture, with the listening mark while the user is in its stream or
- *  else its listeners while it streams; its name; and, for an owner or moderator, the role and the
- *  join requests it received. */
+/** One of My Communities: its picture, with the listening tag while the user is in its stream or
+ *  else the stream tag with its listeners while it streams; its name; and, for an owner or moderator,
+ *  the role tag over the join requests it received. */
 function MyCommunityRow({
   c,
   listening,
@@ -91,15 +85,9 @@ function MyCommunityRow({
       <span className={styles.sideThumbBox}>
         <CommunityThumb community={c} className={styles.sideThumb} />
         {listening ? (
-          <span className={styles.listening} role="img" aria-label="Listening to this stream">
-            <img src={streamListeningIcon} alt="" width={18} height={18} draggable={false} />
-          </span>
+          <Tag variant="listening" className={styles.streamTag} role="img" aria-label="Listening to this stream" />
         ) : listeners != null ? (
-          <span className={styles.listeners} role="img" aria-label={`Live stream, ${listeners} listening`}>
-            <MaskIcon className={styles.listenersStream} src={streamIcon} size={18} />
-            <MaskIcon className={styles.listenersPlayers} src={playersIcon} size={16} />
-            <span className={styles.listenersCount}>{listeners}</span>
-          </span>
+          <Tag variant="streaming" count={listeners} className={styles.streamTag} role="img" aria-label={`Live stream, ${listeners} listening`} />
         ) : null}
         {streamLabel != null && <span className={styles.srOnly} id={streamId}>{streamLabel}</span>}
       </span>
@@ -107,7 +95,7 @@ function MyCommunityRow({
         <span className={styles.sideName} title={c.name}>{c.name}</span>
         {managed && (
           <span className={styles.sideMeta} id={metaId}>
-            <span className={styles.role}>{role}</span>
+            <Tag variant="label" emphasis="secondaryOnBrand" size="sm">{role}</Tag>
             {requests > 0 && (
               <span className={styles.requests}>
                 {requestsText}
@@ -121,13 +109,50 @@ function MyCommunityRow({
   )
 }
 
+const LOADING_ROWS = 9
+function MyCommunitiesLoading(): React.JSX.Element {
+  return (
+    <div className={styles.sideLoading} role="status" aria-busy="true" aria-label="Loading my communities">
+      {Array.from({ length: LOADING_ROWS }, (_, i) => (
+        <span key={i} className={styles.sideLoadingRow}>
+          <Skeleton className={styles.sideLoadingThumb} />
+          <span className={styles.sideLoadingTexts}>
+            <Skeleton className={styles.sideLoadingName} />
+            <Skeleton className={styles.sideLoadingLine} />
+          </span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** Holds its own scrolled state, so a list shown again starts without the fade under the title. */
+function MyCommunitiesList({ children }: { children: React.ReactNode }): React.JSX.Element {
+  const list = useRef<HTMLDivElement>(null)
+  const [scrolled, setScrolled] = useState(false)
+  return (
+    <div className={styles.sideScroll}>
+      <div
+        ref={list}
+        className={scrolled ? `${styles.sideList} ${styles.sideListScrolled}` : styles.sideList}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+      >
+        {children}
+      </div>
+      <ScrollThumb target={list} className={styles.sideThumbBar} />
+    </div>
+  )
+}
+
 /** My Communities with none: the "Discover Communities" panel, which points to the browse grid. */
 const DISCOVER_TIPS = ['🎯 Connect over shared interests', '🔔 Get notified about community events', '💬 Chat in a shared channel']
 function DiscoverCommunities(): React.JSX.Element {
   return (
     <div className={styles.discover}>
-      <span className={styles.discoverTitle}>✨ Discover Communities</span>
-      <span className={styles.discoverSubtitle}>Find your people and hang out!</span>
+      <span className={styles.discoverHead}>
+        <span className={styles.discoverTitle}>✨ Discover Communities</span>
+        <span className={styles.discoverSubtitle}>Find your people and hang out!</span>
+      </span>
       <img className={styles.discoverArt} src={discoverArt} alt="" draggable={false} />
       <ul className={styles.discoverTips}>
         {DISCOVER_TIPS.map((tip) => <li key={tip} className={styles.discoverTip}>{tip}</li>)}
@@ -148,17 +173,17 @@ interface CardActions {
   onRejectInvite: (id: string, inviteId: string) => void
 }
 
-// A member views; anyone invited accepts or rejects (asked first); anyone may join a public
-// community; a private one takes a request, which can be cancelled while it waits.
+// A member views; anyone invited accepts or rejects the invite (asked first); anyone may join a
+// public community; a private one takes a request, which can be cancelled while it waits.
 function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcceptInvite, onRejectInvite }: CardActions & { c: Community; onOpen: () => void }): React.JSX.Element {
   const inviteId = !isMember(c.role) ? c.pendingInviteId : undefined
   if (inviteId != null) {
     return (
       <span className={styles.cardBtns}>
-        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Reject invite" onClick={() => void confirmRejectInvite(c, 'browse').then((yes) => yes && onRejectInvite(c.id, inviteId))}>
+        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Reject invite" onClick={() => void confirmRejectInvite(c).then((yes) => yes && onRejectInvite(c.id, inviteId))}>
           Reject
         </Button>
-        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>
+        <Button size="md" variant="primary" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>
       </span>
     )
   }
@@ -166,20 +191,24 @@ function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcc
     return <Button size="md" variant="secondaryLight" className={styles.cardBtn} onClick={onOpen}>View</Button>
   }
   if (c.privacy !== 'private') {
-    return <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label={'Join community: ' + c.name} onClick={() => onJoin(c.id)}>Join</Button>
+    return <Button size="md" variant="outline" className={styles.cardBtn} aria-label={'Join community: ' + c.name} onClick={() => onJoin(c.id)}>Join</Button>
   }
   const requestId = c.pendingRequestId
   if (requestId != null) {
     return (
-      <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Cancel join request" onClick={() => onCancelRequest(c.id, requestId)}>
-        <SwapLabel idle="Request Sent" hover="Cancel Request" />
+      <Button size="md" variant="outline" className={`${styles.cardBtn} ${styles.requestSent}`} aria-label={'Cancel request to join community: ' + c.name} onClick={() => onCancelRequest(c.id, requestId)}>
+        <span className={styles.requestSentIdle}>Request Sent</span>
+        <span className={styles.requestSentCancel}>Cancel Request</span>
       </Button>
     )
   }
-  return <Button size="md" variant="tertiary" className={styles.cardBtn} onClick={() => onRequestToJoin(c.id)}>Request to Join</Button>
+  return <Button size="md" variant="outline" className={styles.cardBtn} aria-label={'Request to join community: ' + c.name} onClick={() => onRequestToJoin(c.id)}>Request to Join</Button>
 }
 
-function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c: Community; live: boolean; onOpen: () => void }): React.JSX.Element {
+/** A community's live voice stream as its card shows it: how many listen, and whether the user is one of them. */
+type CardStream = { listening: boolean; listeners: number } | null
+
+function BrowseCommunityCard({ c, stream, onOpen, ...actions }: CardActions & { c: Community; stream: CardStream; onOpen: () => void }): React.JSX.Element {
   const friends = c.friends ?? []
   return (
     <CommunityCard
@@ -190,10 +219,13 @@ function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c:
       imageFallback={<span className={styles.coverInitial} style={{ background: nameColor(c.id) }} aria-hidden="true">{c.name.charAt(0).toUpperCase()}</span>}
       privacy={c.privacy === 'private' ? 'private' : 'public'}
       requestPending={c.pendingRequestId != null}
-      membersLabel={`${c.membersCount} Members`}
       description={c.description}
       ownerName={c.ownerName ? `by ${c.ownerName}` : undefined}
-      coverBadge={live && <span className={styles.live} role="img" aria-label="Live stream"><Mark name="dot" /> LIVE</span>}
+      coverBadge={stream == null ? null : stream.listening ? (
+        <Tag variant="listening" aria-label="Listening to this stream" role="img" />
+      ) : (
+        <Tag variant="streaming" count={stream.listeners} countLabel={`Live stream, ${stream.listeners} listening`} />
+      )}
       ownerAdornment={friends.length > 0 && (
         <span className={styles.friends} aria-label={`Friends in this community: ${friends.map((f) => f.name).join(', ')}`}>
           {friends.map((f) => (
@@ -225,9 +257,8 @@ function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, se
   })
 }
 
-/** One join request in Requests Received, laid out like the community cards beside it: the member's
- *  picture over their name, REJECT and ACCEPT under them, and the member menu at the top right while
- *  the card is hovered, focused or its menu is open. Selecting the picture or name opens the passport. */
+/** One join request in Requests Received. Selecting the card outside its buttons and menu opens the
+ *  passport: the picture and name are a button whose hit area covers the card. */
 function RequestCard({
   member,
   self,
@@ -248,10 +279,12 @@ function RequestCard({
 }): React.JSX.Element {
   const color = knownUserColor(member.address, member.name)
   const { base, tag } = splitName(member.name)
+  const src = nativeProfileImage(member.picture)
+  const picture = useRetriedPicture(src)
   return (
     <div className={`${styles.requestCard} ${menuOpen ? styles.requestCardActive : ''}`.trim()}>
       <button type="button" className={styles.requestCardMain} aria-label={`View ${base}'s profile`} onClick={onView}>
-        <Avatar src={member.picture} name={base} color={color} size={50} />
+        <ProfilePic className={styles.requestCardPic} size={48} name={base} alt="" src={src && !picture.failed ? src : undefined} nameColor={color} onPictureLoad={picture.onLoad} onPictureError={picture.onError} />
         <span className={styles.requestCardName}>
           <span className={styles.requestCardBase} style={{ color }}>{base}</span>
           {member.hasClaimedName === true ? <VerifiedBadge /> : <span className={styles.requestCardTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
@@ -262,20 +295,19 @@ function RequestCard({
         <Button size="md" className={styles.requestCardBtn} disabled={busy} onClick={() => onAnswer('accepted')}>ACCEPT</Button>
       </span>
       {!self && (
-        <ControlButton
-          shape="circle"
-          size="sm"
+        <Button
+          iconOnly
+          square="md"
+          variant="transparentLight"
           className={styles.requestCardMenu}
           aria-label={`More options for ${base}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-pressed={undefined}
-          active={menuOpen}
           disabled={busy}
           onClick={(e) => onMenu(e.currentTarget)}
         >
-          <Kebab vertical />
-        </ControlButton>
+          <GeneralMenu />
+        </Button>
       )}
     </div>
   )
@@ -338,7 +370,7 @@ function InvitesAndRequests({
   invites,
   canManage,
   me,
-  live,
+  stream,
   actions,
   onOpen,
   onManage,
@@ -348,7 +380,7 @@ function InvitesAndRequests({
   /** The user owns or moderates a community: Requests Received is shown. */
   canManage: boolean
   me: string | undefined
-  live: (c: Community) => boolean
+  stream: (c: Community) => CardStream
   actions: CardActions
   onOpen: (id: string) => void
   onManage: (communityId: string, member: CommunityRequestMember, intention: RequestAnswer) => void
@@ -367,7 +399,7 @@ function InvitesAndRequests({
   }
   const cards = (list: Community[]): React.JSX.Element => (
     <div className={styles.grid}>
-      {list.map((c) => <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
+      {list.map((c) => <BrowseCommunityCard key={c.id} c={c} stream={stream(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
     </div>
   )
   return (
@@ -413,7 +445,7 @@ export function CommunitiesPage({
   const [openId, setOpenId] = useState<string | null>(null)
   // Main area shows the browse grid, all of "My Communities" (via VIEW ALL), or Invites & Requests.
   const [tab, setTab] = useState<'browse' | 'mine' | 'invites'>('browse')
-  // The "Streaming" filter: only the communities with a live voice stream.
+  // The Voice Streaming switch: only the communities with a live voice stream.
   const [streaming, setStreaming] = useState(false)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const { loadBrowse, loadMoreBrowse, browse, loadInvites, loadInvitesCount } = communities
@@ -475,6 +507,10 @@ export function CommunitiesPage({
   const showingMine = tab === 'mine'
   const searching = !showingMine && browse.search !== ''
   const live = (c: Community): boolean => streamLive(voiceChat, c.id, c.voiceChatStatus?.isActive)
+  const cardStream = (c: Community): CardStream =>
+    live(c)
+      ? { listening: inCommunityStream(voiceChat?.state ?? null, c.id), listeners: voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0 }
+      : null
   // The Streaming filter narrows the communities already read to the live ones
   const sourceList = showingMine ? mine : browse.items
   const gridList = sourceList.filter((c) => !streaming || live(c))
@@ -502,76 +538,78 @@ export function CommunitiesPage({
   const p = profile.data
   const body = (
     <>
-      <div className={styles.head}>
-        <h1 className={styles.title}>Communities</h1>
-        <div className={styles.streaming}>
-          <Chip label="Streaming" selected={streaming} onClick={() => setStreaming((s) => !s)} />
-        </div>
-        <div className={styles.search}>
-          <SearchField variant="light" value={query} onChange={onQuery} onSubmit={runSearch} clearable onClear={clearSearch} placeholder="Search" />
-        </div>
-      </div>
+      <TitleBar
+        variant="communities"
+        title="Communities"
+        headingLevel={1}
+        className={styles.head}
+        controls={{
+          filters: <Switch label="Voice streaming" labelStyle="caps" checked={streaming} onCheckedChange={setStreaming} />,
+          search: <SearchField variant="light" value={query} onChange={onQuery} onSubmit={runSearch} clearable onClear={clearSearch} placeholder="Search" />
+        }}
+      />
 
       <div className={styles.layout}>
         <aside className={styles.side}>
-          <button
-            type="button"
-            className={styles.createBtn}
-            aria-label="+ CREATE A COMMUNITY"
-            onClick={() => openCommunityCreateModal(!!p && p.hasClaimedName && !p.isGuest, (id) => id !== '' && setOpenId(id))}
-          >
-            <MaskIcon src={addIcon} size={12} />
-            CREATE A COMMUNITY
-          </button>
-          <div className={styles.invitesSlot}>
-            <button
-              type="button"
-              className={styles.invitesBtn}
-              aria-pressed={showingInvites}
-              aria-label={pendingCount > 0 ? `Invites & Requests, ${pendingCount} pending` : 'Invites & Requests'}
-              onClick={openInvites}
+          <div className={styles.createSlot}>
+            <Button
+              variant="outline"
+              size="lg"
+              className={styles.createBtn}
+              startIcon={<GeneralAdd size={24} />}
+              aria-label="+ CREATE A COMMUNITY"
+              onClick={() => openCommunityCreateModal(!!p && p.hasClaimedName && !p.isGuest, (id) => id !== '' && setOpenId(id))}
             >
-              <span className={styles.invitesLabel}>Invites &amp; Requests</span>
-              <CountBadge count={pendingCount} />
-              <MaskIcon className={styles.chevron} src={arrowRightIcon} size={12} />
-            </button>
+              Create a community
+            </Button>
           </div>
+          {(communities.loaded || communities.failed) && (
+            <div className={styles.invitesSlot}>
+              <button
+                type="button"
+                className={styles.invitesBtn}
+                aria-pressed={showingInvites}
+                aria-label={pendingCount > 0 ? `Invites & Requests, ${pendingCount} pending` : 'Invites & Requests'}
+                onClick={openInvites}
+              >
+                <span className={styles.invitesLabel}>Invites &amp; Requests</span>
+                <CountBadge count={pendingCount} size="xs" />
+                <GeneralRightArrow className={styles.chevron} size={24} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {/* with none, the panel stands in for the whole section, its title too */}
           {communities.loaded && mine.length === 0 ? (
             <DiscoverCommunities />
           ) : (
-          <>
-          <div className={styles.myHead}>
-            <span className={styles.sideHead}>My Communities</span>
-            {mine.length > 0 && (
-              <button type="button" className={styles.viewAll} aria-label={showingMine ? '‹ BACK' : 'VIEW ALL ›'} onClick={() => setTab(showingMine ? 'browse' : 'mine')}>
-                {showingMine ? (
+            <>
+              <div className={styles.myHead}>
+                {mine.length > 0 ? (
                   <>
-                    <MaskIcon className={styles.chevron} src={arrowLeftIcon} size={13} />
-                    <span className={styles.viewAllLabel}>BACK</span>
+                    <button type="button" className={styles.sideHead} aria-pressed={showingMine} onClick={() => setTab('mine')}>My Communities</button>
+                    <TextArrow as="button" label="VIEW ALL" aria-label="VIEW ALL ›" onClick={() => setTab('mine')} />
                   </>
                 ) : (
-                  <>
-                    <span className={styles.viewAllLabel}>VIEW ALL</span>
-                    <MaskIcon className={styles.chevron} src={arrowRightIcon} size={13} />
-                  </>
+                  <span className={styles.sideHead}>My Communities</span>
                 )}
-              </button>
-            )}
-          </div>
-          <div className={styles.sideList}>
-            {mine.map((c) => (
-              <MyCommunityRow
-                key={c.id}
-                c={c}
-                listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
-                listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
-                requests={communities.requestsReceived[c.id] ?? 0}
-                onOpen={() => viewCommunity(c.id)}
-              />
-            ))}
-          </div>
-          </>
+              </div>
+              {mine.length > 0 ? (
+                <MyCommunitiesList>
+                  {mine.map((c) => (
+                    <MyCommunityRow
+                      key={c.id}
+                      c={c}
+                      listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
+                      listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
+                      requests={communities.requestsReceived[c.id] ?? 0}
+                      onOpen={() => viewCommunity(c.id)}
+                    />
+                  ))}
+                </MyCommunitiesList>
+              ) : communities.failed ? null : (
+                <MyCommunitiesLoading />
+              )}
+            </>
           )}
         </aside>
 
@@ -586,7 +624,7 @@ export function CommunitiesPage({
                 invites={communities.invites}
                 canManage={mine.some((c) => c.role === 'owner' || c.role === 'moderator')}
                 me={p?.address}
-                live={live}
+                stream={cardStream}
                 actions={actions}
                 onOpen={viewCommunity}
                 onManage={(id, m, intention) => communities.manageRequest(id, m.requestId, intention, m.address)}
@@ -596,8 +634,8 @@ export function CommunitiesPage({
           ) : (
           <>
           <div className={styles.browseHead}>
-            {searching && (
-              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
+            {(searching || showingMine) && (
+              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={showingMine ? () => setTab('browse') : clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
             )}
             <span>{title}</span>
             {count !== '' && <span className={styles.count}>{count}</span>}
@@ -607,9 +645,11 @@ export function CommunitiesPage({
               <CommunityCard loading loadingLabel="Loading communities" />
             </div>
           ) : !showingMine && browse.failed === true ? null : gridList.length === 0 ? (
-            // communities were read, so the Streaming filter hid them all
+            // communities were read, so the Voice Streaming switch hid them all
             sourceList.length > 0 ? (
-              <EmptyState variant="inline" icon={<People size={34} />} title="No communities streaming" />
+              <div className={styles.streamingEmpty}>
+                <EmptyState size="lg" iconWash icon={<GeneralStream size={48} />} title="No Communities Voice Streaming" />
+              </div>
             ) : showingMine ? (
               <EmptyState variant="inline" icon={<People size={34} />} title="You haven’t joined any communities yet." />
             ) : (
@@ -619,7 +659,7 @@ export function CommunitiesPage({
             <>
               <div className={styles.grid}>
                 {gridList.map((c) => (
-                  <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => viewCommunity(c.id)} {...actions} />
+                  <BrowseCommunityCard key={c.id} c={c} stream={cardStream(c)} onOpen={() => viewCommunity(c.id)} {...actions} />
                 ))}
               </div>
               {!showingMine && browse.items.length < browse.total && <LoadMore count={browse.items.length} onVisible={loadMoreBrowse} />}

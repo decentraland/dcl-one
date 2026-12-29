@@ -7,7 +7,7 @@ pub const MAX_TIMESTAMP_SKEW_MS: i64 = 60_000;
 
 use crate::shared::signed_fetch::{
     AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER as METADATA_HEADER,
-    AUTH_TIMESTAMP_HEADER as TIMESTAMP_HEADER,
+    AUTH_TIMESTAMP_HEADER as TIMESTAMP_HEADER, SCENE_SIGNER, names_scene_signer,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +121,17 @@ fn session_address(chain: &AuthChain) -> Option<String> {
         })
 }
 
+/// Whether the signed metadata says a scene runtime asked for this signature. A Pulse session is
+/// opened by the player's own client, never on a scene's behalf, so such a chain is refused under
+/// any spelling: an object naming the scene signer, or bytes that contain it. Nothing else is read
+/// from the metadata, so every other value, absent or unparseable included, passes as before.
+fn signed_for_a_scene(metadata: &str) -> bool {
+    crate::auth::signed_fetch::parse_metadata(metadata)
+        .as_ref()
+        .is_some_and(names_scene_signer)
+        || metadata.to_lowercase().contains(SCENE_SIGNER)
+}
+
 fn signer_address(chain: &AuthChain) -> Option<String> {
     chain
         .first()
@@ -170,6 +181,11 @@ pub fn verify_handshake_bytes(
     if final_payload != expected_payload {
         return Err(HandshakeError::InvalidAuthChain(
             "Final link rejected by policy: expected connect payload".into(),
+        ));
+    }
+    if signed_for_a_scene(&metadata) {
+        return Err(HandshakeError::InvalidAuthChain(
+            "Final link rejected by policy: signed on behalf of a scene".into(),
         ));
     }
 
@@ -526,6 +542,15 @@ mod tests {
 
     /// A handshake whose delegation's first line is `first_line`, verified at its timestamp.
     async fn handshake_delegating(first_line: &str) -> Result<VerifiedHandshake, HandshakeError> {
+        handshake_signed(first_line, Some("{}")).await
+    }
+
+    /// A really signed handshake over `metadata` (`None`: no metadata header at all), verified at
+    /// its timestamp.
+    async fn handshake_signed(
+        first_line: &str,
+        metadata: Option<&str>,
+    ) -> Result<VerifiedHandshake, HandshakeError> {
         use alloy::signers::{Signer, local::PrivateKeySigner};
 
         let root: PrivateKeySigner =
@@ -537,8 +562,8 @@ mod tests {
                 .parse()
                 .unwrap();
         let ts = "1700000000000";
-        let metadata = "{}";
-        let connect_payload = build_signed_fetch_payload("connect", "/", ts, metadata);
+        let connect_payload =
+            build_signed_fetch_payload("connect", "/", ts, metadata.unwrap_or(""));
         let eph_payload = format!(
             "{first_line}\nEphemeral address: {:#x}\nExpiration: 2099-01-01T00:00:00.000Z",
             ephemeral.address()
@@ -564,13 +589,56 @@ mod tests {
             },
         ];
         let links: Vec<(usize, &AuthLink)> = chain.iter().enumerate().collect();
+        let mut bag: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&header_bag_json(&links, ts, metadata.unwrap_or(""))).unwrap();
+        if metadata.is_none() {
+            bag.remove(METADATA_HEADER);
+        }
         let req = HandshakeRequest {
-            auth_chain: header_bag_json(&links, ts, metadata).into_bytes(),
+            auth_chain: serde_json::to_vec(&bag).unwrap(),
             profile_version: 0,
             initial_state: None,
             protocol_features: 0,
         };
         verify_handshake(&req, ts.parse().unwrap())
+    }
+
+    /// A chain an explorer signed for a scene never opens a Pulse session, however the signer is
+    /// spelled; what players' clients sign still does.
+    #[tokio::test]
+    async fn refuses_a_chain_signed_on_behalf_of_a_scene() {
+        for metadata in [
+            r#"{"signer":"decentraland-kernel-scene"}"#,
+            r#"{"origin":"https://example.com","sceneId":"b","parcel":"0,0","tld":"org","network":"mainnet","isGuest":false,"realm":{"hostname":"example.com","protocol":"v3","serverName":"main"},"signer":"decentraland-kernel-scene"}"#,
+            r#"{"Signer":"decentraland-kernel-scene"}"#,
+            r#"{"signer":" Decentraland-Kernel-Scene "}"#,
+            r#"{"signer":"\u0064ecentraland-kernel-scene"}"#,
+            r#"{"signer":"decentraland-kernel-scene","signer":"dcl:explorer"}"#,
+            r#"{"signer":"decentraland-kernel-scene""#,
+        ] {
+            let err = handshake_signed("Decentraland Login", Some(metadata))
+                .await
+                .expect_err(metadata);
+            assert!(
+                matches!(&err, HandshakeError::InvalidAuthChain(m) if m.contains("on behalf of a scene")),
+                "{metadata}: {err:?}"
+            );
+            assert_eq!(err.message(), "Invalid auth chain");
+        }
+        for metadata in [
+            Some("{}"),
+            Some(r#"{"signer":"dcl:explorer"}"#),
+            Some(r#"{"Signer":"dcl:explorer"}"#),
+            Some(r#"{"signer":1}"#),
+            Some("null"),
+            Some("meta"),
+            Some(""),
+            None,
+        ] {
+            handshake_signed("Decentraland Login", metadata)
+                .await
+                .unwrap_or_else(|e| panic!("{metadata:?} must still be admitted: {e:?}"));
+        }
     }
 
     #[tokio::test]

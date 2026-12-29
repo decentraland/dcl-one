@@ -15,17 +15,17 @@ export interface ProfileField {
 
 /** Order is the render order in both the read-only grid and the edit grid, four to a row. */
 export const PROFILE_FIELDS: ProfileField[] = [
-  { key: 'gender', label: 'Gender', kind: 'select' },
   { key: 'country', label: 'Country', kind: 'select' },
-  { key: 'birthdate', label: 'Birth Date', kind: 'date' },
+  { key: 'language', label: 'Language', kind: 'select' },
   { key: 'pronouns', label: 'Pronouns', kind: 'select' },
+  { key: 'gender', label: 'Gender', kind: 'select' },
   { key: 'relationship', label: 'Relationship Status', kind: 'select' },
   { key: 'sexualOrientation', label: 'Sexual Orientation', kind: 'select' },
-  { key: 'language', label: 'Language', kind: 'select' },
-  { key: 'profession', label: 'Profession', kind: 'text' },
   { key: 'employment', label: 'Employment Status', kind: 'select' },
-  { key: 'hobby', label: 'Favorite Hobby', kind: 'text' },
-  { key: 'realName', label: 'Real Name', kind: 'text' }
+  { key: 'profession', label: 'Profession', kind: 'text' },
+  { key: 'birthdate', label: 'Birth Date', kind: 'date' },
+  { key: 'realName', label: 'Real Name', kind: 'text' },
+  { key: 'hobby', label: 'Favorite Hobby', kind: 'text' }
 ]
 
 /** A field's value as the passport writes it: a date (`YYYY-MM-DD` in the profile) reads DD/MM/YYYY. */
@@ -36,12 +36,14 @@ export function fieldText(field: ProfileField, value: string): string {
 }
 
 // Limits, matched to unity-explorer so the same profile is editable in both clients: the
-// description field's characterLimit (400), the add-link modal's title limit (15, url unlimited),
+// description field's characterLimit (400), the add-link modal's title limit (15),
 // LINKS_MAX_AMOUNT (5) and the 20 characters of the field every typed value goes into (a
 // profession, a hobby, a real name, and a choice its list does not have). A name is 15 — the
 // length the DCL account site allows.
 export const DESCRIPTION_MAX = 400
 export const LINK_TITLE_MAX = 15
+/** The longest address the content service stores. */
+export const LINK_URL_MAX = 2083
 export const MAX_LINKS = 5
 export const NAME_MAX = 15
 /** What can be typed into a field. A longer value another client stored is shown whole and kept until edited. */
@@ -62,4 +64,13 @@ export function isValidLinkUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/** A typed address in the form it is stored in (`HTTPS://Example.com` is `https://example.com/`), or
+ *  null when it is not one the content service takes. Its length is not checked (LINK_URL_MAX). */
+export function linkUrlToStore(text: string): string | null {
+  const url = text.trim() // a pasted no-break space too, which URL would keep
+  if (!isValidLinkUrl(url)) return null
+  const { href } = new URL(url)
+  return /^https?:\/\/[^\s/$.?#].\S*$/.test(href) ? href : null
 }

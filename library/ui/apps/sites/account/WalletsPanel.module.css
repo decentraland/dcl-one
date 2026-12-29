@@ -1,3 +1,5 @@
+/* The wallets section (Figma Account Settings > Wallets): one translucent card per network, with
+ * its balance (wallet-balance) beside its actions and its transfers below. */
 .panel {
   display: flex;
   flex-direction: column;
@@ -5,9 +7,6 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding: var(--dcl-space-12);
-  border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-transparencies-black-20);
 }
 
 .card {
@@ -16,54 +15,51 @@
   gap: var(--dcl-space-16);
   min-width: 0;
   padding: var(--dcl-space-16);
-  border-radius: var(--dcl-radius-md);
+  border-radius: var(--dcl-radius-lg);
   background: var(--dcl-transparencies-black-20);
+}
+
+/* The balance, with the card's actions under it on a phone and at the end of its row from 1024px. */
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
 }
 
 .balance {
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-8);
+  min-width: 0;
 }
 
-/* The network's name, with the card's action (Buy MANA) at the end of its row. */
-.head {
+.actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--dcl-space-8);
+  flex-wrap: wrap;
+  gap: var(--dcl-space-12);
+}
+
+/* On a phone the actions share the card's width, as Figma's row of buttons does. */
+@media (max-width: 1023.98px) {
+  .actions > * {
+    flex: 1;
+  }
 }
 
 .network {
-  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: flex;
   align-items: center;
   gap: var(--dcl-space-8);
   margin: 0;
-  color: var(--dcl-text-secondary);
-}
-
-.networkIcon {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-system-blue-dark-1);
-  color: var(--dcl-text-primary);
-}
-
-.networkIcon[data-tone='purple'] {
-  background: var(--dcl-bg-surface-brand);
 }
 
 .amount {
   composes: text68656164696e672f31 from '../../../foundations/typography/text-styles.module.css';
   display: flex;
   align-items: center;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-8);
   margin: 0;
-  font-weight: 400;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -97,11 +93,24 @@
 
 @media (min-width: 1024px) {
   .panel {
-    padding: var(--dcl-space-24);
+    gap: var(--dcl-space-32);
   }
 
   .card {
-    padding: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    gap: var(--dcl-space-32);
+    padding: var(--dcl-space-24) var(--dcl-space-12) var(--dcl-space-12) var(--dcl-space-24);
+  }
+
+  .head {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--dcl-space-12);
+  }
+
+  .actions {
+    flex: none;
+    justify-content: flex-end;
   }
 }
 

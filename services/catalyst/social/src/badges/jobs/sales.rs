@@ -569,7 +569,7 @@ async fn published(
     .map(Option::flatten)
 }
 
-pub(super) async fn run(pass: &Pass) -> anyhow::Result<u64> {
+pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyhow::Result<u64> {
     // Once per process, at the job's first pass: without an nft index on
     // this database, every relay purchase credits nobody.
     static NFT_INDEX_CHECKED: std::sync::atomic::AtomicBool =
@@ -584,7 +584,7 @@ pub(super) async fn run(pass: &Pass) -> anyhow::Result<u64> {
     }
     let mut passed = 0;
     for log in Log::ALL {
-        passed += super::drain(|| batch(pass, log)).await?;
+        passed += super::drain(cancel, passed, || batch(pass, log)).await?;
     }
     Ok(passed)
 }

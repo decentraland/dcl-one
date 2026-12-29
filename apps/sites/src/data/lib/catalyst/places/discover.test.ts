@@ -222,6 +222,15 @@ describe("when choosing Live Now", () => {
     });
   });
 
+  describe("and a minimum head count is set while counts are unknown", () => {
+    it("should keep a place whose count is unknown, which is not known to be under it, after the counted ones", () => {
+      const busy = destination({ id: "busy", user_count: 5 });
+      const unknown = destination({ id: "unknown", user_count: null });
+      const quiet = destination({ id: "quiet", user_count: 1 });
+      expect(selectLiveRail([unknown, quiet, busy], 2).map((row) => row.id)).toEqual(["busy", "unknown"]);
+    });
+  });
+
   describe("and a head count is negative", () => {
     it("should exclude it", () => {
       expect(selectLiveRail([destination({ user_count: -1 })])).toEqual([]);

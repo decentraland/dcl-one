@@ -1,0 +1,20 @@
+/* Colour art with a hover picture: both pictures share one cell, and the hover one shows while the pointer is
+   over the button, as unity-explorer's sidebar draws its buttons. Only where the device hovers, so a tap on a
+   touch screen does not leave the button showing it. */
+.swap {
+  display: grid;
+}
+.swap > img {
+  grid-area: 1 / 1;
+}
+.hover {
+  visibility: hidden;
+}
+@media (hover: hover) {
+  button:hover:not(:disabled) > .swap > .rest {
+    visibility: hidden;
+  }
+  button:hover:not(:disabled) > .swap > .hover {
+    visibility: visible;
+  }
+}

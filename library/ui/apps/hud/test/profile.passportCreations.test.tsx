@@ -120,10 +120,103 @@ describe('passport creations', () => {
     expect(screen.getByRole('heading', { name: 'Emotes' })).toBeInTheDocument()
   })
 
-  it('says so when the player has created nothing', async () => {
+  it('says so when the player has created nothing, and offers the Shop where the host opens it', async () => {
     stubCatalog({ wearable: [], emote: [] })
+    const onExploreShop = vi.fn()
+    const { unmount } = render(<ProfilePassport profile={profile} onExploreShop={onExploreShop} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+    expect(await screen.findByText('There are no creations to show yet')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Explore the Shop' }))
+    expect(onExploreShop).toHaveBeenCalledTimes(1)
+    unmount()
     await openCreations()
     expect(await screen.findByText('There are no creations to show yet')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Explore the Shop' })).toBeNull()
+  })
+
+  describe('a category with more items than one row holds', () => {
+    const hats = Array.from({ length: 8 }, (_, i) => item({ id: `hat${i}`, name: `Hat ${i}`, urn: `urn:hat:${i}`, url: `/contracts/0xc0ffee/items/${i}` }))
+
+    it('pages its row and offers View all, which a category of one row does not', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'View all Emotes' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeInTheDocument()
+    })
+
+    it('wraps its row round: neither arrow is ever off, and Previous on the first page goes to the last', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      const previous = screen.getByRole('button', { name: 'Previous Wearables' })
+      expect(previous).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Next Wearables' })).toBeEnabled()
+      const pages = screen.getAllByRole('button', { name: /^Wearables page / })
+      expect(pages[0]).toHaveAttribute('aria-current', 'true')
+      // The press scrolls its row: with no wrap, a press at the first page's end would scroll nothing.
+      const scrollTo = vi.fn()
+      const row = HTMLElement.prototype.scrollTo
+      HTMLElement.prototype.scrollTo = scrollTo
+      try {
+        await userEvent.click(previous)
+      } finally {
+        HTMLElement.prototype.scrollTo = row
+      }
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+      expect(previous).toBeEnabled()
+    })
+
+    it('opens the category in full from View all, and returns to the rows from Back', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Wearables'])
+      expect(screen.getByText('Hat 7')).toBeInTheDocument()
+      expect(screen.queryByText('Robot Dance')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Next Wearables' })).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Wearables', 'Emotes'])
+    })
+
+    it('moves the focus to Back, and back to its View all, when the keyboard presses them', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      screen.getByRole('button', { name: 'View all Wearables' }).focus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.getByRole('button', { name: 'Back to creations' })).toHaveFocus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).toHaveFocus()
+    })
+
+    it('keeps no focus after a pointer press on View all or Back: the next key is the game\'s', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      expect(screen.getByRole('button', { name: 'Back to creations' })).not.toHaveFocus()
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).not.toHaveFocus()
+      // nor after the keyboard opened it and the pointer closed it
+      screen.getByRole('button', { name: 'View all Wearables' }).focus()
+      await userEvent.keyboard('{Enter}')
+      await userEvent.click(screen.getByRole('button', { name: 'Back to creations' }))
+      expect(screen.getByRole('button', { name: 'View all Wearables' })).not.toHaveFocus()
+    })
+
+    it('shows the rows again after another tab was opened', async () => {
+      stubCatalog({ wearable: hats, emote: [DANCE] })
+      await openCreations()
+      await screen.findByText('Hat 0')
+      await userEvent.click(screen.getByRole('button', { name: 'View all Wearables' }))
+      await userEvent.click(screen.getByRole('tab', { name: 'OVERVIEW' }))
+      await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+      expect(await screen.findByRole('heading', { name: 'Emotes' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Back to creations' })).toBeNull()
+    })
   })
 
   it('gives an item with no shop page no button', async () => {

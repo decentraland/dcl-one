@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile, formatDateRange } from './DateRangePicker'
@@ -127,7 +127,7 @@ describe('DateRangePicker', () => {
         <DateRangePicker
           value={{ start: '2026-10-06', end: '2026-10-14' }}
           locale="en-US"
-          min="2026-08-01"
+          min="2026-07-01"
           max="2026-10-26"
           onApply={apply}
           onCancel={vi.fn()}
@@ -158,6 +158,16 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe(day)
     })
 
+    it.each([
+      ['ArrowLeft', { altKey: true }],
+      ['ArrowRight', { ctrlKey: true }],
+      ['PageUp', { metaKey: true }]
+    ] as const)('should leave modified %s to the browser', (key, modifiers) => {
+      const day = screen.getByRole('button', { name: 'Wednesday, October 14, 2026' })
+      expect(fireEvent.keyDown(day, { key, ...modifiers })).toBe(true)
+      expect(day).toHaveFocus()
+    })
+
     it('should show the month the focus moves into', async () => {
       await user.keyboard('{PageUp}{PageUp}')
       expect(focused()).toBe('Friday, August 14, 2026')
@@ -171,7 +181,7 @@ describe('DateRangePicker', () => {
       await user.keyboard('{Shift>}{PageDown}{/Shift}')
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.keyboard('{Shift>}{PageUp}{PageUp}{/Shift}')
-      expect(focused()).toBe('Saturday, August 1, 2026')
+      expect(focused()).toBe('Wednesday, July 1, 2026')
     })
 
     it('should leave the focus on a month button pressed after a key that leads past the last day', async () => {
@@ -179,6 +189,10 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.click(screen.getByRole('button', { name: 'Previous month' }))
       expect(focused()).toBe('Previous month')
+      const previous = screen.getByRole('button', { name: 'Previous month' })
+      await user.click(previous)
+      expect(previous).toBeDisabled()
+      expect(focused()).toBe('Monday, August 31, 2026')
     })
 
     it('should expose each month as a grid of weeks named by its month and described by its keys', () => {
@@ -187,7 +201,7 @@ describe('DateRangePicker', () => {
       expect(grids[0]).toHaveAccessibleName('September 2026')
       const october = grids[1]!
       expect(october).toHaveAccessibleName('October 2026')
-      expect(october).toHaveAccessibleDescription(/Arrow keys move between days/)
+      expect(october).toHaveAccessibleDescription(/Arrow keys move between days.*years with Shift/)
       const rows = within(october).getAllByRole('row')
       // October 2026 starts on a Thursday: a header row and five weeks.
       expect(rows).toHaveLength(6)
@@ -264,6 +278,7 @@ describe('DateRangePicker', () => {
       rerender(<DateRangePicker {...props} compact />)
       expect(screen.getAllByRole('grid')).toHaveLength(1)
       expect(cancel).toHaveFocus()
+      expect(screen.getByRole('grid')).toHaveAccessibleName('October 2026')
     })
 
     it('should give the focus to the active day when it widens while Custom has it', () => {
@@ -280,6 +295,29 @@ describe('DateRangePicker', () => {
       act(() => preset.focus())
       rerender(<DateRangePicker {...props} />)
       expect(preset).toHaveFocus()
+    })
+
+    it('should keep the focused preset on narrowing even after opening Custom', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(<DateRangePicker {...props} compact />)
+      await user.click(screen.getByRole('button', { name: 'Custom' }))
+      rerender(<DateRangePicker {...props} />)
+      const preset = screen.getByRole('button', { name: 'Last 7 days' })
+      act(() => preset.focus())
+      rerender(<DateRangePicker {...props} compact />)
+      expect(preset).toHaveFocus()
+      expect(screen.queryByRole('grid')).toBeNull()
+    })
+
+    it('should keep the focused day after paging away from the selected month and narrowing', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(<DateRangePicker {...props} />)
+      await user.click(screen.getByRole('button', { name: 'Previous month' }))
+      await user.tab()
+      expect(document.activeElement).toHaveAccessibleName('Wednesday, September 30, 2026')
+      rerender(<DateRangePicker {...props} compact />)
+      expect(document.activeElement).toHaveAccessibleName('Wednesday, September 30, 2026')
+      expect(screen.getAllByRole('grid')).toHaveLength(1)
     })
 
     it('should show the presets alone when the focus is not in the calendar', () => {
@@ -372,6 +410,182 @@ describe('DateRangeDropdown', () => {
   })
 })
 
+describe('when WebKit moves focus on press before dispatching the click', () => {
+  // Implicit buttons are skipped in the focus walk. A blur can unmount the target before click.
+  function tap(name: string) {
+    const button = screen.getByRole('button', { name })
+    fireEvent.pointerDown(button, { pointerType: 'touch' })
+    if (fireEvent.mouseDown(button)) {
+      act(() => button.closest<HTMLElement>('[tabindex]')?.focus())
+    }
+    if (button.isConnected) fireEvent.click(button)
+  }
+
+  const today = '2026-10-25'
+  const week = { start: '2026-10-19', end: today }
+  const trigger = 'Dates'
+
+  describe('with the Events calendar', () => {
+    const select = vi.fn()
+
+    beforeEach(() => {
+      select.mockClear()
+      render(
+        <div tabIndex={-1}>
+          <DateRangeDropdown
+            selection="day"
+            today={today}
+            todayLabel="Today"
+            min={today}
+            value="2026-10-26"
+            locale="en-US"
+            triggerLabel={trigger}
+            onSelect={select}
+          />
+        </div>
+      )
+      tap(trigger)
+    })
+
+    it('should page in both directions without closing', () => {
+      tap('Next month')
+      expect(screen.getByRole('grid', { name: 'November 2026' })).toBeInTheDocument()
+      tap('Previous month')
+      expect(screen.getByRole('grid', { name: 'October 2026' })).toBeInTheDocument()
+      expect(select).not.toHaveBeenCalled()
+    })
+
+    it('should select Today', () => {
+      tap('Today')
+      expect(select).toHaveBeenCalledExactlyOnceWith(today)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('should close without reopening on a second trigger press', () => {
+      tap(trigger)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(select).not.toHaveBeenCalled()
+    })
+  })
+
+  describe.each(['default', 'shop'] as const)('with the %s range picker', (variant) => {
+    const apply = vi.fn()
+    const cancel = vi.fn()
+
+    function open(compact: boolean, presets = true) {
+      apply.mockClear()
+      cancel.mockClear()
+      render(
+        <div tabIndex={-1}>
+          <DateRangeDropdown
+            {...(variant === 'shop' ? { monthSelect: true } : {})}
+            variant={variant}
+            min="2026-01-01"
+            max={today}
+            locale="en-US"
+            triggerLabel={trigger}
+            value={{ start: today, end: today }}
+            compact={compact}
+            presets={presets ? [{ id: 'week', label: 'Last week', range: week }] : []}
+            onApply={apply}
+            onCancel={cancel}
+          />
+        </div>
+      )
+      tap(trigger)
+    }
+
+    it('should commit the chosen dates on Apply', () => {
+      open(true, false)
+      tap('Monday, October 19, 2026')
+      tap('Sunday, October 25, 2026')
+      tap('Apply')
+      expect(apply).toHaveBeenCalledExactlyOnceWith(week)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('should cancel without applying the draft', () => {
+      open(true, false)
+      tap('Monday, October 19, 2026')
+      tap('Cancel')
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(apply).not.toHaveBeenCalled()
+    })
+
+    it('should apply a compact preset immediately', () => {
+      open(true)
+      tap('Last week')
+      expect(apply).toHaveBeenCalledExactlyOnceWith(week, 'week')
+    })
+
+    it('should show the compact calendar for Custom', () => {
+      open(true)
+      tap('Custom')
+      expect(screen.getByRole('grid')).toBeInTheDocument()
+      expect(apply).not.toHaveBeenCalled()
+    })
+
+    it('should wait for Apply after choosing a wide preset', () => {
+      open(false)
+      tap('Last week')
+      expect(apply).not.toHaveBeenCalled()
+      tap('Apply')
+      expect(apply).toHaveBeenCalledExactlyOnceWith(week, 'week')
+    })
+
+    it('should close on a second trigger press', () => {
+      open(true)
+      tap(trigger)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(apply).not.toHaveBeenCalled()
+      expect(cancel).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('when the event calendar is inside a focusable page', () => {
+  it('should keep month presses inside the calendar and let Tab leave it', async () => {
+    const user = userEvent.setup()
+    render(
+      <div tabIndex={-1}>
+        <DateRangeDropdown
+          selection="day"
+          today="2026-10-25"
+          todayLabel="Today"
+          min="2026-10-25"
+          value="2026-10-25"
+          locale="en-US"
+          triggerLabel="Event dates"
+          onSelect={vi.fn()}
+        />
+        <button type="button">After</button>
+      </div>
+    )
+    const trigger = screen.getByRole('button', { name: 'Event dates' })
+    await user.tab()
+    expect(trigger).toHaveFocus()
+    await user.keyboard('{Enter}{Tab}{Enter}')
+    expect(screen.getByRole('grid', { name: 'November 2026' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next month' })).toHaveFocus()
+    await user.tab({ shift: true })
+    await user.tab({ shift: true })
+    expect(screen.getByRole('button', { name: 'Previous month' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Sunday, October 25, 2026' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Next month' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
 describe('when a single-day dropdown excludes today', () => {
   it('should disable Today and commit the chosen date immediately', async () => {
     const user = userEvent.setup()
@@ -437,6 +651,24 @@ describe('DateRangePicker boundaries', () => {
     value: { start: '2026-10-07', end: '2026-10-15' },
     onCancel: vi.fn()
   }
+
+  it('keeps Home and End inside a week bounded on both sides', async () => {
+    const user = userEvent.setup()
+    render(<DateRangePicker {...props} min="2026-10-13" max="2026-10-16" value={{ start: '2026-10-13', end: '2026-10-15' }} onApply={vi.fn()} />)
+    act(() => screen.getByRole('button', { name: 'Thursday, October 15, 2026' }).focus())
+    await user.keyboard('{Home}')
+    expect(document.activeElement).toHaveAccessibleName('Tuesday, October 13, 2026')
+    await user.keyboard('{End}')
+    expect(document.activeElement).toHaveAccessibleName('Friday, October 16, 2026')
+  })
+
+  it('clamps Page Down to the last day of a shorter month', async () => {
+    const user = userEvent.setup()
+    render(<DateRangePicker {...props} openOn="2026-10-31" onApply={vi.fn()} />)
+    act(() => screen.getByRole('button', { name: 'Saturday, October 31, 2026' }).focus())
+    await user.keyboard('{PageDown}')
+    expect(document.activeElement).toHaveAccessibleName('Monday, November 30, 2026')
+  })
 
   it('hides presets crossing either bound and accepts a range touching both', async () => {
     const user = userEvent.setup()

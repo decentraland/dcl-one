@@ -22,7 +22,7 @@ use crate::curation::rows::CollectionCurationOut;
 use crate::http::{ApiData, ApiError};
 use crate::review::{self, EventsPage, MAX_TEXT};
 
-async fn flow_on(state: &SharedState) -> Result<(), ApiError> {
+pub(crate) async fn flow_on(state: &SharedState) -> Result<(), ApiError> {
     let mut conn = state.items.pool().acquire().await?;
     if review::enabled(&mut conn, state).await? {
         Ok(())

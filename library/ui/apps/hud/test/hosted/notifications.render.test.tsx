@@ -13,7 +13,7 @@ import { pending, sessionId } from '@explorer-core/lib/analytics'
 import type { NotificationsState } from '../../features/session/useEngineSession'
 
 function panel(list: AppNotification[]): NotificationsState {
-  return { list, unread: list.filter((n) => !n.read).length, open: true, toggle: vi.fn(), markAllRead: vi.fn() }
+  return { list, unread: list.filter((n) => !n.read).length, open: true, toggle: vi.fn(), close: vi.fn(), markAllRead: vi.fn() }
 }
 
 describe('NotificationsPanel rendering', () => {

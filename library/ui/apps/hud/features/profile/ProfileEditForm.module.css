@@ -37,31 +37,30 @@
   visibility: visible;
 }
 
-/* Four fields to a row, on the read-only grid's columns. */
+/* Four 240px fields to a row, 20px apart, so the row ends where About Me does. A cell is its 20px label, 8px, and
+   its 36px field. */
 .grid {
   display: grid;
   grid-template-columns: repeat(4, 240px);
-  gap: 16px;
+  gap: 16px 20px;
   margin-top: 44px;
   padding-bottom: 15px;
 }
 .cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--dcl-space-8);
   min-width: 0;
-  min-height: 70px;
 }
 .cellHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  width: 235px;
   height: 20px;
 }
 .control {
-  width: 235px;
+  width: 100%;
 }
 /* The 20px control holds its cross whole: no padding to squeeze it. */
 .clear {
@@ -79,16 +78,10 @@
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 10px;
+  gap: var(--dcl-space-12);
   height: 56px;
   margin-top: 16px;
   border-top: 1px solid var(--passport-divider);
-}
-.actionsLinks {
-  gap: 16px;
-}
-.action {
-  min-width: 80px;
 }
 
 /* A link being edited keeps the read-only link button's outline (40px, a 1.5px White 40 rim, the title as
@@ -97,7 +90,7 @@
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--dcl-space-8);
   box-sizing: border-box;
   max-width: 100%;
   height: 40px;
@@ -118,8 +111,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.add {
-  min-height: 36px;
+
+/* Which links the passport leaves out, under the links. */
+.hiddenLinks {
+  margin-top: var(--dcl-space-8);
+  overflow-wrap: anywhere;
 }
 
 .error {

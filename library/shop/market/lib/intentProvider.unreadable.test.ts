@@ -15,7 +15,7 @@ vi.mock("./signingIntent", async (original) => ({
 }));
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
-const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN.POLYGON, contract: "0x00000000000000000000000000000000000000c0", tokenId: 42n, to: "0x00000000000000000000000000000000000000f1" };
+const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN.POLYGON, contract: "0x00000000000000000000000000000000000000c0", tokenId: 42n, to: "0x00000000000000000000000000000000000000f1", call: "safeTransferFrom" };
 // Bound by its selector (transferFrom), so it reaches the check.
 const typed = { primaryType: "MetaTransaction", message: { nonce: "1", from: ACCOUNT, functionSignature: `0x23b872dd${"00".repeat(96)}` } };
 

@@ -59,6 +59,19 @@ UPDATE signatures.rental_listings l
 
 DROP TABLE rental_node_rent;
 
+-- Release the partial unique key for the assets being imported. Preserve
+-- upstream timestamps so period versions and later rent records still match.
+UPDATE signatures.rentals r
+   SET status = 'cancelled', cancel_reason = 'expired',
+       updated_at = greatest(r.updated_at, r.expiration)
+ WHERE r.status = 'open' AND r.expiration < timezone('UTC', now())
+   AND EXISTS (SELECT 1 FROM stage s
+               WHERE s.contract_address = r.contract_address AND s.token_id = r.token_id);
+
+-- An expired staged offer must neither block its replacement nor reopen
+-- the stored row. A staged execution has already taken precedence above.
+UPDATE stage SET status = 'cancelled' WHERE status = 'open' AND expiration < now();
+
 -- Listings leaving `open` first, so the checks below see them closed when the
 -- same batch carries their open replacement. Only open rows match, so the
 -- rent-over-cancellation rule of the upsert has no case here. A node open row

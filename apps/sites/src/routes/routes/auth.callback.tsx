@@ -1,17 +1,13 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { useLoaderData, useNavigate, useSearchParams } from "react-router";
+import type { CSSProperties } from "react";
+import { useLoaderData, useSearchParams } from "react-router";
 
 import {
   clearVerifiedWalletCookie,
   serializeVerifiedWalletCookie,
 } from "@/core/lib/telemetry/session";
-import { readStoredReferrer, referrerFromPath, signInReferrer } from "@/core/lib/referrer";
-import { useAuth } from "@/data/lib/auth/context";
-import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
-import { postAuthCallback } from "@/data/lib/auth/session-change";
+import { thirdwebSecretKey } from "@/data/lib/auth/thirdweb/config";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
 import MagicCallback from "@/features/auth/login/MagicCallback";
-import { safeRedirectTarget } from "@/features/auth/login/redirect";
 import { mobilePath } from "@/features/auth/mobile/mobile-flow";
 
 import { resolveAuthApiUrl } from "../lib/auth-deeplink";
@@ -65,7 +61,7 @@ export async function action({ request }: Route.ActionArgs) {
     );
   }
 
-  const address = token ? await getWalletForToken(token, request.signal) : null;
+  const address = token ? await getWalletForToken(token, request.signal, thirdwebSecretKey()) : null;
   if (!address) {
     return Response.json(
       { ok: false },
@@ -82,36 +78,17 @@ export async function action({ request }: Route.ActionArgs) {
   );
 }
 
-function extractToken(authResultRaw: string): string | null {
-  try {
-    const parsed = JSON.parse(authResultRaw) as {
-      storedToken?: { cookieString?: string; jwtToken?: string };
-      token?: string;
-      cookieString?: string;
-    };
-    return (
-      parsed.storedToken?.cookieString ??
-      parsed.storedToken?.jwtToken ??
-      parsed.token ??
-      parsed.cookieString ??
-      null
-    );
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Two sign-ins return here: Magic's (Google, Apple, Discord, X), which carries its target in `state`, and the in-app
- * wallet's, whose links carry `next` (and `authResult` once it succeeded). A return with either of the in-app ones is
- * the in-app wallet's, so a cancelled one keeps its own message and page.
+ * Magic's sign-ins (Google, Apple, Discord, X) return here, carrying their target in `state`. A link with `next` or
+ * `authResult` is the in-app wallet's return instead: no sign-in on this site starts one, so none finishes here, and
+ * the link keeps its own message and page, whether it was cancelled or carries a result.
  */
 export default function AuthCallbackRoute() {
   const { magicApiKey, authApiUrl } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
   const inApp = params.has("authResult") || params.has("next");
   return inApp ? (
-    <InAppCallback />
+    <InAppReturn carriesResult={params.has("authResult")} />
   ) : (
     <MagicCallback
       magicApiKey={magicApiKey}
@@ -128,65 +105,19 @@ export default function AuthCallbackRoute() {
   );
 }
 
-function InAppCallback() {
-  const auth = useAuth();
-  const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const [error, setError] = useState<string | null>(null);
-  const ran = useRef(false);
-
-  useEffect(() => {
-    if (ran.current) return;
-    ran.current = true;
-
-    // Only a path on this site: a crafted `next` must not carry the new session away, nor read as another host.
-    const next = safeRedirectTarget(params.get("next"), new URL(window.location.href));
-    const authResultRaw = params.get("authResult");
-    if (!authResultRaw) {
-      setError("Sign-in didn't return a result. Please try again.");
-      return;
-    }
-    const token = extractToken(authResultRaw);
-    if (!token) {
-      setError("Couldn't read the sign-in result. Please try again.");
-      return;
-    }
-
-    void (async () => {
-      const address = await getWalletForToken(token);
-      if (!address) {
-        setError("Your sign-in expired before we could finish. Please try again.");
-        return;
-      }
-      const identity = await auth.completeInAppSession({
-        token,
-        walletAddress: address,
-      });
-      if (identity) {
-        // Sets the verified-wallet cookie; the navigation that follows reloads root's data with it.
-        await postAuthCallback({ token });
-        const referrer = signInReferrer(params) ?? referrerFromPath(next, window.location.origin) ?? readStoredReferrer();
-        if (referrer) await attributeInvitedSignIn(identity, referrer);
-        navigate(next, { replace: true });
-      } else {
-        setError(auth.error ?? "Couldn't finish signing you in.");
-      }
-    })();
-  }, [auth, navigate, params]);
-
+/** A result is never read: a link from anywhere (a bookmark, the history, another site) signs nobody in. */
+function InAppReturn({ carriesResult }: { carriesResult: boolean }) {
   return (
     <main style={wrap}>
-      {error ? (
-        <>
-          <h1 style={{ fontSize: 22, margin: 0 }}>Sign-in failed</h1>
-          <p style={{ color: "rgba(232,232,240,0.7)" }}>{error}</p>
-          <a href="/" style={link}>
-            &#x2190; Back to Decentraland
-          </a>
-        </>
-      ) : (
-        <p style={{ color: "rgba(232,232,240,0.7)" }}>Finishing sign-in&#x2026;</p>
-      )}
+      <h1 style={{ fontSize: 22, margin: 0 }}>Sign-in failed</h1>
+      <p style={{ color: "rgba(232,232,240,0.7)" }}>
+        {carriesResult
+          ? "This sign-in wasn't started in this tab. Please sign in again."
+          : "Sign-in didn't return a result. Please try again."}
+      </p>
+      <a href="/" style={link}>
+        &#x2190; Back to Decentraland
+      </a>
     </main>
   );
 }

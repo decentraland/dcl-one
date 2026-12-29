@@ -54,7 +54,7 @@ use super::trade_events::{self, AssetMeta};
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::collections::ITEM_HOLD_MAX_SECS;
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, format_mana, queue_notifications};
+use crate::shared::notifications::{NewNotification, format_mana, queue_shop_notifications};
 
 pub const KIND: &str = "bid_received";
 const PRODUCER: &str = notice_cursor::BID_RECEIVED;
@@ -98,6 +98,8 @@ struct BidRow {
     collection: bool,
     /// The nft walk still owes the contract a backfill.
     backfill_owed: bool,
+    /// The token is flagged (`moderation`): the bid is not announced.
+    flagged: bool,
 }
 
 /// `$1` network, `$2`/`$3` cursor, `$4` the indexes read (sales, nft),
@@ -123,7 +125,8 @@ fn rows_sql() -> String {
                     ORDER BY n.block_number DESC, n.log_index DESC LIMIT 1)) AS seller, \
                 EXISTS (SELECT 1 FROM shop.nft_contract k \
                     WHERE k.network = e.network AND k.contract_address = e.contract_address AND k.backfill_from_block IS NOT NULL \
-                      AND COALESCE(k.backfilled_to_block, k.backfill_from_block - 1) < k.walked_from_block - 1) AS backfill_owed \
+                      AND COALESCE(k.backfilled_to_block, k.backfill_from_block - 1) < k.walked_from_block - 1) AS backfill_owed, \
+                {flagged} AS flagged \
          FROM shop.sale_event e CROSS JOIN bound \
          WHERE e.network = $1 AND e.kind = 'bid_created' AND (e.block_number, e.log_index) > ($2, $3) AND e.block_number <= bound.upto \
          ORDER BY e.block_number, e.log_index LIMIT $5",
@@ -133,6 +136,8 @@ fn rows_sql() -> String {
             ChainNet::Ethereum.chain_id(),
             NET.chain_id()
         ),
+        flagged =
+            super::moderation::token_flagged_sql("e.network", "e.contract_address", "e.token_id"),
         key = notice_cursor::tx_log_key(
             "sale_event",
             "e",
@@ -219,30 +224,47 @@ pub async fn run_once(
     settings: &Settings,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Pass> {
-    if let Some(why) = start(pool, now).await? {
-        return Ok(Pass::Waiting(why));
+    if let Some(pass) = start(pool, now).await? {
+        return Ok(pass);
     }
     pages(pool, settings, now).await
 }
 
 /// Why the pass reads nothing, or `None` once both indexes are ready, and
 /// the first seed at the sales index's published block. Each page reads its
-/// own bound ([`rows_sql`]); these checks only report and seed.
-async fn start(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Option<&'static str>> {
-    let Some(published) =
-        chain_walk::published_block(pool, INDEXER_SALES, NET, NET.chain_id(), now).await?
-    else {
-        return Ok(Some("the matic sales index is not published"));
+/// own bound ([`rows_sql`]); a long unrelated tail can advance the cursor.
+async fn start(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Option<Pass>> {
+    // Read both publications in one snapshot. The seed still belongs to
+    // sales alone. The locked page takes the lower of the two heights.
+    let cursors: Vec<chain_walk::Cursor> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM shop.chain_cursor WHERE network = $1 AND indexer IN ($2, $3)",
+        chain_walk::CURSOR_COLUMNS
+    )))
+    .bind(NET.db_name())
+    .bind(INDEXER_SALES)
+    .bind(INDEXER_NFT)
+    .fetch_all(pool)
+    .await?;
+    let height = |indexer: &str| {
+        cursors
+            .iter()
+            .find(|c| c.indexer == indexer)
+            .and_then(|c| chain_walk::fresh_fold_on(c, NET.chain_id(), now))
     };
-    if chain_walk::published_block(pool, INDEXER_NFT, NET, NET.chain_id(), now)
-        .await?
-        .is_none()
-    {
-        return Ok(Some(
+    let Some(published) = height(INDEXER_SALES) else {
+        return Ok(Some(Pass::Waiting(
+            "the matic sales index is not published",
+        )));
+    };
+    if height(INDEXER_NFT).is_none() {
+        return Ok(Some(Pass::Waiting(
             "the matic nft index is not published (a bid's owner is unknown)",
-        ));
+        )));
     }
-    notice_cursor::seed(pool, PRODUCER, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, PRODUCER, published).await? {
+        notice_cursor::report_lag(PRODUCER, 0, 0);
+        return Ok(Some(Pass::Emitted(0)));
+    }
     Ok(None)
 }
 
@@ -264,7 +286,7 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, PRODUCER, i64::MAX).await?;
             // Nothing left up to the bound.
             notice_cursor::report_lag(PRODUCER, 0, 0);
             break;
@@ -339,12 +361,13 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
         // Every bid before the first held one is described.
         let batch: Vec<NewNotification> = ready
             .iter()
+            .filter(|r| !r.flagged)
             .filter_map(|r| {
                 let asset = metas.get(&(r.contract_address.clone(), r.token_id.clone()))?;
                 notice(settings, r, asset)
             })
             .collect();
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added;
         notice_cursor::advance(&mut txn, PRODUCER, None, done_block, done_log).await?;
         txn.commit().await?;
@@ -426,6 +449,7 @@ mod tests {
             price: "1".into(),
             collection,
             backfill_owed,
+            flagged: false,
         }
     }
 
@@ -866,6 +890,52 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(names, [PRODUCER]);
+        db.drop().await;
+    }
+
+    /// A bid on a flagged token, or on a copy of a flagged item, is passed
+    /// without a notice and stays so once the flag is cleared; a later bid
+    /// is announced again.
+    #[tokio::test]
+    async fn a_bid_on_a_flagged_token_is_not_announced() {
+        let Some(db) = PrivateDb::create("bidnotif").await else {
+            return;
+        };
+        let pool = &db.pool;
+        seed_assets(pool).await;
+        nft(pool, 8, OWNER, 10, 10).await;
+        transfer(pool, 10, 1, 8, nft_zero(), OWNER).await;
+        let s = settings(false);
+        notice_cursor::seed(pool, PRODUCER, None, 59, i32::MAX)
+            .await
+            .unwrap();
+        for (indexer, at) in [(INDEXER_SALES, 200), (INDEXER_NFT, 200)] {
+            publish(pool, indexer, "matic", at, T0 + at).await;
+        }
+        let one_mana = "1000000000000000000";
+        let announced = async |block: i64, kind: &str, id: &str| {
+            super::super::moderation::tests::flag(pool, "matic", COLLECTION, kind, id).await;
+            bid(pool, block, 7, BIDDER, one_mana).await;
+            bid(pool, block + 1, 8, BIDDER, one_mana).await;
+            let while_flagged = run_once(pool, &s, Utc::now()).await.unwrap();
+            super::super::moderation::tests::clear(pool, COLLECTION).await;
+            let once_cleared = run_once(pool, &s, Utc::now()).await.unwrap();
+            assert_eq!(cursor(pool).await, (block + 1, 1));
+            (while_flagged, once_cleared)
+        };
+        assert_eq!(
+            announced(100, "token", "7").await,
+            (Pass::Emitted(1), Pass::Emitted(0))
+        );
+        assert_eq!(
+            announced(110, "item", "0").await,
+            (Pass::Emitted(0), Pass::Emitted(0))
+        );
+        bid(pool, 120, 7, BIDDER, one_mana).await;
+        assert_eq!(
+            run_once(pool, &s, Utc::now()).await.unwrap(),
+            Pass::Emitted(1)
+        );
         db.drop().await;
     }
 

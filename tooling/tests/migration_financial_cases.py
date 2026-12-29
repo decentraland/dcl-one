@@ -154,6 +154,28 @@ class FinancialMigrationCases:
         self.sql(db, stage + row.replace('2026-01-02', '2026-01-04') + step.load.read_text())
         self.assertEqual(self.sql(db, blocks).split(), ['0', '0'])
 
+    def test_expired_node_offer_does_not_block_a_live_replacement(self):
+        db = self.fresh_db('rental_replacement')
+        folder = migrate.SOURCES / 'signatures-server'
+        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, '''
+            INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
+                category,search_text,nft_created_at,nft_updated_at,fetched_at)
+            VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');
+        ''')
+        rental_id = '11111111-1111-1111-1111-111111111111'
+        rental_stage = self.financial_stage(self.financial_step('signatures-server', 'rentals'))
+        rental_row = f"""INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,now() + interval '1 day',
+            ARRAY['0','0','0'],'signature','contract','open','target',1,NULL,
+            '2026-01-01','2026-11-01',NULL,'lessor','old-tenant');"""
+        rental_load = (folder / 'rentals.load.sql').read_text()
+        self.sql(db, rental_stage + rental_row + rental_load)
+        self.sql(db, "UPDATE signatures.rentals SET expiration=timezone('UTC',now()) - interval '1 day'")
+        replacement = rental_row.replace(rental_id, '22222222-2222-2222-2222-222222222222').replace('signature', 'second')
+        self.sql(db, rental_stage + replacement + rental_load)
+        self.assertEqual(self.sql(db, "SELECT signature FROM signatures.rentals WHERE status='open'").strip(), 'second')
+        self.assertEqual(self.sql(db, "SELECT cancel_reason FROM signatures.rentals WHERE signature='signature'").strip(), 'expired')
+
     def test_when_rental_parent_is_newer_it_should_preserve_listing_and_periods(self):
         db = self.fresh_db('financial_fix_rentals')
         folder = migrate.SOURCES / 'signatures-server'
@@ -461,7 +483,12 @@ class FinancialMigrationCases:
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [op1, node_op])
         # The node removed op1: a later run does not add it back.
+        forget = migrate.forget_missing_rows(['credits.studio_operators'])[0]
+        self.sql(db, forget)
+        self.assertEqual(self.count(db, 'dcl_migration.credit_studio_operator_loaded'), 1)
         self.sql(db, f"DELETE FROM credits.studio_operators WHERE address = '{op1}';\n")
+        self.assertEqual(self.sql(db, f'BEGIN;\n{forget}\nSELECT count(*) FROM dcl_migration.credit_studio_operator_loaded;\n'
+                                      'ROLLBACK;\n').split()[-2], '0')
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [node_op])
         # An empty upstream set while imported operators are recorded is refused, unless allowed.
@@ -615,6 +642,93 @@ class FinancialMigrationCases:
                          [self.STUDIO_A, 'Alpha', 'active', 'console', '2026-01-01 00:00:00', '2026-01-02 00:00:00'])
         self.assertEqual(run('studio_operator', 'address'), ['0xab' + 'c' * 38])
         self.assertEqual(run('studio_budget_entry', 'usd_cents, kind, credit_id'), ['-50', 'grant', 'c-1'])
+
+    def test_when_upstream_credited_an_app_store_purchase_it_should_never_be_credited_again(self):
+        upstream = self.fresh_db('credits_iap_upstream')
+        buyer = '0x' + 'a' * 40
+        self.sql(upstream, f'''
+            CREATE TABLE iap_credits(credit_id text, apple_transaction_id text, apple_product_id text);
+            INSERT INTO iap_credits VALUES ('c1', '2000001', 'credits_100'), (NULL, '2000002', NULL),
+                ('c3', '2000003', 'credits_mana');
+            CREATE TABLE user_credits(id text, user_address text, usd_cents bigint, denomination text,
+                                      timestamp bigint);
+            INSERT INTO user_credits VALUES ('c1', '{buyer.upper().replace('0X', '0x')}', 1000, 'USD', 1767225600000),
+                ('c3', '{buyer}', NULL, 'MANA', 1767225600000);
+            ALTER TABLE user_credits ADD credit_source text, ADD stripe_order_id text;
+            INSERT INTO user_credits VALUES ('debit','{buyer}',-501,'USD',1767312000001,'refund',NULL);
+            ALTER TABLE iap_credits ADD refunded_at bigint, ADD refund_id text, ADD reversed_usd_cents bigint;
+            UPDATE iap_credits SET refunded_at=1767312000, refund_id='old-refund', reversed_usd_cents=501
+            WHERE credit_id='c1';
+            CREATE TABLE iap_account_tokens(app_account_token text, wallet text, created_at bigint, updated_at bigint);
+            INSERT INTO iap_account_tokens VALUES ('B6F6D6BE-A49D-16CC-D4C2-425B671E63C7',
+                '0x0000000000000000000000000000000000000001', 1767225600000, 1767225600000);
+        ''')
+        folder = migrate.SOURCES / 'credits-server'
+        extract = (folder / 'iap_transaction.extract.sql').read_text() + ' ORDER BY 1 DESC'
+        lines = self.sql(upstream, "SET TIME ZONE 'UTC';\n" + extract).strip().splitlines()[1:]
+        self.assertEqual([line.split('\t') for line in lines],
+                         [['2000003', 'credits_mana', '', '', '', '', '', '', '', ''], ['2000002', 'unknown', '', '', '', '', '', '', '', ''],
+                          ['2000001', 'credits_100', buyer, '1000', '2026-01-01 00:00:00+00',
+                           '2026-01-02 00:00:00+00', 'old-refund', '501', 'c1', 'debit']])
+        tokens = self.sql(upstream, (folder / 'iap_account_token.extract.sql').read_text()).strip()
+        self.assertTrue(tokens.startswith('b6f6d6be-a49d-16cc-d4c2-425b671e63c7\t'
+                                          '0x0000000000000000000000000000000000000001\t2026-01-01'), tokens)
+        db = self.catalyst_db('credits_iap')
+        rows = [f"'2000001', 'credits_100', '{buyer}', 1000, '2026-01-01T00:00:00Z', "
+                "'2026-01-02T00:00:00Z', 'old-refund', 501, 'c1','debit'",
+                "'2000002', 'unknown', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+                "'2000003', 'credits_mana', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"]
+        with self.assertRaisesRegex(migrate.MigrationError, 'missing from frozen ledger'):
+            self.credits_load(db, 'iap_transaction', rows)
+        self.sql(db, f"""INSERT INTO credits.ledger (address,kind,bucket,amount,tx_ref,captcha_ok) VALUES
+            ('{buyer}','grant','paid',100,'credits-server:credit:c1',false),
+            ('{buyer}','consume','paid',50.1,'credits-server:credit:debit',false);""")
+        # Two same-second debit candidates leave the source reference unresolved.
+        self.sql(upstream, f"INSERT INTO user_credits VALUES ('other','{buyer}',-501,'USD',1767312000002,'refund',NULL)")
+        ambiguous = self.sql(upstream, "SET TIME ZONE 'UTC';\n" + extract).strip('\n').splitlines()[-1]
+        self.assertEqual(ambiguous.split('\t')[-2:], ['c1', ''])
+        with self.assertRaisesRegex(migrate.MigrationError, 'missing from frozen ledger'):
+            self.credits_load(db, 'iap_transaction', [rows[0].replace("'debit'", 'NULL')])
+        with self.assertRaisesRegex(migrate.MigrationError, 'Reconcile upstream App Store refunds'):
+            self.credits_load(db, 'iap_transaction', [rows[0].replace("'old-refund'", 'NULL')])
+        duplicate = rows[0].replace("'2000001'", "'2000004'")
+        with self.assertRaisesRegex(migrate.MigrationError, 'multiple App Store transactions'):
+            self.credits_load(db, 'iap_transaction', [rows[0], duplicate])
+        self.assertEqual(self.count(db, 'credits.iap_transactions'), 0)
+        self.credits_load(db, 'iap_transaction', rows)
+        self.credits_load(db, 'iap_transaction', rows)
+        with self.assertRaisesRegex(migrate.MigrationError, 'multiple App Store transactions'):
+            self.credits_load(db, 'iap_transaction', [duplicate])
+        with self.assertRaisesRegex(migrate.MigrationError, 'differs from frozen source'):
+            self.credits_load(db, 'iap_transaction', [rows[0].replace('501,', '502,')])
+        with self.assertRaisesRegex(migrate.MigrationError, 'token ownership mismatch'):
+            self.credits_load(db, 'iap_account_token',
+                              [f"'b6f6d6be-a49d-16cc-d4c2-425b671e63c7','{buyer}','2026-01-01'"])
+        self.assertEqual(self.sql(db, 'SELECT transaction_id, status, address, credits, amount_cents '
+                                      'FROM credits.iap_transactions ORDER BY 1;\n').strip().splitlines(),
+                         [f'2000001\timported\t{buyer}\t100.0\t1000', '2000002\trefunded\t\t\t',
+                          '2000003\trefunded'])
+        self.assertEqual(self.sql(db, "SELECT created_at FROM credits.iap_transactions "
+                                      "WHERE transaction_id = '2000001';\n").strip(), '2026-01-01 00:00:00')
+        self.assertEqual(self.sql(db, "SELECT refunded_at, refund_ref, refund_refs, revoked_credits, refunded_cents "
+                                      "FROM credits.iap_transactions WHERE transaction_id='2000001';\n").strip(),
+                         '2026-01-02 00:00:00\told-refund\t{old-refund}\t50.1\t501')
+        # Support reversed the historical refund. Its original debit remains
+        # part of import identity even after the node clears the live decision.
+        self.sql(db, "UPDATE credits.iap_transactions SET refunded_at=NULL, refund_ref=NULL, revoked_credits=0, "
+                     "refunded_cents=0, refund_from_import=false WHERE transaction_id='2000001'")
+        self.credits_load(db, 'iap_transaction', rows)
+        self.assertEqual(self.sql(db, "SELECT refunded_at IS NULL, revoked_credits, refunded_cents, import_debit_id "
+                                      "FROM credits.iap_transactions WHERE transaction_id='2000001';\n").strip(),
+                         't\t0\t0\tdebit')
+        for changed in [rows[0].replace('credits_100', 'credits_200'), rows[0].replace("'debit'", "'other'")]:
+            with self.assertRaisesRegex(migrate.MigrationError, 'differs from frozen source'):
+                self.credits_load(db, 'iap_transaction', [changed])
+        self.credits_load(db, 'iap_account_token',
+                          ["'b6f6d6be-a49d-16cc-d4c2-425b671e63c7', '0x0000000000000000000000000000000000000001', "
+                           "'2026-01-01'"])
+        self.assertEqual(self.sql(db, 'SELECT address FROM credits.iap_account_tokens;\n').strip(),
+                         '0x0000000000000000000000000000000000000001')
 
     # ── signatures-server: one open listing per asset ──
 
@@ -1118,7 +1232,7 @@ class FinancialMigrationCases:
             INSERT INTO marketplace.trades VALUES ('{other}', 'polygon', 137, '0x123', '0x456', '{{}}',
               '{signer}', 'bid', '2027-01-01', '2026-01-01', 'c', '2026-01-02', '0xnot-a-digest');
             INSERT INTO marketplace.trade_assets VALUES
-              ('{sent}', '{trade}', 'sent', 1, '{contract}', NULL, '0x', '2026-01-02'),
+              ('{sent}', '{trade}', 'sent', 1, '{contract}', '{signer}', '0x', '2026-01-02'),
               ('{received}', '{trade}', 'received', 4, '{contract}', '{signer}', '', '2026-01-02');
             INSERT INTO marketplace.trade_assets VALUES
               ('{other_sent}', '{other}', 'sent', 1, '{contract}', NULL, '', '2026-01-02');
@@ -1149,12 +1263,13 @@ class FinancialMigrationCases:
         self.assertEqual(self.sql(tgt, "SELECT signature, signer, mirrored_from IS NULL, COALESCE(trade_digest, 'none') "
                                        'FROM shop.trades ORDER BY id;').strip().splitlines(),
                          [f'0xabc\t{signer}\tt\t0x{"c" * 64}', f'0x123\t{signer}\tt\tnone'])
-        self.assertEqual(self.sql(tgt, 'SELECT a.id, a.extra, e.amount, i.item_id FROM shop.trade_assets a '
+        # Only a received asset keeps its beneficiary.
+        self.assertEqual(self.sql(tgt, 'SELECT a.id, a.beneficiary, a.extra, e.amount, i.item_id FROM shop.trade_assets a '
                                        'LEFT JOIN shop.trade_assets_erc20 e ON e.asset_id = a.id '
                                        'LEFT JOIN shop.trade_assets_item i ON i.asset_id = a.id '
                                        f"WHERE a.trade_id = '{trade}' ORDER BY a.id;")
                          .strip().splitlines(),
-                         [f'{sent}\t\t1000000000000000000\t', f'{received}\t\t\t7'])
+                         [f'{sent}\t\t\t1000000000000000000\t', f'{received}\t{signer}\t\t\t7'])
         self.assertEqual(self.sql(tgt, 'SELECT uses FROM shop.coupon_state;').strip(), '5')
 
     # ── marketplace-favorites-server: lists ──

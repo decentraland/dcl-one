@@ -33,25 +33,12 @@
   line-height: 1.05;
   font-weight: 800;
 }
-.shop-overview__cta {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 20px;
-  border-radius: 10px;
-  background: var(--ui-action);
-  color: var(--dcl-text-on-action);
-  font-weight: 700;
-  text-decoration: none;
-}
 .shop-overview__promos {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 24px;
 }
-.shop-overview__empty,
-.shop-overview__error {
+.shop-overview__empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -64,8 +51,7 @@
 .shop-overview__empty h2 {
   margin: 0;
 }
-.shop-overview__empty p,
-.shop-overview__error p {
+.shop-overview__empty p {
   margin: 0;
   color: var(--ui-muted);
 }

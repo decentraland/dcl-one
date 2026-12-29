@@ -12,6 +12,9 @@ vi.mock('/@/modules/store/translation/utils', async importOriginal => ({
   t: (id: string) => id,
 }));
 
+const buildMode = vi.hoisted(() => ({ IS_NON_PRODUCTION_BUILD: true }));
+vi.mock('/@/modules/buildMode', () => buildMode);
+
 // The global #preload mock leaves `env.getEnv` returning nothing, so the app reads as running
 // against production in every case below.
 function renderTab(settings: Partial<AppSettings>) {
@@ -93,6 +96,57 @@ describe('ExperimentalTab dcl.dev setting', () => {
 
       expect(screen.getByText(RESTART_PENDING)).toBeTruthy();
       expect(screen.queryByRole('button', { name: RESTART })).toBeNull();
+    });
+  });
+});
+
+describe('ExperimentalTab dcl.dev/play setting', () => {
+  const PLAY_TOGGLE = { name: 'modal.app_settings.fields.dcl_dev_play.toggle' };
+
+  afterEach(() => {
+    buildMode.IS_NON_PRODUCTION_BUILD = true;
+  });
+
+  describe('when the build is not a production release', () => {
+    it('should save the setting when it is turned on', () => {
+      const { updateSettings } = renderTab({ scenesPath: '/scenes' });
+
+      fireEvent.click(screen.getByRole('switch', PLAY_TOGGLE));
+
+      expect(updateSettings).toHaveBeenCalledWith({ scenesPath: '/scenes', useDclDevPlay: true });
+    });
+  });
+
+  describe('when the build is a production release', () => {
+    it('should not show the setting, even when it was saved as on', () => {
+      buildMode.IS_NON_PRODUCTION_BUILD = false;
+      renderTab({ useDclDevPlay: true });
+
+      expect(screen.queryByRole('switch', PLAY_TOGGLE)).toBeNull();
+    });
+  });
+});
+
+describe('ExperimentalTab terrain tool setting', () => {
+  const TERRAIN_TOGGLE = { name: 'modal.app_settings.fields.experimental_terrain.toggle' };
+
+  afterEach(() => {
+    buildMode.IS_NON_PRODUCTION_BUILD = true;
+  });
+
+  describe('when the build is a production release', () => {
+    it('should show the setting off by default and save it when it is turned on', () => {
+      buildMode.IS_NON_PRODUCTION_BUILD = false;
+      const { updateSettings } = renderTab({ scenesPath: '/scenes' });
+      const toggle = screen.getByRole('switch', TERRAIN_TOGGLE);
+
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      fireEvent.click(toggle);
+
+      expect(updateSettings).toHaveBeenCalledWith({
+        scenesPath: '/scenes',
+        experimentalTerrain: true,
+      });
     });
   });
 });

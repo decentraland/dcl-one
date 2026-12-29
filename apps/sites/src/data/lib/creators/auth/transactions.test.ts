@@ -19,9 +19,10 @@ import {
   waitForTransaction,
   type TypedDataTypes
 } from '.'
-import { relayUrl, waitForReceipt, watchTransaction } from './transactions'
+import { relayUrl, settleTransaction, waitForReceipt, watchTransaction } from './transactions'
 import { OFFCHAIN_MARKETPLACE_TYPES, getTradeDomain } from '../trades'
 import { typedDataDigest } from '../test/chain'
+import { minedThrough } from '@web-core/shop-rpc'
 
 vi.mock('decentraland-connect', () => ({ getRpcUrls: () => ({ 80002: 'https://rpc.example.com' }) }))
 
@@ -342,7 +343,7 @@ describe('when a call is sent through the relayer', () => {
       expect(sent()).toHaveLength(0)
     })
 
-    it.each([400, 403, 409, 422, 429])('should send it from the wallet after a %s, which sends nothing', async status => {
+    it.each([400, 403, 409, 422, 429])('should send it from the wallet after a %s with not_sent', async status => {
       nodeAndRelayer(REFUSAL, status)
       const { session, sent } = walletOn(80002)
       await expect(sendContractTransaction(session, transfer)).resolves.toBe(HASH)
@@ -372,19 +373,20 @@ describe('when a call is sent through the relayer', () => {
   })
 
   describe('and the relay refuses without saying nothing was sent', () => {
-    it.each([400, 409, 422])(
-      'should fail with the refusal on a %s, never sending the call a second time',
-      async status => {
-        nodeAndRelayer({ ok: false, message: 'Max limit reached', code: 'user_limit_reached' }, status)
-        const { session, sent } = walletOn(80002)
-        await expect(sendContractTransaction(session, transfer)).rejects.toMatchObject({
-          message: 'Max limit reached',
-          code: 'user_limit_reached',
-          indeterminate: true
-        })
-        expect(sent()).toHaveLength(0)
-      }
-    )
+    it.each([
+      { status: 400, code: 'user_limit_reached' },
+      { status: 409, code: 'relay_unknown' },
+      { status: 409, code: 'relay_in_flight' },
+      { status: 422, code: 'user_limit_reached' },
+      { status: 429, code: 'rate_limited' }
+    ])('should keep $status $code indeterminate without another relay or wallet send', async ({ status, code }) => {
+      const message = 'Relay response'
+      const { relayed } = nodeAndRelayer({ ok: false, code, error: code, message }, status)
+      const { session, sent } = walletOn(80002)
+      await expect(sendContractTransaction(session, transfer)).rejects.toMatchObject({ message, code, indeterminate: true })
+      expect(relayed()).toHaveLength(1)
+      expect(sent()).toHaveLength(0)
+    })
   })
 
   describe('and the relay answers a status that does not prove it sent nothing', () => {
@@ -688,6 +690,19 @@ describe('when watching a transaction until it settles', () => {
     await expect(watchTransaction(unknown.reader, HASH, { ...options, ...unknown.clock })).resolves.toBe('pending')
     const down = chain({ fail: true })
     await expect(watchTransaction(down.reader, HASH, { ...options, ...down.clock })).resolves.toBe('pending')
+  })
+})
+
+describe('when a publish has been mined', () => {
+  // The site header's MANA balance is read again after it, at this block or later.
+  it.each([
+    ['a collection', 80002, () => waitForTransaction(80002, HASH), true],
+    ['linked items', 137, () => settleTransaction(137, HASH), 'mined']
+  ] as const)('should keep the block its receipt names: %s', async (_, chainId, wait, outcome) => {
+    readNode({ eth_getTransactionReceipt: { transactionHash: HASH, status: '0x1', blockNumber: '0x20', logs: [] } })
+    expect(minedThrough(chainId)).not.toBe(32n)
+    await expect(wait()).resolves.toBe(outcome)
+    expect(minedThrough(chainId)).toBe(32n)
   })
 })
 

@@ -8,9 +8,13 @@ pub enum AVCommand {
     Pause,
     Repeat(bool),
     Seek(f64),
-    /// Applied where the backend mixes: the page element on the web. Native mixes in kira on
-    /// the engine side and ignores it.
+    /// Applied where the backend mixes: the page element on the web, the kira sound on native.
     Volume(f32),
+    /// 0 (left) to 1 (right) at 0.5 in the centre, for a sound heard from one place: its channels
+    /// are mixed to one first, so that each is heard from any side. `None`, as at the start, plays
+    /// the sound as it is. Applied where [`Self::Volume`] is; on the web through the page's audio
+    /// context, which can reload an audio stream the first time ([`crate::source_state`]).
+    Panning(Option<f32>),
     Dispose,
 }
 

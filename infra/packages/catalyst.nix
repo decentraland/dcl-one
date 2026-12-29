@@ -67,7 +67,7 @@ let
       patchedSource.vendoredCrates craneLib.craneUtils fetched fetched.src crates;
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
-  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   # `workspace`: what message-router.nix builds its member of this workspace from.
@@ -75,5 +75,8 @@ in craneLib.buildPackage (common // {
     inherit cargoArtifacts cargoVendorDir vendorGit;
     workspace = { inherit (common) src version cargoToml cargoLock postUnpack; };
   };
+  postInstall = ''
+    install -Dm444 ${src}/services/catalyst/comms/assets/fonts/OFL.txt "$out/share/licenses/catalyst/NotoSans-OFL.txt"
+  '';
   meta.mainProgram = "catalyst";
 })

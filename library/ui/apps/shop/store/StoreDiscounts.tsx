@@ -4,6 +4,7 @@
 // standing nudge for listings still priced in MANA, which a discount cannot re-price.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Alert } from '../../../components/Alert/Alert'
 import { Button } from '../../../components/Button/Button'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import { GeneralSync } from '../../../foundations/icons/general'
@@ -69,16 +70,19 @@ export function StoreEndConfirm({
   onConfirm,
   onKeep,
   onEnded,
+  errorText,
   onTrack
 }: {
   /** Ends the discount; resolves once it is signed. */
   onConfirm: () => Promise<void>
   onKeep: () => void
   onEnded: () => void
+  /** What to say of a failure another try can't fix; nothing keeps the default. */
+  errorText?: (error: unknown) => string | undefined
   onTrack?: () => void
 }) {
   const [ending, setEnding] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
   // Set in the effect itself, not only at creation: StrictMode runs setup, cleanup and setup again on a mount.
   const mounted = useRef(false)
   useEffect(() => {
@@ -90,31 +94,33 @@ export function StoreEndConfirm({
   async function confirm() {
     onTrack?.()
     setEnding(true)
-    setFailed(false)
+    setFailure(null)
     try {
       await onConfirm()
       if (mounted.current) onEnded()
-    } catch {
+    } catch (error) {
       // The wallet refused, the chain did, or the confirmation was withdrawn: the row stays live and says so.
-      if (mounted.current) setFailed(true)
+      if (mounted.current) setFailure(errorText?.(error) ?? t('creatorSale.endError'))
     } finally {
       if (mounted.current) setEnding(false)
     }
   }
   return (
-    <span className={styles.discountActions}>
+    <>
+    <div className={styles.discountActions}>
       <Button size="sm" disabled={ending} onClick={() => void confirm()} data-testid="creator-sale-end-confirm">
         {ending ? t('creatorSale.ending') : t('creatorSale.confirmEnd')}
       </Button>
       <Button size="sm" variant="text" disabled={ending} onClick={onKeep}>
         {t('creatorSale.keepSale')}
       </Button>
-      {failed ? (
-        <span className={styles.note} role="alert" data-testid="creator-sale-end-error">
-          {t('creatorSale.endError')}
-        </span>
-      ) : null}
-    </span>
+    </div>
+    {failure ? (
+      <Alert tone="error" className={styles.discountFailure} data-testid="creator-sale-end-error">
+        {failure}
+      </Alert>
+    ) : null}
+    </>
   )
 }
 

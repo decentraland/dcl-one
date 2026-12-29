@@ -1,5 +1,6 @@
+import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
@@ -8,12 +9,25 @@ import "./app.css";
 import { SubmitHangoutView } from "@dcl/one-ui";
 import { emptyDraft } from "@/data/lib/catalyst/landings/submit-hangout";
 import SubmitHangout from "@/features/social/submit-hangout/SubmitHangout";
+import { documentScrollbarClass } from "./lib/document-scrollbar";
 
 const viewport = document.createElement("meta");
 viewport.name = "viewport";
 viewport.content = "width=device-width, initial-scale=1";
 document.head.append(viewport);
 const root = createRoot(document.getElementById("root")!);
+
+// MemoryRouter renders inside #root, so mirror the document class normally supplied by Layout.
+function DocumentScrollbar() {
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    const name = documentScrollbarClass(pathname);
+    if (!name) return;
+    document.documentElement.classList.add(name);
+    return () => document.documentElement.classList.remove(name);
+  }, [pathname]);
+  return null;
+}
 
 function renderEditor() {
   const fixture = window.location.hash.slice(1);
@@ -23,6 +37,7 @@ function renderEditor() {
 
   root.render(
     <MemoryRouter key={fixture} initialEntries={[editorPath]}>
+      <DocumentScrollbar />
       <Routes>
         <Route path={editorPath} element={
           <SubmitHangoutView>

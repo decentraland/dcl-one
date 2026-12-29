@@ -14,7 +14,7 @@ import type { RouterContextProvider } from "react-router";
 import { publicResponseContext, requestSession } from "@/core/lib/telemetry/session";
 import { track, withoutSensitiveParams } from "@/core/lib/telemetry/track";
 
-import { applyFrameIsolation } from "./lib/frame-isolation";
+import { applyDefaultFraming, applyFrameIsolation } from "./lib/frame-isolation";
 
 export const streamTimeout = 5_000;
 
@@ -45,6 +45,7 @@ export default function handleRequest(
     if (hit) return markdownResponse(hit.md, { status: hit.status });
   }
   applyFrameIsolation(request, responseHeaders);
+  applyDefaultFraming(request, responseHeaders);
 
   const userAgent = request.headers.get("user-agent");
   const bot = !!userAgent && isbot(userAgent);

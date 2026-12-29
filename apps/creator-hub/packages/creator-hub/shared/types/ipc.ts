@@ -7,7 +7,7 @@ import type { DeployOptions, DeployServer } from '/shared/types/deploy';
 import type { SceneExportResult, SceneSource } from '/shared/types/scene-export';
 import type { EmptySceneDeploy, EmptySceneDraft } from '/shared/types/land-unpublish';
 
-import type { PreviewOptions, ReleaseNotes } from './settings';
+import type { PreviewStartOptions, ReleaseNotes } from './settings';
 import type { Config, EditorConfig } from './config';
 import type { Env } from './env';
 import type { OxcParseResult } from './oxc';
@@ -26,6 +26,7 @@ import type {
   OptimizeResult,
   OptimizeScanResult,
   OptimizeToolsInfo,
+  TextureResizeRequest,
 } from './optimizer';
 import type { RecordingResult, RecordingStartResult, RecordingToolsStatus } from './recording';
 
@@ -252,6 +253,7 @@ export interface Ipc {
   'optimizer.revert': (path: string) => Promise<{ restored: number }>;
   'optimizer.tools': () => Promise<OptimizeToolsInfo>;
   'optimizer.installTools': (path: string) => Promise<OptimizeToolsInfo>;
+  'optimizer.resizeTextures': (textures: TextureResizeRequest[]) => Promise<Uint8Array[]>;
   'recording.start': (
     projectPath: string,
     projectTitle: string,
@@ -301,7 +303,7 @@ export interface Ipc {
   'code.removeEditor': (path: string) => Promise<EditorConfig[]>;
 
   'cli.init': (path: string, repo: string) => Promise<void>;
-  'cli.start': (path: string, opts: PreviewOptions, mobile?: boolean) => Promise<string>;
+  'cli.start': (path: string, opts: PreviewStartOptions, mobile?: boolean) => Promise<string>;
   'cli.deploy': (opts: DeployOptions) => Promise<DeployServer>;
   'cli.killPreview': (path: string) => Promise<void>;
   'cli.getMobilePreview': (path: string) => Promise<{ url: string; qr: string } | null>;

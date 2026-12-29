@@ -26,14 +26,29 @@ export type PreviewFrameOptions = {
   disableBackground?: boolean;
   disableDefaultEmotes?: boolean;
   disableFadeEffect?: boolean;
-  /** The camera's distance, as a percentage of the framed view (Babylon). */
+  /** The preview shows no loading spinner while it starts (Unity reads it from the mount URL only). */
+  disableLoader?: boolean;
+  /** The avatar stays facing the camera instead of turning slowly. */
+  disableAutoRotate?: boolean;
+  /** The camera's distance, as a percentage of the framed view (Bevy and Babylon). */
   zoom?: number;
-  /** Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon). */
+  /**
+   * Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon); aims it from
+   * the avatar's feet instead of its middle (Bevy).
+   */
   disableAutoCenter?: boolean;
-  /** Moves the model up (positive) or down, in scene units (Babylon). */
+  /** Moves the model up (positive) or down, in scene units (Babylon); raises the camera's aim, in metres (Bevy). */
   offsetY?: number;
-  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon). */
+  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon and Bevy). */
   zoomScale?: number;
+  /** `off`: no floor shadow under the avatar (Bevy). */
+  shadow?: "off";
+  /** `off`: no glow around the avatar's feet (Bevy). */
+  glow?: "off";
+  /** The wheel does not zoom (Bevy). */
+  lockRadius?: boolean;
+  /** `false`: a right drag does not pan the camera (Bevy). */
+  panning?: boolean;
   wheelZoom?: number;
   wheelStart?: number;
   /** Hides the renderer's own controls (Unity's and Bevy's view switcher, emote and sound buttons); Babylon draws none. */
@@ -52,9 +67,9 @@ export type PreviewFrameOptions = {
 const PARAM_NAMES: Record<string, string> = { urns: "urn", base64s: "base64", unityMode: "mode" };
 
 /**
- * How long Unity may go without drawing or failing before the page falls back to Babylon: when it cannot read its config
- * it shows the error on its own canvas and tells the page nothing. The three.js preview it replaced allowed a load the
- * same 45 seconds.
+ * How long Bevy or Unity may go without drawing or failing before the page gives way to the next renderer, or to its
+ * still image: Unity that cannot read its config shows the error on its own canvas and tells the page nothing. The
+ * three.js preview it replaced allowed a load the same 45 seconds.
  */
 export const UNITY_LOAD_TIMEOUT_MS = 45_000;
 
@@ -257,10 +272,13 @@ type Props = {
   /**
    * The mount failed, or a scene it was sent did. `{ contentError: true }`: the Bevy page said its engine was up
    * (`started`) and this error, not marked `fatal`, is its first answer, so the renderer works and the first scene's
-   * content could not be drawn (a model that fails to load, a profile lookup that fails). No second argument otherwise:
-   * an error with no `started` before it or marked `fatal` (a failed start), an error after a `load`, the load timeout.
+   * content could not be drawn (a model that fails to load, a profile lookup that fails). `{ drawn: true }`: this iframe
+   * had answered before (drew a scene), so the error is about a later scene, not about booting; with `fatal: true` the
+   * page said its renderer has stopped (an engine panic, a lost GPU device) and draws nothing more. No second argument
+   * otherwise: an error with no `started` before it or marked `fatal` before any answer (a failed start), the load
+   * timeout.
    */
-  onError: (message: string, detail?: { contentError: true }) => void;
+  onError: (message: string, detail?: { contentError?: true; drawn?: true; fatal?: true }) => void;
   /**
    * The frame put a fresh iframe in place of its own: for a change an update cannot carry, a Unity scene that answered too
    * late, or Unity booting again. Nothing is drawn in it yet, whatever the options.
@@ -276,9 +294,15 @@ type Props = {
    * stage that shows nothing until the scene has drawn. Clearing it fades the scene in.
    */
   concealed?: boolean;
+  /**
+   * The frame shows an avatar for the eye only: it takes no Tab stop and is hidden from assistive technology, while a
+   * pointer can still turn the avatar. Focus a click or a drag gives the frame goes back to the page when the pointer is
+   * released. While concealed it takes no pointer, so a press on the picture under it does nothing.
+   */
+  decorative?: boolean;
 };
 
-export default function PreviewFrame({ detailAccount, options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false }: Props) {
+export default function PreviewFrame({ detailAccount, options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false, decorative = false }: Props) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const slot = useRef<HTMLDivElement>(null);
   const session = useContext(DetailFrame);
@@ -410,7 +434,25 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     };
   }, [handoff, mount, origin, detailAccount]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // A frame built or reused by hand carries this host's attributes, not the last one's; a change to them leaves it in
+    // place. The iframe React renders takes them as props.
+    const node = frame.current;
+    if (!handoff || !node) return;
+    if (decorative) {
+      node.tabIndex = -1;
+      node.setAttribute("aria-hidden", "true");
+      node.setAttribute("data-decorative", "");
+    } else {
+      node.removeAttribute("tabindex");
+      node.removeAttribute("aria-hidden");
+      node.removeAttribute("data-decorative");
+    }
+  }, [handoff, mount, detailAccount, decorative]);
+
+  // Listening starts in the commit that puts the iframe in the document, not one task later: from then on whatever the
+  // frame posts is heard, however long the page takes to run its passive effects.
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       // Another preview on the page speaks the same protocol: only this iframe's messages count.
       const now = live.current;
@@ -463,6 +505,8 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
             const renderer = payload?.renderer;
             callbacks.current.onLoad(renderer === "unity" || renderer === "babylon" || renderer === "bevy" ? renderer : undefined);
           } else if (contentError) callbacks.current.onError(payload?.message ?? "", { contentError: true });
+          else if (!first)
+            callbacks.current.onError(payload?.message ?? "", payload?.fatal === true ? { drawn: true, fatal: true } : { drawn: true });
           else callbacks.current.onError(payload?.message ?? "");
         }
         if (!(answersEveryReload(mount.options) && failedToStart)) push.current();
@@ -510,6 +554,50 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
   }, [mount, loadTimeoutMs]);
 
   useEffect(() => {
+    if (!decorative) return;
+    // A click or a drag on the drawing focuses the frame's document, and keys pressed there never reach this page (an
+    // Escape meant for a menu around the frame). Once the pointer is released, focus goes back to the nearest focusable
+    // box around the frame, or nowhere. Not before: the preview ends a drag when it loses focus. Only a frame of this
+    // site's origin (Bevy) can be watched; a cross-origin one keeps the focus.
+    let watched: Window | null = null;
+    const handBack = () => {
+      const node = frame.current;
+      if (!node || document.activeElement !== node) return;
+      const box = node.parentElement?.closest<HTMLElement>("[tabindex]");
+      if (box) box.focus({ preventScroll: true });
+      else node.blur();
+    };
+    // Every time this page blurs and every time the frame loads a page: `contentWindow` stays the same object across
+    // the pages the frame loads, but a listener lives on the page shown when it was added (the blank one, before the
+    // preview's page loads), and adding it again is a no-op.
+    const watch = () => {
+      const inner = frame.current?.contentWindow ?? null;
+      if (!inner) return;
+      try {
+        inner.addEventListener("pointerup", handBack);
+      } catch {
+        return;
+      }
+      watched = inner;
+    };
+    // `load` does not bubble: it reaches the document in the capture phase.
+    const onLoad = (event: Event) => {
+      if (event.target === frame.current) watch();
+    };
+    window.addEventListener("blur", watch);
+    document.addEventListener("load", onLoad, true);
+    return () => {
+      window.removeEventListener("blur", watch);
+      document.removeEventListener("load", onLoad, true);
+      try {
+        watched?.removeEventListener("pointerup", handBack);
+      } catch {
+        // a frame that has navigated away
+      }
+    };
+  }, [decorative]);
+
+  useEffect(() => {
     push.current();
   }, [serialized]);
 
@@ -534,6 +622,9 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       allow="autoplay"
       title="3D preview"
       data-concealed={concealed || undefined}
+      tabIndex={decorative ? -1 : undefined}
+      aria-hidden={decorative || undefined}
+      data-decorative={decorative || undefined}
     />
   );
 }

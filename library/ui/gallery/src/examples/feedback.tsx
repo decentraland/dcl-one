@@ -2,6 +2,7 @@ import { useContext, useRef, useState, type ComponentProps, type ReactNode } fro
 import {
   GeneralCheck,
   GeneralEthereum,
+  GeneralPrivate,
   GeneralVerified,
   Alert,
   type AlertTone,
@@ -150,6 +151,38 @@ function TableExample() {
   )
 }
 
+// appearance="cards": Account's transfers, a card per row under a plain header, stacking under 640px.
+function TableCardsExample() {
+  return (
+    <Table
+      label="Transactions"
+      appearance="cards"
+      stacked={{ areas: "'type price' 'buyer buyer'", columns: 'minmax(0, 1fr) auto' }}
+      columns={[
+        {
+          id: 'type',
+          header: 'Type',
+          cell: (row: TableSale) => row.type,
+          width: '160px',
+          area: 'type'
+        },
+        { id: 'buyer', header: 'Buyer', cell: (row: TableSale) => row.buyer, area: 'buyer' },
+        {
+          id: 'price',
+          header: 'Price',
+          cell: (row: TableSale) => row.price,
+          width: '140px',
+          area: 'price',
+          align: 'end'
+        }
+      ]}
+      rows={tableSales}
+      rowKey={(row) => row.id}
+      empty="No sales yet"
+    />
+  )
+}
+
 // A dialog is rendered only while it is open; the trigger opens it again after it closes. Inside the Showcase it
 // starts closed: opening on load would take the reviewer's focus partway down the page.
 function ModalDemo({
@@ -222,7 +255,7 @@ function StackedPurchaseDemo() {
           ]}
         >
           <p className={textClasses.bodyMd} style={{ margin: 0 }}>
-            Your offer has been sent successfully! You can find your bid in your offers.
+            You can track your offer in My offers.
           </p>
         </Modal>
       ) : null}
@@ -585,6 +618,11 @@ export const feedbackEntries: GalleryEntry[] = [
               avatar={<ProfilePic name="PlayerName" size={40} />}
               name="PlayerName"
               description="0x0000000000000000000000000000000000000001"
+              cta={
+                <Button variant="secondaryLight" size="sm" viewport="desktop">
+                  View profile
+                </Button>
+              }
             />
           </div>
         )
@@ -700,43 +738,6 @@ export const feedbackEntries: GalleryEntry[] = [
             >
               Thanks for helping keep Decentraland safe.
             </ModalShell>
-          </div>
-        )
-      },
-      {
-        id: 'confirmation',
-        title:
-          "ModalCard `confirmation`: the confirmation dialog's card, with Button's two dialog fills",
-        render: () => (
-          <div className={layout.hudHost}>
-            <ModalCard
-              look="confirmation"
-              ariaLabel="Are you sure you want to delete this Outfit?"
-              modal={false}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 51 }}>
-                <p
-                  style={{
-                    margin: 0,
-                    minHeight: 48,
-                    fontSize: 20,
-                    fontWeight: 600,
-                    lineHeight: 1.21,
-                    textAlign: 'center'
-                  }}
-                >
-                  Are you sure you want to delete this Outfit?
-                </p>
-                <div style={{ display: 'flex', gap: 16 }}>
-                  <Button appearance="hud" variant="dialogCancel" size="modal" style={{ flex: 1 }}>
-                    Cancel
-                  </Button>
-                  <Button appearance="hud" variant="dialogConfirm" size="modal" style={{ flex: 1 }}>
-                    Yes
-                  </Button>
-                </div>
-              </div>
-            </ModalCard>
           </div>
         )
       },
@@ -1296,6 +1297,12 @@ export const feedbackEntries: GalleryEntry[] = [
         render: () => <TableExample />
       },
       {
+        id: 'cards',
+        title:
+          'Cards: a card per row under a plain header; under 640px each card stacks and the header is read only',
+        render: () => <TableCardsExample />
+      },
+      {
         id: 'empty',
         title: 'No rows: the empty content spans every column',
         render: () => (
@@ -1491,12 +1498,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark (16px and 12px), solid and web, beside a list that scrolls',
+        title: 'Outline, dark (16px, 12px and 10px), solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="dark" size="md" />
+            <ScrollThumbExample tone="dark" size="sm" />
             <ScrollThumbExample tone="solid" />
             <ScrollThumbExample tone="web" />
           </div>
@@ -1607,7 +1615,7 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'label',
-        title: 'Label: the generic tag on the light, dark and no surface',
+        title: 'Label: the generic tag on the light, dark and no surface, and its sm and xs sizes',
         render: () => (
           <div className={layout.row}>
             <Tag variant="label">Processing</Tag>
@@ -1616,6 +1624,18 @@ export const feedbackEntries: GalleryEntry[] = [
             </Tag>
             <Tag variant="label" container="none" emphasis="secondary">
               Pending
+            </Tag>
+            <Tag variant="label" emphasis="secondaryOnBrand" size="sm">
+              Owner
+            </Tag>
+            <Tag
+              variant="label"
+              container="none"
+              emphasis="secondary"
+              size="xs"
+              icon={<GeneralPrivate />}
+            >
+              Private
             </Tag>
           </div>
         )
@@ -1761,6 +1781,27 @@ export const feedbackEntries: GalleryEntry[] = [
             </Alert>
           </div>
         )
+      },
+      {
+        id: 'actions',
+        title: 'With buttons that drop under the message when it is narrow',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              actions={
+                <>
+                  <Button size="sm" variant="secondary">
+                    Back to cart
+                  </Button>
+                  <Button size="sm">Try again</Button>
+                </>
+              }
+            >
+              Your sign-in changed, so the purchase stopped.
+            </Alert>
+          </div>
+        )
       }
     ]
   },
@@ -1799,6 +1840,7 @@ export const feedbackEntries: GalleryEntry[] = [
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <ProgressBar aria-label="Completing transaction..." indeterminate />
+            <ProgressBar aria-label="Completing transaction..." indeterminate valueLabel="1/2" />
           </div>
         )
       }

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
-use common::structs::ChatBubbleVisibility;
+use common::{structs::ChatBubbleVisibility, text::one_line};
 
 use super::text::Span;
 
@@ -19,27 +19,6 @@ pub const MAX_MESSAGE_CHARS: usize = 100;
 pub const MAX_COMMUNITY_NAME_CHARS: usize = 28;
 /// The most characters of a player's name a tag shows.
 pub const MAX_NAME_CHARS: usize = 32;
-
-/// `text` on one line and at most `max` characters long, ending in an ellipsis when cut. What
-/// a peer sends is bounded here, before any of it is laid out.
-pub fn capped(text: &str, max: usize) -> String {
-    let mut chars = text.chars().map(one_line);
-    let mut capped = chars.by_ref().take(max).collect::<String>();
-    if chars.next().is_some() {
-        capped.truncate(capped.trim_end().len());
-        capped.push('…');
-    }
-    capped
-}
-
-/// A character as it stands on one line: a control character is a space.
-fn one_line(c: char) -> char {
-    if c.is_control() {
-        ' '
-    } else {
-        c
-    }
-}
 
 /// The most a bold or italic tag holds between the whitespace after its letter and its `>`,
 /// in UTF-16 code units: what the HUD's pattern counts.
@@ -421,19 +400,7 @@ pub fn mentions(message: &str, mention: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn text_is_cut_to_its_cap_on_one_line() {
-        assert_eq!(capped("hello", 5), "hello");
-        assert_eq!(capped("hello there", 5), "hello…");
-        assert_eq!(capped("hello there", 6), "hello…");
-        // characters, not bytes
-        assert_eq!(capped("名前😀名前", 3), "名前😀…");
-        assert_eq!(capped("one\ntwo\r\nthree", 100), "one two  three");
-        let long = capped(&"😀\n".repeat(5000), MAX_MESSAGE_CHARS);
-        assert_eq!(long.chars().count(), MAX_MESSAGE_CHARS);
-        assert!(!long.contains('\n'));
-    }
+    use common::text::capped;
 
     fn plain(message: &str) -> String {
         bubble_text(message, usize::MAX).text
@@ -443,7 +410,10 @@ mod tests {
     fn a_bubbles_text_is_cut_like_any_other() {
         for message in ["hello there", "one\ntwo\r\nthree", "名前😀名前"] {
             for max in [3, 5, 6, 100] {
-                assert_eq!(bubble_text(message, max).text, capped(message, max));
+                assert_eq!(
+                    bubble_text(message, max).text,
+                    capped(message, max, one_line)
+                );
             }
         }
         // the cap counts what is shown, and the tags are not

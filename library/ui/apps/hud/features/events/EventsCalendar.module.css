@@ -24,60 +24,9 @@
   width: 358px;
   height: 50px;
 }
-.dayPill {
-  position: relative;
-  width: 140px;
-  height: 46px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font-family: var(--font-family);
-  font-size: var(--type-16);
-  font-weight: 600;
-  cursor: pointer;
-  isolation: isolate;
-}
-.dayPill::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: var(--r-pill);
-  background: transparent;
-}
-.dayPill:hover::before,
-.dayPill:focus-visible::before {
-  background: var(--tint-clear-hover);
-}
-.dayPill:active::before {
-  background: var(--tint-clear-press);
-}
-.dayPill:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
-  border-radius: var(--r-pill);
-}
-.dayToday {
-  color: var(--events-day-today-ink);
-}
-.dayToday::before {
-  inset: 2px 0;
-  background: linear-gradient(180deg, var(--events-day-today-top) 0%, var(--events-day-today-bottom) 85%, var(--events-day-today-top) 100%);
-  box-shadow: 0 0 4px var(--events-day-today-bottom);
-}
-.dayToday:hover::before,
-.dayToday:focus-visible::before {
-  background: var(--events-day-today-hover);
-}
-.dayToday:active::before {
-  background: var(--events-day-today-press);
-}
 .rangeArrow {
   position: absolute;
   top: 7px;
-  width: 36px;
-  height: 36px;
 }
 .rangePrev {
   left: 6px;
@@ -138,13 +87,20 @@
   -webkit-mask-image: linear-gradient(to bottom, var(--black) 0, var(--black) calc(100% - 110px), transparent 100%);
   mask-image: linear-gradient(to bottom, var(--black) 0, var(--black) calc(100% - 110px), transparent 100%);
 }
+/* cards keep their own height; the column scrolls */
+.columnScroll > *,
+.columnLoading > * {
+  flex: none;
+}
 .columnScroll::-webkit-scrollbar {
   display: none;
 }
+/* Figma's handle: 12px wide, 13px inside the column's top and bottom and 11px inside its right edge, over the
+   cards' right edge. */
 .columnThumb {
-  top: 10px;
-  right: 1px;
-  bottom: 10px;
+  top: 13px;
+  right: 11px;
+  bottom: 13px;
   opacity: 0;
   transition: opacity var(--dur-mid) linear;
 }
@@ -197,14 +153,13 @@
   bottom: 20px;
   width: 358px;
 }
-.dots {
+/* Not in the design: the carousel's pause, which a timed rotation needs, over the banner's free corner. */
+.carouselPause {
   position: absolute;
-  right: 20px;
-  bottom: 10px;
-  left: 20px;
-  height: 34px;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
 }
-
 @media (prefers-reduced-motion: reduce) {
   .more,
   .columnThumb {

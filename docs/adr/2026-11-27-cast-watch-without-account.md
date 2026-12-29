@@ -26,8 +26,8 @@ resolution to the watcher-token endpoint.
 
 Signed-out viewers need no account. Address bans still apply to signed-in viewers,
 but a banned account can watch a public Cast by signing out and receiving a new
-address. This moderation limitation is accepted. A private world's access policy
-still applies to the temporary address.
+address. This moderation limitation is accepted. [Private Worlds disable Cast viewing](2026-12-18-cast-audience-isolation.md)
+for all identities, including temporary addresses.
 
 Worlds with more than 100 scenes need an explicit parcel link for a scene outside
 the selection. Scene lookup failures can still leave a multi-scene link unresolved.

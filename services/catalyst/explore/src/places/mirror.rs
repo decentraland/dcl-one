@@ -1058,11 +1058,8 @@ mod tests {
             .unwrap_err();
         assert!(retryable_page_error(&timeout), "{timeout:#}");
 
-        let refused_port = {
-            let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            taken.local_addr().unwrap().port()
-        };
-        let connect = fetch_page_once(&client, &format!("http://127.0.0.1:{refused_port}/"))
+        let closed = crate::shared::test_http::ClosedPort::take().await;
+        let connect = fetch_page_once(&client, &format!("{}/", closed.url()))
             .await
             .unwrap_err();
         assert!(retryable_page_error(&connect), "{connect:#}");
@@ -1086,6 +1083,9 @@ mod tests {
             !retryable_page_error(&guarded),
             "the SSRF guard's refusal never retries"
         );
+        let unresolved =
+            anyhow::Error::from(crate::http::SendError::Unresolved("no answer".into()));
+        assert!(retryable_page_error(&unresolved));
         assert!(!retryable_page_error(&anyhow!(
             "upstream returned ok!=true"
         )));

@@ -8,7 +8,7 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 
 createRoot(document.getElementById('root')!).render(
   <NotificationToastHost
-    notifications={{ list: [], unread: 0, open: true, toggle: () => {}, markAllRead: () => {} }}
+    notifications={{ list: [], unread: 0, open: true, toggle: () => {}, close: () => {}, markAllRead: () => {} }}
   />
 )
 // The test queues the toast it measures, `window.toast(title, description)`.

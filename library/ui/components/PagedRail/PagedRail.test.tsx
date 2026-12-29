@@ -1107,6 +1107,55 @@ describe('PagedRail', () => {
       expect(button('Previous')).toHaveFocus()
     })
 
+    it('should wrap round at either end with loop, keeping both arrows on and the focus where it is', async () => {
+      HTMLElement.prototype.scrollTo = function (options?: ScrollToOptions | number): void {
+        this.scrollLeft = Math.min(typeof options === 'object' ? (options.left ?? 0) : (options ?? 0), 3432)
+        setTimeout(() => this.dispatchEvent(new Event('scroll')))
+      }
+      const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve)))
+      const keys = userEvent.setup({ delay: null })
+      await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="reveal" loop>
+          {cards(20)}
+        </PagedRail>
+      )
+      expect(current()).toEqual(['Page 1'])
+      expect(button('Previous')).toBeEnabled()
+      expect(button('Next')).toBeEnabled()
+      // Back from the first page is the last one.
+      button('Previous')!.focus()
+      await keys.keyboard('{Enter}')
+      await settle()
+      expect(current()).toEqual(['Page 7'])
+      expect(button('Previous')).toBeEnabled()
+      expect(button('Next')).toBeEnabled()
+      expect(button('Previous')).toHaveFocus()
+      // On from the last page is the first one.
+      button('Next')!.focus()
+      await keys.keyboard('{Enter}')
+      await settle()
+      expect(current()).toEqual(['Page 1'])
+      expect(button('Next')).toHaveFocus()
+    })
+
+    it('should wrap the arrows over the cards too with loop', async () => {
+      HTMLElement.prototype.scrollTo = function (options?: ScrollToOptions | number): void {
+        this.scrollLeft = Math.min(typeof options === 'object' ? (options.left ?? 0) : (options ?? 0), 3432)
+        setTimeout(() => this.dispatchEvent(new Event('scroll')))
+      }
+      const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve)))
+      await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="dots" loop>
+          {cards(20)}
+        </PagedRail>
+      )
+      expect(button('Previous')).toBeEnabled()
+      await userEvent.click(button('Previous')!)
+      await settle()
+      expect(current()).toEqual(['Page 7'])
+      expect(button('Next')).toBeEnabled()
+    })
+
     it("should draw the controls' pill in reveal, its arrows shown only while the row is hovered or holds focus", async () => {
       const { container } = await renderSettled(
         <PagedRail perPage={3} gap={8} pagination="reveal" dotsLabel="Outfits pages">

@@ -163,68 +163,35 @@
 .copyAddress:active {
   background: var(--dcl-transparencies-black-20);
 }
+/* The copied notice, the shared toast, beside its button on one line. The toast fades in by itself; this fades it
+   out after its time, and the end of this transition is what takes the notice away. */
 .copied {
   position: absolute;
   left: calc(100% + 8px);
   top: 50%;
   z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 20px 0 14px;
-  border-radius: var(--r-control);
-  background: var(--black);
-  color: var(--text);
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
+  width: max-content;
   white-space: nowrap;
   transform: translateY(-50%);
   pointer-events: none;
+  transition: opacity var(--dur-fast) ease-in;
 }
-/* The pencil beside the name and on each section: the shared square control, at the passport's size and fills. */
-.squareBtn {
+.copied[data-leaving] {
+  opacity: 0;
+}
+/* The pencil beside the name: the shared 40px square button, 16px after the copy button with the row's gap. */
+.nameBtn {
   flex: none;
-  width: 36px;
-  height: 36px;
-  background: var(--black-40);
-}
-.squareBtn:hover:not(:disabled) {
-  background: var(--white-5);
-}
-.squareBtn:active:not(:disabled) {
-  background: var(--black);
-}
-.nameRow .squareBtn {
   margin-left: 10px;
 }
-/* The name colour button, 8px after the pencil with the row's gap; its popup opens from the button's left edge. */
+/* The name colour button and GET A NAME, 10px after the pencil with the row's gap; the colour popup opens from
+   its button's left edge. */
 .nameColor {
   display: inline-flex;
   margin-left: 4px;
 }
-.nameColor .squareBtn {
-  margin-left: 0;
-}
-.claimBtn {
-  height: 36px;
-  width: 170px;
-  margin-left: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: none;
-  border-radius: 8px;
-  background: linear-gradient(90deg, #ff2d55 0%, #ff743a 100%);
-  color: #fff;
-  font: inherit;
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  cursor: pointer;
-}
-.claimBtn:hover {
-  filter: brightness(1.1);
+.getName {
+  margin-left: 4px;
 }
 /* An official wallet's mark: the logo alone, the size of the verified mark beside it. */
 .official {
@@ -330,6 +297,10 @@
   right: 8px;
   bottom: 37px;
 }
+/* The Photos tab: its grid scrolls by itself and runs to the panel's bottom edge, which clips it. */
+.contentToEdge {
+  padding-bottom: 0;
+}
 
 .card {
   position: relative;
@@ -338,10 +309,6 @@
   border-radius: var(--r-xl);
   padding: 30px 40px;
 }
-/* The one card of the Badges, Photos and Creations tabs. The Overview's three cards share the plain fill above. */
-.cardLight {
-  background: var(--passport-card-light);
-}
 /* An empty tab's card takes the whole section area. */
 .cardFill {
   flex: 1;
@@ -349,7 +316,7 @@
   align-items: center;
   justify-content: center;
 }
-/* About and Links: the title in a 36px row, the height of the pencil at its right edge, 10px over the
+/* About and Links: the title in a 36px row, the pencil at its right edge, 10px over the
    intro and, for Links (32px under the fields), 16px over the buttons. */
 .cardHead {
   position: relative;
@@ -362,11 +329,14 @@
   margin-top: 32px;
   margin-bottom: 16px;
 }
-/* The section's own edit affordance, in its title's row at the right edge. */
+/* The section's own edit affordance, the shared 40px square button, at the right edge of its title's row and
+   centred on it. */
 .cardEdit {
   position: absolute;
-  right: 0;
   top: 0;
+  right: 0;
+  bottom: 0;
+  margin-block: auto;
 }
 .cardTitle {
   margin: 0 0 16px;
@@ -383,14 +353,26 @@
   margin-top: 30px;
 }
 
-.badgeRow {
+/* A Creations category: its title in a 36px row with VIEW ALL at the right edge, 30px over its cards. */
+.creationsHead {
   display: flex;
-  flex-wrap: wrap;
-  gap: 30px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 36px;
+  margin-bottom: 30px;
 }
-/* A Creations heading stands 26px over its items. */
-.creationsTitle {
-  margin-bottom: 26px;
+.creationsHead .cardTitle {
+  margin: 0;
+}
+/* A category in full: Back, then the title, 10px apart at the left. */
+.creationsBack {
+  justify-content: flex-start;
+  height: 40px;
+}
+/* A card of a paged row: six fill the card's 1020px, 24px apart. */
+.creationSlot {
+  width: 150px;
 }
 /* Equipped Items: the title in the same 36px row, 30px over the grid. */
 .equippedCard > .cardTitle {
@@ -408,13 +390,13 @@
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 0 0 40px;
+  margin: 0 0 47px;
 }
 .badgeGroup + .badgeGroup {
-  margin-top: 36px;
+  margin-top: 47px;
 }
 .badgeGroupTitle {
-  margin: 0 0 16px;
+  margin: 0 0 20px;
   padding-bottom: 4px;
   border-bottom: 1.5px solid var(--passport-rule);
   font-size: var(--type-16);
@@ -432,16 +414,16 @@
 .badgeGrid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 28px 24px;
+  gap: 24px;
 }
 .badgeCard {
   height: 214px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 21px 12px 0;
+  padding: 16px 12px 0;
   min-width: 0;
-  background: var(--passport-card-light);
+  background: var(--black-40);
   border: none;
   border-radius: 12px;
   color: var(--text);
@@ -454,8 +436,8 @@
 }
 .badgeCard .badge {
   flex: none;
-  width: 86px;
-  height: 86px;
+  width: 80px;
+  height: 80px;
   border-radius: 0;
   background: none;
 }
@@ -463,7 +445,7 @@
   object-fit: contain;
 }
 .badgeName {
-  margin-top: 14px;
+  margin-top: 12px;
   font-size: var(--type-14);
   font-weight: var(--fw-semibold);
   line-height: 17px;
@@ -575,10 +557,10 @@
 .tierBtn:hover {
   background: var(--passport-film);
 }
-/* The selected card or tier: an orange ring standing off the plate. */
+/* The selected card, ringed in orange at its edge; the selected tier's ring stands off its plate. */
 .badgeCard.picked {
   outline: 2px solid var(--accent);
-  outline-offset: 4px;
+  outline-offset: 0;
 }
 .tierBtn.picked {
   outline: 2px solid var(--accent);
@@ -621,10 +603,6 @@
   background: rgba(255, 255, 255, 0.15);
 }
 /* Size modifiers for .badge; after it so they win the cascade. */
-.badgeLg {
-  width: 86px;
-  height: 86px;
-}
 .badgeSm {
   width: 34px;
   height: 34px;
@@ -673,7 +651,7 @@
 .about:empty {
   display: none;
 }
-/* "No intro." and "No links.", where the owner has written none. */
+/* "No description yet" and "No links yet", where the owner has written none. */
 .aboutNone {
   color: var(--ink-7);
 }
@@ -721,38 +699,15 @@
   max-width: 100%;
 }
 
-/* An empty Photos or Creations tab, over the shared empty state: a white picture, then 20px text,
-   each a set distance from the card's middle whether or not a second line follows. */
+/* An empty Photos or Creations tab: the shared empty state in the middle of the card, its second line on one
+   line of the card's width. */
 .empty {
-  gap: 0;
-  color: var(--white);
+  --es-pad: 0 20px;
 }
-.empty > p {
+.empty > p + p {
   max-width: none;
-  color: var(--text);
-  font-size: var(--type-20);
-  line-height: 24px;
 }
-.emptyPhotos {
-  --es-pad: 0 20px 17.5px;
-}
-.emptyPhotos > div:first-child {
-  margin-bottom: 30.5px;
-}
-.emptyPhotos > p + p {
-  margin: 11.5px 0 -35.5px;
-  font-size: var(--type-16);
-}
-.emptyCreations {
-  --es-pad: 0 20px 40px;
-}
-.emptyCreations > div:first-child {
-  margin-bottom: 22.5px;
-}
-.emptyCreations > p {
-  font-weight: var(--fw-regular);
-}
-/* The header's options menu (⋯): Block and Report, dropped below the button. */
+/* The header's options menu (⋯): Gift and Invite, then Report and Block, dropped below the button. */
 .menuWrap {
   position: relative;
 }

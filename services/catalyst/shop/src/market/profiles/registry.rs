@@ -9,8 +9,9 @@
 //! As the Registry, the number of ids is not capped (the body limit bounds
 //! it, `captures/abr/AB-3-1001-ids.json`) and a failed lookup layer answers
 //! `200` with what was found (`profile-retriever.ts:50-53`, `:69-72`): only ids
-//! that can name a profile are looked up, 1000 per entity read, and a failed
-//! read or ownership pass leaves out its chunk only, counted in
+//! that can name a profile are looked up, 1000 per entity read, and the first
+//! failed ownership pass gets one retry. A failed entity read or an unresolved
+//! ownership failure leaves out its chunk only, counted in
 //! `profiles_lookup_failures_total`.
 
 use crate::shared::routing::post;
@@ -142,10 +143,15 @@ async fn respond(
         .into_iter()
         .filter(|pointer| is_profile_pointer(pointer))
         .collect();
-    let mut entities = Vec::new();
-    for chunk in pointers.chunks(PROFILE_LOOKUP_CHUNK) {
+    // Each chunk is answered before the next one is read, but for the last
+    // entities, which wait to fill an ownership pass.
+    let mut answer = Vec::new();
+    let mut waiting = Vec::new();
+    let mut retry_available = true;
+    let mut chunks = pointers.chunks(PROFILE_LOOKUP_CHUNK).peekable();
+    while let Some(chunk) = chunks.next() {
         match active_entities(&state, chunk).await {
-            Ok(found) => entities.extend(found),
+            Ok(found) => waiting.extend(usable_profiles(found, chunk)),
             Err(()) => {
                 tracing::warn!(
                     left_out = chunk.len(),
@@ -154,10 +160,20 @@ async fn respond(
                 count_lookup_failure("registry_profiles", "entities");
             }
         }
+        let ready = match chunks.peek() {
+            Some(_) => waiting.len() - waiting.len() % OWNERSHIP_CHUNK,
+            None => waiting.len(),
+        };
+        let ready: Vec<_> = waiting.drain(..ready).collect();
+        answer.extend(project_profiles(&state, &ready, compact, &mut retry_available).await);
     }
-    // Content pointers may resolve scenes or incomplete profile documents.
-    // Registry's profile store only admits profiles with usable avatars.
-    let mut entities: Vec<_> = entities
+    Json(answer).into_response()
+}
+
+/// Content pointers may resolve scenes or incomplete profile documents.
+/// Registry's profile store only admits profiles with usable avatars.
+fn usable_profiles(entities: Vec<Value>, pointers: &[String]) -> Vec<Value> {
+    let mut profiles: Vec<_> = entities
         .into_iter()
         .filter(|entity| {
             entity.get("type").and_then(Value::as_str) == Some("profile")
@@ -169,8 +185,8 @@ async fn respond(
                     .is_some_and(Value::is_object)
         })
         .collect();
-    sort_by_request(&mut entities, &pointers);
-    Json(project_profiles(&state, &entities, compact).await).into_response()
+    sort_by_request(&mut profiles, pointers);
+    profiles
 }
 
 /// Request order: an entity sits at its first requested (lowercased) pointer.
@@ -196,16 +212,21 @@ fn sort_by_request(entities: &mut [Value], pointers: &[String]) {
 /// The processed profiles in `entities` order, each serialized in the
 /// Registry's key order. A malformed entity (no id, pointer, avatar or
 /// timestamp) is left out with a warning. The ownership pass runs per
-/// [`OWNERSHIP_CHUNK`] entities; a chunk whose pass fails is left out with a
-/// warning, never served unvalidated.
+/// [`OWNERSHIP_CHUNK`] entities. One retry per request bounds extra work
+/// during an outage. Only a successful pass can supply a response.
 async fn project_profiles(
     state: &MarketplaceState,
     entities: &[Value],
     compact: bool,
+    retry_available: &mut bool,
 ) -> Vec<Box<RawValue>> {
     let mut out = Vec::with_capacity(entities.len());
     for chunk in entities.chunks(OWNERSHIP_CHUNK) {
-        let processed = match process_profiles_positional(state, chunk).await {
+        let mut result = process_profiles_positional(state, chunk).await;
+        if result.is_err() && std::mem::take(retry_available) {
+            result = process_profiles_positional(state, chunk).await;
+        }
+        let processed = match result {
             Ok(processed) => processed,
             Err(error) => {
                 tracing::warn!(
@@ -307,6 +328,14 @@ mod tests {
 
     use crate::market::tests::support::{OwnDb, state_with_empty_readers, state_without_db};
 
+    async fn project_profiles(
+        state: &MarketplaceState,
+        entities: &[Value],
+        compact: bool,
+    ) -> Vec<Box<RawValue>> {
+        super::project_profiles(state, entities, compact, &mut true).await
+    }
+
     fn values(raw: Vec<Box<RawValue>>) -> Vec<Value> {
         raw.iter()
             .map(|raw| serde_json::from_str(raw.get()).unwrap())
@@ -359,9 +388,7 @@ mod tests {
     /// fails (`profile-retriever.ts:50-53`); with no database nothing is found.
     #[tokio::test]
     async fn registry_failed_lookup_answers_what_was_found() {
-        let recorder = crate::comms::metrics::prometheus_builder()
-            .unwrap()
-            .build_recorder();
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         for path in ["/profiles", "/profiles/metadata"] {
             assert_eq!(
@@ -588,17 +615,24 @@ mod tests {
 
     #[tokio::test]
     async fn registry_failed_ownership_chunk_preserves_successful_neighbours() {
-        let recorder = crate::comms::metrics::prometheus_builder()
-            .unwrap()
-            .build_recorder();
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let failed = format!("0x{:040x}", OWNERSHIP_CHUNK);
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // The middle chunk fails persistently until the test schedules recovery.
+        let failures_left = std::sync::Arc::new(AtomicUsize::new(usize::MAX));
+        let calls = failures_left.clone();
         let graph = Router::new().route(
             "/",
             post(move |Json(body): Json<Value>| {
+                let calls = calls.clone();
                 let failed = failed.clone();
                 async move {
-                    if body["variables"]["owner"] == failed {
+                    if body["variables"]["owner"] == failed
+                        && calls
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                            .is_ok()
+                    {
                         (
                             StatusCode::BAD_REQUEST,
                             Json(json!({"error":"reader unavailable"})),
@@ -659,6 +693,7 @@ mod tests {
                 assert_eq!(claimed, &json!(false));
             }
         }
+        assert_eq!(usize::MAX - failures_left.load(Ordering::Relaxed), 4);
         let rendered = recorder.handle().render();
         assert!(
             rendered
@@ -688,7 +723,63 @@ mod tests {
             state.profile_cache.is_empty(),
             "a failed later chunk must not cache any partial result"
         );
+        // A transient failure on the next request recovers in place.
+        failures_left.store(1, Ordering::Relaxed);
+        let recovered = values(project_profiles(&state, &entities, true).await);
+        assert_eq!(recovered.len(), entities.len());
+        assert_eq!(
+            recovered[OWNERSHIP_CHUNK]["pointer"],
+            entities[OWNERSHIP_CHUNK]["pointers"][0]
+        );
+        assert_eq!(failures_left.load(Ordering::Relaxed), 0);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn registry_without_subgraphs_checks_names_and_wearables_when_walking() {
+        use crate::market::{
+            MarketplaceState, Settings, chain_walk::ChainNet, owned_items::test_support,
+        };
+        let Some(db) = OwnDb::create("registry_names").await else {
+            return;
+        };
+        let address = "0x00000000000000000000000000000000000000ab";
+        let mut profile = entity();
+        profile["pointers"] = json!([address]);
+        profile["metadata"]["avatars"][0]["name"] = json!("alice");
+        profile["metadata"]["avatars"][0]["avatar"]["wearables"][1] = json!(
+            "urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c1:1"
+        );
+        let profiles = [profile];
+        let settings = Settings::for_tests();
+        assert!(settings.marketplace_subgraph_url.is_none());
+        let reader = MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        );
+        let walking = MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            test_support::walking(settings),
+        );
+        test_support::publish(&db.pool, &ChainNet::ALL, false, std::time::Duration::ZERO).await;
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+                     VALUES ('ethereum', $1, 77, $2, 'alice', 1, 1, 1, 0, 1)")
+            .bind(crate::market::nft_index::DCL_REGISTRAR).bind(address).execute(&db.pool).await.unwrap();
+        for (state, claimed, wearables) in [(&reader, false, 2), (&walking, true, 1)] {
+            let full = values(project_profiles(state, &profiles, false).await);
+            let compact = values(project_profiles(state, &profiles, true).await);
+            let avatar = &full[0]["avatars"][0];
+            assert_eq!(avatar["hasClaimedName"], claimed, "{full:?}");
+            assert_eq!(compact[0]["hasClaimedName"], claimed);
+            assert_eq!(
+                avatar["avatar"]["wearables"].as_array().unwrap().len(),
+                wearables,
+                "{full:?}"
+            );
+        }
+        db.drop().await;
     }
 
     #[tokio::test]
@@ -773,6 +864,63 @@ mod tests {
             .remove("nameColor");
         let compact = values(project_profiles(&state, &[entity], true).await);
         assert!(compact[0].get("nameColor").is_none());
+    }
+
+    /// 300 profiles of 2,300 ids: three reads, whose last profiles are checked
+    /// with those of the next read.
+    #[tokio::test]
+    async fn registry_reads_of_many_ids_keep_the_request_order() {
+        let Some(db) = OwnDb::create("registry_order").await else {
+            return;
+        };
+        crate::market::owned_items::test_support::publish(
+            &db.pool,
+            &[crate::market::chain_walk::ChainNet::Ethereum],
+            false,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let state = state_with_empty_readers(Some(db.pool.clone())).await;
+        sqlx::raw_sql(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+             SELECT p, 'v3', 'profile', 'bafy' || i, \
+                    '{\"v\":{\"avatars\":[{\"name\":\"Alice\",\"avatar\":{\"wearables\":[]}}]}}'::json, \
+                    to_timestamp(1700000000), ARRAY[p], timezone('UTC', now()), '[]'::json \
+             FROM generate_series(0, 299) i, lateral (SELECT '0x' || lpad(to_hex(i), 40, '0') AS p) a; \
+             INSERT INTO content.active_pointers (pointer, entity_id, entity_type) \
+             SELECT entity_pointers[1], entity_id, 'profile' FROM content.deployments",
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        // Every seventh id names a profile while they last, the last one first.
+        let mut known = (0..300).rev();
+        let ids: Vec<String> = (0..2_300)
+            .map(|i| match (i % 7 == 0).then(|| known.next()).flatten() {
+                Some(known) => format!("0x{known:040x}"),
+                None => format!("0x{:040x}", 1_000 + i),
+            })
+            .collect();
+        for path in ["/profiles", "/profiles/metadata"] {
+            let request = Request::post(path)
+                .body(Body::from(json!({"ids": ids}).to_string()))
+                .unwrap();
+            let response = router(state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let body: Vec<Value> = serde_json::from_slice(&body).unwrap();
+            let answered: Vec<_> = body
+                .iter()
+                .map(|profile| match path {
+                    "/profiles" => profile["avatars"][0]["userId"].as_str().unwrap(),
+                    _ => profile["pointer"].as_str().unwrap(),
+                })
+                .collect();
+            let expected: Vec<_> = (0..300).rev().map(|i| format!("0x{i:040x}")).collect();
+            assert_eq!(answered, expected, "{path}");
+        }
+        db.drop().await;
     }
 
     #[tokio::test]

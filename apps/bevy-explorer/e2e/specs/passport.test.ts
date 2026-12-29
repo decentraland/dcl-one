@@ -4,7 +4,7 @@
 // | Unity test                           | Here                                                                         | Class   |
 // | TestOpenOwnPassportFromSidebar       | the rail's Me panel has a Profile row that opens the passport, Close closes it | Port  |
 // | TestPassportOverviewShowsCoreContent | the header's controls, the engine's name and address, and the module titles   | Partial |
-// | TestEditUserNameAndRevert            | rename twice through Edit Username and back, reading the engine's name       | Partial |
+// | TestEditUserNameAndRevert            | rename twice through Edit username and back, reading the engine's name       | Partial |
 // | TestEditAboutMeAndRestore            | edit the bio, reopen to check it persisted, restore it                       | Partial |
 // | TestEquippedItemsShownInPassport     | the Equipped Items module is on screen and the avatar wears something        | Partial |
 //
@@ -70,7 +70,7 @@ async function closePassport(explorer: Explorer): Promise<void> {
   await explorer.hud.waitHidden(PASSPORT, 20_000)
 }
 
-/** Type a name into the Edit Username popup, save it, and wait for the engine to carry it. */
+/** Type a name into the Edit username popup, save it, and wait for the engine to carry it. */
 async function renameUser(explorer: Explorer, name: string): Promise<void> {
   const { hud } = explorer
   await hud.click({ name: 'Edit name', role: 'button' })
@@ -141,7 +141,7 @@ scenario('the own passport shows its header controls and its About and Equipped 
 })
 
 scenario(
-  'renaming through Edit Username updates the profile name, keeps the address and can be reverted',
+  'renaming through Edit username updates the profile name, keeps the address and can be reverted',
   async ({ explorer, restore }) => {
     await openOwnPassport(explorer)
     const original = await explorer.userData()

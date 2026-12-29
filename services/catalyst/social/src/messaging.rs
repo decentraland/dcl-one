@@ -152,6 +152,8 @@ pub fn router(state: SharedState) -> Router {
 const MAX_OPAQUE_BYTES: usize = 256 * 1024;
 const MAX_KEY_PACKAGES: usize = 100;
 const MAX_COMMITS_PAGE: i64 = 500;
+/// The blob bytes that end a commits page ([`fetch_commits`]).
+const MAX_COMMITS_PAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Blob bytes (in KiB) a signer may store through group creates, commits and
 /// messages: 16 MiB per hour, one budget for the node.
 static BLOB_BUDGET: LazyLock<FleetLimiter> = LazyLock::new(|| {
@@ -429,16 +431,16 @@ impl BlobSpend {
 }
 
 /// Stores the bytes under their CID for a row the caller writes and commits
-/// on `tx` (under the store lock's shared side, [`gc::store_for_row`]),
-/// marking `spend` when this call created the blob. A failed store refunds
-/// `spend` (unless an earlier blob was created), so a retry is not charged twice.
-async fn store_blob(
-    tx: &mut sqlx::PgConnection,
+/// on `tx` under the shared store lock. A failure refunds the request's
+/// budget only if none of its blobs landed locally.
+async fn store_blobs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
+    welcome: Option<Vec<u8>>,
     spend: &mut BlobSpend,
-) -> Result<String, ApiError> {
-    let stored = store_blob_bytes(tx, state, bytes, &mut spend.wrote).await;
+) -> Result<(String, Option<String>), ApiError> {
+    let stored = store_blob_bytes(tx, state, bytes, welcome, &mut spend.wrote).await;
     if stored.is_err() {
         spend.refund_unwritten(&state.pool);
     }
@@ -446,32 +448,35 @@ async fn store_blob(
 }
 
 async fn store_blob_bytes(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
+    welcome: Option<Vec<u8>>,
     wrote: &mut bool,
-) -> Result<String, ApiError> {
-    let storage = &state.storage;
-    let bytes = Bytes::from(bytes);
-    let cid = {
-        let body = bytes.clone();
-        tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body))
-            .await
-            .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?
-    };
-    match gc::store_for_row(tx, storage, &cid, bytes).await {
-        Ok(created) => *wrote |= created,
-        Err(gc::GcError::LockTimeout) => {
-            return Err(service_unavailable(
-                "The message store is being collected; retry shortly",
-            ));
-        }
+) -> Result<(String, Option<String>), ApiError> {
+    let ((cid, body), welcome) = tokio::task::spawn_blocking(move || {
+        let blob = |body: Vec<u8>| (crate::auth::hash::hash_bytes_v1(&body), Bytes::from(body));
+        (blob(bytes), welcome.map(blob))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?;
+    let mut entries = vec![(cid.as_str(), body)];
+    if let Some((key, bytes)) = &welcome {
+        entries.push((key.as_str(), bytes.clone()));
+    }
+    let stored = gc::store_for_rows_outcome(tx, &state.storage, &entries).await;
+    *wrote |= stored.wrote;
+    match stored.result {
+        Ok(_) => Ok((cid, welcome.map(|(key, _)| key))),
+        Err(error) if error.retryable_write() => Err(ApiError::retry_later(
+            "The message store is busy, retry shortly",
+            crate::storage::REFRESH_RETRY_AFTER_SECS,
+        )),
         Err(e) => {
             tracing::error!(error = %e, "mls blob store failed");
-            return Err(service_unavailable("The message store is unavailable"));
+            Err(service_unavailable("The message store is unavailable"))
         }
     }
-    Ok(cid)
 }
 
 async fn load_blob(state: &MessagingState, cid: &str) -> Result<Bytes, ApiError> {
@@ -865,11 +870,8 @@ pub async fn create_group(
     let initial = match initial {
         Some((commit_bytes, welcome_bytes)) => {
             let commit_hash = mls::content_hash(&commit_bytes);
-            let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
-            let welcome_cid = match welcome_bytes {
-                Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
-                None => None,
-            };
+            let (commit_cid, welcome_cid) =
+                store_blobs(&mut tx, &state, commit_bytes, welcome_bytes, &mut spend).await?;
             Some((commit_cid, welcome_cid, commit_hash))
         }
         None => None,
@@ -1040,11 +1042,8 @@ pub async fn submit_commit(
     };
     let commit_hash = mls::content_hash(&commit_bytes);
     let mut tx = state.pool.begin().await?;
-    let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
-    let welcome_cid = match welcome_bytes {
-        Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
-        None => None,
-    };
+    let (commit_cid, welcome_cid) =
+        store_blobs(&mut tx, &state, commit_bytes, welcome_bytes, &mut spend).await?;
     let now = now_utc();
     let locked: i64 = sqlx::query_scalar(
         "WITH g AS ( \
@@ -1201,6 +1200,9 @@ pub struct CommitsQuery {
     pub from: i64,
 }
 
+/// A group's commits from epoch `from` on, in order. A page ends after [`MAX_COMMITS_PAGE`]
+/// commits or once it holds [`MAX_COMMITS_PAGE_BYTES`], so a short page is not the last one: a
+/// client asks again, from the epoch after the last commit it got, until a page is empty.
 pub async fn fetch_commits(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
@@ -1243,7 +1245,11 @@ pub async fn fetch_commits(
         return Err(forbidden("only group members may fetch commits"));
     }
     let mut commits = Vec::with_capacity(rows.len());
+    let mut loaded = 0;
     for (_, epoch, commit_cid, welcome_cid, hash, signed_at) in rows {
+        if loaded >= MAX_COMMITS_PAGE_BYTES {
+            break;
+        }
         let (Some(epoch), Some(commit_cid), Some(hash), Some(signed_at)) =
             (epoch, commit_cid, hash, signed_at)
         else {
@@ -1251,9 +1257,11 @@ pub async fn fetch_commits(
         };
         let commit = load_blob(&state, &commit_cid).await?;
         let welcome = match welcome_cid {
-            Some(cid) => Some(b64(&load_blob(&state, &cid).await?)),
+            Some(cid) => Some(load_blob(&state, &cid).await?),
             None => None,
         };
+        loaded += commit.len() + welcome.as_ref().map_or(0, Bytes::len);
+        let welcome = welcome.map(|welcome| b64(&welcome));
         commits.push(json!({ "epoch": epoch, "commit": b64(&commit), "welcome": welcome, "commit_hash": hash, "signed_at": signed_at }));
     }
     Ok(Json(json!({ "group_id": group_id, "commits": commits })))
@@ -1319,7 +1327,7 @@ pub async fn send_message(
         wrote: false,
     };
     let mut tx = state.pool.begin().await?;
-    let ciphertext_cid = store_blob(&mut tx, &state, ciphertext, &mut spend).await?;
+    let (ciphertext_cid, _) = store_blobs(&mut tx, &state, ciphertext, None, &mut spend).await?;
     let inserted = sqlx::query(
         "INSERT INTO social.mls_message_refs \
             (signature_hash, group_id, author, epoch, ciphertext_hash, ciphertext_cid, signed_at, received_at) \
@@ -1854,7 +1862,7 @@ mod tests {
             .unwrap_or_else(Body::empty);
         let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
         let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         (
@@ -1893,6 +1901,57 @@ mod tests {
         drop(spend(light).await.unwrap());
     }
 
+    #[tokio::test]
+    async fn a_lagging_mls_view_charges_the_write_and_refunds_an_unwritten_retry() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("mls-lag-{}", uuid::Uuid::new_v4().simple()));
+        let view = dir.join("reader");
+        let layout = crate::storage::StorageLayout::legacy(&dir)
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = Arc::new(crate::storage::Storage::from_layout(layout).await.unwrap());
+        let state = MessagingState::new(pool.clone(), storage, None, Settings::default());
+        let signer = address_of(&random_key());
+        let bytes = vec![7; MAX_OPAQUE_BYTES];
+        let cid = crate::auth::hash::hash_bytes_v1(&bytes);
+        let copy = crate::storage::resolve_file_path(&view, &cid).unwrap();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"stale").unwrap();
+
+        for first_write in [true, false] {
+            let mut spend = BlobSpend {
+                receipt: Some(
+                    spend_blob_budget(&pool, &signer, bytes.len())
+                        .await
+                        .unwrap(),
+                ),
+                wrote: false,
+            };
+            let mut tx = pool.begin().await.unwrap();
+            let error = store_blobs(&mut tx, &state, bytes.clone(), None, &mut spend)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, 503);
+            tx.rollback().await.unwrap();
+            assert!(state.storage.exist(&cid).await.unwrap());
+            assert_eq!(spend.receipt.is_some(), first_write);
+        }
+        std::fs::write(copy, &bytes).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let mut wrote = false;
+        assert_eq!(
+            store_blob_bytes(&mut tx, &state, bytes, None, &mut wrote)
+                .await
+                .unwrap(),
+            (cid, None)
+        );
+        assert!(!wrote);
+        tx.rollback().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A store refused on the store lock (the collector holds it) answers
     /// 503 and gives the budget back, so the retry is not charged twice.
     #[tokio::test]
@@ -1923,7 +1982,7 @@ mod tests {
         let charged = blob_bucket(&pool, &signer).await;
         let collector = gc::lock_store_exclusive(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
-        let refused = store_blob(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], &mut spend)
+        let refused = store_blobs(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], None, &mut spend)
             .await
             .unwrap_err();
         assert_eq!(refused.code, 503);
@@ -2212,8 +2271,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The MLS caller is the wallet itself: scene metadata and a re-spelled
-    /// `signer` key are refused under either payload shape; wallet metadata
+    /// The MLS caller is the wallet itself: scene metadata, a re-spelled
+    /// `signer` key and a comms handshake are refused under either payload shape; wallet metadata
     /// is served as the wallet, signed over the current payload only.
     #[tokio::test]
     async fn auth_serves_the_wallet_and_refuses_scene_metadata() {
@@ -2242,6 +2301,17 @@ mod tests {
                     address_of(KEY),
                     "{shape:?} {metadata}"
                 );
+            }
+            // A comms handshake is signed for a realm's endpoint, never for this route.
+            for metadata in [
+                r#"{"intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer","isGuest":false,"origin":"https://realm.example"}"#,
+                r#"{"Intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer"}"#,
+                r#"{"intent":" DCL:Explorer:Comms-Handshake","signer":"dcl:explorer"}"#,
+            ] {
+                let headers = signed_as(KEY, shape, "post", PATH, metadata, metadata).await;
+                let err = auth(&state, &headers, "post", &path).await.unwrap_err();
+                assert_eq!(err.code, 400, "{shape:?} {metadata}: {err}");
+                assert!(err.message.starts_with("Invalid metadata content"), "{err}");
             }
         }
         // Mixed-case metadata: the legacy payload lowercases it, so only the current one verifies.
@@ -2642,6 +2712,84 @@ mod tests {
             .map(|c| c["epoch"].as_i64().unwrap())
             .collect();
         assert_eq!(epochs, [1, 2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_page_of_large_commits_ends_early_and_the_next_one_continues() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("mls-page-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        let here = router(Arc::new(MessagingState::new(
+            pool.clone(),
+            storage.clone(),
+            None,
+            Settings::default(),
+        )));
+        let reader = member();
+        let group_id = uuid::Uuid::new_v4().simple().to_string();
+        sqlx::query(
+            "WITH made AS (INSERT INTO social.mls_groups \
+                 (group_id, creator, group_kind, epoch_author, current_epoch, ciphersuite) \
+                 VALUES ($1, $2, 'channel', 'peer', 120, 1) RETURNING group_id) \
+             INSERT INTO social.mls_group_members (group_id, member, added_epoch) \
+             SELECT group_id, $2, 0 FROM made",
+        )
+        .bind(&group_id)
+        .bind(&reader.address)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (small, large) = ("a".repeat(52), "b".repeat(52));
+        let (small, large) = (format!("bafkrei{small}"), format!("bafkrei{large}"));
+        storage
+            .store(&small, Bytes::from_static(b"commit"))
+            .await
+            .unwrap();
+        storage
+            .store(&large, Bytes::from(vec![7; MAX_OPAQUE_BYTES]))
+            .await
+            .unwrap();
+        // 20 small commits, then 100 of 256 KiB, the first of them with a welcome as large.
+        sqlx::query(
+            "INSERT INTO social.mls_commits \
+                 (group_id, epoch, commit_cid, welcome_cid, committer, commit_hash, signed_at) \
+             SELECT $1, n, CASE WHEN n <= 20 THEN $3 ELSE $4 END, \
+                 CASE WHEN n = 21 THEN $4 END, $2, 'hash', 0 \
+             FROM generate_series(1, 120) n",
+        )
+        .bind(&group_id)
+        .bind(&reader.address)
+        .bind(&small)
+        .bind(&large)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut epochs: Vec<i64> = Vec::new();
+        let mut pages = Vec::new();
+        loop {
+            let from = epochs.last().map_or(0, |last| last + 1);
+            let (status, page) = call(
+                &here,
+                &reader.key,
+                "GET",
+                &format!("/mls/groups/{group_id}/commits?from={from}"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let page = page["commits"].as_array().unwrap();
+            if page.is_empty() {
+                break;
+            }
+            pages.push(page.len());
+            epochs.extend(page.iter().map(|commit| commit["epoch"].as_i64().unwrap()));
+        }
+        assert_eq!(epochs, (1..=120).collect::<Vec<_>>());
+        assert_eq!(pages, [51, 32, 32, 5], "8 MiB of blobs a page");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

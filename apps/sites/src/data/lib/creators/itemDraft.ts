@@ -36,6 +36,7 @@ export type ItemDraft = {
   loop: boolean
   blockVrmExport: boolean
   outlineCompatible: boolean
+  useVertexColor: boolean
   /** A new thumbnail PNG, uploaded on save. */
   thumbnail: Blob | null
   /** A new smart-wearable preview video, uploaded on save. */
@@ -52,7 +53,7 @@ export type ItemDraftAction =
   | { type: 'setHides'; hides: string[] }
   | { type: 'setTags'; tags: string[] }
   | { type: 'setLoop'; loop: boolean }
-  | { type: 'setFlag'; field: 'blockVrmExport' | 'outlineCompatible'; value: boolean }
+  | { type: 'setFlag'; field: 'blockVrmExport' | 'outlineCompatible' | 'useVertexColor'; value: boolean }
   | { type: 'setThumbnail'; thumbnail: Blob | null }
   | { type: 'setVideo'; video: Blob | null }
   | { type: 'setMappings'; mappings: Mappings | null }
@@ -79,6 +80,7 @@ export function createItemDraft(item: Item): ItemDraft {
     loop: !!item.data.loop,
     blockVrmExport: item.data.blockVrmExport ?? false,
     outlineCompatible: item.data.outlineCompatible ?? true,
+    useVertexColor: item.data.useVertexColor ?? false,
     thumbnail: null,
     video: null,
     mappings: item.mappings ?? null
@@ -130,6 +132,7 @@ export function isItemDraftDirty(draft: ItemDraft, item: Item): boolean {
     draft.loop !== pristine.loop ||
     draft.blockVrmExport !== pristine.blockVrmExport ||
     draft.outlineCompatible !== pristine.outlineCompatible ||
+    draft.useVertexColor !== pristine.useVertexColor ||
     draft.thumbnail !== null ||
     draft.video !== null ||
     JSON.stringify(draft.mappings) !== JSON.stringify(pristine.mappings)
@@ -188,6 +191,8 @@ export function applyDraftToItem(item: Item, draft: ItemDraft): Item {
       tags: draft.tags,
       blockVrmExport: draft.blockVrmExport,
       outlineCompatible: draft.outlineCompatible,
+      // Written only when the switch moved: an absent or null flag rewritten as false changes the content hash.
+      ...(draft.useVertexColor === (item.data.useVertexColor ?? false) ? {} : { useVertexColor: draft.useVertexColor }),
       representations: item.data.representations.map(representation => ({
         ...representation,
         overrideHides: draft.hides,
