@@ -467,11 +467,41 @@ pub fn engine_set_pulse_certificate_hash(hash: &str) -> Result<(), JsValue> {
 /// The Segment request for an Explorer Error, as JSON `{ url, body }`, built on the page thread
 /// from the snapshot the engine keeps (`analytics::crash`): for boot.js's crash watchdog, once
 /// the engine worker can no longer send anything itself. Null before the terms are accepted, or
-/// while the engine holds the snapshot.
+/// while the engine holds the snapshot. The last three are for a crash that memory caused
+/// ([`analytics::crash::MemoryCrash`]).
 #[wasm_bindgen]
-pub fn engine_crash_event(message: &str, source: &str) -> Option<String> {
-    analytics::crash::crash_batch(message, source)
+pub fn engine_crash_event(
+    message: &str,
+    source: &str,
+    memory_domain: Option<String>,
+    memory_confidence: Option<String>,
+    memory_refused_ms_before: Option<u32>,
+) -> Option<String> {
+    let memory = memory_domain
+        .zip(memory_confidence)
+        .zip(memory_refused_ms_before)
+        .map(
+            |((domain, confidence), refused_ms_before)| analytics::crash::MemoryCrash {
+                domain,
+                confidence,
+                refused_ms_before,
+            },
+        );
+    analytics::crash::crash_batch(message, source, memory)
         .map(|(url, body)| serde_json::json!({ "url": url, "body": body }).to_string())
+}
+
+/// The size in bytes of the last allocation the engine's memory refused, zero for none. For
+/// boot.js's crash watchdog, on the page thread: a refusal aborts the engine with no text.
+#[wasm_bindgen]
+pub fn engine_refused_allocation() -> usize {
+    crate::memory::refused_allocation()
+}
+
+/// When that was, in milliseconds since the Unix epoch, zero for never.
+#[wasm_bindgen]
+pub fn engine_refused_allocation_at() -> f64 {
+    crate::memory::refused_allocation_at() as f64
 }
 
 /// Round-trip the page's object through JSON rather than `serde_wasm_bindgen::from_value`: that

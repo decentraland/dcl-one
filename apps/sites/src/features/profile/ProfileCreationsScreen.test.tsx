@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.hoisted(() => {
   Object.assign(window, {
@@ -12,20 +12,27 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const net = vi.hoisted(() => ({ fetchProfileCreations: vi.fn() }));
+const net = vi.hoisted(() => ({ fetchProfileCreations: vi.fn(), fetchEthereumResalePrices: vi.fn() }));
 const auth = vi.hoisted(() => ({ state: { identity: null as unknown, isConnected: false, address: null as string | null } }));
 vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/marketplace/profile-collectibles")>()),
   fetchProfileCreations: net.fetchProfileCreations,
 }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => auth.state }));
+vi.mock("@shop/discovery/api", async (original) => ({
+  ...(await original<typeof import("@shop/discovery/api")>()),
+  fetchEthereumResalePrices: net.fetchEthereumResalePrices,
+}));
 
 import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import type { ProfileCreation } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
+import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
 
+import { marketplaceOn } from "../shop/market/testing-flags";
 import { ProfileShell } from "./ProfileShell";
 import { ProfileCreationsScreen } from "./ProfileCreationsScreen";
 
@@ -186,6 +193,68 @@ describe("ProfileCreationsScreen", () => {
 
     it("should offer the Shop page, where its resales are", () => {
       expect(within(hat).getByRole("link", { name: "View in Shop: Hat 0" }).getAttribute("href")).toBe("/shop/item/0xabc/0");
+    });
+  });
+
+  describe("when an item is on Ethereum, where only its owners sell it", () => {
+    const VISITOR = "0x2222222222222222222222222222222222222222";
+    const onEthereum = [0, 1].map((n) => creation(n, { network: "ethereum", payment: { kind: "resalesUnknown" } }));
+    /** Signed in as `kind`, with a wallet extension in this browser. */
+    const signIn = (kind: "web3" | "managed") => {
+      auth.state = { identity: { signer: VISITOR, expiration: new Date(Date.now() + 3_600_000).toISOString() }, isConnected: true, address: VISITOR };
+      recordSignIn(VISITOR, kind);
+      vi.stubGlobal("ethereum", { request: vi.fn() });
+    };
+
+    beforeEach(() => {
+      invalidateShopQueries();
+      onTestFinished(marketplaceOn());
+      onTestFinished(() => {
+        localStorage.clear();
+        vi.unstubAllGlobals();
+      });
+      net.fetchProfileCreations.mockResolvedValue(page(onEthereum));
+      net.fetchEthereumResalePrices.mockReset().mockResolvedValue(new Map([["0xabc-0", `80${"0".repeat(18)}`]]));
+    });
+
+    it.each(["signed out", "web3"])("should show what its cheapest copy costs, and say which has none, in one read (%s)", async (session) => {
+      if (session === "web3") signIn("web3");
+      show();
+      await waitFor(() => expect(card("Hat 0").textContent).toMatch(/80\s*MANA/));
+      expect(within(card("Hat 0")).getByRole("link", { name: "Buy Hat 0" }).getAttribute("href")).toBe("/shop/item/0xabc/0");
+      expect(within(card("Hat 1")).getByText("Not for sale")).toBeTruthy();
+      expect(net.fetchEthereumResalePrices).toHaveBeenCalledTimes(1);
+      expect(net.fetchEthereumResalePrices.mock.calls[0]![0]).toEqual(["0xabc-0", "0xabc-1"]);
+    });
+
+    it.each([
+      ["an email account, whose Shop shows no resales until it can pay for one", "managed", true],
+      ["a wallet that isn't in this browser, whose Shop shows none", "web3", false],
+    ] as const)("should ask nothing and make no claim for %s", async (_, kind, extension) => {
+      signIn(kind);
+      if (!extension) vi.stubGlobal("ethereum", undefined);
+      show();
+      await screen.findByRole("link", { name: "Hat 0" });
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      expect(net.fetchEthereumResalePrices).not.toHaveBeenCalled();
+      expect(card("Hat 0").textContent).not.toMatch(/MANA|Not for sale/);
+    });
+
+    it("should make no claim when its copies couldn't be read", async () => {
+      net.fetchEthereumResalePrices.mockRejectedValue(new Error("down"));
+      show();
+      await waitFor(() => expect(net.fetchEthereumResalePrices).toHaveBeenCalled());
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      expect(card("Hat 0").textContent).not.toMatch(/MANA|Not for sale/);
+      expect(within(card("Hat 0")).getByRole("link", { name: "View in Shop: Hat 0" })).toBeTruthy();
+    });
+
+    it("should ask nothing for an item on Polygon", async () => {
+      net.fetchProfileCreations.mockResolvedValue(page([creation(0, { payment: { kind: "resalesUnknown" } })]));
+      show();
+      await screen.findByRole("link", { name: "Hat 0" });
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      expect(net.fetchEthereumResalePrices).not.toHaveBeenCalled();
     });
   });
 

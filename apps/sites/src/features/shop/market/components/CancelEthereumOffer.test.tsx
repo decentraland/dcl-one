@@ -194,6 +194,27 @@ describe("CancelEthereumOffer", () => {
     for (const key of ["bids-by-asset", "bids-by-address", "open-offers"]) expect(invalidated).toHaveBeenCalledWith({ queryKey: [key] });
   });
 
+  it("should say that another transaction goes first when the cancel couldn't go before it, link it and look again", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "failed", reason: "rejected", steps: [{ step: "cancel", state: "waiting" }] } });
+    await mount();
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("should say that another transaction goes first over a new fee a read finds behind it, with no fee to confirm", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "cancel", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    await mount();
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
   it("should say that the seller took it first, and not that it was cancelled", async () => {
     show({ send: { kind: "failed", reason: "rejected", cause: "accepted", steps: [{ step: "cancel", state: "waiting" }] } });
     await mount();

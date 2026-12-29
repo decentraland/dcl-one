@@ -1324,7 +1324,7 @@ describe("the outfit pictures' queues", () => {
     loaded(offScreen()[0])
     await frames(60)
     expect(await first).toBe('data:image/png;base64,PNG')
-    expect(consoleCommand.mock.calls).toEqual([['texture_camera_screenshot', ['14', '480']]])
+    expect(consoleCommand.mock.calls).toEqual([['texture_camera_screenshot', ['15', '480']]])
     expect(offScreen()).toHaveLength(2)
   })
 

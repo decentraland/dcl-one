@@ -1,8 +1,9 @@
-import React, { useCallback, useMemo } from 'react';
-import { VscSearch as SearchIcon } from 'react-icons/vsc';
+import React, { useCallback, useMemo, useRef } from 'react';
+import { IoAlertCircleOutline as AlertIcon } from 'react-icons/io5';
 import { cx } from '../../../../lib/utils/cx';
-import { TextField } from '../../TextField';
 import { InfoTooltip } from '../../InfoTooltip';
+import { Menu, MenuItem } from '../../Menu';
+import { SearchField } from '../../SearchField';
 import type { Props as TooltipProps } from '../../InfoTooltip/types';
 import { Option } from '../Option';
 import type { Props as OptionProp } from '../Option/types';
@@ -37,6 +38,7 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     style,
     scope,
     id,
+    'aria-label': ariaLabel,
     activeIndex,
     activeSource,
     search,
@@ -64,13 +66,6 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
         : isOptionSelected((selectedValue as OptionProp)?.value, option.value);
     },
     [selectedValue, multiple],
-  );
-
-  const handleSearchChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      onSearchChange(e.target.value);
-    },
-    [onSearchChange],
   );
 
   const handleSearchClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -104,6 +99,22 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     [selectedValue, multiple, onChange],
   );
 
+  // The browser also sends hover events when typing or scrolling moves the rows under a pointer at
+  // rest. Those must not take the current row from the keyboard, so only a new position counts.
+  const pointerPosition = useRef<{ x: number; y: number } | null>(null);
+  const hasPointerMoved = useCallback((e: React.MouseEvent) => {
+    const last = pointerPosition.current;
+    pointerPosition.current = { x: e.clientX, y: e.clientY };
+    return !last || last.x !== e.clientX || last.y !== e.clientY;
+  }, []);
+
+  const handleMouseLeave = useCallback(
+    (e: React.MouseEvent) => {
+      if (hasPointerMoved(e)) onActiveChange(-1);
+    },
+    [hasPointerMoved, onActiveChange],
+  );
+
   const renderEmptyMessage = useCallback(() => {
     if (options.length > 0 && filteredOptions.length === 0) {
       return 'There are no results for this search.';
@@ -114,61 +125,150 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     }
   }, [empty, options, filteredOptions]);
 
+  const renderMenuTrailing = (option: OptionProp) => {
+    if (option.error) return <AlertIcon className="OptionListMenuError" />;
+    if (option.secondaryText) {
+      return <span className="OptionListMenuSecondary">{option.secondaryText}</span>;
+    }
+    return option.rightIcon;
+  };
+
   const renderOption = useCallback(
     (index: number, optionProps: OptionProp) => {
+      const onHover = isNavigable(optionProps)
+        ? (e: React.MouseEvent) => {
+            if (hasPointerMoved(e)) onActiveChange(index);
+          }
+        : undefined;
+      const onClick = optionProps.onClick ?? handleSelectOption;
+      if (searchable) {
+        if (optionProps.header) {
+          return (
+            <MenuItem
+              key={index}
+              type="section-title"
+              label={optionProps.header}
+            />
+          );
+        }
+        const selected = !!isSelected(optionProps);
+        return (
+          <MenuItem
+            key={index}
+            id={optionId(id, index)}
+            role="option"
+            aria-selected={selected}
+            className={optionProps.className}
+            label={optionProps.label ?? optionProps.value}
+            icon={optionProps.leftIcon}
+            checked={isField ? selected : undefined}
+            trailing={renderMenuTrailing(optionProps)}
+            active={index === activeIndex}
+            disabled={optionProps.disabled}
+            onMouseEnter={onHover}
+            onMouseMove={onHover}
+            onClick={e => onClick(e, optionProps)}
+          />
+        );
+      }
       return (
         <Option
           key={index}
           {...optionProps}
           id={optionId(id, index)}
           active={index === activeIndex}
-          onMouseEnter={isNavigable(optionProps) ? () => onActiveChange(index) : undefined}
-          onClick={optionProps.onClick ?? handleSelectOption}
+          onMouseEnter={onHover}
+          onMouseMove={onHover}
+          onClick={onClick}
           selected={isSelected(optionProps)}
           isField={isField}
           minWidth={minWidth}
         />
       );
     },
-    [id, activeIndex, minWidth, isField, isSelected, handleSelectOption, onActiveChange],
+    [
+      id,
+      activeIndex,
+      minWidth,
+      isField,
+      searchable,
+      isSelected,
+      handleSelectOption,
+      onActiveChange,
+      hasPointerMoved,
+    ],
   );
+
+  const renderOptions = () =>
+    filteredOptions.map(({ option, index }) =>
+      option.tooltip ? (
+        <InfoTooltip
+          key={index}
+          trigger={renderOption(index, option)}
+          position="left center"
+          {...(isTooltipText(option.tooltip) ? { text: option.tooltip } : option.tooltip)}
+        />
+      ) : (
+        renderOption(index, option)
+      ),
+    );
+
+  if (searchable) {
+    return (
+      <Menu
+        ref={ref}
+        className={cx('OptionListMenu', className)}
+        style={style}
+        data-dropdown-scope={scope}
+        data-active-source={activeSource}
+        onMouseMove={hasPointerMoved}
+        onMouseLeave={handleMouseLeave}
+        header={
+          options.length > 0 ? (
+            <SearchField
+              value={search}
+              onChange={onSearchChange}
+              onClick={handleSearchClick}
+              autoFocus
+              inputProps={searchInputProps}
+            />
+          ) : null
+        }
+        itemsProps={{
+          id,
+          role: 'listbox',
+          'aria-label': ariaLabel,
+          'aria-multiselectable': multiple || undefined,
+        }}
+      >
+        {filteredOptions.length > 0 ? (
+          renderOptions()
+        ) : (
+          <MenuItem
+            label={renderEmptyMessage()}
+            disabled
+          />
+        )}
+      </Menu>
+    );
+  }
 
   return (
     <div
       ref={ref}
       id={id}
       role="listbox"
+      aria-label={ariaLabel}
       aria-multiselectable={multiple || undefined}
-      className={cx('OptionList', className, { searchable })}
+      className={cx('OptionList', className)}
       style={style}
       data-dropdown-scope={scope}
       data-active-source={activeSource}
-      onMouseLeave={() => onActiveChange(-1)}
+      onMouseMove={hasPointerMoved}
+      onMouseLeave={handleMouseLeave}
     >
-      {searchable && options.length > 0 ? (
-        <TextField
-          className="OptionListSearch"
-          placeholder="Search"
-          leftIcon={<SearchIcon />}
-          onChange={handleSearchChange}
-          onClick={handleSearchClick}
-          autoSelect
-          {...searchInputProps}
-        />
-      ) : null}
       {filteredOptions.length > 0 ? (
-        filteredOptions.map(({ option, index }) =>
-          option.tooltip ? (
-            <InfoTooltip
-              key={index}
-              trigger={renderOption(index, option)}
-              position="left center"
-              {...(isTooltipText(option.tooltip) ? { text: option.tooltip } : option.tooltip)}
-            />
-          ) : (
-            renderOption(index, option)
-          ),
-        )
+        renderOptions()
       ) : (
         <Option
           className="OptionListEmpty"

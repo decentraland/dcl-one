@@ -34,8 +34,9 @@ const LAYER = 10
 const BACKPACK_LAYER = 12
 // The Backpack's avatar is on this layer too, without its podium, for an outfit's picture.
 const CAPTURE_LAYER = 13
-// An off-screen avatar for a saved outfit's picture; only that picture's camera draws this layer.
-const OUTFIT_PICTURE_LAYER = 14
+// An off-screen avatar for a saved outfit's picture; only that picture's camera draws this layer (14 is
+// ./passportPreview's).
+const OUTFIT_PICTURE_LAYER = 15
 // The Backpack background behind the avatar: the page's left-column purple, top to bottom.
 const BACKDROP_TOP = Color4.create(0.31, 0, 0.565, 1)
 const BACKDROP_BOTTOM = Color4.create(0.345, 0.078, 0.514, 1)

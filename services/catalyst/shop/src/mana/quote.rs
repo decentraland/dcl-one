@@ -538,6 +538,23 @@ pub(super) async fn quote_line(
             Ok(r) => r,
             Err(e) => return OfferAnswer::Error(line_error(index, e)),
         };
+    // A trade its signer took down, or one already sold, is offered no more than
+    // one this node never held.
+    if let Listing::Trade {
+        trade,
+        verdict: Some((status, _)),
+        ..
+    } = &resolved.listing
+        && matches!(status.as_str(), "cancelled" | "sold")
+    {
+        return OfferAnswer::Error(LineError {
+            index,
+            error: "Bad Request",
+            message: format!("trade {} is no longer open ({status})", trade.id),
+            refusal: None,
+            source: None,
+        });
+    }
     if let Err(refusal) = crate::reported::refuse(&state.pool, sold_tokens(&resolved)).await {
         let (error, source) = match refusal {
             crate::reported::Refusal::Reported => ("Forbidden", None),

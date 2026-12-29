@@ -1987,6 +1987,18 @@ fn send_action_events(
         events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
     }
 
+    // A button released and pressed again in the frame is still held: its press goes last, or the
+    // scene reads it as released until the next press.
+    let pressed_again: Vec<_> = edges
+        .down
+        .iter()
+        .filter(|down| presses.pressed_again(&edges, **down))
+        .map(IaToDcl::to_dcl)
+        .collect();
+    events_and_consumers.sort_by_key(|(event, button, _)| {
+        *event == PointerEventType::PetDown && pressed_again.contains(button)
+    });
+
     // send any drags
     let frame_delta = input_mgr.get_analog(POINTER_SET, InputPriority::Scene);
 
@@ -2738,7 +2750,19 @@ mod pointer_target_tests {
         update_scene::synthetic_pointer::{Anchor, Hold, SyntheticAim},
         update_world::mesh_collider::regions_of_parcels,
     };
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        input::{
+            gamepad::{
+                gamepad_event_processing_system, GamepadAxisChangedEvent,
+                GamepadButtonChangedEvent, GamepadButtonStateChangedEvent, GamepadEvent,
+                RawGamepadButtonChangedEvent, RawGamepadEvent,
+            },
+            keyboard::{keyboard_input_system, Key, KeyboardFocusLost, KeyboardInput},
+            mouse::{mouse_button_input_system, MouseButtonInput},
+            ButtonState,
+        },
+    };
     use dcl_types::SceneId;
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
@@ -2853,6 +2877,240 @@ mod pointer_target_tests {
         })));
 
         (world, behind_the_notch)
+    }
+
+    fn movement_input_rig() -> (World, Entity, Schedule) {
+        use common::inputs::InputMap;
+        use input_manager::{CumulativeAxisData, InputPriorities};
+
+        let (mut world, _) = notch_world();
+        let scene = world
+            .query_filtered::<Entity, With<RendererSceneContext>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(scene).insert(GlobalTransform::default());
+        world.init_resource::<PointerTarget>();
+        world.init_resource::<ProximityCandidates>();
+        world.init_resource::<PointerActionTarget>();
+        world.init_resource::<PointerEventLog>();
+        world.init_resource::<MonotonicTimestamp<PbPointerEventsResult>>();
+        world.init_resource::<CursorLocks>();
+        world.init_resource::<FrameCount>();
+        world.init_resource::<Time>();
+        world.init_resource::<InputMap>();
+        world.init_resource::<InputPriorities>();
+        world.init_resource::<CumulativeAxisData>();
+        world.init_resource::<WalkToggle>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<Events<KeyboardInput>>();
+        world.init_resource::<Events<KeyboardFocusLost>>();
+        world.init_resource::<Events<MouseButtonInput>>();
+        world.init_resource::<Events<RawGamepadEvent>>();
+        world.init_resource::<Events<GamepadEvent>>();
+        world.init_resource::<Events<GamepadAxisChangedEvent>>();
+        world.init_resource::<Events<GamepadButtonStateChangedEvent>>();
+        world.init_resource::<Events<GamepadButtonChangedEvent>>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                keyboard_input_system,
+                mouse_button_input_system,
+                gamepad_event_processing_system,
+                send_action_events,
+            )
+                .chain(),
+        );
+
+        (world, scene, schedule)
+    }
+
+    /// Runs a frame for each batch of keyboard events, and gives what the scene's root got.
+    fn movement_payloads(
+        world: &mut World,
+        scene: Entity,
+        schedule: &mut Schedule,
+        batches: &[&[(KeyCode, ButtonState, bool)]],
+    ) -> Vec<(InputAction, PointerEventType)> {
+        for &batch in batches {
+            for &(key_code, state, repeat) in batch {
+                world.send_event(KeyboardInput {
+                    key_code,
+                    logical_key: Key::Character("key".into()),
+                    state,
+                    text: None,
+                    repeat,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            schedule.run(world);
+        }
+        root_payloads(world, scene)
+    }
+
+    /// What the scene's root got so far, oldest first.
+    fn root_payloads(world: &World, scene: Entity) -> Vec<(InputAction, PointerEventType)> {
+        use dcl_component::DclReader;
+
+        let context = world.get::<RendererSceneContext>(scene).unwrap();
+        let commands: Vec<PbPointerEventsResult> =
+            context.crdt_store.go[&SceneComponentId::POINTER_RESULT].0[&SceneEntityId::ROOT]
+                .iter()
+                .map(|value| DclReader::new(&value.data).read().unwrap())
+                .collect();
+        assert!(commands
+            .windows(2)
+            .all(|pair| pair[0].timestamp < pair[1].timestamp));
+        commands
+            .iter()
+            .map(|command| (command.button(), command.state()))
+            .collect()
+    }
+
+    #[test]
+    fn scene_roots_get_ordered_edges_for_default_and_rebound_movement_keys() {
+        use common::inputs::{InputIdentifier, InputMap};
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        for (key, action) in [
+            (KeyCode::KeyW, InputAction::IaForward),
+            (KeyCode::KeyA, InputAction::IaLeft),
+            (KeyCode::KeyS, InputAction::IaBackward),
+            (KeyCode::KeyD, InputAction::IaRight),
+            (KeyCode::KeyG, InputAction::IaForward),
+        ] {
+            let (mut world, scene, mut schedule) = movement_input_rig();
+            if key == KeyCode::KeyG {
+                world.resource_mut::<InputMap>().inputs.insert(
+                    Action::Scene(CommonInputAction::IaForward),
+                    vec![InputIdentifier::Key(key)],
+                );
+            }
+            let former_binding = if key == KeyCode::KeyG {
+                &[
+                    (KeyCode::KeyW, Pressed, false),
+                    (KeyCode::KeyW, Released, false),
+                ][..]
+            } else {
+                &[]
+            };
+            let down = (key, Pressed, false);
+            let up = (key, Released, false);
+            let delivered = movement_payloads(
+                &mut world,
+                scene,
+                &mut schedule,
+                &[
+                    former_binding,
+                    &[down],
+                    &[up, down],
+                    &[],
+                    &[(key, Pressed, true)],
+                    &[up],
+                    &[down, up],
+                ],
+            );
+            assert_eq!(
+                delivered,
+                [(action, PetDown), (action, PetUp)].repeat(3),
+                "{key:?}"
+            );
+        }
+    }
+
+    /// A mouse or pad button held from before that comes up and goes down again in one frame: the
+    /// root gets the release, then the press, and the last release when it comes.
+    #[test]
+    fn scene_roots_get_ordered_edges_for_mouse_and_gamepad_buttons() {
+        use common::inputs::InputIdentifier;
+        use ButtonState::{Pressed, Released};
+        use PointerEventType::{PetDown, PetUp};
+
+        for (input, action) in [
+            (
+                InputIdentifier::Mouse(MouseButton::Left),
+                InputAction::IaPointer,
+            ),
+            (
+                InputIdentifier::Gamepad(GamepadButton::South),
+                InputAction::IaPrimary,
+            ),
+        ] {
+            let (mut world, scene, mut schedule) = movement_input_rig();
+            let pad = world.spawn(Gamepad::default()).id();
+            for states in [&[Pressed][..], &[Released, Pressed], &[], &[Released]] {
+                for &state in states {
+                    match input {
+                        InputIdentifier::Mouse(button) => {
+                            world.send_event(MouseButtonInput {
+                                button,
+                                state,
+                                window: Entity::PLACEHOLDER,
+                            });
+                        }
+                        InputIdentifier::Gamepad(button) => {
+                            let value = if state == Pressed { 1.0 } else { 0.0 };
+                            world.send_event(RawGamepadEvent::Button(
+                                RawGamepadButtonChangedEvent::new(pad, button, value),
+                            ));
+                        }
+                        _ => unreachable!("the table holds buttons only"),
+                    }
+                }
+                schedule.run(&mut world);
+            }
+            assert_eq!(
+                root_payloads(&world, scene),
+                [(action, PetDown), (action, PetUp)].repeat(2),
+                "{input:?}"
+            );
+        }
+    }
+
+    /// The final state of every action after a frame matches the keys, whatever order the frame
+    /// had: the last edge a root gets for a held action is its press.
+    #[test]
+    fn a_frame_of_several_edges_ends_in_the_state_of_the_keys() {
+        use common::inputs::{InputIdentifier, InputMap};
+        use ButtonState::{Pressed, Released};
+        use InputAction::{IaBackward, IaForward, IaRight};
+        use PointerEventType::{PetDown, PetUp};
+
+        let down = |key| (key, Pressed, false);
+        let up = |key| (key, Released, false);
+        let (w, d, s, g) = (KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyS, KeyCode::KeyG);
+        for (batches, expected) in [
+            (
+                &[&[down(w), down(d)][..], &[up(d), up(w), down(d), down(w)]][..],
+                &[(IaForward, PetDown), (IaRight, PetDown)][..],
+            ),
+            (
+                &[&[down(w)], &[up(w), down(s)]],
+                &[(IaForward, PetUp), (IaBackward, PetDown)],
+            ),
+            (&[&[down(w), up(w), down(w)]], &[(IaForward, PetDown)]),
+            (
+                &[&[down(w)], &[up(w), down(w), up(w)]],
+                &[(IaForward, PetUp)],
+            ),
+            // from one key of an action to its other key
+            (&[&[down(w)], &[down(g), up(w)]], &[(IaForward, PetDown)]),
+            (&[&[down(w)], &[up(w), down(g)]], &[(IaForward, PetDown)]),
+            // a tap of the second key while the first is held
+            (&[&[down(w)], &[down(g), up(g)]], &[(IaForward, PetDown)]),
+        ] {
+            let (mut world, scene, mut schedule) = movement_input_rig();
+            world.resource_mut::<InputMap>().inputs.insert(
+                Action::Scene(CommonInputAction::IaForward),
+                vec![InputIdentifier::Key(w), InputIdentifier::Key(g)],
+            );
+            let delivered = movement_payloads(&mut world, scene, &mut schedule, batches);
+            for &(action, state) in expected {
+                let last = delivered.iter().rfind(|(button, _)| *button == action);
+                assert_eq!(last, Some(&(action, state)), "{batches:?}: {delivered:?}");
+            }
+        }
     }
 
     #[test]
