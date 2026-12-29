@@ -10336,6 +10336,10 @@
           "kind": "regular"
         },
         {
+          "name": "swipe.ts",
+          "kind": "regular"
+        },
+        {
           "name": "useShareMenu.ts",
           "kind": "regular"
         }
@@ -21905,11 +21909,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "a19d37decd01f9cc1dc844e50ed0b5ebc4ad34d7a60e1ed41bd24cbfb8519ba0"
+      "sha256": "e83c90c2f87d6288c1416b84deb7ceb06ab26528c7926be717e4a356fa1fd890"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "3a07bc5a67f746c0b2600e36a4859046a6b6ed5281e1bd28cc02d04dec8088dc"
+      "sha256": "ccd816076d455317796851f7f1b8141e5a70f9a7feff1deb151a14180d2dbf68"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",
@@ -22417,11 +22421,15 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "28c0b7e914da59cdac4e042eae1cf3bc87eed526f6823bd1ba883b882dd69482"
+      "sha256": "02ccb084b54935912670b164b9fb9a70712fcd26e29f00526d5b78e66f1725b5"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
       "sha256": "c83c6345baf1e2ce9fd6a49fded7141afb999c9093eea0853cb8b99353bae946"
+    },
+    {
+      "path": "library/ui/apps/sites/shared/swipe.ts",
+      "sha256": "d6c2ab9c7a9372f5c0c7a498525a86764df9354bad09361ce923885a8c0dfca6"
     },
     {
       "path": "library/ui/apps/sites/shared/useShareMenu.ts",
@@ -81741,6 +81749,21 @@
     },
     {
       "from": "library/ui/apps/sites/events/AllEvents.tsx",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/AllEvents.tsx",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/AllEvents.tsx",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/AllEvents.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -88727,6 +88750,21 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/apps/sites/shared/Carousel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
       "kind": "test:runtime"
     },
     {
@@ -104142,6 +104180,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/shared/Carousel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/shared/swipe.ts",
       "kind": "type"
     },
     {
