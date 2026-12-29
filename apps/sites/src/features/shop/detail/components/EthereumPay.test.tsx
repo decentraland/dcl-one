@@ -153,8 +153,9 @@ describe("EthereumPay", () => {
     const token = { ...base.token, contractAddress: net.nameRegistrar };
     const ready = { fee: { likely: 1n, max: 2n }, steps: ["take-record"] };
     const confirmWith = vi.fn(async () => true);
+    const confirm = vi.fn(async () => true);
     const record = (over: object) => {
-      hook.record = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } }, review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, waitsForAnother: null, confirmWith, refresh: vi.fn(async () => (record({ review: ready }), false)), ...over };
+      hook.record = { funds: { mana: { needed: 0n, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } }, review: null, usd: {}, send: null, done: null, tryAgain: null, txUrl: null, mustStayOpen: false, busy: false, historyBlocked: false, waitsForAnother: null, confirmWith, confirm, refresh: vi.fn(async () => (record({ review: ready }), false)), ...over };
     };
     record({ review: ready });
     const complete = () => show({ send: { kind: "complete", item: base.item, steps: [{ step: "buy", state: "confirmed" }] }, recordMax: 9n });
@@ -173,7 +174,13 @@ describe("EthereumPay", () => {
     update();
     update();
     expect(screen.getByRole("dialog", { name: /Purchase complete!/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Try again|Take over ENS record/ })).toBeInTheDocument();
+    expect(confirmWith).toHaveBeenCalledOnce();
+    // Asked for again, it is reviewed first, and sent only once that is confirmed.
+    fireEvent.click(screen.getByRole("button", { name: /Try again|Take over ENS record/ }));
+    update();
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(confirm).toHaveBeenCalledOnce();
     expect(confirmWith).toHaveBeenCalledOnce();
     expect(did.confirm).toHaveBeenCalledOnce();
     hook.record = null;
