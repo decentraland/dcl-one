@@ -18476,7 +18476,26 @@ A read with `includeLegacySecondary=true` reads MANA resales, which the offers d
 
 The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
 
-The read is the same statement as today's grouped read, with every key's rows taken from one of two sources, disjoint by key:
+**Ethereum resales.** The unified catalogue, related items, seller imports
+and grouped reads resolve a sequential NFT token by its network, contract
+and token ID in `shop.nft`. The collection URN and the Issue's wearable
+name identify `shop.items` on the served chain. The Issue also supplies
+the serial. An unresolved token contributes no listing. A resolved item
+zero is eligible like any other item. Primary orders carry a direct item
+ID and Polygon NFT orders encode one in the token.
+
+A stored offer's decoded item key cannot identify an Ethereum NFT. The
+grouped reader excludes those rows from both stored offers and dirty
+item keys. It reads Ethereum's USD-pegged NFT orders once from current
+listing legs and the trades in the legs journal, at the same clock and
+snapshot. The gate already requires both networks' legs to be current.
+This read depends on the number of eligible Ethereum orders. An Issue or
+catalogue correction takes effect without an offer refresh. A keyed
+live read keeps the keys' contracts for these legs and applies the item
+keys after resolution. A request for legacy secondary orders takes the
+live path for both payment types.
+
+The grouped read takes the remaining rows from two sources, disjoint by key.
 - **The keys the gate named:** read live, as the lookup by key reads them (`build_items_by_keys_sql`). They use the listing legs' composition whatever `TRADE_LISTING_LEGS_READS` says, since the gate proved both networks' legs current, and the legs arm repeats the accepted legs' index predicate verbatim.
 - **Every other key:** its stored offers, through the clauses the decision leaves to the reader:
   - expiry and `effective_since` at the read's clock;

@@ -12,6 +12,8 @@ pub(super) enum BranchRows<'a> {
     /// `unified_trades` joined to `shop.items`, or `shop.items` for the
     /// store, restricted by the item-key predicate over `i` when given.
     Live(Option<&'a str>),
+    /// Dirty keys in an offers read. Its Ethereum resales already come from the legs.
+    Dirty(&'a str),
     /// A detail page resolves sequential Ethereum tokens through their Issue.
     Resale(ChainNet, i64),
     /// The stored item offers ([`StoredRows`]).
@@ -43,6 +45,7 @@ fn branch_base(
 ) -> String {
     let key_filter = match rows {
         BranchRows::Live(key_filter) => key_filter,
+        BranchRows::Dirty(keys) => Some(keys),
         BranchRows::Resale(_, _) => None,
         BranchRows::Stored(stored) => {
             return stored_branch_base(source, acquisition, filters, stored);
@@ -61,6 +64,15 @@ fn branch_base(
                 " AND u.type = 'public_item_order'"
             } else {
                 ""
+            };
+            // Only Polygon NFTs encode the item. The Ethereum branch below
+            // also serves a detail request, which takes secondary trades alone.
+            let scope = match rows {
+                BranchRows::Resale(_, _) => " AND u.type = 'public_nft_order'",
+                _ if primary.is_empty() => {
+                    " AND NOT (lower(u.network) = 'ethereum' AND u.type = 'public_nft_order')"
+                }
+                _ => "",
             };
             const ITEM_KEY: &str = TRADE_ITEM_KEY;
             // A creator or item-key filter can discard the item within its index scan.
@@ -94,7 +106,7 @@ fn branch_base(
                         {issue} AS issued_id \
                  FROM unified_trades u \
                  {item_join} \
-                 WHERE u.received_asset_type = {asset_type} AND {TRADE_ITEM_AVAILABLE}{primary}{keys}",
+                 WHERE u.received_asset_type = {asset_type} AND {TRADE_ITEM_AVAILABLE}{primary}{scope}{keys}",
                 source = source.as_str(),
             )
         }
@@ -153,6 +165,7 @@ fn stored_branch_base(
                         CASE WHEN t.token_id IS NOT NULL THEN mod(t.token_id::numeric, {shift}::numeric)::text END AS issued_id \
                  FROM (SELECT o.*, false AS land_branch FROM {offers} o) t \
                  WHERE t.acquisition = 'trade' AND t.received_asset_type = {asset_type}{primary}{fresh} \
+                   AND NOT (t.network_key = 'ethereum' AND t.type = 'public_nft_order') \
                    AND {served} \
                    AND (t.type <> 'public_nft_order' OR {backed})",
                 source = source.as_str(),
@@ -531,7 +544,35 @@ fn unified_branch_scoped(
     now_p: &str,
     rows: BranchRows<'_>,
 ) -> String {
-    let base = branch_base(source, acquisition, filters, rows);
+    let mut base = branch_base(source, acquisition, filters, rows);
+    // Expand the two disjoint sets before filtering, ranking or counting.
+    // The leg's item key is not evidence for a sequential Ethereum token.
+    if acquisition == UnifiedAcquisition::Trade
+        && (source == UnifiedSource::Native || !legacy_primaries_only(filters))
+        && filters.base.network != Some(Network::Matic)
+        && filters.base.listing_type != Some(ShopListingType::Primary)
+        && matches!(rows, BranchRows::Live(_) | BranchRows::Stored(_))
+    {
+        let eth = crate::market::catalog::served_chains().0;
+        let mut resale = branch_base(
+            source,
+            acquisition,
+            filters,
+            BranchRows::Resale(ChainNet::Ethereum, eth),
+        );
+        match rows {
+            BranchRows::Live(Some(keys)) => resale.push_str(&format!(" AND {keys}")),
+            BranchRows::Stored(stored) => {
+                let trades = crate::market::catalog::ethereum_offer_resales_sql(
+                    stored.now_p,
+                    stored.since_p,
+                );
+                resale = format!("WITH {trades} {resale}");
+            }
+            _ => {}
+        }
+        base.push_str(&format!(" UNION ALL ({resale})"));
+    }
     // Creator coupons discount native primaries only: the coupon contract
     // mints collection items and settles in USD-pegged MANA.
     let with_coupons = source == UnifiedSource::Native && acquisition == UnifiedAcquisition::Trade;
@@ -761,6 +802,8 @@ fn with_keyed_trades(
     let bound = keys.and_then(|keys| BoundItemKeys::bind(b, keys));
     b.push("WITH ");
     let trades = TradeScope {
+        resolve_ethereum: keys.is_some_and(|keys| keys.iter().any(|(net, _, _)| net == "ethereum"))
+            && listing_type != Some(ShopListingType::Primary),
         contracts: contracts_p.as_deref(),
         items: bound.as_ref().map(BoundItemKeys::sql),
         creators: creators_p.as_deref(),
@@ -1226,7 +1269,8 @@ fn push_items_page(b: &mut Builder, f: &UnifiedCatalogFilters, core: &str) {
 /// read-time clauses ([`StoredRows`]), and `live`'s rows read as
 /// [`build_items_by_keys_sql`] reads them, in the listing legs'
 /// composition; then the same winner, count, filters, sort and page. The
-/// two sources are disjoint by key and the winner and `listing_count` are
+/// two sources are disjoint by key except for Ethereum NFTs, which the
+/// read takes only from current legs and journaled trades. The winner and `listing_count` are
 /// per item, so on a snapshot the gate passes the rows are the live read's.
 /// `None` for a read of legacy MANA resales (`includeLegacySecondary`),
 /// which the offers do not store.
@@ -1278,7 +1322,7 @@ pub fn build_unified_items_offers_sql(
         dirty: dirty.as_deref(),
     });
     let rows = match bound {
-        Some(_) => vec![stored, BranchRows::Live(Some(&key_filter))],
+        Some(_) => vec![stored, BranchRows::Dirty(&key_filter)],
         None => vec![stored],
     };
     let core = item_unified_core(&mut b, f, rate, &now_p, &rows);
@@ -1294,7 +1338,8 @@ pub fn build_unified_items_offers_sql(
 /// item orders and listing legs are those of the keys
 /// (`catalog::ItemKeysSql`), and every branch reads `shop.items` by the keys
 /// (`item_keys_predicate`). NFT orders keep the contract scope: a token's
-/// item comes from its ID. No row depends on another item's (the winner and
+/// item comes from its ID on Polygon and its Issue on Ethereum.
+/// No row depends on another item's (the winner and
 /// `listing_count` are per item), so a batch of keys answers each key as a
 /// batch of one would.
 pub fn build_items_by_keys_sql(

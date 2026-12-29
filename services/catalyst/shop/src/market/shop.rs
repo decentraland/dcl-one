@@ -2770,10 +2770,10 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
-        // Two branches of the feed's own, besides the open-trade CTE's parts.
+        // Native trades split out Ethereum NFTs. Legacy primaries and the store add two more arms.
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts(&grouped),
+            3 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2793,12 +2793,8 @@ mod tests {
             FeedClock::unbounded(),
         );
         assert!(
-            native.sql.matches("UNION ALL").count()
-                == if native.sql.contains("unified_trades AS (") {
-                    trades_parts(&native_filters)
-                } else {
-                    0
-                }
+            native.sql.matches("UNION ALL").count() == 1 + trades_parts(&native_filters)
+                && native.sql.contains("n.wearable_id")
                 && !native.sql.contains("store"),
             "{}",
             native.sql

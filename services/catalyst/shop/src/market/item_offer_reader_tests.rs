@@ -670,6 +670,59 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     (mana, held, eth_nft)
 }
 
+#[tokio::test]
+async fn ethereum_offer_uses_the_issue_even_when_the_stored_key_is_zero() {
+    let Some(fx) = Fx::new("ethofferissue").await else {
+        return;
+    };
+    for id in [0, 42] {
+        fx.item("ethereum", ETH, id, CREATOR, true).await;
+    }
+    let token = "48127";
+    fx.own_nft("ethereum", ETH, token, HOLDER).await;
+    let sale = fx.nft_order("ethereum", ETH, token, HOLDER, 2, USD).await;
+    let issue = |wearable: &str| {
+        format!(
+            "UPDATE shop.nft SET wearable_id='{wearable}',issued_id=3 WHERE network='ethereum' AND contract_address='{ETH}'"
+        )
+    };
+    fx.sql(&issue("42")).await;
+    fx.settle().await;
+    let feed = fx.feed(fx.now);
+    let filters = parse_unified_filters(&pairs("network=ETHEREUM&listingType=secondary"));
+    for (wearable, expected) in [("42", Some("42")), ("missing", None), ("0", Some("0"))] {
+        fx.sql(&issue(wearable)).await;
+        let mut tx = fx.pool.begin().await.unwrap();
+        let Gate::Serve { live } = item_offer::gate(&mut tx, feed.now).await.unwrap() else {
+            panic!("expected the offers gate to admit this read");
+        };
+        let stored = build_unified_items_offers_sql(&filters, rate(), feed, &live).unwrap();
+        let (rows, total) = page(&mut tx, stored).await;
+        let current = page(&mut tx, build_unified_items_sql(&filters, rate(), feed)).await;
+        assert_eq!(rows, current.0);
+        assert_eq!(total, current.1);
+        assert_eq!(
+            rows.first().and_then(|row| row["itemId"].as_str()),
+            expected
+        );
+        assert_eq!(total, i64::from(expected.is_some()));
+        if let Some(item) = expected {
+            assert_eq!(rows[0]["tradeId"], sale.id.to_string());
+            assert_eq!(rows[0]["issuedId"], "3");
+            assert_eq!(rows[0]["listingCount"], 1);
+            let keyed = build_items_by_keys_sql(
+                &[("ethereum".into(), ETH.into(), item.into())],
+                &filters,
+                rate(),
+                feed,
+            );
+            let found = fetch(&mut tx, keyed).await.unwrap();
+            assert_eq!(found.len(), 1);
+        }
+    }
+    fx.drop().await;
+}
+
 /// The gated read is today's on both networks, for every sort, filter and
 /// page: on the offers alone after a refresh; with the keys that changed
 /// since read live, through the item journal and through the legs journal,
