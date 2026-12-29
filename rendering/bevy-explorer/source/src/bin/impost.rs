@@ -289,23 +289,25 @@ fn hold_bake_position(
 #[derive(Resource)]
 struct ExpectedArchive(Option<(PathBuf, ExpectedKey)>);
 
-/// Whether every scene of the realm is known, so the keys are final.
+/// Whether the realm has enough scene information to compute tile keys.
 fn resolved(realm: &CurrentRealm, pointers: &ScenePointers) -> bool {
     realm.connected && !realm.address.is_empty() && pointers.bake_is_resolved()
 }
 
-/// Exit with [`STALE_KEY_EXIT`] once the keys are final, if the expected tile has another.
+/// A late parcel answer can replace a listed scene while the baker runs.
+/// Stop waiting for the old archive as soon as its key changes.
 fn exit_when_stale(
     expected: Res<ExpectedKey>,
     realm: Res<CurrentRealm>,
     mut pointers: ResMut<ScenePointers>,
-    mut checked: Local<bool>,
+    mut checked: Local<Option<u64>>,
     mut exit: EventWriter<AppExit>,
 ) {
-    if *checked || !resolved(&realm, &pointers) {
+    let generation = pointers.generation();
+    if *checked == Some(generation) || !resolved(&realm, &pointers) {
         return;
     }
-    *checked = true;
+    *checked = Some(generation);
     let found = pointers.crc(expected.parcel(), expected.level());
     if found != Some(expected.0.key) {
         warn!(
@@ -620,6 +622,41 @@ mod tests {
                 Archive::new(1, 3, -16, 104, u128::MAX).unwrap()
             ))
         );
+    }
+
+    #[test]
+    fn a_late_parcel_answer_can_make_a_running_bake_stale() {
+        use scene_runner::initialize_scene::PointerResult;
+
+        let mut pointers = ScenePointers::default();
+        let tile = IVec2::ZERO;
+        pointers.set_realm(tile, tile);
+        pointers.set_all_scenes_known();
+        let scene = |hash: &str| PointerResult::Exists {
+            hash: hash.to_owned(),
+            urn: None,
+        };
+        pointers.insert(tile, scene("listed"));
+        let key = pointers.crc(tile, 0).unwrap();
+        let mut app = App::new();
+        app.insert_resource(CurrentRealm {
+            address: "https://realm.test".to_owned(),
+            connected: true,
+            ..default()
+        })
+        .insert_resource(pointers)
+        .insert_resource(ExpectedKey(
+            Archive::new(BAKE_VERSION, 0, 0, 0, key).unwrap(),
+        ))
+        .add_systems(Update, exit_when_stale);
+        app.update();
+        assert_eq!(app.should_exit(), None);
+
+        app.world_mut()
+            .resource_mut::<ScenePointers>()
+            .insert(tile, scene("redeployed"));
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::from_code(STALE_KEY_EXIT)));
     }
 
     /// A tile outside the realm ends the run as stale; before the realm loads nothing does.
