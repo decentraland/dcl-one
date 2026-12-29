@@ -88,6 +88,8 @@ export type TestnetWallet = {
   signsIn?: boolean;
   /** The account the person switched it to, which it only names: it never signs for it. */
   switchedTo?: Hex;
+  /** It is locked, and nobody unlocks it: it names no account, and signs and sends nothing. */
+  locked?: boolean;
   /** The relay is a stand-in, so a call signed for it reaches nobody: a wallet that `holds` signs those. The signatures,
    * and the data of the calls that the stand-in got: a signature in none of them went somewhere else. */
   standIn?: { signed: Hex[]; got: string[] };
@@ -152,13 +154,22 @@ export function testnetWallet(opts: {
     return c;
   };
   const own = (from: unknown) => {
+    if (wallet.locked) throw new WalletRefusal("refused: to sign or send while it is locked", 4100);
     if (wallet.switchedTo || (typeof from === "string" && from.toLowerCase() !== wallet.address.toLowerCase())) throw new WalletRefusal(`refused: asked to act for ${from}`);
   };
 
   // Like a person's wallet, it names its account only to a site it was connected to.
   let connected = false;
   const rejected = () => new WalletRefusal("User rejected the request.");
+  /** What a locked wallet can't do before the person unlocks it, which no step expects. */
+  const unlocked = async () => {
+    if (!wallet.locked) return;
+    wallet.wanted.push({ asked: { what: "to be unlocked" }, declined: true, why: "the wallet was asked to be unlocked, which this step does not expect", answered: Promise.resolve() });
+    await wallet.onAsked?.("to be unlocked");
+    throw rejected();
+  };
   const connect = async () => {
+    await unlocked();
     if (!connected) await wallet.onAsked?.("to connect to the site");
     if (!connected && wallet.refuses === true) throw rejected();
     connected = true;
@@ -253,7 +264,7 @@ export function testnetWallet(opts: {
   async function handle(method: string, params: unknown[], one?: Wanted, sign = (): Promise<Hex> => Promise.reject(new WalletRefusal("refused: this account's key isn't here"))): Promise<unknown> {
     switch (method) {
       case "eth_accounts":
-        return connected ? [wallet.switchedTo ?? wallet.address] : [];
+        return connected && !wallet.locked ? [wallet.switchedTo ?? wallet.address] : [];
       case "eth_requestAccounts":
         await connect();
         return [wallet.switchedTo ?? wallet.address];
@@ -263,6 +274,7 @@ export function testnetWallet(opts: {
         return String(current);
       case "wallet_switchEthereumChain": {
         const [{ chainId }] = params as [{ chainId: string }];
+        await unlocked();
         current = testnet(Number.parseInt(chainId, 16)).id;
         wallet.onChainChanged?.(current);
         return null;
