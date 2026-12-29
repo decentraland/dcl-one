@@ -34,7 +34,7 @@ const NO_HOST: &str = "base.invalid";
 /// known aliases first, then sends valid names to the deployment's Worlds server
 /// and rejects malformed names. A string such as `http://evil.example/boedo.dcl.eth`
 /// must never grant that host permission to load as a realm.
-pub fn is_world_name(realm: &str) -> bool {
+pub fn trusts_as_world_name(realm: &str) -> bool {
     realm.ends_with(".dcl.eth") && !realm.starts_with("https://")
 }
 
@@ -64,7 +64,7 @@ fn is_statically_trusted(
     custom_base_domain: bool,
     services: &[String],
 ) -> bool {
-    if is_world_name(realm) {
+    if trusts_as_world_name(realm) {
         return true;
     }
     let url = match Url::parse(realm) {

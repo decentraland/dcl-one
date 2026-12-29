@@ -44,18 +44,18 @@ impl Superseded {
     ) -> Result<T, RealmChangeError> {
         tokio::select! {
             biased;
-            reason = self.wait() => Err(RealmChangeError::Refused(reason)),
+            reason = self.wait() => Err(RealmChangeError::Interrupted(reason)),
             answer = operation => Ok(answer),
         }
     }
 
     /// Resolves once superseded (or once nothing issues changes any more), with the refusal of
     /// the id that superseded it.
-    pub async fn wait(&mut self) -> String {
+    pub async fn wait(&mut self) -> &'static str {
         let id = self.id;
         match self.latest.wait_for(|latest| latest.id != id).await {
-            Ok(latest) => latest.refusal.to_owned(),
-            Err(_) => SUPERSEDED.to_owned(),
+            Ok(latest) => latest.refusal,
+            Err(_) => SUPERSEDED,
         }
     }
 }
@@ -212,10 +212,15 @@ fn world_route(realm: &str, worlds: &str) -> Option<WorldRoute> {
         .flatten()
         .find_map(|segment| strip_gateway_segment(path, segment))
         .unwrap_or(path);
-    let path = Service::WorldsServer
-        .gateway_segment(true)
-        .and_then(|segment| strip_gateway_segment(path, segment))
-        .unwrap_or(path);
+    // The gateway also routes dcl-name-stats to the Worlds server.
+    let path = [
+        Service::WorldsServer.gateway_segment(true),
+        Some("dcl-name-stats"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|segment| strip_gateway_segment(path, segment))
+    .unwrap_or(path);
     route(path, false)
 }
 
@@ -732,6 +737,7 @@ mod tests {
         for realm in [
             "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
             "https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth",
+            "https://gateway.decentraland.zone/dcl-name-stats/world/club.dcl.eth",
             "https://gateway.decentraland.org/worlds/world/club.dcl.eth",
             "https://gateway.decentraland.org//%77orlds//world//%63lub.dcl.eth",
             "https://gateway.decentraland.org/peer/world/club.dcl.eth",
@@ -796,9 +802,10 @@ mod tests {
         let result = async_std::task::block_on(
             first.while_current(async { panic!("the superseded check ran") }),
         );
-        assert!(
-            matches!(result, Err(super::RealmChangeError::Refused(reason)) if reason == super::SUPERSEDED)
-        );
+        assert!(matches!(
+            result,
+            Err(super::RealmChangeError::Interrupted(super::SUPERSEDED))
+        ));
     }
 
     #[test]
@@ -902,7 +909,7 @@ mod tests {
             "http://gateway.decentraland.zone/world/club.dcl.eth",
             "http://other.example/club.dcl.eth",
         ] {
-            assert!(common::trusted_realm::is_world_name(realm));
+            assert!(common::trusted_realm::trusts_as_world_name(realm));
             assert!(super::local_alias(realm).is_none());
             let mapped = crate::map_realm_name(realm);
             assert!(mapped.starts_with("https://worlds-content-server.decentraland.org/world/"));

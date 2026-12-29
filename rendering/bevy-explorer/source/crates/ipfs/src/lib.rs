@@ -1279,7 +1279,7 @@ pub fn map_realm_name(request: &str) -> String {
     let world = world_access::world_name(request)
         .or_else(|| world_access::local_alias(request))
         .or_else(|| {
-            common::trusted_realm::is_world_name(request).then(|| {
+            common::trusted_realm::trusts_as_world_name(request).then(|| {
                 // A name is trusted only on this deployment. An invalid one must
                 // still be refused here, without interpreting it as another URL.
                 if world_access::is_world_name(request) {
