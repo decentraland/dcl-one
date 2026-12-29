@@ -444,7 +444,7 @@
       "title": "我们无法发布您的系列",
       "description_generic": "发布您的系列时出现问题。如果您使用积分支付，您的积分是安全的，将在约 30 分钟后自动退回您的余额。",
       "description_credits_unavailable": "目前无法使用积分支付发布费。未产生任何扣款，请重试并使用 MANA 支付。",
-      "description_insufficient_credits": "您的积分不足以支付发布费。如果您刚刚尝试过发布，该次尝试的积分会被暂时冻结，最长 30 分钟后到期释放。请稍后重试、获取更多积分，或使用 MANA 支付费用。",
+      "description_insufficient_credits": "您的积分不足以支付发布费。如果您刚刚尝试过发布，该次尝试的积分会被暂时冻结，约 30 分钟后到期释放。请稍后重试、获取更多积分，或使用 MANA 支付费用。",
       "description_credits_expired": "此次发布的授权在交易发送之前已过期，因此未产生任何扣款。请重试。",
       "description_locked": "此系列正在发布中。请稍等几分钟后刷新页面。",
       "description_unsynced": "您发布期间，此系列中的物品发生了变化。请关闭此对话框并重新开始。",

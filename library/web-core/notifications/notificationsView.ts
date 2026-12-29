@@ -66,15 +66,18 @@ function tip(m: Record<string, unknown>): string {
   return amount > 0 ? `a tip of ${amount} MANA` : "a tip";
 }
 
+const sentence = (text: string): string => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+
 /** What a ban or its warning says: its reason, its last day (UTC) and the moderator's own words. */
 function moderation(m: Record<string, unknown>): string {
   const reason = str(m, "reason");
+  const message = str(m, "customMessage");
   // Milliseconds or an ISO date; a ban without an end carries null.
   const ends = new Date((m.expiresAt ?? NaN) as number | string).getTime();
   return [
-    reason && `Reason: ${reason.replace(/\.$/, "")}.`,
+    reason && `Reason: ${sentence(reason)}`,
     ends > 0 && `Until ${new Date(ends).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}.`,
-    str(m, "customMessage"),
+    message && sentence(message),
     "Contact Support for more information.",
   ]
     .filter(Boolean)
@@ -210,19 +213,20 @@ export function notificationBody(n: Notification | null | undefined): string {
   return templateFor(n)?.body ?? "";
 }
 
-/** The notifications of Worlds, streaming and referrals name their page in `url`. */
-const PAGE_IN_URL = /^(?:worlds|streaming|referral)_/;
+const profilePath = (address: unknown, tab = ""): string | null =>
+  typeof address === "string" && /^0x[0-9a-fA-F]{40}$/.test(address) ? `/profile/${address.toLowerCase()}${tab}` : null;
 
 /**
- * Where a notification leads: its own link, or, for a friend request, which carries none, the sender's
- * profile, where the request is accepted or rejected.
+ * Where a notification leads: its own link; for a streaming one its scene, which `url` names; for a friend request
+ * the sender's profile, where it is accepted or rejected; for a referral the referrer's rewards. The `url` of a
+ * referral or a World names a page this site doesn't have.
  */
 export function notificationLink(n: Notification | null | undefined): string | null {
-  const l = n?.metadata?.link ?? (PAGE_IN_URL.test(n?.type ?? "") ? n?.metadata?.url : undefined);
+  const l = n?.metadata?.link ?? (n?.type?.startsWith("streaming_") ? n.metadata?.url : undefined);
   if (typeof l === "string" && (/^https?:\/\//.test(l) || /^\/(?!\/)[a-zA-Z0-9/_?#=&.,%-]*$/.test(l))) return l;
+  if (n?.type?.startsWith("referral_")) return profilePath(n.metadata?.address, "/referral-rewards");
   if (n?.type !== "social_service_friendship_request") return null;
-  const sender = (n.metadata?.sender as { address?: unknown } | null | undefined)?.address;
-  return typeof sender === "string" && /^0x[0-9a-fA-F]{40}$/.test(sender) ? `/profile/${sender.toLowerCase()}` : null;
+  return profilePath((n.metadata?.sender as { address?: unknown } | null | undefined)?.address);
 }
 
 export function notificationImage(n: Notification | null | undefined): string | null {

@@ -100,14 +100,26 @@ describe("the row view", () => {
     expect(notificationLink(row())).toBeNull();
   });
 
-  it("follows the page in url only for the types that name one there", () => {
-    const url = "https://decentraland.org/builder/worlds?tab=dcl";
-    for (const type of ["worlds_missing_resources", "streaming_key_expired", "referral_new_tier_reached"]) {
-      expect(notificationLink(row({ type, metadata: { url } }))).toBe(url);
-      expect(notificationLink(row({ type, metadata: { url: "javascript:alert(1)" } }))).toBeNull();
-      expect(notificationLink(row({ type, metadata: { url, link: "/social" } }))).toBe("/social");
-    }
+  it("leads a streaming notification to its scene, by its url", () => {
+    const type = "streaming_key_expired";
+    const url = "https://decentraland.org/jump/?position=5,6";
+    expect(notificationLink(row({ type, metadata: { url } }))).toBe(url);
+    expect(notificationLink(row({ type, metadata: { url: "javascript:alert(1)" } }))).toBeNull();
+    expect(notificationLink(row({ type, metadata: { url, link: "/social" } }))).toBe("/social");
     expect(notificationLink(row({ metadata: { url } }))).toBeNull();
+    const worlds = "https://decentraland.org/builder/worlds?tab=dcl";
+    expect(notificationLink(row({ type: "worlds_missing_resources", metadata: { url: worlds } }))).toBeNull();
+  });
+
+  it("leads a referral to the referrer's rewards, whatever its url", () => {
+    const address = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+    const url = `https://decentraland.org/accounts/${address}/referral`;
+    for (const type of ["referral_new_tier_reached", "referral_invited_users_accepted"]) {
+      expect(notificationLink(row({ type, metadata: { address, url } }))).toBe(
+        `/profile/${address.toLowerCase()}/referral-rewards`,
+      );
+      expect(notificationLink(row({ type, metadata: { url } }))).toBeNull();
+    }
   });
 
   it("says who sent a tip or a gift, and how much", () => {
@@ -130,6 +142,9 @@ describe("the row view", () => {
     ).toBe("Reason: Spam. Until January 5, 2027. See the rules. Contact Support for more information.");
     expect(body("banned", { reason: "Spam", expiresAt: Date.UTC(2027, 0, 5) })).toBe(
       "Reason: Spam. Until January 5, 2027. Contact Support for more information.",
+    );
+    expect(body("banned", { reason: "Spam!", customMessage: "See the rules" })).toBe(
+      "Reason: Spam! See the rules. Contact Support for more information.",
     );
     for (const expiresAt of [null, undefined, "soon"]) {
       expect(body("banned", { reason: "Spam", expiresAt })).toBe("Reason: Spam. Contact Support for more information.");
