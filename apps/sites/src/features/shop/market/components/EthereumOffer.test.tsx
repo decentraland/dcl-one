@@ -623,6 +623,17 @@ describe("EthereumOffer", () => {
     expect(did.refresh).toHaveBeenCalledOnce();
   });
 
+  it("should say that another transaction goes first over a new fee a read finds behind it, with no fee to confirm", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    await mount();
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
   describe("on an Estate", () => {
     const target = { contractAddress: net.estate, chainId: 1, tokenId: "7" };
     const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];

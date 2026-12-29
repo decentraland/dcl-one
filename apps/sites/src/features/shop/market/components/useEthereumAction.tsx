@@ -71,14 +71,14 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
   else if (action && nothingSent && view.waitsForAnother) screen = <ShopEthereumNotice forOffers reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={() => void view.refresh()} busy={view.busy} onClose={onClose} />;
   else if (funding.dialog) screen = funding.dialog;
   else if (view.send) {
-    // A failure that a new read finds behind another send (a step of it was kept): the screen says so, links that send and
-    // reads again, as the notice would over nothing sent.
-    const failedBehind = view.send.kind === "failed" && !!view.waitsForAnother;
+    // A failure (a step of it was kept) or a new fee that a new read finds behind another send: the screen says so, links that
+    // send and reads again, as the notice would over nothing sent.
+    const keptBehind = (view.send.kind === "failed" || view.send.kind === "fee-moved") && !!view.waitsForAnother;
     screen = (
       <ShopEthereumSend
         purpose={purpose}
         state={view.send}
-        txUrl={failedBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy || checking}
         onConfirmFee={onConfirmFee ?? (() => void view.confirmFee())}
@@ -86,8 +86,8 @@ export function useEthereumAction<T extends { purchase: EthereumPurchase }>({ re
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        waits={failedBehind && shopEthereumWaits(view.waitsForAnother)}
-        onCheckAgain={failedBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );

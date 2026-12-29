@@ -65,9 +65,9 @@ function OwnOffers({ account, env }: { account: string; env?: EthereumPurchaseEn
   };
   const figure = formatMana(total, { group: true });
   const nothingSent = view.send === null || (view.send.kind === "failed" && view.send.steps.every((step) => step.state === "waiting"));
-  // A failure that a new read finds behind another send (a step of it was kept): the screen says so, links that send and
-  // reads again, as the notice would over nothing sent.
-  const failedBehind = view.send?.kind === "failed" && !!view.waitsForAnother;
+  // A failure (a step of it was kept) or a new fee that a new read finds behind another send: the screen says so, links that
+  // send and reads again, as the notice would over nothing sent.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   return (
     <>
       {/* Only once it is known to be short, or while its authorization is being followed. */}
@@ -82,15 +82,15 @@ function OwnOffers({ account, env }: { account: string; env?: EthereumPurchaseEn
         <ShopEthereumSend
           purpose="approval"
           state={view.send}
-          txUrl={failedBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
+          txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
           usd={view.usd}
           busy={view.busy}
           onConfirmFee={() => void view.confirmFee()}
           onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
           ethOnItsWay={funding.onItsWay.eth}
           onTryAgain={view.tryAgain ?? undefined}
-          waits={failedBehind && shopEthereumWaits(view.waitsForAnother)}
-          onCheckAgain={failedBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void refresh() : undefined}
+          waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+          onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void refresh() : undefined}
           onClose={close}
         />
       ) : (

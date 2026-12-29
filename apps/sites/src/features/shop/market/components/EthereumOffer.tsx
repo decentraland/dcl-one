@@ -247,23 +247,23 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
 
   if (cancelling) return <CancelEthereumOffer bid={cancelling} item={{ name: subject.name, kind, image: subject.image }} onClose={() => setCancelling(null)} env={env} />;
   if (funding.dialog) return funding.dialog;
-  // A failure that a new read finds behind another send: the screen says so, links that send and reads again.
-  const failedBehind = view.send?.kind === "failed" && !!view.waitsForAnother;
+  // A failure or a new fee that a new read finds behind another send: the screen says so, links that send and reads again.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   // The approval's own states: on its way, a fee that rose, turned down, not confirmed.
   if (view.send && (stage.kind === "busy" || (stage.kind === "form" && !stage.error)))
     return (
       <ShopEthereumSend
         purpose="offer"
         state={view.send}
-        txUrl={failedBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         onConfirmFee={() => send((wallet) => latest.current.confirmFeeWith(wallet))}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        waits={failedBehind && shopEthereumWaits(view.waitsForAnother)}
-        onCheckAgain={failedBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
+        onCheckAgain={keptBehind || (view.send.kind === "unconfirmed" && !view.tryAgain) ? () => void view.refresh() : undefined}
         onClose={close}
       />
     );

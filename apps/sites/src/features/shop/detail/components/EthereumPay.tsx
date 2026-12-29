@@ -256,14 +256,14 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   if (view.historyBlocked && nothingSent) return <ShopEthereumNotice reason="history" onRetry={view.refresh} onClose={onClose} />;
   if (view.waitsForAnother && (view.send === null || nothingSent)) return <ShopEthereumNotice reason="waits" txUrl={view.waitsForAnother.txUrl} onRetry={view.refresh} busy={view.busy} onClose={onClose} />;
   if (funding.dialog) return funding.dialog;
-  // A failure that a new read finds behind another send (a step of it was kept): the screen says so, links that send and
-  // reads again, as the notice would over nothing sent.
-  const failedBehind = view.send?.kind === "failed" && !!view.waitsForAnother;
+  // A failure (a step of it was kept) or a new fee that a new read finds behind another send: the screen says so, links that
+  // send and reads again, as the notice would over nothing sent.
+  const keptBehind = (view.send?.kind === "failed" || view.send?.kind === "fee-moved") && !!view.waitsForAnother;
   if (view.send)
     return (
       <ShopEthereumSend
         state={view.send}
-        txUrl={failedBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
+        txUrl={keptBehind ? (view.waitsForAnother?.txUrl ?? null) : view.txUrl}
         usd={view.usd}
         busy={view.busy}
         changed={changed}
@@ -272,9 +272,9 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
-        waits={failedBehind && shopEthereumWaits(view.waitsForAnother)}
+        waits={keptBehind && shopEthereumWaits(view.waitsForAnother)}
         onCheckAgain={
-          failedBehind
+          keptBehind
             ? () => void view.refresh()
             : view.send.kind !== "unconfirmed" || view.tryAgain || (canPutAway && !listed.retry)
             ? undefined
