@@ -58,6 +58,7 @@ describe("the use cases in a run that sends", () => {
     const asks = (id: string, gas = true) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", { gas, a, b });
     const starts = sending.filter((s) => s.on === SEPOLIA && onPaper(s, true).some((x) => x.name === "A holds a LAND that isn't on sale")).map((s) => s.id);
     assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a"]);
+    assert.deepEqual(CASES.filter((s) => s.mayBeFreed).map((s) => s.id), starts);
     for (const id of starts) assert.deepEqual([/^a LAND of A's or B's/.test((await asks(id))!), await asks(id, false)], [true, null], id);
     for (const owner of [a, b]) {
       [lands, offers] = [[{ owner, tokenId: "1" }], []];
@@ -71,8 +72,18 @@ describe("the use cases in a run that sends", () => {
     [lands] = [[{ owner: a, tokenId: "1" }]];
     for (silent of ["/nfts?", "/bids?"]) await assert.rejects(asks("UC-31a"), /the Shop doesn't say/);
   });
+  it("wait for what is their own, where that is no free LAND", async (t) => {
+    const at = { gas: true, a: `0x${"aa".repeat(20)}`, b: `0x${"bb".repeat(20)}` } as const;
+    const waits = (id: string) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", at);
+    // Neither A nor B holds a LAND or has rented one out, and the Estate registry has no fingerprint.
+    t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url.includes("/rpc/") ? { error: { message: "execution reverted" } } : url.includes("rentals-listings") ? { data: { results: [] } } : { data: [] }));
+    assert.match((await waits("UC-25b"))!, /Estate registry/);
+    for (const id of ["UC-30a", "UC-30b"]) assert.match((await waits(id))!, /a day apart/);
+    t.mock.method(globalThis, "fetch", async () => Response.json({ data: { results: [{ tokenId: "1", startedAt: Date.now() - 2 * 86_400_000, rentedDays: 1 }] } }));
+    for (const id of ["UC-30a", "UC-30b"]) assert.equal(await waits(id), null);
+  });
   it("are all the ones with something to send, except an offer on someone else's item and a wallet with no ETH", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-25f"]);
+    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-25f", "UC-43a", "UC-44a"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);

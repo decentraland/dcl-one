@@ -78,6 +78,8 @@ export type Scenario = {
   permissions?: "none" | "given";
   /** Why it can't run on this site yet, or null. `run`: whether it sends, and whose wallets it has. */
   pending?(sites: string, run: { gas: boolean; a: Hex; b: Hex }): Promise<string | null>;
+  /** Whether one before it in a batch can free what `pending` waits for. */
+  mayBeFreed?: true;
   steps(c: Context): Step[];
 };
 

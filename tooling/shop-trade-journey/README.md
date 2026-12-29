@@ -161,7 +161,47 @@ E2E_ENV_FILE=<file outside the repo> node scenario.mts --preflight       # site,
 E2E_ENV_FILE=<file outside the repo> node scenario.mts all               # every use case, and one page that links their reports
 E2E_ENV_FILE=<file outside the repo> node scenario.mts UC-01 UC-05b      # a whole use case, or one variant of it
 E2E_ENV_FILE=<file outside the repo> node scenario.mts --spend-gas all   # the journeys and use cases that send, for real
+E2E_ENV_FILE=<file outside the repo> node scenario.mts --plan --flow sell --tier happy   # what those would send, and its cost
 ```
+
+### Choosing what to run
+
+Instead of ids, or to pick among some, a command line can say what they are about (`lib/levels.mts`). Each option takes
+several values with commas between them, and a use case has to match every option:
+
+| Option | |
+| --- | --- |
+| `--flow` | `browse`, `buy`, `cart`, `credits`, `sell`, `offers`, `transfer`, `rent`, `names`, `permissions`, `creator` or `notifications`. A use case can be of two, such as buying a NAME with Credits. |
+| `--tier` | How much of it: `smoke`, a few that prove that the site works from end to end; `happy`, the main path of each flow for each account; `critical`, the rest of what moves money or permissions and how it goes wrong; `full`, everything. Each has the ones before it. |
+| `--network` | `amoy` or `sepolia`. |
+| `--account` | Whose purchase, sale or offer it is: `wallet`, `email`, `social` or `signed-out`. |
+
+They work the same without sending, with `--spend-gas` and with `--plan`, and leave the journeys out. The limits, the
+cleaning and the permissions put back at the end are the same for any selection.
+
+### What it would send
+
+`--plan` sends nothing and opens no page. It reads what the wallets hold and allow and the price of gas, and says for each
+use case selected: every transaction, who sends it and who pays for it; every signature besides the sign-in, and what it
+lets others do; the MANA that moves; and what stays on chain. It gives each cost at three prices: today's; the limit's;
+and at most, which is the limit's with every call taking the most gas that it has and the relay refusing what it can
+refuse. Then it adds them up for each payer against what they hold, and says who would run short first and what would cover
+it, how many calls the relay takes from each wallet, and where a limit would stop the batch. It also says which of the
+selection wouldn't run, and why. All of it goes to `<date>-<time>-plan/plan.json` too. It doesn't cover the journeys: with
+`all` or their names, it says which ones it leaves out. Nor does it count buying an Estate, and it says so when that one is
+selected.
+
+`lib/plan.mts` has what each use case sends, and a test fails when one with something to send isn't there. The gas of each
+kind of call comes from receipts of earlier runs, or is an estimate (`measured` in the file says which).
+
+### The limit on the price of gas
+
+`--max-gwei 90`, which is the default, is the most that Amoy's gas can cost, base fee and tip, for a scenario to start. It
+is looked at before each one, and A, B and the treasury never offer more for a transaction: one that the price catches
+halfway waits for two minutes and then isn't sent, so its scenario fails and says what it left open. The cancellations at the
+end have the same limit: one that it stops is left to be cancelled by hand, from that wallet. Sepolia's limit is 10 gwei. The
+relay sets its own price, so the limit can't hold for what it already took. `journey.mts` and `collections.mts` take the
+option too.
 
 A use case about a wearable or an emote runs on Amoy, and one about a LAND, an Estate or a NAME on Sepolia, where the site
 sells them (`lib/places.mts`). Each reads, pays and checks on its own testnet alone, and the report says which one it was.
@@ -182,8 +222,9 @@ stopped before sending, or that it wasn't reached.
   people pay the relay's account, or it pays for them, doesn't count.
 - The wallet writes down every signature and transaction it is asked for, the moment it is asked, and each step answers for
   all of them, up to its last picture. One that the step doesn't expect is declined and fails it, and so is one for another
-  chain, account or contract, or that comes between two steps. One that the person says no to is checked all the same. One
-  that comes once the last step is over fails the run.
+  chain, account or contract, or that comes between two steps. So is the same request again once the wallet declined it, and
+  a login that no sign-in is waiting for. One that the person says no to is checked all the same. One that comes once the
+  last step is over fails the run.
 - What an earlier step would have left on the site is **staged**: a listing or an offer signed by its owner's key, for an
   hour, and shown only in the run's own windows (`lib/staged.mts`). A staged rental carries no signature that a contract takes.
 - What an earlier transaction would have left on Sepolia, such as a permission, is staged in what the run's windows read from
@@ -224,13 +265,15 @@ A use case that sends goes on where it stops without `--spend-gas`:
   item of someone else's collection, and a wallet with no ETH.
 - A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
   rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
-- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. All of them in
-  one batch need three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a
-  comes after them.
+- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. Before that
+  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All of them in one batch need
+  three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
 
-Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before it.
+Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
+it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
+fails: check the permissions by hand.
 
-A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, or once
+A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
 together take about 26 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
 for `all`.
@@ -271,14 +314,23 @@ Each run does what comes next for each collection, so it takes two with a curato
 1. The first saves both drafts, brings the creator up to the fee from the treasury, accepts the site's publishing terms and
    publishes. The fee is 1 test MANA per item. The site asks for a little more, and the report says how much of that
    permission is left.
-2. A curator of the site approves both by hand. Until then a run says that it is blocked.
-   After a publication that failed, wait some minutes before another run: while one is still on its way, another one fails, and the
-   relay pays its gas.
-3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there.
+2. A curator of the site approves both by hand. Until then a run says that it is blocked. If the site never asks for the
+   review, a run fails and says so: its page has no button for that, so a curator has to be told by hand.
+3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there. An
+   item that is sold out, on sale at another price, or on sale when it shouldn't be fails the run.
 
-A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run
-shows it the fee as its balance, and says so in its report. One with it starts no collection while the relay
-holds under 0.6 POL, and no further step once a collection took `E2E_MAX_POL`, which is 0.5 here by default.
+The site keeps a collection locked for a day after its publication is sent, also when that one fails on chain. A run that finds
+it so gives the publication 15 minutes to arrive, and then publishes again if the page offers to: while one is still on its way,
+another one fails, and the relay pays its gas.
+
+A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run shows
+it the fee as its balance, and says so in its report. If an earlier run left a permission that covers the fee, it gets as far as
+the publication: the site records the publishing terms, with the contact's address, just before the wallet is asked and
+declines. The report says when it did.
+
+A run with `--spend-gas` starts no collection while the relay holds under 0.6 POL, and no further step once a collection took
+`E2E_MAX_POL`, which is 0.5 here by default. That limit never comes between the publication and the request for its review,
+since they are one step.
 
 ### Settings and reports
 
@@ -321,6 +373,7 @@ for each run, and the videos of the latest and of the runs that failed. An older
 in. A batch of 20 or more goes by use case, folded, with a button for each result. `--top <batch>` shows another batch in
 full, `--note <text>` adds a line at the top, and a `catalogue.html` already in the folder gets a link. It deletes from the
 folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs, or that has runs of its own.
+It refuses a link where it writes, or in a run that it shows.
 
 A step pictures the forms as they open and as they are filled, and any other screen its dialog shows on the way. The test
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says
@@ -348,7 +401,12 @@ there with viem. It names its account only to a page that asked to connect. Only
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;
-- requests for another address, and `eth_sign`, `eth_signTransaction` and `eth_sendRawTransaction`.
+- a transaction that gives away the chain's coin, that may take over 2,000,000 gas, or whose `data` and `input` are two
+  different calls;
+- requests for another address, and any method that it doesn't know to be a read, such as `eth_sign` or
+  `eth_sendRawTransaction`.
+
+It tells its step only of the fields of a message that the signature covers.
 
 `personal_sign` is not chain-bound, which is one more reason to use a wallet that holds nothing on
 mainnet.

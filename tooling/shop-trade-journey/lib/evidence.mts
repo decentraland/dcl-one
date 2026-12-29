@@ -56,6 +56,11 @@ export type Stops = (asked: Asked) => string;
 export type Maybe = { maybe: Stops };
 /** What a wallet may be asked in a step, and agree to: each of these, once and in this order, or whatever the step sends itself. */
 export type Asks = (Stops | Maybe)[] | "any";
+/** For "any": whatever binds on the run's testnet. A login binds nothing, and is no part of what a step may ask for. */
+const anyAt = (place: Parameters<typeof onlyAt>[0]) => (asked: Asked): void => {
+  if (!asked.by) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
+  onlyAt(place)(asked);
+};
 /** Judges a step's requests by `asks`, one by one: `left` is how many of the ones that must come haven't yet. */
 export function expecting(asks: (Stops | Maybe)[]): { allows(asked: Asked): void; left(): number } {
   let next = 0;
@@ -247,7 +252,7 @@ export class Evidence {
     const acting = named.length ? named : this.#actors;
     const expected = expecting(asks === "any" ? [] : asks);
     // A step of the harness's own has no page that should ask for anything.
-    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? onlyAt(testnetOf(this.run)) : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
+    for (const a of this.#actors) a.wallet.allows = asks === "any" ? (named.includes(a) ? anyAt(testnetOf(this.run)) : expecting([]).allows) : acting.includes(a) ? expected.allows : expecting([]).allows;
     let capturing = 0;
     // The pictures taken on the way are not the step's own time.
     const timed = (work: () => Promise<void>) =>
@@ -360,6 +365,8 @@ export class Evidence {
           if (!stops || !acting.includes(a)) throw new Error(`the wallet was asked ${asked.what}, which this step does not expect`);
           return stops(asked);
         });
+        // One is where the step stops. Another has to be another of the things that it takes, and not the same again.
+        if (declined.length > 1) for (const { w } of declined) expected.allows(w.asked);
         record.detail = said[0]!;
         record.stopped = true;
         failure = new Held(record.detail);

@@ -25,8 +25,10 @@ export const targetFunds = (env: { E2E_TARGET_POL?: string; E2E_TARGET_ETH?: str
   mana: amountFrom(env, "E2E_TARGET_MANA", "3", 50),
 });
 /** What the treasury keeps for the gas of its own transfers. */
-const TREASURY_GAS = { POL: parseEther("0.05"), ETH: parseEther("0.01") };
+export const TREASURY_GAS = { POL: parseEther("0.05"), ETH: parseEther("0.01") };
 
+/** What every use case needs: two items or offers at the run's price, which none goes over. */
+export const TWO_OF_EACH = (price: bigint) => ({ a: price * 2n, b: price * 2n });
 /** Up to the target, or to what the run needs when that is more; nothing while it holds what it needs and half its target. */
 const lacking = (has: bigint, target: bigint, need = 0n) => (has < need || has * 2n < target ? (need > target ? need : target) - has : 0n);
 

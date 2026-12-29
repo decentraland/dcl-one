@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { batchesIn, batchRecord, holdsRuns, inOrder, kept, overlap, packMissing, packOf, realPlace, renderHistory, type Batch } from "./history.mts";
+import { batchesIn, batchRecord, holdsRuns, inOrder, kept, noLinks, overlap, packMissing, packOf, realPlace, renderHistory, type Batch } from "./history.mts";
 import { RESULT, type RunRecord } from "./report.mts";
 
 const run = (day: number, ok = true): RunRecord => ({
@@ -155,6 +155,42 @@ describe("batchesIn", () => {
       const [newest, batch] = batchesIn(dir);
       assert.equal(newest?.id, "b");
       assert.deepEqual(batch?.rows.map((r) => ("folder" in r ? r.folder : "pending" in r ? r.pending : "")), ["a", "later"]);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+});
+
+describe("noLinks", () => {
+  it("lets go on only where nothing leads out of the folder", () => {
+    const dir = mkdtempSync(join(tmpdir(), "history-out-"));
+    try {
+      const at = (...path: string[]) => join(dir, ...path);
+      for (const f of ["page/runs/a", "mine", "real"]) mkdirSync(at(f), { recursive: true });
+      writeFileSync(at("mine", "kept.txt"), "");
+      for (const f of ["page/runs", "page/index.html", "real"]) noLinks(at(f));
+      symlinkSync(at("mine"), at("page", "runs", "a", "deep"));
+      symlinkSync(at("mine"), at("linked"));
+      symlinkSync(at("mine", "kept.txt"), at("page", "index.html"));
+      for (const [f, link] of [["page/runs", "deep"], ["linked", "linked"], ["page/index.html", "index.html"]] as const) assert.throws(() => noLinks(at(f)), new RegExp(`${link} is a link`));
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+});
+
+describe("the folder of a batch's run", () => {
+  it("is one of the folder of runs, by its plain name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "history-names-"));
+    try {
+      mkdirSync(join(dir, "runs", "all"), { recursive: true });
+      mkdirSync(join(dir, "outside"));
+      writeFileSync(join(dir, "outside", "run.json"), JSON.stringify(run(1)));
+      writeFileSync(join(dir, "run.json"), JSON.stringify(run(1)));
+      for (const folder of ["../outside", "..", ".", "", "all/../../outside"]) {
+        writeFileSync(join(dir, "runs", "all", "batch.json"), JSON.stringify({ site: "s", commit: "c", startedAt: "2026-01-01T09:00:00.000Z", rows: [{ folder }] }));
+        assert.throws(() => batchesIn(join(dir, "runs")), /is not the name of a folder of runs/, folder);
+      }
     } finally {
       rmSync(dir, { recursive: true });
     }

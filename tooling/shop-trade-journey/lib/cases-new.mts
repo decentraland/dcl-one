@@ -450,7 +450,21 @@ const NOT_BOUGHT = variants("UC-05", "An item that can't be bought", [
     }],
   },
   waits("f", "A is told when it goes on sale", CREATOR, "A asked to be told about the item", "Its creator puts it on sale", "A gets the notification"),
-  waits("g", "a new item on Ethereum", "a new item on sale on Sepolia, where there is none, and test ETH and MANA there", "A holds ETH and MANA on Sepolia", "A buys the item", "A owns the token"),
+  {
+    v: "g", title: "a new item on Ethereum, which the Shop doesn't sell", roles: { a: "looks at the item" },
+    steps: (c) => [{
+      name: "Its page says “Not for Sale”, and offers no purchase and no cart", part: "then",
+      actor: "A",
+      async run() {
+        const row = await pick(c.sites, "item on Ethereum", "network=ETHEREUM&first=50", (r) => r.category === "wearable");
+        await c.a.page.goto(itemUrl(c.sites, asItem(row)));
+        await c.a.page.getByTestId("detail-not-for-sale").waitFor({ timeout: PAGE_MS });
+        await noBuy(c.a);
+        if (await c.a.page.getByTestId("item-info").getByRole("button", { name: /cart/i }).count()) throw new Error("the page offers to add it to the cart");
+        return `“${row.name}”. ${mustSay(await text(c.a.page, "detail-not-for-sale"), /not for sale/i)}`;
+      },
+    }],
+  },
 ]);
 
 const CHANGES = variants("UC-06", "Something changes while the purchase is open", [
@@ -476,7 +490,9 @@ const CHANGES = variants("UC-06", "Something changes while the purchase is open"
           await appears(c.a.page, s, c.a.page.getByTestId("price-changed"));
           await s.shot("the purchase, with the new price");
           if (c.a.wallet.wanted.length !== asked) throw new Error("the wallet was asked to pay before A saw the new price");
-          return `${mustSay(await text(c.a.page, "price-changed"), /price .*changed/i)}. It now costs ${await text(c.a.page, "pay-with-mana-amount")}`;
+          const [told, amount] = [mustSay(await text(c.a.page, "price-changed"), /price .*changed/i), await text(c.a.page, "pay-with-mana-amount")];
+          if (parseEther(amount.replaceAll(",", "")) !== parseEther(c.price) * 2n) throw new Error(`the purchase asks for ${amount} MANA, not twice ${c.price}`);
+          return `${told}. It now costs ${amount} MANA`;
         },
       },
     ],
