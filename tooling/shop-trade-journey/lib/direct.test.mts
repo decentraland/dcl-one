@@ -312,38 +312,64 @@ describe("cancelLeftOpen, with a rental", () => {
 describe("givenBack", () => {
   const [A, B, OTHER] = ["a1", "b2", "c3"].map((x) => `0x${x.repeat(20)}` as Hex) as [Hex, Hex, Hex];
   const token = { contract: SEPOLIA_ESTATES, tokenId: "7" };
-  /** `owner` at each block, where the first one is before what A sent, in block 5. `mined`: whether it is. */
-  const asks = async (before: Hex, after: Hex, { sent = true, mined = true } = {}) => {
-    const moves: { from: string; to: string }[] = [];
-    const reads: (bigint | undefined)[] = [];
-    const person = (name: string, address: Hex, hashes: string[]) => ({
+  type Sent = { hash: string; block?: number; reverts?: true };
+  /** `owners`: from each block on. `a` and `b`: what each sent, with no block when it isn't mined. `lost`: how many of B's have no
+   * hash. `back`: whether what the cleanup sends changes the owner. */
+  const asks = async ({ owners, a = [], b = [], lost = 0, back = true }: { owners: Record<number, Hex>; a?: Sent[]; b?: Sent[]; lost?: number; back?: boolean }) => {
+    const moves: string[] = [];
+    const at: Record<number, Hex> = { ...owners };
+    let head = 9;
+    const person = (name: string, address: Hex, sent: Sent[], gone: number) => ({
       name, address, relayed: [],
-      wallet: { sent: hashes, lost: 0, wanted: [], sendOwn: async ({ to }: { to: string }) => (moves.push({ from: name, to }), "0xback") },
+      wallet: { sent: sent.map((x) => x.hash), lost: gone, wanted: [], sendOwn: async ({ to }: { to: string }) => {
+        moves.push(`${name} to ${to}`);
+        if (back) at[12] = A;
+        return "0xback";
+      } },
     }) as unknown as Person;
     const c = { chain: {
       chain: sepolia,
       waitForTransactionReceipt: async ({ hash }: { hash: string }) => {
-        if (hash === "0xgone" && !mined) throw new Error("Timed out");
-        return { status: "success", blockNumber: 5n };
+        const one = hash === "0xback" ? { hash, block: 12 } : [...a, ...b].find((x) => x.hash === hash)!;
+        if (!one.block) throw new Error("Timed out");
+        return { status: "reverts" in one ? "reverted" : "success", blockNumber: BigInt(one.block) };
       },
-      readContract: async ({ blockNumber }: { blockNumber?: bigint }) => {
-        reads.push(blockNumber);
-        // A node that is behind doesn't have the block the first time.
-        if (blockNumber && reads.length === 1) throw new Error("header not found");
-        return blockNumber ? after : before;
-      },
+      // A node that is behind, and catches up.
+      getBlockNumber: async () => BigInt(head++),
+      readContract: async ({ blockNumber }: { blockNumber: bigint }) => at[Math.max(...Object.keys(at).map(Number).filter((n) => n <= Number(blockNumber)))]!,
     } } as unknown as Context;
-    const s = { wait: async <T,>(_: string, read: () => Promise<T | undefined>) => (await read()) ?? (await read())! } as unknown as Parameters<typeof givenBack>[1];
-    const said = await givenBack(c, s, person("A", A, sent ? ["0xgone"] : []), person("B", B, []), token).catch((e: Error) => `fails: ${e.message}`);
-    return { said, moves };
+    const s = { wait: async <T,>(what: string, read: () => Promise<T | undefined>) => {
+      for (let n = 0; n < 9; n++) {
+        const got = await read();
+        if (got !== undefined) return got;
+      }
+      throw new Error(`gave up on ${what}`);
+    } } as unknown as Parameters<typeof givenBack>[1];
+    const said = await givenBack(c, s, person("A", A, a, 0), person("B", B, b, lost), token).catch((e: Error) => `fails: ${e.message}`);
+    return [said, moves.length];
   };
-  it("sends it back only when the other one has it, once what was sent is mined", async () => {
-    assert.deepEqual(await asks(A, B), { said: "B had it, and gives it back", moves: [{ from: "B", to: SEPOLIA_ESTATES }] });
-    assert.deepEqual(await asks(B, A), { said: "A has it", moves: [] });
-    assert.deepEqual(await asks(A, B, { sent: false }), { said: "A has it", moves: [] });
+  const out = { hash: "0xout", block: 11 };
+  it("sends it back when the other one has it, and sees it with its owner", async () => {
+    assert.deepEqual(await asks({ owners: { 0: A, 11: B }, a: [out] }), ["B had it, and gave it back", 1]);
+    // Its own return failed for sure.
+    assert.deepEqual(await asks({ owners: { 0: A, 5: B }, a: [{ ...out, block: 5 }], b: [{ hash: "0xhome", block: 8, reverts: true }] }), ["B had it, and gave it back", 1]);
   });
-  it("says so when it may still move, or when neither has it", async () => {
-    assert.match((await asks(A, B, { mined: false })).said, /^fails: A has it, and something that was sent isn't mined yet/);
-    assert.deepEqual(await asks(OTHER, OTHER), { said: "fails: neither A nor B has it", moves: [] });
+  it("sends nothing when it is back, or never left", async () => {
+    assert.deepEqual(await asks({ owners: { 0: A } }), ["A has it", 0]);
+    assert.deepEqual(await asks({ owners: { 0: A, 5: B, 7: A }, a: [{ ...out, block: 5 }], b: [{ hash: "0xhome", block: 7 }] }), ["A has it", 0]);
+    // Its return got there while its receipt didn't.
+    assert.deepEqual(await asks({ owners: { 0: A, 5: B, 9: A }, a: [{ ...out, block: 5 }], b: [{ hash: "0xhome" }] }), ["A has it", 0]);
+  });
+  it("sends no second return while the first may still get there, and fails", async () => {
+    for (const first of [{ b: [{ hash: "0xhome" }] }, { lost: 1 }]) {
+      const [said, sent] = await asks({ owners: { 0: A, 5: B }, a: [{ ...out, block: 5 }], ...first });
+      assert.match(String(said), /^fails: B has it, and nobody knows what became of something that it sent.*nothing else is sent$/);
+      assert.equal(sent, 0);
+    }
+  });
+  it("fails when it may still leave, when neither has it, and when the return doesn't show", async () => {
+    assert.match(String((await asks({ owners: { 0: A }, a: [{ hash: "0xout" }] }))[0]), /^fails: A has it, .*it may still move$/);
+    assert.deepEqual(await asks({ owners: { 0: OTHER } }), ["fails: neither A nor B has it", 0]);
+    assert.deepEqual(await asks({ owners: { 0: B }, back: false }), ["fails: gave up on ownerOf to be A, after B sent it back", 1]);
   });
 });

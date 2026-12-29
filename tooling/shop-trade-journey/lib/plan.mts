@@ -32,13 +32,16 @@ export type Price = { gwei: number; how: "usual" | "high" };
 
 /** What each contract can be allowed: the Collection Store and Marketplace V3 to take MANA, the marketplace to move the
  * collection's items or the LANDs, and Rentals to take MANA and to hold LANDs. */
-type Allowed = "store" | "market" | "items" | "rentals" | "holds";
+type Allowed = "store" | "market" | "items" | "rentals" | "holds" | "holdsEstates";
+/** Those that are for tokens, and not for MANA. */
+const FOR_TOKENS: readonly Allowed[] = ["items", "holds", "holdsEstates"];
 const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
+  holdsEstates: "the Rentals contract hold its Estates",
 };
 /** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
- * `estates`: how many Estates it could sell. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
+ * `estates`: how many Estates it could sell, when some use case starts from one. `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
 export type Wallet = { gas: number; mana: number; tokens: number; estates?: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
 export type Allows = boolean | "partly";
 /** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
@@ -46,7 +49,7 @@ const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { d
   const stop = { does: `Stops letting ${CALLED[what]}`, gas: "disallow" } as const;
   if (was === is) return [];
   if (!is) return [stop];
-  return [...(was && on === "Sepolia" ? [stop] : []), { does: `Lets ${CALLED[what]}`, gas: what === "items" || what === "holds" ? "allow items" : "allow MANA" }];
+  return [...(was && on === "Sepolia" ? [stop] : []), { does: `Lets ${CALLED[what]}`, gas: FOR_TOKENS.includes(what) ? "allow items" : "allow MANA" }];
 };
 export type Start = Record<Place["name"], Record<Who, Wallet>>;
 
@@ -99,7 +102,7 @@ class Pages {
   }
   allows(x: Who, what: Allowed, { relay = true, exactly = "" } = {}) {
     const does = `Lets ${CALLED[what]}`;
-    const items = what === "items" || what === "holds";
+    const items = FOR_TOKENS.includes(what);
     const lets = `${items ? "Only with what this wallet signs, for any token of the collection" : exactly ? `Up to ${exactly} test MANA` : "Any amount of test MANA"}, until it is turned off. The run puts it back at the end.`;
     if (relay) this.relayed(x, does, items ? "relayed: allow items" : "relayed: allow MANA", lets);
     else this.send("use case", x, exactly ? `${does}, ${exactly} at most` : does, items ? "allow items" : "allow MANA");
@@ -220,8 +223,8 @@ class Pages {
     this.send("use case", x, `Buys ${other(x)}'s LAND for 1 MANA`, "take a LAND's listing or offer");
     this.sold(other(x));
   }
-  rental(terms = "1 day at 1 MANA, or 7 days at 1 MANA a day") {
-    this.sign("A", `A rental listing: ${terms}`, "Anyone may rent that LAND on those terms, for 30 days or until it is taken down.");
+  rental(terms = "1 day at 1 MANA, or 7 days at 1 MANA a day", of = "LAND") {
+    this.sign("A", `A rental listing of its ${of}: ${terms}`, `Anyone may rent that ${of} on those terms, for 30 days or until it is taken down.`);
     this.opened("A", "its rental listing");
   }
   forRent() {
@@ -469,10 +472,10 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   },
   "UC-44d": (p) => {
     p.has("A", "estates");
-    p.send("use case", "A", "Lets the Rentals contract hold its Estates", "allow items");
-    p.rental();
+    p.given("A", "holdsEstates", false);
+    p.allows("A", "holdsEstates", { relay: false });
+    p.rental(undefined, "Estate");
     p.endsRental();
-    p.send("cleanup", "A", "Stops letting the Rentals contract hold its Estates", "disallow");
   },
   "UC-44e": (p) => {
     p.has("A", "estates");
@@ -480,6 +483,9 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.send("use case", "B", "Sends the Estate back to A", "transfer a LAND");
   },
 };
+
+/** Those that start from an Estate: only for them does a plan read who has one. */
+export const WITH_ESTATES: readonly string[] = ["UC-25b", "UC-44d", "UC-44e"];
 
 /** What a kind of call costs, in POL or ETH. */
 export const costOf = (gas: Gas, { gwei, how }: Price) => (GAS[gas][how === "usual" ? 0 : 1] * gwei) / 1e9;

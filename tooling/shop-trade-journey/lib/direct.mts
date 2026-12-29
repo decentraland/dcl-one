@@ -19,10 +19,11 @@ export const LATE_MS = 30_000;
 type Chain = Pick<Context, "chain" | "item">;
 type Sender = Pick<Person, "name" | "address" | "wallet">;
 /** Sends one call from `x`'s own wallet, which pays for it, and waits until it is mined. */
-async function call(c: Chain, x: Sender, to: string, data: Hex): Promise<void> {
+async function call(c: Chain, x: Sender, to: string, data: Hex): Promise<{ blockNumber: bigint }> {
   const hash = await x.wallet.sendOwn({ to, data }, c.chain.chain.id);
-  const { status } = await c.chain.waitForTransactionReceipt({ hash, timeout: MINED_MS });
+  const { status, blockNumber } = await c.chain.waitForTransactionReceipt({ hash, timeout: MINED_MS });
   if (status !== "success") throw new Error(`${x.name}'s transaction ${hash} reverted`);
+  return { blockNumber };
 }
 
 /** One thing that `x` lets a contract of the Shop move: its MANA, or its items of `of`, the run's collection unless it says
@@ -36,7 +37,10 @@ async function given(c: Chain, x: Pick<Sender, "address">, p: Permission): Promi
   return wei > maxUint256 / 2n ? maxUint256 : wei;
 }
 async function give(c: Chain, x: Sender, p: Permission, much: bigint): Promise<void> {
-  if (p.what === "items") return call(c, x, p.of ?? c.item.contract, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [p.for as Hex, much > 0n] }));
+  if (p.what === "items") {
+    await call(c, x, p.of ?? c.item.contract, encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [p.for as Hex, much > 0n] }));
+    return;
+  }
   const approve = (wei: bigint) => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [p.for as Hex, wei] }));
   // Ethereum's MANA, unlike Polygon's, takes another amount only once none is allowed.
   if (much && placeOf(c.chain.chain.id) === SEPOLIA && (await given(c, x, p))) await approve(0n);
@@ -106,26 +110,35 @@ export async function putBack(wallets: { chain: Pick<Chain["chain"], "waitForTra
   for (const [n, { back }] of wallets.entries()) tell(await back(late[n]!));
 }
 
-export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise<void> =>
+export const moveToken = (c: Context, x: Person, token: Token, to: Hex): Promise<{ blockNumber: bigint }> =>
   call(c, x, token.contract, encodeFunctionData({ abi: parseAbi(["function safeTransferFrom(address, address, uint256)"]), args: [x.address, to, BigInt(token.tokenId)] }));
-/** Gives `x` its token back when `other` has it, however far the use case got. What they sent is mined first, since the owner is
- * read as of then: a transfer on its way would be missed. */
+/** Gives `x` its token back when `other` has it, however far the use case got. The owner is read once what they sent is mined, or
+ * a transfer on its way would be missed. While nobody knows what became of something that `other` sent, which may be this very
+ * return, it sends nothing. */
 export async function givenBack(c: Context, s: Pick<StepTools, "wait">, x: Person, other: Person, token: Token): Promise<string> {
-  const sent = (await Promise.all([x, other].map((p) => allSent(p, LATE_MS)))).flat();
-  const mined = await Promise.all(sent.map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
-  const blockNumber = mined.reduce((last, r) => (r && r.blockNumber > last ? r.blockNumber : last), 0n);
-  const owner = await s.wait("the chain to say who owns it", () =>
-    c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)], ...(blockNumber ? { blockNumber } : {}) }).catch(() => undefined), LATE_MS);
-  const isOf = (p: Person) => owner.toLowerCase() === p.address.toLowerCase();
-  if (isOf(other)) {
-    await moveToken(c, other, token, x.address);
-    return `${other.name} had it, and gives it back`;
+  const [its, others] = await Promise.all([x, other].map(async (p) => {
+    const mined = await Promise.all((await allSent(p, LATE_MS)).map((hash) => hash && c.chain.waitForTransactionReceipt({ hash, timeout: LATE_MS }).catch(() => null)));
+    return { last: mined.reduce((last, r) => (r && r.blockNumber > last ? r.blockNumber : last), 0n), unknown: mined.some((r) => !r) };
+  })) as [{ last: bigint; unknown: boolean }, { last: bigint; unknown: boolean }];
+  /** Who owns it at the newest block, once that is `from` or a later one. */
+  const ownerSince = async (from: bigint): Promise<Person | "someone else" | undefined> => {
+    const blockNumber = await c.chain.getBlockNumber({ cacheTime: 0 }).catch(() => null);
+    if (blockNumber === null || blockNumber < from) return undefined;
+    const owner = await c.chain.readContract({ address: token.contract as Hex, abi: erc721Abi, functionName: "ownerOf", args: [BigInt(token.tokenId)], blockNumber }).catch(() => null);
+    return owner === null ? undefined : ([x, other].find((p) => p.address.toLowerCase() === owner.toLowerCase()) ?? "someone else");
+  };
+  const owner = await s.wait("the chain to say who owns it", () => ownerSince(its.last > others.last ? its.last : others.last), LATE_MS);
+  if (owner === "someone else") throw new Error(`neither ${x.name} nor ${other.name} has it`);
+  if (owner === x) {
+    if (its.unknown) throw new Error(`${x.name} has it, and nobody knows what became of something that it sent: it may still move`);
+    return `${x.name} has it`;
   }
-  if (!isOf(x)) throw new Error(`neither ${x.name} nor ${other.name} has it`);
-  if (mined.some((r) => !r)) throw new Error(`${x.name} has it, and something that was sent isn't mined yet: it may still move`);
-  return `${x.name} has it`;
+  if (others.unknown) throw new Error(`${other.name} has it, and nobody knows what became of something that it sent, which may be its return: nothing else is sent`);
+  const { blockNumber } = await moveToken(c, other, token, x.address);
+  await s.wait(`ownerOf to be ${x.name}, after ${other.name} sent it back`, async () => ((await ownerSince(blockNumber)) === x ? true : undefined), MINED_MS);
+  return `${other.name} had it, and gave it back`;
 }
-export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<void> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
+export const sendMana = (c: Context, x: Person, wei: bigint, to: Hex): Promise<unknown> => call(c, x, manaAt(c), encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, wei] }));
 
 type Side = { assetType: string; contractAddress: Hex; value: string; extra: Hex; beneficiary?: Hex };
 type Checks = Record<"uses" | "expiration" | "effective" | "contractSignatureIndex" | "signerSignatureIndex", string> & { salt: Hex; allowedRoot: Hex; externalChecks?: { contractAddress: Hex; selector: Hex; value: Hex; required: boolean }[] };
