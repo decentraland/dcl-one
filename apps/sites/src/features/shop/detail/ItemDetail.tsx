@@ -1279,7 +1279,8 @@ export default function ItemDetail() {
                   ) : isName ? null : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {isName ? (
+                  {/* With the actions above it, never alone and then moved down by them. */}
+                  {isName && publicAccess !== "pending" ? (
                     <Button variant="text" size="lg" className="shop-detail__manage-action" href={CREATOR_HUB_HREF} data-testid="owner-creator-hub">
                       {MANAGE_IN_CREATOR_HUB}
                     </Button>

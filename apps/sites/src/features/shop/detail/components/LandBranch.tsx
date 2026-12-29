@@ -24,6 +24,7 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
 import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
 import { dateText, epochMs, ManaName, manaNetwork, manaText } from "../../land/format";
+import { CREATOR_HUB_HREF, MANAGE_IN_CREATOR_HUB } from "../../land/links";
 import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "@shop/land/proximity";
 import {
   canBeClaimed,
@@ -842,8 +843,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             {!isOwner ? (
               <>
                 {isTenant && !ended ? (
-                  <Button className="shop-landtoken__wide shop-landtoken__builder" contentLayout="center" href="/download/creator-hub">
-                    Manage in Creator Hub
+                  <Button className="shop-landtoken__wide shop-landtoken__builder" contentLayout="center" href={CREATOR_HUB_HREF}>
+                    {MANAGE_IN_CREATOR_HUB}
                   </Button>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
