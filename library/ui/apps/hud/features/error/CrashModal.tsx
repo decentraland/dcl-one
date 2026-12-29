@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { ExplorerDialog } from '../../design'
 import { useFocusTrap } from '../../lib/useFocusTrap'
 import { lockInput } from '@explorer-core/lib/inputLock'
-import type { CrashSource } from '@explorer-core/features/error/fatalError'
+import type { CrashSource, FatalError } from '@explorer-core/features/error/fatalError'
 import styles from './CrashModal.module.css'
 import { Button, ModalBackdrop } from '@dcl/one-ui'
 
@@ -18,19 +18,23 @@ const COPY: Record<CrashSource, { title: string; subtitle: string }> = {
   runtime: { title: 'The world crashed', subtitle: 'The 3D engine stopped unexpectedly.' },
   react: { title: 'Something went wrong', subtitle: 'The app hit an unexpected error.' }
 }
+const OUT_OF_MEMORY = {
+  title: 'The world ran out of memory',
+  subtitle: 'Reload to keep playing. If it happens again, close other tabs and apps, or lower the graphics quality in Settings.'
+}
 
 export function CrashModal({
   error,
   onReload,
   onDismiss
 }: {
-  error: { message: string; source: CrashSource }
+  error: { message: string; source: CrashSource; cause?: FatalError['cause'] }
   onReload: () => void
   /** Provided for a dismissable crash (the runtime watchdog can false-positive) — a boot/react crash
    *  is fatal and has no way out but Reload. */
   onDismiss?: () => void
 }): React.JSX.Element {
-  const { title, subtitle } = COPY[error.source]
+  const { title, subtitle } = error.cause === 'memory' ? OUT_OF_MEMORY : COPY[error.source]
   const scrimRef = useRef<HTMLDivElement>(null)
 
   // Freeze HUD input while this is up: every global hotkey, the popup layer's Escape and its focus trap

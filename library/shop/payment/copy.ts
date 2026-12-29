@@ -13,7 +13,7 @@ const REASON_TEXT: Record<Reason, string> = {
   landOrRental: "LAND, estates and rentals are sold in MANA.",
   notDecentralandItem: "This item is not from a Decentraland collection, so it is sold in MANA.",
   bundle: "This listing sells several items together, so it is sold in MANA.",
-  creditsChainUnsupported: "This item mints on Ethereum, where it is sold in MANA.",
+  creditsChainUnsupported: "This item is on Ethereum, where only its owners sell it, in MANA.",
   unsupportedCombination: "This listing is sold in MANA.",
 };
 

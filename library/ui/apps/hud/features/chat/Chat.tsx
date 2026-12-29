@@ -4,7 +4,7 @@
 //   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
 // Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
@@ -347,7 +347,7 @@ export const ChatBubble = memo(function ChatBubble({
             </span>
           )}
           <span className={styles.text}>
-            <MessageText text={text} members={members} styles={MSG_STYLES} onMention={onMention} onLocation={(x, y) => onLocation?.(x, y)} onWorld={onVisitWorld} onUrl={onOpenUrl} />
+            <MessageText text={text} sender={line.sender} members={members} styles={MSG_STYLES} onMention={onMention} onLocation={(x, y) => onLocation?.(x, y)} onWorld={onVisitWorld} onUrl={onOpenUrl} />
           </span>
           <span className={styles.time}>
             {formatTime(line.ts)}
@@ -701,6 +701,15 @@ export function Chat({
   }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // Membership loss can move a focused composer to Nearby without a click.
+  // Clear it before the new audience can see another keystroke.
+  useLayoutEffect(() => {
+    // Blur may commit one final input event. Clear its text too.
+    if (chat.channel === 'Nearby') inputRef.current?.blur()
+    setDraft('')
+    setSug(null)
+    setPicker(false)
+  }, [chat.channel])
   const pickerRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback((el: HTMLDivElement | null) => {
@@ -1108,7 +1117,8 @@ export function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.pendingMention])
 
-  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people.
+  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people
+  // other than the local user.
   const suggestAt = (value: string, caret: number): void => {
     const word = tokenAtCaret(value, caret)
     if (word == null) return setSug(null)
@@ -1119,7 +1129,8 @@ export function Chat({
     const q = word.query.toLowerCase()
     const nearby = new Set(chat.members.map((m) => m.address.toLowerCase()))
     const people = community == null ? chat.members : [...chat.members, ...communityPeople.filter((m) => !nearby.has(m.address.toLowerCase()))]
-    const items = people.filter((m) => memberLabel(m).toLowerCase().includes(q))
+    const mine = me?.address?.toLowerCase()
+    const items = people.filter((m) => m.address.toLowerCase() !== mine && memberLabel(m).toLowerCase().includes(q))
     setSug(items.length > 0 ? { kind: 'mention', items, start: word.start, end: caret, sel: 0 } : null)
   }
   const updateDraft = (value: string, caret: number): void => {
@@ -1134,7 +1145,7 @@ export function Chat({
     setSug(null)
     requestAnimationFrame(() => {
       const el = inputRef.current
-      if (!el) return
+      if (!el || el.value !== next) return
       el.focus()
       el.setSelectionRange(caret, caret)
     })

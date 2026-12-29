@@ -596,7 +596,7 @@ describe("EthereumOffer", () => {
 
   it.each<[string, string | RegExp]>([
     ["The offer is too low.", "The offer is too low. The offer wasn't sent."],
-    ["the trade must expire within 730 days", /^Choose a date up to \w{3} \d{1,2}, \d{4}\. The offer wasn't sent\.$/],
+    ["the trade must expire within 730 days", /^That date is too far ahead\. Choose an earlier one, or check the date and time on this device\. The offer wasn't sent\.$/],
   ])("should say why the node refused it: %s", async (message, said) => {
     api.post.mockRejectedValue(new ShopApiError(message, 400, "/v1/trades"));
     await mount();
@@ -611,6 +611,27 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(/Another purchase or offer of yours is still on its way/)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("should say that another transaction goes first over a failed approval read again, link it and look again", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: "https://etherscan.io/tx/0xf", send: { kind: "failed", reason: "reverted", steps: [{ step: "approve", state: "failed", fee: 1n }] } });
+    await mount();
+    expect(await screen.findByText("Another transaction from your account is on its way, so a new try can't be sent yet. Check again once it ends.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("should say that another transaction goes first over a new fee a read finds behind it, with no fee to confirm", async () => {
+    show({ review: null, waitsForAnother: { txUrl: "https://etherscan.io/tx/0xc", earlierTransfer: false }, txUrl: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 2n, fee: { likely: 1n, max: 3n }, ethBalance: 10n ** 18n } });
+    await mount();
+    expect(await screen.findByText(/^Another transaction from your account is on its way, so .+ can't be sent yet\. Check again once it ends\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /etherscan/i })).toHaveAttribute("href", "https://etherscan.io/tx/0xc");
+    expect(screen.queryByRole("button", { name: "Confirm the new fee" })).toBeNull();
+    did.refresh.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(did.refresh).toHaveBeenCalledOnce();
   });
 
   describe("on an Estate", () => {
