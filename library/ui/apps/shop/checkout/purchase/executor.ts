@@ -837,6 +837,8 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
           ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
           : false;
         if (!granted) {
+          // Its page went before the step answered: the approval itself may have been given.
+          if (!ctx.review.live()) throw new SaleCancelledError();
           const failure: GroupFailure = { kind: "rejected", message: NOT_APPROVED };
           dispatchSafe(store, keyId, { type: "failed", failure });
           return { status: "failed", failure, released: [] };
