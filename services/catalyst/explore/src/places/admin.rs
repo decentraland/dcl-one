@@ -2856,6 +2856,72 @@ mod tests {
         }
     }
 
+    /// The by-id read and `POST /api/places/status` answer the four stored
+    /// codes as written, any other text as `moderation`, and no reason as null.
+    #[tokio::test]
+    async fn the_reads_answer_the_disabled_reason_as_one_of_its_codes() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for (stored, answered) in [
+            (Some("opt_out"), json!("opt_out")),
+            (Some("undeployment"), json!("undeployment")),
+            (Some("overwritten"), json!("overwritten")),
+            (Some("moderation"), json!("moderation")),
+            (Some("spam"), json!("moderation")),
+            (None, Value::Null),
+        ] {
+            let id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, content_rating, disabled, raw) \
+                 VALUES ($1, '0,0', 'harbour scene', 'E', true, $2)",
+            )
+            .bind(&id)
+            .bind(json!({
+                "id": id, "disabled": true, "disabled_reason": stored, "content_rating": "E"
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+            rows.push((id, stored, answered));
+        }
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings::for_tests(),
+            None,
+        )));
+        let ids: Vec<&String> = rows.iter().map(|(id, ..)| id).collect();
+        let (status, list) = call(&app, "POST", "/api/places/status", None, Some(json!(ids))).await;
+        assert_eq!(status, StatusCode::CREATED, "{list}");
+        for (id, stored, answered) in &rows {
+            let (status, got) = call(&app, "GET", &format!("/api/places/{id}"), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{got}");
+            assert_eq!(
+                (
+                    got["data"]["disabled"].clone(),
+                    got["data"]["disabled_reason"].clone()
+                ),
+                (json!(true), answered.clone()),
+                "by id, stored {stored:?}"
+            );
+            let listed = list["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == json!(id))
+                .unwrap_or_else(|| panic!("{id} is not in {list}"));
+            assert_eq!(
+                (
+                    listed["disabled"].clone(),
+                    listed["disabled_reason"].clone()
+                ),
+                (json!(true), answered.clone()),
+                "status list, stored {stored:?}"
+            );
+        }
+    }
+
     /// A world-scene place takes every admin write through its overlays; once disabled, only `PATCH` reaches it.
     #[tokio::test]
     async fn world_scene_places_take_every_admin_write() {

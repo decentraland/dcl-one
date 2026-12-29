@@ -41,10 +41,11 @@ pub(super) const SHOW_IN_PLACES_SQL: &str =
     "COALESCE(NULLIF(raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true)";
 
 /// `disabled_reason` as the read routes answer it: one of the old service's
-/// two codes (`moderation`, `opt_out`). An operator's own wording
-/// (`PATCH /api/places/{id}/disable`, the console) is a moderation disable
-/// and reads as `moderation`; the text stays in `explore.place_moderation`.
-pub(super) const DISABLED_REASON_SQL: &str = "CASE WHEN raw->>'disabled_reason' IN ('moderation', 'opt_out') THEN raw->>'disabled_reason' \
+/// four codes (`moderation`, `opt_out`, `undeployment`, `overwritten`). An
+/// operator's own wording (`PATCH /api/places/{id}/disable`, the console) is a
+/// moderation disable and reads as `moderation`; the text stays in
+/// `explore.place_moderation`.
+pub(super) const DISABLED_REASON_SQL: &str = "CASE WHEN raw->>'disabled_reason' IN ('moderation', 'opt_out', 'undeployment', 'overwritten') THEN raw->>'disabled_reason' \
      WHEN jsonb_typeof(raw->'disabled_reason') = 'string' THEN 'moderation' END";
 
 pub(super) const SINGLE_PLAYER_SQL: &str =

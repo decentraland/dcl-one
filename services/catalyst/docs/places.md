@@ -258,7 +258,7 @@ The job tells these apart by the entity each derived row records (`raw.entity_id
 
 ## Disabled reason
 
-The read routes answer `disabled_reason` as one of two codes, `moderation` or `opt_out`. An operator who disables a place with a reason in their own words (`PATCH /api/places/{id}/disable`, or the console's place-disable form) makes a moderation disable: the reads answer `moderation`, and the wording is kept in `explore.place_moderation.reason`.
+The read routes answer `disabled_reason` as one of four codes: `moderation`, `opt_out`, `undeployment` or `overwritten`. An operator who disables a place with a reason in their own words (`PATCH /api/places/{id}/disable`, or the console's place-disable form) makes a moderation disable: the reads answer `moderation`, and the wording is kept in `explore.place_moderation.reason`.
 
 ## Highlight images
 
