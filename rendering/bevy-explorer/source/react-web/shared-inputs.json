@@ -7899,6 +7899,10 @@
           "kind": "regular"
         },
         {
+          "name": "heightInChrome.ts",
+          "kind": "regular"
+        },
+        {
           "name": "holiday",
           "kind": "directory"
         },
@@ -10485,6 +10489,10 @@
         },
         {
           "name": "NOTICE",
+          "kind": "regular"
+        },
+        {
+          "name": "TwemojiCountryFlags.woff2",
           "kind": "regular"
         }
       ]
@@ -19297,7 +19305,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "6ca780d0fd83ee2012eafb61d150f36269a3bcefa86fa71c6994c0d75282f523"
+      "sha256": "f342f97e5d5bc3121360d0a2557e365e7a36e30931fbeebd9d6353054fc77262"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19349,7 +19357,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
-      "sha256": "8c87939f8ae8b555fe1a503a1d1961fe54f5659347b4f44141642b006ef1ff71"
+      "sha256": "7a3b408c5216e42956381a4ea2fd569d56c372a04f687931db78d57e45996375"
     },
     {
       "path": "library/ui/apps/hud/test/browser/place-card-share.tsx",
@@ -20441,7 +20449,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopChrome.tsx",
-      "sha256": "7412c5c97d0680e99d52b2cb6e378fddd0b822b37dbd3236b6a34f518519f76a"
+      "sha256": "5ce0623c912f5c76fe6b20b7267b25e9fcf4209ff9acb418a220fe3195a435dd"
     },
     {
       "path": "library/ui/apps/shop/ShopCollection.module.css",
@@ -20976,6 +20984,10 @@
       "sha256": "1a948b6407846ec7ed6dea839387d79b9fd437bac14272b071b8832d73f8c102"
     },
     {
+      "path": "library/ui/apps/shop/heightInChrome.ts",
+      "sha256": "a97fbd93c6ba97911d3216cdfaa2b264b210683664241853b1af3eaa0a815bc2"
+    },
+    {
       "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
       "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
     },
@@ -20997,7 +21009,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "fc95112d01ca6e8e599656715a19fd6da14fe30fe97ee635c2339dc6e8ace77a"
+      "sha256": "f546b44140ffcf99a9796ef60dfa854f2a02b662e3153110461e8b4c42d7c5db"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -22492,6 +22504,10 @@
       "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
     },
     {
+      "path": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "sha256": "9f04f14429bb6a9f415c7a4dd902a918d7e81a4f7526c415496fdb063954e3b8"
+    },
+    {
       "path": "library/ui/assets/general-alert.svg",
       "sha256": "bc515195adcf33202efd517a061ecdaf64706ae981dce2dc0fe4ef53d6990851"
     },
@@ -22797,7 +22813,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "ba19dd2ef562844f7f5e3af4b9515fdc5b3b37b5b8191a8ca378c6e5f0de43ec"
+      "sha256": "5661e4a05882266e23355e5b87b065532be46e1ece719937b1d58599786dfba8"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
@@ -23105,7 +23121,7 @@
     },
     {
       "path": "library/ui/components/MenuPanel/MenuPanel.module.css",
-      "sha256": "0e25bd2d9a825a4ee367d0eb1ee5dae17e5450d1bcdc26a5833bc6be8a11e0a0"
+      "sha256": "000c375bedb9d0eecb6f7d86949cd39eb13fd3b5dde7547530af21071db9ae61"
     },
     {
       "path": "library/ui/components/MenuPanel/MenuPanel.tsx",
@@ -23385,7 +23401,7 @@
     },
     {
       "path": "library/ui/components/RailButton/RailButton.module.css",
-      "sha256": "9204621f001a8ca2fa7cf7acde8d4fccef867e7ada2c413ed842e21fcd6eaa76"
+      "sha256": "8a7e09e26d8a1edfa344d3aab3ff848983d1dec4d5b789fa4d0aa0bfdeccf4d6"
     },
     {
       "path": "library/ui/components/RailButton/RailButton.tsx",
@@ -23609,7 +23625,7 @@
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
-      "sha256": "e2c8f3c1c90597a72ec159daac0a6c52ab3febd93fbd7a108115cb388b94b451"
+      "sha256": "328a80f7b183b8dcae4a7a5a2175b758e9ae86453d24f7ebfa99e977ad95bad1"
     },
     {
       "path": "library/ui/components/Toast/Toast.tsx",
@@ -72114,6 +72130,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
       "to": "library/ui/components/AppChrome/ChromeBody.tsx",
       "kind": "native:runtime"
     },
@@ -77825,6 +77856,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
       "kind": "test:runtime"
     },
     {
@@ -103424,6 +103470,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
       "kind": "type"
     },
@@ -112055,6 +112106,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
       "kind": "test:asset"
     },
     {

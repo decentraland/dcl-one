@@ -58,7 +58,8 @@ async function readSince(mined: bigint, address: string, chainId: number, reader
  *
  * Once this page saw a transaction mined, the balance is read at its block or later (`readSince`): "latest" may come from a
  * node still before it, and a balance from before a purchase would then stay as new. If no node has the block in time, the
- * latest balance does, and the next place that shows it reads it again.
+ * latest balance does, and the next place that shows it reads it again. One mined while the balance is being read has it read
+ * again at once: react-query doesn't restart the first read of a balance, so nothing else would.
  */
 export function useManaBalanceRead(address: string | null | undefined, chainId: number, reader: Reader, staleTime: number) {
   const client = useQueryClient();
@@ -87,17 +88,24 @@ export function useManaBalanceRead(address: string | null | undefined, chainId: 
     queryFn: async ({ signal, queryKey }) => {
       if (!onlineManager.isOnline() && !navigator.onLine) throw new Error("The browser is offline.");
       const query = client.getQueryCache().find({ queryKey, exact: true })!;
-      const mined = minedThrough(chainId);
-      if (mined !== undefined && reader.callAt && reader.blockNumber) {
-        const since = await within(CATCH_UP_MS, signal, (s) => readSince(mined, address!, chainId, reader as Required<Reader>, s)).catch(() => null);
-        signal.throwIfAborted();
-        if (since === null) behind.add(query);
-        else {
-          behind.delete(query);
-          return since;
+      const read = async (mined: bigint | undefined) => {
+        if (mined !== undefined && reader.callAt && reader.blockNumber) {
+          const since = await within(CATCH_UP_MS, signal, (s) => readSince(mined, address!, chainId, reader as Required<Reader>, s)).catch(() => null);
+          signal.throwIfAborted();
+          if (since === null) behind.add(query);
+          else {
+            behind.delete(query);
+            return since;
+          }
         }
+        return within(READ_TIMEOUT_MS, signal, (s) => readManaBalanceWei(address!, chainId, { call: (on, to, data) => reader.call(on, to, data, s) }));
+      };
+      for (;;) {
+        const mined = minedThrough(chainId);
+        const balance = await read(mined);
+        if (minedThrough(chainId) === mined) return balance;
+        signal.throwIfAborted();
       }
-      return within(READ_TIMEOUT_MS, signal, (s) => readManaBalanceWei(address!, chainId, { call: (on, to, data) => reader.call(on, to, data, s) }));
     },
   });
 }
