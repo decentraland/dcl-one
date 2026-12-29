@@ -38,6 +38,12 @@ describe('parseMessage', () => {
       { type: 'text', value: ' now' }
     ])
     expect(parseMessage('go name.eth')[1]).toEqual({ type: 'world', value: 'name.eth' })
+    expect(parseMessage('go demo.my-world.eth')[1]).toEqual({ type: 'world', value: 'demo.my-world.eth' })
+    expect(parseMessage('-name.eth')[1]).toEqual({ type: 'world', value: 'name.eth' })
+  })
+
+  it('leaves a name no world can have as text, its end too', () => {
+    for (const text of ['go a_b.eth', 'go a_b.name.eth']) expect(parseMessage(text)).toEqual([{ type: 'text', value: text }])
   })
 
   it('does not break a URL that contains a world name', () => {

@@ -280,13 +280,7 @@ impl SegmentEvent {
                     .map(|home| {
                         let realm = home.realm.as_str();
                         // Private server URLs are never included in the world-name property.
-                        let world = if realm.ends_with(".eth")
-                            && realm.split('.').all(|label| {
-                                !label.is_empty()
-                                    && label
-                                        .bytes()
-                                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                            }) {
+                        let world = if common::trusted_realm::is_world_name(realm) {
                             realm
                         } else {
                             ""

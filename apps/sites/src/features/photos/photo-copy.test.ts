@@ -38,7 +38,7 @@ describe("photoDestination", () => {
     expect(photoDestination({ ...PHOTO, realm }).realm).toBe(realm.trim().toLowerCase());
   });
 
-  it.each(["main", "https://name.eth", "http://realm.example/name.eth", ""])("names no world for %s", (realm) => {
+  it.each(["main", "https://name.eth", "http://realm.example/name.eth", "a_b.eth", "a..eth", ""])("names no world for %s", (realm) => {
     expect(photoDestination({ ...PHOTO, realm }).realm).toBeUndefined();
   });
 });

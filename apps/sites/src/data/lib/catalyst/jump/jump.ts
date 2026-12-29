@@ -20,8 +20,9 @@ export function parsePosition(value: string): ParsedPosition {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const ENS = /^[a-zA-Z0-9._-]+\.eth$/;
+const ENS = /^(?:[a-zA-Z0-9-]+\.)+eth$/;
 
+/** Whether a realm is a World name, by the labels the Explorer takes in one. */
 export function isEnsRealm(value: string | undefined): value is `${string}.eth` {
   return value !== undefined && ENS.test(value);
 }

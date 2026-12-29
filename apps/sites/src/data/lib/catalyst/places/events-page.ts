@@ -164,7 +164,7 @@ export function readPlaceTarget(params: URLSearchParams): PlaceTarget | null {
   const world = params.get("world")?.trim().toLowerCase();
   if (world) {
     const name = world.endsWith(".eth") ? world : `${world}.dcl.eth`;
-    if (name.length <= 255 && isEnsRealm(name) && name.split(".").every(Boolean)) return { world: name };
+    if (name.length <= 255 && isEnsRealm(name)) return { world: name };
   }
   const position = params.get("position")?.trim();
   if (position) {

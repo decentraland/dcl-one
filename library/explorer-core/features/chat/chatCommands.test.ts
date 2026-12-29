@@ -206,7 +206,8 @@ describe('resolveGoto', () => {
     expect(resolve('https://realm.example/other/door', inGenesis)).toMatchObject({ kind: 'travel', realm: 'https://realm.example/other/door', spawnPoint: undefined })
     // a world whose name only starts like an address
     expect(resolve('httpsdog', inGenesis)).toMatchObject({ kind: 'travel', realm: 'httpsdog.dcl.eth' })
-    for (const bad of ['../x', 'a?b', 'my-world', 'your.world.eth', 'localhost:8000', 'boedo/1,2,3']) {
+    expect(resolve('Your.world.eth', inGenesis)).toMatchObject({ kind: 'travel', realm: 'your.world.eth' })
+    for (const bad of ['../x', 'a?b', 'my-world', 'my-world.dcl.eth', 'localhost:8000', 'boedo/1,2,3']) {
       expect(resolve(bad, inGenesis)).toEqual(usage)
     }
   })
