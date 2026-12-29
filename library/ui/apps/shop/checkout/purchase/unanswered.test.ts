@@ -931,9 +931,9 @@ describe("a MANA payment whose answer was lost", () => {
       expect(b.relay.posts).toHaveLength(1);
     });
 
-    it("stays pending when the relay refuses it now: it was sent before", async () => {
+    it.each([16 * MINUTE, 25 * HOUR])("stays pending when the relay refuses it %i ms later: it was sent before", async (wait) => {
       const b = await unconfirmed({ mint: true });
-      later(25 * HOUR);
+      later(wait);
       b.relay.fate = "refuse";
       expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
       expect(b.relay.posts).toHaveLength(2);
