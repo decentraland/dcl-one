@@ -1101,6 +1101,18 @@ describe("Transfer", () => {
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
+  it("a wallet that locks before the transfer is told to unlock it, and is asked for nothing", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path, who: "web3", wallet, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(FRIEND);
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([]) : answer(request));
+    await confirm(review);
+    expect(await screen.findByText(/Your wallet did not allow this request\. Unlock it, reconnect this site and try again\./)).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("names whose profile the address is, and tells an unclaimed name by the end of the address", async () => {
     const wallet = fakeWallet();
     chain();
@@ -1353,7 +1365,7 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     // The wallet is asked for each of the two on its own press.
     expect(dialog).toHaveAccessibleName("Complete your offer");
-    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
+    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. No MANA is charged now.");
     expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
     const upTo = within(dialog).getByText(/^Up to/);
     expect(upTo).toHaveTextContent(/Up to 2\.5 MANA\. You can change it anytime/);

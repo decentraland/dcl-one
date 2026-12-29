@@ -754,6 +754,7 @@ describe("/shop/lands", () => {
     });
     expect(await screen.findByText("The LAND map is catching up and cannot be shown yet.")).toBeInTheDocument();
     expect(tone(/The LAND map is catching up/)).toBe("warning");
+    expect(screen.getByRole("alert")).toHaveTextContent("The LAND map is catching up");
     fireEvent.click(screen.getByRole("button", { name: "Show the list instead" }));
     await screen.findByRole("region", { name: "LAND results" });
   });

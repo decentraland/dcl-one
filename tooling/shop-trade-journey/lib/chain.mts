@@ -1,5 +1,5 @@
 // What a transaction did on the run's testnet, from its receipt: the tokens it minted, and a sale's token and MANA.
-import { erc20Abi, erc721Abi, parseEventLogs, zeroAddress, type Hex, type TransactionReceipt } from "viem";
+import { erc20Abi, erc721Abi, parseEventLogs, zeroAddress, type Hex, type Log, type TransactionReceipt } from "viem";
 import { tokenWords } from "./asked.mts";
 import type { ChainClient } from "./funding.mts";
 import { placeOf, SEPOLIA } from "./places.mts";
@@ -23,12 +23,14 @@ export async function succeeded(chain: ChainClient, hashes: Hex[]): Promise<Tran
   return receipts.filter((r) => r?.status === "success") as TransactionReceipt[];
 }
 
-export function mintsIn(receipts: TransactionReceipt[], collection: string, to: string): Minted[] {
-  const logs = receipts.flatMap((r) => r.logs).filter((l) => same(l.address, collection));
-  return parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs })
+const minted = (logs: Log[], collection: string, to: string): Minted[] =>
+  parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: logs.filter((l) => same(l.address, collection)) as Log<bigint, number, false>[] })
     .filter((l) => l.args.from === zeroAddress && same(l.args.to, to))
     .map((l) => ({ contract: collection.toLowerCase(), tokenId: String(l.args.tokenId), itemId: itemOf(l.args.tokenId), hash: l.transactionHash, block: l.blockNumber }));
-}
+export const mintsIn = (receipts: TransactionReceipt[], collection: string, to: string): Minted[] => minted(receipts.flatMap((r) => r.logs), collection, to);
+/** All that `to` got after `block`, whoever sent it. */
+export const mintsAfter = async (chain: ChainClient, collection: string, to: Hex, block: bigint): Promise<Minted[]> =>
+  minted(await chain.getContractEvents({ address: collection as Hex, abi: erc721Abi, eventName: "Transfer", args: { from: zeroAddress, to }, fromBlock: block + 1n }), collection, to);
 
 /** The sale of `token` among `receipts`: all the MANA the buyer paid in it, and what the seller got. */
 export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string, mana: Hex): Sale | undefined {
