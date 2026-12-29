@@ -216,6 +216,9 @@ jobs:
       - name: Run backend tests with PostgreSQL and isolated NATS
         timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
+          # Each binary already runs four test threads against the same PostgreSQL cluster.
+          # The empty value keeps the launcher's core-based default on other runners.
+          CATALYST_TEST_JOBS: ${{ github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted' && '2' || '' }}
           SCCACHE_GHA_ENABLED: 'true'
           SCCACHE_GHA_VERSION: dcl-dev-rust-tests-v1
           # The server stays until the job ends, so the statistics after the tests are complete.
