@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useNavigate } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -61,6 +61,18 @@ describe("signing in while an account is signed in", () => {
     expect(auth.openSignIn).not.toHaveBeenCalled();
     await act(async () => auth.finish!());
     expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/my-store?tab=items" }]]);
+  });
+
+  it("comes back to the page it was pressed on, even if the page changes while the sign-in ends", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "managed");
+    auth.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => (auth.finish = resolve)));
+    const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/shop/cart"]}>{children}</MemoryRouter>;
+    const { result } = renderHook(() => ({ host: useSitesShopHost(), go: useNavigate() }), { wrapper });
+    act(() => result.current.host.onSignIn?.());
+    await act(async () => result.current.go("/shop"));
+    await act(async () => auth.finish!());
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart" }]]);
   });
 
   it("keeps where its opener asks to come back to", async () => {

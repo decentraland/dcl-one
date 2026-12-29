@@ -61,8 +61,11 @@ export function useSitesShopHost(): ShopWalletHost {
   return useMemo<ShopWalletHost>(() => {
     const walletKind = typeof window === "undefined" ? null : currentWalletKind(identity);
     const signIn = (opts?: { returnTo?: string }) => openSignIn({ redirectTo: opts?.returnTo ?? returnTo.current });
-    // Signing in again leaves the page: Magic's logout gets to finish first.
-    const signInAfresh = (opts?: { returnTo?: string }) => void disconnect().then(() => signIn(opts));
+    // Signing in again leaves the page: Magic's logout gets to finish first, and the visitor comes back to where they pressed.
+    const signInAfresh = (opts?: { returnTo?: string }) => {
+      const redirectTo = opts?.returnTo ?? returnTo.current;
+      void disconnect().then(() => openSignIn({ redirectTo }));
+    };
     return {
       identity,
       walletKind,
