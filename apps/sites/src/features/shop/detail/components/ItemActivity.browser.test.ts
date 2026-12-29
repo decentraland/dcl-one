@@ -77,6 +77,24 @@ describe("when the activity block is drawn at Figma's phone width", () => {
   }, 90_000);
 });
 
+it.each([1280, 390])("keeps the listing rows and pager in place while page 208 loads at %i px", async (width) => {
+  const { listings } = await measure(width);
+  const pending = await page.evaluate<{ heights: number[]; height: number; fits: boolean; total: string }>(`(() => {
+    const table = document.querySelector('#frame-pending [data-testid="item-activity"]');
+    const nav = table.querySelector("nav[data-layout]");
+    return {
+      heights: [...table.querySelectorAll('[data-testid="activity-placeholder"]')].map(r => Math.round(r.getBoundingClientRect().height)),
+      height: Math.round(table.getBoundingClientRect().height),
+      fits: nav.scrollWidth <= nav.clientWidth && nav.getBoundingClientRect().right <= innerWidth,
+      total: nav.parentElement.querySelector("p").innerText,
+    };
+  })()`);
+  expect(pending.total).toBe("Showing 1036-1040 of 1040");
+  expect(pending.heights).toEqual(Array(5).fill(listings.row));
+  expect(pending.height).toBe(listings.height);
+  expect(pending.fits).toBe(true);
+});
+
 async function measureEmpty(width: number): Promise<Record<string, { height: number; empty: string | null }>> {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
   await page.load();

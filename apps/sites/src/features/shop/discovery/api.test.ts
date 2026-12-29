@@ -5,10 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
 import {
-  fetchClassicItemOrders,
+  fetchItemListings,
   fetchItemMeta,
-  fetchItemResales,
-  fetchUnlistedTokenResale,
+  fetchTokenResale,
   fetchOwnedItemCount,
   fetchTokenById,
   fetchUnifiedListingForItem,
@@ -448,68 +447,26 @@ describe("the detail reads", () => {
     expect(pickItemListing([resale])).toBe(resale);
   });
 
-  it("lists only an item's resales (a token and a trade each)", async () => {
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client: catalogClient(), creatorSales: OFF });
-    expect(resales.map((r) => r.tokenId)).toEqual([TOKEN_ID]);
-  });
-
-  it("asks for an item's resales in MANA, which the feed leaves out otherwise, and keeps its order", async () => {
-    // As the feed answers them: no Credits price.
-    const inMana = (tokenId: string, manaWei: string) => ({ ...RESALE_WEARABLE, source: "legacy", tokenId, tradeId: `trade-${tokenId}`, priceCredits: null, manaWei });
-    const rows = [inMana("9", "12000000000000000000"), inMana("5", "30000000000000000000")];
-    const client = catalogClient("ok", { "/v3/catalog/unified": (url: URL) => ({ data: url.searchParams.get("includeLegacySecondary") === "true" ? rows : [], total: 2 }) });
-    const resales = await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", { client, creatorSales: OFF });
-    expect(resales.map((r) => [r.tokenId, r.manaWei])).toEqual([["9", "12000000000000000000"], ["5", "30000000000000000000"]]);
-  });
-
-  it("reads every page of an item's resales and classic orders, on the network asked for, each row once", async () => {
-    const page = (rows: unknown[]) => (url: URL) => {
-      expect(url.searchParams.get("network")).toBe("ETHEREUM");
-      const skip = Number(url.searchParams.get("skip") ?? 0);
-      // A listing made since the first page moves its last row onto the second one too.
-      const total = url.pathname.endsWith("/v1/orders") ? String(rows.length) : rows.length;
-      return { data: rows.slice(skip && skip - 1, skip + 100), total };
-    };
-    const many = Array.from({ length: 150 }, (_, i) => i + 1);
-    const client = catalogClient("ok", {
-      "/v3/catalog/unified": page(many.map((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }))),
-      "/v1/orders": page(many.map((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }))),
+  it("requests only the selected five-row page and preserves the price and order from the server", async () => {
+    const data = ["94", "2", "901", "18", "13"].map((tokenId) => ({
+      listingId: "order-" + tokenId, tokenId, source: "classic", manaWei: "3000000000000000001", issuedId: tokenId, seller: RESELLER, expiresAt: null,
+    }));
+    const answer = vi.fn((_url: URL) => ({ data, total: 1040, soleSeller: RESELLER }));
+    const client = catalogClient("ok", { "/v3/catalog/item-listings": answer });
+    const page = { sortBy: "mostExpensive" as const, first: 5, skip: 1035, excludeTradeTokenId: TOKEN_ID };
+    const result = await fetchItemListings(COLLECTION, ITEM_ID, "MATIC", page, { client, creatorSales: OFF });
+    expect(result).toEqual({ data, total: 1040, soleSeller: RESELLER });
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(Object.fromEntries(answer.mock.calls[0]![0].searchParams)).toMatchObject({
+      contractAddress: COLLECTION, itemId: ITEM_ID, network: "MATIC", ...page, first: "5", skip: "1035",
     });
-    const opts = { client, creatorSales: OFF };
-    const tokens = many.map(String);
-    expect((await fetchItemResales(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
-    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "ETHEREUM", opts)).map((r) => r.tokenId)).toEqual(tokens);
   });
 
-  it("reads a thousand of an item's listings at most, the cheapest ones", async () => {
-    let total = 5000;
-    const page = (row: (n: number) => unknown) =>
-      vi.fn((url: URL) => {
-        const [first, skip] = ["first", "skip"].map((k) => Number(url.searchParams.get(k) ?? 0));
-        return { data: Array.from({ length: first! }, (_, i) => row(skip! + i)), total: String(total) };
-      });
-    const unified = page((n) => ({ ...RESALE_WEARABLE, tokenId: String(n), tradeId: `trade-${n}` }));
-    const orders = page((n) => ({ id: `order-${n}`, tokenId: String(n), owner: RESELLER, contractAddress: COLLECTION, price: "1", expiresAt: 0 }));
-    const opts = { client: catalogClient("ok", { "/v3/catalog/unified": unified, "/v1/orders": orders }), creatorSales: OFF };
-    const cheapest = Array.from({ length: 1000 }, (_, i) => String(i));
-    expect((await fetchItemResales(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
-    expect((await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", opts)).map((r) => r.tokenId)).toEqual(cheapest);
-    expect([unified.mock.calls.length, orders.mock.calls.length]).toEqual([1, 10]);
-    // A token past them is still found, looked for alone among the next thousand.
-    unified.mockClear();
-    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "1999", opts)).toMatchObject({ tokenId: "1999", tradeId: "trade-1999" });
-    expect(unified).toHaveBeenCalledTimes(1);
-    await expect(fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2000", opts)).rejects.toThrow("too many listings");
-    expect(unified).toHaveBeenCalledTimes(2);
-    total = 2000;
-    expect(await fetchUnlistedTokenResale(COLLECTION, ITEM_ID, "MATIC", "2000", opts)).toBeNull();
-  });
-
-  it("keeps classic orders without a signed trade, with their exact MANA", async () => {
-    const client = catalogClient("ok", {
-      "/v1/orders": { data: [{ tokenId: "5", issuedId: "5", owner: RESELLER, contractAddress: COLLECTION, price: "3000000000000000000", tradeId: null, expiresAt: 0 }, { tokenId: "6", owner: RESELLER, contractAddress: COLLECTION, price: "1", tradeId: "t" }] },
-    });
-    expect(await fetchClassicItemOrders(COLLECTION, ITEM_ID, "MATIC", { client, creatorSales: OFF })).toEqual([{ tokenId: "5", issuedId: "5", seller: RESELLER, contractAddress: COLLECTION, priceWei: "3000000000000000000", expiresAt: null }]);
+  it("rejects a token resale belonging to a different copy, item, collection or network", async () => {
+    for (const mismatch of [{ tokenId: "2" }, { itemId: "382" }, { contractAddress: RESELLER }, { chainId: 1 }, { listingType: "primary" }]) {
+      const client = catalogClient("ok", { "/v3/catalog/token-resale": { ...RESALE_WEARABLE, ...mismatch } });
+      await expect(fetchTokenResale(COLLECTION, ITEM_ID, "MATIC", TOKEN_ID, { client, creatorSales: OFF })).rejects.toThrow("Unexpected token resale");
+    }
   });
 
   it("maps item metadata: utility trimmed, supply from a string, gender from body shapes", async () => {

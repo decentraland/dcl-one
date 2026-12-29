@@ -20561,11 +20561,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
-      "sha256": "959ef5f4e82fb8d02cdba709c8726ad819b617a99ba7ebef957e72ce500ced7d"
+      "sha256": "4384489491baad9ee1093d04de4276483fae5766c8238c049221b69326c7d355"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "d93364ed841d423af42f1465a5776c9c9da99975c080c10b44d0c561ed4fc5ee"
+      "sha256": "0203fa6f0215ad34080604da2d04c3354da07dc695929b91f8e61b6b2ab099e1"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -74198,6 +74198,21 @@
     {
       "from": "library/ui/apps/shop/ShopItemActivity.tsx",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/Alert/Alert.tsx",
       "kind": "test:runtime"
     },
     {

@@ -305,6 +305,11 @@
     min-height: 0;
   }
 
+  /* Keep the same space as the two lines and Buy button on a loaded listing. */
+  .activity[data-tab="listings"] .table[aria-busy] .row {
+    min-height: 96px;
+  }
+
   .row > .cell:first-child {
     grid-area: user;
   }

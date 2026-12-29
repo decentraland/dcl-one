@@ -3,6 +3,7 @@
 // every row is a stacked card) and pdp-sales-table (the latest sales). The caller reads the data, sorts and pages it,
 // and hands over the rows, its routes and its router's link.
 import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
@@ -225,6 +226,7 @@ function Panel({
   action = false,
   chevron = false,
   loading = false,
+  listingPage = false,
   empty,
   notice,
   footer,
@@ -238,6 +240,7 @@ function Panel({
   chevron?: boolean
   /** Its reads haven't answered: placeholder rows, no summary (never "Showing 0-0 of 0"). */
   loading?: boolean
+  listingPage?: boolean
   empty: ReactNode
   /** Above the rows: a read that failed while others answered. */
   notice?: ReactNode
@@ -271,13 +274,13 @@ function Panel({
               {loading
                 ? Array.from({ length: SHOP_ACTIVITY_PAGE }, (_, i) => (
                     <li key={i} className={styles.row} aria-hidden="true" data-testid="activity-placeholder">
-                      <Skeleton tone="neutral" className={styles.placeholder} />
+                      <Skeleton tone={listingPage ? undefined : 'neutral'} className={styles.placeholder} />
                     </li>
                   ))
                 : children}
             </ul>
           </div>
-          {loading ? null : footer}
+          {loading && !listingPage ? null : footer}
         </>
       )}
     </>
@@ -351,6 +354,7 @@ export function ShopActivityListings({
   return (
     <Panel
       label={pdpText('activity.listings')}
+      listingPage
       loading={!loaded && !failed && rows.length === 0}
       sort={
         <SortDropdown
@@ -368,9 +372,7 @@ export function ShopActivityListings({
       ]}
       action
       empty={
-        failed && rows.length === 0 ? (
-          <ActivityFailed onRetry={failed.onRetry} />
-        ) : loaded && total === 0 ? (
+        !failed && loaded && total === 0 ? (
           <EmptyState
             variant="inline"
             size="lg"
@@ -382,18 +384,17 @@ export function ShopActivityListings({
           />
         ) : null
       }
-      // One read failed and another answered: its rows show, and the notice says some may be missing (the failed one
-      // may hold the cheapest copy).
       notice={
-        failed && rows.length > 0 ? (
-          <ActivityFailed
-            onRetry={failed.onRetry}
-            message={failed.message ?? pdpText('activity.someListingsMissing')}
-          />
+        failed ? (
+          <Alert tone="error" data-testid="activity-error"
+            action={<Button variant="secondary" size="sm" onClick={failed.onRetry}>{t('loadMore.retry')}</Button>}
+          >
+            {failed.message ?? (rows.length ? pdpText('activity.someListingsMissing') : t('history.loadError'))}
+          </Alert>
         ) : null
       }
       footer={
-        <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.listings')} />
+        total > 0 ? <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.listings')} /> : null
       }
     >
       {rows.map((r) => (
