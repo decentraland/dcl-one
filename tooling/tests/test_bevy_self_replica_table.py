@@ -853,6 +853,33 @@ class SelfReplicaTableTest(unittest.TestCase):
                 got = srt.measure(live=(str(a), str(b)), with_perception=True)[0].perception['-']
                 self.assertEqual(got['m8_backward'], 0)
 
+    def test_m8_no_backward_of_a_perfect_ghost_of_w_s_w_at_other_frame_rates(self):
+        # forward at 6 m/s, back at 2 m/s for 1 s, forward again: a ghost that plays the source's frames exactly,
+        # each client at its own frame rate, the keys pressed at points across a source frame
+        def wsw(t1):
+            def at(t):
+                return 6.0 * min(t, t1) - 2.0 * (min(max(t, t1), t1 + 1.0) - t1) + 6.0 * max(t - t1 - 1.0, 0.0), \
+                    0.0, 0.0, -90.0, True
+            return at
+
+        def recorded(at, fps):
+            def ghost(tau, v):
+                k = math.floor(tau * fps + 1e-9)
+                a, b = at(k / fps), at((k + 1) / fps)
+                return (a[0] + (b[0] - a[0]) * (tau * fps - k), *v[1:])
+            return ghost
+        a, b, unused = self.dir / 'a.jsonl', self.dir / 'b.jsonl', self.dir / 'unused.jsonl'
+        for src_fps, obs_fps in ((30, 144), (60, 240), (60, 60), (144, 144)):
+            for part in [i / 8 for i in range(8)]:
+                with self.subTest(src_fps=src_fps, obs_fps=obs_fps, part=part):
+                    at = wsw(2.0 + part / src_fps)
+                    write_perfect(self.dir / 'custom__src.jsonl', at, 5.0, fps=src_fps)
+                    write_perfect(self.dir / 'custom__obs.jsonl', at, 5.0, fps=obs_fps, ghost=recorded(at, src_fps))
+                    srt.split_live(str(self.dir / 'custom__src.jsonl'), str(a), str(unused))
+                    srt.split_live(str(self.dir / 'custom__obs.jsonl'), str(unused), str(b))
+                    got = srt.measure(live=(str(a), str(b)), with_perception=True)[0].perception['-']
+                    self.assertEqual(got['m8_backward'], 0)
+
     def test_m4_sees_a_playhead_faster_than_the_clock(self):
         # catching up 200 ms at rate 1.1: 0.4 m/s over the player's 4 m/s
         got = self.perceive(at=run_along_x, until=8.0, delay=0.4,
