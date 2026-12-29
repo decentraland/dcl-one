@@ -15,13 +15,7 @@ pub(crate) const REQUEST_THROTTLE_SECS: f64 = 30.0;
 
 /// A grant's `Expiration` in unix milliseconds; `None` when the payload has no readable one.
 pub(crate) fn expires_at_ms(grant: &pulse::SceneListenerGrant) -> Option<i64> {
-    let value = grant
-        .payload
-        .split('\n')
-        .find_map(|line| line.strip_prefix("Expiration: "))?;
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|at| at.timestamp_millis())
+    wallet::payload_expiration(&grant.payload).map(|at| at.timestamp_millis())
 }
 
 /// What the supervisor must be told, by scene hash.

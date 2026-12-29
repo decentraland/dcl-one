@@ -18,6 +18,7 @@ export type ServiceName =
   | 'assetsCdn'
   | 'marketplaceApi'
   | 'places'
+  | 'builderApi'
 
 let services: Promise<Record<string, string>> | null = null
 

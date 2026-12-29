@@ -31,10 +31,8 @@ pub fn sign_identity(
         chrono::DateTime::from_timestamp_millis(now_millis + IDENTITY_LIFETIME.as_millis() as i64)
             .ok_or_else(|| anyhow::anyhow!("expiration out of range"))?
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let payload = format!(
-        "Decentraland Login\nEphemeral address: {}\nExpiration: {expiration}",
-        ephemeral.address().to_checksum(None)
-    );
+    let payload =
+        crate::preview_grant::login_message(&ephemeral.address().to_checksum(None), &expiration);
     let signature = root.sign_message_sync(payload.as_bytes())?;
     let delegates = vec![ChainLink {
         ty: "ECDSA_EPHEMERAL".to_owned(),

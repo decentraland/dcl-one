@@ -6,8 +6,7 @@
  */
 export type SelfPreviewOptions = { 
 /**
- * The session saves nothing: the wearable or emote list named a value, even one left out
- * as invalid. Builder collections alone do not.
+ * The session saves nothing: a launch list named a value, even one left out as invalid.
  */
 active: boolean, 
 /**
@@ -26,4 +25,9 @@ emotes: Array<string> | null,
 /**
  * Launch values left out as invalid, each cut at 100 characters.
  */
-skipped: Array<string>, };
+skipped: Array<string>, 
+/**
+ * Whether the builder may get the session's signed requests: one a link or flag named may
+ * not, as it could replay them on a real one. Filled in when the engine answers.
+ */
+builderTrusted: boolean, };

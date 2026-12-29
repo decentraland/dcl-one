@@ -3,6 +3,7 @@ import { JumpInIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
 import { previewCollection } from '@/data/lib/creators/explorer'
+import { usePreviewTarget } from '../../../hooks/useFeatureFlag'
 import styles from './EditorPreviewLaunch.module.css'
 import { Button } from '../../Button'
 
@@ -17,29 +18,33 @@ type Props = {
 export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Props) {
   const { t } = useTranslation()
   const [isLaunching, setLaunching] = useState(false)
+  const target = usePreviewTarget()
 
   return (
     <Button
       className={styles.launch}
       type="button"
       variant="dark"
-      disabled={itemCount === 0}
+      disabled={itemCount === 0 || target === null}
       loading={isLaunching}
       data-testid="editor-preview"
       onClick={() => {
+        if (target === null) return
         setLaunching(true)
-        void previewCollection(collectionId)
+        void previewCollection(collectionId, target)
           .then(launched =>
             reviewing
               ? track('bd_review_preview_in_world_opened', {
                   collection_id: collectionId,
                   item_count: itemCount,
-                  launched
+                  launched,
+                  target
                 })
               : track('bd_preview_in_world_opened', {
                   collection_id: collectionId,
                   item_count: itemCount,
                   launched,
+                  target,
                   trigger: 'editor'
                 })
           )

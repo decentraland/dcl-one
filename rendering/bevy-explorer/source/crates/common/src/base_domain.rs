@@ -224,7 +224,8 @@ pub fn service(service: Service) -> String {
     endpoint_override(service).unwrap_or_else(|| composed_service(service))
 }
 
-fn composed_service(service: Service) -> String {
+/// The service's base url as composed from the base domain, ignoring any override.
+pub fn composed_service(service: Service) -> String {
     let (scheme, sub, path) = service.composition();
     let host = if sub.is_empty() {
         get().to_owned()

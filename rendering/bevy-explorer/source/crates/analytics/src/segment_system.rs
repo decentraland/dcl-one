@@ -704,9 +704,7 @@ fn chain_expired(chain: &str, now: DateTime<Utc>) -> bool {
         .iter()
         .filter(|link| link["type"] == "ECDSA_EPHEMERAL")
         .filter_map(|link| link["payload"].as_str())
-        .flat_map(str::lines)
-        .filter_map(|line| line.strip_prefix("Expiration:"))
-        .filter_map(|at| DateTime::parse_from_rfc3339(at.trim()).ok())
+        .filter_map(wallet::payload_expiration)
         .any(|at| at.to_utc() <= now)
 }
 

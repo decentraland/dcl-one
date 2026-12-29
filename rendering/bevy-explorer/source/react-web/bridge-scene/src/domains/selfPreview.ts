@@ -1,12 +1,14 @@
 // The self-preview session: launch lists of items the Backpack shows in place of the owned
 // catalogue, in a session that saves nothing.
 //   from: SystemApi.getSelfPreview (the launch options, checked by the engine at launch)
-//   to:   the page, as `selfPreview`; ./wearables and ./emotes read the URN lists
+//   to:   the page, as `selfPreview`; ./wearables and ./emotes read the URN lists and the builder
+//         collections (./builderPreview)
 import { BevyApi } from '../bevy-api'
+import { builderFailures, loadBuilderCollections, registerBuilderPreview, type BuilderSession } from './builderPreview'
 import type { Ctx } from '../bridge'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: false }
 
 let session: Promise<SelfPreviewOptions> | null = null
 
@@ -36,12 +38,26 @@ export async function previewEmoteUrns(): Promise<string[] | null> {
   return (await selfPreview()).emotes
 }
 
+/** The builder collections the grids list, or null outside that mode. Rejects when the engine
+ *  cannot answer now. */
+export async function previewBuilderCollections(): Promise<BuilderSession | null> {
+  const options = await selfPreview()
+  return options.builderCollections.length > 0 ? options : null
+}
+
 export function registerSelfPreview(ctx: Ctx): void {
   const send = async (): Promise<void> => {
     // an unanswered read rejects, so the page is told its request failed and can ask again
-    const { active } = await selfPreview()
-    ctx.send({ kind: 'selfPreview', active })
+    const options = await selfPreview()
+    // the notice shows at once; the builder's answers can take a while
+    ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
+    if (options.builderCollections.length === 0) return
+    await loadBuilderCollections(options)
+    ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
   }
+  registerBuilderPreview(() => {
+    send().catch((e: unknown) => console.error('[selfPreview] send failed', e))
+  })
   ctx.on('hello', send)
   ctx.on('getSelfPreview', send)
 }

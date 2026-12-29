@@ -103,7 +103,7 @@ use bevy::{
 use collectibles::{
     emotes::EmoteUrn,
     wearables::{Wearable, WearableUrn},
-    CollectibleError, CollectibleManager, CollectibleType, Collectibles, Emote,
+    CollectibleError, CollectibleManager, Collectibles, Emote,
 };
 use common::{
     profile::{AvatarWireFormat, SerializedProfile},
@@ -660,38 +660,30 @@ fn register_item(
         content.push((key.clone(), local(path)?));
     }
     let definition_url = local(&definition_path)?;
-    for data in [false, true] {
-        content.push((
-            format!("collectible.{}", extension(job.kind, data)),
-            definition_url.clone(),
-        ));
-    }
     for root in roots {
         ipfs.add_allowed_file_root(root);
     }
     let id = format!("item-render-{seq}");
-    ipfs.add_collection(
-        id.clone(),
-        ipfs::ContentMap::from_content(content),
-        Some(ipfs::IpfsModifier {
-            base_url: Some(String::new()),
-        }),
-        None,
-    );
+    let files = ipfs::ContentMap::from_content(content);
     match job.kind {
-        Kind::Wearable => wearables.insert_inline(WearableUrn::new(&urn).unwrap(), id),
-        Kind::Emote => emotes.insert_inline(EmoteUrn::new(&urn).unwrap(), id),
+        Kind::Wearable => wearables.register_inline(
+            ipfs,
+            WearableUrn::new(&urn).unwrap(),
+            id,
+            definition_url,
+            files,
+            String::new(),
+        ),
+        Kind::Emote => emotes.register_inline(
+            ipfs,
+            EmoteUrn::new(&urn).unwrap(),
+            id,
+            definition_url,
+            files,
+            String::new(),
+        ),
     }
     Ok(urn)
-}
-
-fn extension(kind: Kind, data: bool) -> &'static str {
-    match (kind, data) {
-        (Kind::Wearable, false) => Wearable::extension(),
-        (Kind::Wearable, true) => Wearable::data_extension(),
-        (Kind::Emote, false) => Emote::extension(),
-        (Kind::Emote, true) => Emote::data_extension(),
-    }
 }
 
 fn main() -> AppExit {

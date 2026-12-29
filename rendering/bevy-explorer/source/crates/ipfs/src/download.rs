@@ -1,4 +1,6 @@
 use super::*;
+// the browser console, stderr and the session log print errors as given
+use common::scrub::credentials;
 use common::sync::MutexExt;
 use priority_gate::{DownloadAttempts, DownloadReaders, GateClosed, Registration};
 use std::sync::Mutex;
@@ -226,7 +228,14 @@ impl IpfsIo {
         let request = self
             .client
             .get(remote)
-            .header(reqwest::header::RANGE, format!("bytes=0-{}", len - 1))
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", len - 1));
+        #[cfg(target_arch = "wasm32")]
+        let request = if self.private.is_private(remote) {
+            request.fetch_cache_no_store()
+        } else {
+            request
+        };
+        let request = request
             .build()
             .map_err(|e| AssetReaderError::Io(Arc::new(std::io::Error::other(e))))?;
         let policy = FetchPolicy {
@@ -245,6 +254,9 @@ impl IpfsIo {
             ))
             .await
             .map_err(|e| {
+                if let platform::FetchError::Status(status, _) = &e {
+                    self.private.record(remote, Some(status.as_u16()));
+                }
                 let detail = match e {
                     platform::FetchError::Headers => "timed out awaiting headers".to_owned(),
                     platform::FetchError::Stalled => "stalled".to_owned(),
@@ -254,10 +266,11 @@ impl IpfsIo {
                     }
                     platform::FetchError::Body(e) => format!("body stream error: {e}"),
                 };
-                AssetReaderError::Io(Arc::new(std::io::Error::other(format!(
-                    "first bytes of `{remote}`: {detail}"
-                ))))
+                AssetReaderError::Io(Arc::new(std::io::Error::other(
+                    credentials(&format!("first bytes of `{remote}`: {detail}")).into_owned(),
+                )))
             })?;
+        self.private.record(remote, None);
         Ok(fetched.body)
     }
 
@@ -420,23 +433,24 @@ impl IpfsIo {
                 _ => None,
             };
             if let (Some(request), Some(delay)) = (&original, retry) {
-                let url = request.url();
-                match &result {
-                    Err(platform::FetchError::Status(status, _)) => warn!(
+                let url = request.url().as_str();
+                let message = match &result {
+                    Err(platform::FetchError::Status(status, _)) => format!(
                         "content request to `{url}` returned {status}, retrying in {delay:?} (attempt {attempt}/{max})"
                     ),
-                    Err(platform::FetchError::Stalled) => warn!(
+                    Err(platform::FetchError::Stalled) => format!(
                         "body from `{url}` stalled, retrying in {delay:?} (attempt {attempt}/{max})"
                     ),
-                    Err(platform::FetchError::Body(e)) => warn!(
+                    Err(platform::FetchError::Body(e)) => format!(
                         "body from `{url}` failed: {}; retrying in {delay:?} (attempt {attempt}/{max})",
                         with_sources(e)
                     ),
-                    Err(platform::FetchError::Send(e)) if send_broke(e) => warn!(
+                    Err(platform::FetchError::Send(e)) if send_broke(e) => format!(
                         "request to `{url}` broke: {e:#}; retrying in {delay:?} (attempt {attempt}/{max})"
                     ),
-                    _ => warn!("request to `{url}` timed out, retrying in {delay:?} (attempt {attempt}/{max})"),
-                }
+                    _ => format!("request to `{url}` timed out, retrying in {delay:?} (attempt {attempt}/{max})"),
+                };
+                warn!("{}", credentials(&message));
                 if !delay.is_zero() {
                     retry_wait(delay).await;
                 }
@@ -465,14 +479,21 @@ impl IpfsIo {
             start,
         };
 
-        debug!("[{token:?}]: remote url: `{remote}` awaiting a request slot");
+        let private = self.private.is_private(&remote);
+        debug!(
+            "[{token:?}]: remote url: `{}` awaiting a request slot",
+            credentials(&remote)
+        );
         // a request slot, granted nearest scene first
         let _deferred_in_flight = DeferredDropper::new(&IPFS_IN_FLIGHT);
         let mut no_cache = false;
         let client = &self.client;
         let request = client.get(&remote);
         #[cfg(target_arch = "wasm32")]
-        let request = if skips_browser_cache(cache_key.as_ref()) {
+        // an unsigned private read can come back with long-lived cache headers
+        let request = if private {
+            request.fetch_cache_no_store()
+        } else if skips_browser_cache(cache_key.as_ref()) {
             request.fetch_cache_reload()
         } else {
             request
@@ -520,6 +541,13 @@ impl IpfsIo {
                         _ => None,
                     }),
                 );
+                self.private.record(
+                    &remote,
+                    Some(match &e {
+                        platform::FetchError::Status(status, _) => status.as_u16(),
+                        _ => 0,
+                    }),
+                );
                 // a catalyst only activates an entity once it holds all of its files, so a server
                 // that says a content hash's url is wrong says so for the rest of the session;
                 // preview always asks again
@@ -548,14 +576,19 @@ impl IpfsIo {
                         format!("body stream error: {}", with_sources(&e))
                     }
                 };
-                self.failed_remotes.lock_ignore_poison().record_failure(
-                    remote.clone(),
-                    session,
-                    may_pass,
-                    Instant::now(),
-                );
+                if !private {
+                    self.failed_remotes.lock_ignore_poison().record_failure(
+                        remote.clone(),
+                        session,
+                        may_pass,
+                        Instant::now(),
+                    );
+                }
                 return ipfs_io_read_state.send_failure(Err(DownloadFailed::reader_error(
-                    format!("[{token:?}] failed to retrieve `{remote}`: {detail}"),
+                    credentials(&format!(
+                        "[{token:?}] failed to retrieve `{remote}`: {detail}"
+                    ))
+                    .into_owned(),
                     may_pass,
                 )));
             }
@@ -639,8 +672,12 @@ impl IpfsIo {
             }
         }
 
-        debug!("[{token:?}]: completed remote url: `{remote}`");
+        debug!(
+            "[{token:?}]: completed remote url: `{}`",
+            credentials(&remote)
+        );
         self.far_lod_fetched(&remote, Ok(()));
+        self.private.record(&remote, None);
         self.failed_remotes.lock_ignore_poison().forget(&remote);
         ipfs_io_read_state.send_success(data.len());
         Ok(data)
@@ -808,7 +845,8 @@ impl RequestMetrics {
 /// is right to reuse the copy; the server owes the `Vary`.
 ///
 /// Only a url download is sent this way. One named by a content hash, and one with no cache key
-/// (preview content, an inline entity's files), keep the browser's cache.
+/// (preview content, an inline entity's files), keep the browser's cache; a private read is sent
+/// with `no-store` instead.
 #[cfg(any(target_arch = "wasm32", test))]
 fn skips_browser_cache(cache_key: Option<&CacheKey>) -> bool {
     matches!(cache_key, Some(CacheKey::Url(_)))

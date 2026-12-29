@@ -56,6 +56,8 @@ describe('engineServiceOptions', () => {
     expect(m.classicSatelliteMap).toBe(false)
     expect(options.satelliteMaps).toBe(`${window.location.origin}/satellite-maps`)
     expect(options.reels).toBe(`${window.location.origin}/reels`)
+    // the engine signs a collection's preview grant for this url and no other on the page's origin
+    expect(options.builderApi).toBe(`${window.location.origin}/builder-api`)
     // not through the gateway yet (#631): Decentraland's public host, never one built from the
     // page's own host and port
     expect(options.abgenCdn).toBe('https://abgen-cdn.decentraland.org')

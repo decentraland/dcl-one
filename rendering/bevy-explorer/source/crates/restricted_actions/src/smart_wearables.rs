@@ -26,7 +26,7 @@ use collectibles::{
     request_collectibles,
     smart_wearables::{scene_file, scene_id, scene_json_key, with_scene_aliases},
     wearables::{Wearable, WearableUrn},
-    CollectibleError, CollectibleManager,
+    CollectibleError, CollectibleManager, CollectibleReplaced,
 };
 use common::{
     sets::SceneSets,
@@ -58,6 +58,7 @@ impl Plugin for SmartWearablesPlugin {
             (
                 observe_equipped,
                 preview_wearables,
+                follow_replaced,
                 resolve_entries,
                 reconcile,
             )
@@ -323,6 +324,27 @@ impl Model {
         true
     }
 
+    /// `urn` now resolves to `hash`: an entry not ready from that hash resolves again, so its scene
+    /// restarts from the new files. A stop is kept. Returns whether the entry resolves again.
+    pub fn replaced(&mut self, urn: &str, hash: Option<&str>) -> bool {
+        if matches!(self.forced.get(urn), Some(ForcedSource::Preview(_))) {
+            return false;
+        }
+        let Some(entry) = self.entries.get_mut(urn) else {
+            return false;
+        };
+        let current = match &entry.phase {
+            Phase::Ready { collection } => Some(collection.as_str()),
+            _ => None,
+        };
+        // it may have resolved to the new hash before the event was read
+        if current.is_some() && current == hash {
+            return false;
+        }
+        entry.phase = Phase::Loading;
+        true
+    }
+
     /// Replace the realm's preview wearables.
     pub fn set_previews(&mut self, previews: Vec<PreviewWearable>) {
         self.forced
@@ -518,6 +540,25 @@ fn preview_wearables(
     }
 }
 
+/// A wearable registered again under a new hash (a builder draft edited, or read again after a
+/// refused read, during a self-preview session) goes back to loading.
+fn follow_replaced(
+    mut sw: ResMut<SmartWearables>,
+    mut replaced: EventReader<CollectibleReplaced<Wearable>>,
+    mut wearables: CollectibleManager<Wearable>,
+) {
+    for event in replaced.read() {
+        let urn = normalize_urn(&event.urn.to_string());
+        if !sw.model.entries.contains_key(&urn) {
+            continue;
+        }
+        let hash = wearables.get_hash(&event.urn).ok();
+        if sw.model.replaced(&urn, hash.as_deref()) {
+            debug!("smart wearable {urn} changed: resolving it again");
+        }
+    }
+}
+
 /// Decide each loading entry from the wearable's data: whether it has a scene for the body
 /// shape, and which collection the scene loads from. Reads nothing itself: the scene.json is read
 /// when the scene loads.
@@ -545,6 +586,7 @@ fn resolve_entries(
                     .and_then(|key| preview.content.hash(&key).map(|h| h.into_owned()))
                 {
                     None => Phase::NotSmart,
+                    Some(hash) if common::self_preview::is_draft_hash(&hash) => Phase::NotSmart,
                     Some(scene_json_hash) => {
                         // the preview's content, registered as a wearable's collection would be
                         let collection = format!("{scene_json_hash}-preview");

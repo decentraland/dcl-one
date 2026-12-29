@@ -155,7 +155,9 @@ every asset read would spread identity handling across the asset pipeline.
   holds the token until it expires.
 - The grant's times come from the client's clock. A client more than 60
   seconds ahead gets `Invalid grant`, as its signed requests are refused; one
-  more than the `ttl` behind gets `Expired grant`. A node reads a grant for at
+  more than the `ttl` behind gets `Expired grant`. Answers expose `Date` to
+  pages of an allowed origin, so a web client can sign on the node's clock
+  after its pre-check. A node reads a grant for at
   most 660 seconds. Clock skew between replicas moves those edges by the skew.
 - `v` has two spellings, so one signature has two token strings; nothing keys
   on a token's identity.
@@ -170,8 +172,11 @@ every asset read would spread identity handling across the asset pipeline.
   bytes never land in the hash-keyed cache of a browser profile.
 - `/create` reads only the node that serves it
   ([serving node ADR](2026-12-08-web-consumes-its-serving-node.md)), so the
-  Explorer pre-checks and reads at that node; no builder-server fallback is
-  involved. A node that answers the pre-check 404 or 405 has no grants.
+  Explorer pre-checks and reads at that node. A node that answers the
+  pre-check 404 or 405 has no grants. Decentraland's own builders have no
+  grant route; the Explorer reads their draft files through the unsigned
+  `/v1/storage/contents/` route instead ([self-preview
+  ADR](2026-12-09-explorer-self-preview.md)).
 - Each granted read decides the collection as its item listing does, then runs
   one statement (`DATABASE.md`, "Builder item files workload"); no table, job, setting or
   release is added.

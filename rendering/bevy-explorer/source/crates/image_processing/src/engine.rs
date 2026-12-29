@@ -10,7 +10,7 @@ use bevy_console::ConsoleCommand;
 use common::sync::MutexExt;
 use common::{
     structs::DebugInfo,
-    util::{TaskCompat, TaskExt, UrlLoopbackExt},
+    util::{TaskCompat, TaskExt},
 };
 use console::DoAddConsoleCommand;
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer, IpfsResource};
@@ -341,15 +341,10 @@ fn check_assets(
                         return None;
                     };
 
-                    // loopback content is never cached (see `IpfsIo::read`), so there is
-                    // nothing to process
+                    // the processed copy replaces the cached one: without one there is nothing to do
                     let url = ipfs_path.to_url(&ctx);
-                    let loopback = url
-                        .as_deref()
-                        .ok()
-                        .and_then(|url| url::Url::parse(url).ok())
-                        .is_some_and(|url| url.is_loopback());
-                    if ipfs_path.should_cache(&hash) && !loopback {
+                    let never_cached = url.as_deref().is_ok_and(|url| ipfs.never_cached(url));
+                    if ipfs_path.should_cache(&hash) && !never_cached {
                         // `hash` comes from the entity json, so it must not steer the path
                         #[cfg(not(target_arch = "wasm32"))]
                         let Some(cache_path) = std::path::Path::new(&cache_root)

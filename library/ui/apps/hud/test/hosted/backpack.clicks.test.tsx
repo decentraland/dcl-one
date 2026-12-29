@@ -250,6 +250,16 @@ describe('backpack page clicks', () => {
     expect(screen.getByText('Wave')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cool Hat' })).not.toBeInTheDocument()
   })
+
+  it("a slot shows the emote's own thumbnail when it has one, as a builder draft does", () => {
+    const thumbnail = 'data:image/png;base64,iVBORw0KGgo='
+    const backpack: BackpackState = { ...fakeSession().backpack, open: true, list: [wearable()], equip: vi.fn(), preview: vi.fn() }
+    const emotes = { ...fakeSession().emotes, list: [{ slot: 1, urn: 'urn:decentraland:off-chain:builder-preview:item', name: 'Draft', thumbnail }] }
+    const { container } = render(
+      <BackpackPage backpack={backpack} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} initialTab="emotes" />
+    )
+    expect(container.querySelector(`img[src="${thumbnail}"]`)).not.toBeNull()
+  })
 })
 
 // The EQUIP and UNEQUIP buttons say their own sounds, under the HUD's sound root (uiSoundRoot.test).

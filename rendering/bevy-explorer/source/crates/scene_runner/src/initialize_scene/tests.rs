@@ -2277,3 +2277,35 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         "https://realm/about:1:2"
     );
 }
+
+#[test]
+fn a_scene_may_not_use_a_draft_registrations_id() {
+    use ipfs::ipfs_path::IpfsType;
+    let draft = common::self_preview::draft_hash("8a5e2f4c-1d3b-4e6f-9a0b-2c4d6e8f0a1b");
+    let path = |ipfs_type: IpfsType| {
+        bevy::asset::AssetPath::from(std::path::PathBuf::from(&IpfsPath::new(ipfs_type)))
+    };
+    let served = path(IpfsType::Entity {
+        hash: "bafyscene".to_owned(),
+        ext: "scene_entity".to_owned(),
+    });
+    let own_scene = path(IpfsType::new_content_file(
+        draft.clone(),
+        "male.smart_wearable".to_owned(),
+    ));
+    let sw = format!("{draft}-sw-male");
+
+    assert!(may_use_scene_id("bafyscene", Some(&served)));
+    assert!(!may_use_scene_id(&draft, Some(&served)), "a server's claim");
+    assert!(!may_use_scene_id(&sw, Some(&served)));
+    assert!(!may_use_scene_id(&sw, None));
+    assert!(
+        may_use_scene_id(&sw, Some(&own_scene)),
+        "the draft's own scene"
+    );
+    let other = path(IpfsType::new_content_file(
+        "bafywearable".to_owned(),
+        "male.smart_wearable".to_owned(),
+    ));
+    assert!(!may_use_scene_id(&sw, Some(&other)));
+}

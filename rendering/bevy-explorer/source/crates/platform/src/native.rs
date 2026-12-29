@@ -257,6 +257,11 @@ pub fn system_language() -> Option<String> {
     sys_locale::get_locale()
 }
 
+/// The origin of the page that runs the engine: no page does here.
+pub fn page_origin() -> Option<String> {
+    None
+}
+
 /// A camera's components for the explorer's look: [`CameraLook`], and the components it sets
 /// with its values, for cameras that nothing composes.
 pub fn default_camera_components() -> impl Bundle {

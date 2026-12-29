@@ -399,7 +399,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   world still gets a `synthetic` drag's press, path, motion and release, also when it ends over
   the HUD, but the browser grants it no pointer lock.
 - Self preview: `/self_preview_state`, for a session launched with `--self-preview-wearables`,
-  `--self-preview-emotes`, `--self-preview-builder-collections` or `--force-open-backpack`
+  `--self-preview-emotes`, `--self-preview-builder-collections` or `--force-open-backpack`, and
+  `/self_preview renew`, which signs the held builder read grants again
   ([Test commands](../docs/guidelines/running.md#test-commands)).
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
   `/smart_wearable run|kill|restart <urn>` and the `, smart wearable` mark in `/live_scenes`

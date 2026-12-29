@@ -1369,6 +1369,7 @@ fn start_scene_lods(
                 }
                 let Some((definition, (base, parcels))) = definitions
                     .get(handle.id())
+                    .filter(|definition| !common::self_preview::is_draft_hash(&definition.id))
                     .and_then(|definition| Some((definition, scene_placement(definition)?)))
                 else {
                     debug!(

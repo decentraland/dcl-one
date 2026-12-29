@@ -1,6 +1,6 @@
 //! The self-preview session: launch options that list chosen items in the Backpack. Fixed when
-//! the client starts; a wearable or emote list keeps the session's profile changes local and its
-//! outfits unsaved, so a look made of items nobody else can load is never published.
+//! the client starts; any list keeps the session's profile changes local and its outfits unsaved,
+//! so a look made of items nobody else can load is never published.
 
 use bevy::prelude::{Deref, Resource};
 use system_api_types::SelfPreviewOptions;
@@ -14,6 +14,64 @@ const MAX_SKIPPED_CHARS: usize = 100;
 #[derive(Resource, Deref, Default, Clone, Debug, PartialEq)]
 pub struct SelfPreview(pub SelfPreviewOptions);
 
+/// Every file a builder serves for a collection sits under this path.
+pub const BUILDER_STORAGE_PATH: &str = "/v1/storage/";
+/// The path before a builder preview grant, which ends at the next `/`.
+pub(crate) const BUILDER_GRANT_PATH: &str = "/v1/storage/preview/";
+
+/// The base of the files a builder serves without a grant.
+pub fn builder_unsigned_base(builder_api: &str) -> String {
+    format!("{builder_api}{BUILDER_STORAGE_PATH}contents/")
+}
+
+/// The base of the files a builder serves under `grant`.
+pub fn builder_granted_base(builder_api: &str, grant: &str) -> String {
+    format!("{builder_api}{BUILDER_GRANT_PATH}{grant}/contents/")
+}
+
+const DRAFT_HASH_PREFIX: &str = "builder-preview-";
+/// A hyphenated UUID's length: a draft's item id.
+const ITEM_ID_LEN: usize = 36;
+const NONCE_DIGITS: usize = 32;
+
+/// A new hash for a registration of a draft: random, so it can't be guessed, and new each time, so
+/// the files of an edited or recovered item get new asset paths and are read again. Its prefix is
+/// reserved (`is_draft_hash`).
+pub fn draft_hash(item_id: &str) -> String {
+    format!(
+        "{DRAFT_HASH_PREFIX}{item_id}-{}",
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Whether `id` names a draft's registration or a scene derived from one: ids only the engine gives.
+pub fn is_draft_hash(id: &str) -> bool {
+    id.starts_with(DRAFT_HASH_PREFIX)
+}
+
+/// The scene a permission answer is kept for. A draft's smart wearable scene keeps its answers
+/// across registrations and edits, so the random part of its hash is left out.
+pub fn permission_scene(scene: &str) -> std::borrow::Cow<'_, str> {
+    let stable = || {
+        let rest = scene.strip_prefix(DRAFT_HASH_PREFIX)?;
+        let id = rest.get(..ITEM_ID_LEN)?;
+        let end = ITEM_ID_LEN + 1 + NONCE_DIGITS;
+        let nonce = rest.get(ITEM_ID_LEN..end)?.strip_prefix('-')?;
+        nonce
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+            .then(|| format!("{DRAFT_HASH_PREFIX}{id}{}", &rest[end..]))
+    };
+    stable().map_or(std::borrow::Cow::Borrowed(scene), std::borrow::Cow::Owned)
+}
+
+/// `value` as a lowercase hyphenated UUID, or `None` if it is not one.
+pub fn lowercase_uuid(value: &str) -> Option<String> {
+    uuid::Uuid::try_parse(value)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
 /// Checks one launch value, returning its normal form, or `None` to skip it.
 type Check<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -23,7 +81,7 @@ pub fn names_a_value(list: &str) -> bool {
 }
 
 /// The lists from the three launch options, each read up to [`MAX_ENTRIES`] values, with a warning
-/// for each value left out. A wearable or emote list of only invalid values still makes the session active.
+/// for each value left out. A list of only invalid values still makes the session active.
 pub fn parse(
     collections: Option<&str>,
     wearables: Option<&str>,
@@ -32,6 +90,7 @@ pub fn parse(
     emote: Check,
 ) -> (SelfPreview, Vec<String>) {
     let named = |raw: &&str| names_a_value(raw);
+    let collections_named = collections.as_ref().is_some_and(named);
     let (wearables, emotes) = (wearables.filter(named), emotes.filter(named));
     let mut warnings = Vec::new();
     let mut skipped = Vec::new();
@@ -57,25 +116,21 @@ pub fn parse(
         }
         kept
     };
-    let uuid = |value: &str| {
-        uuid::Uuid::try_parse(value)
-            .ok()
-            .map(|id| id.hyphenated().to_string())
-    };
     let builder_collections = split(
         "--self-preview-builder-collections",
         collections.unwrap_or_default(),
-        &uuid,
+        &lowercase_uuid,
     );
     let wearables = wearables.map(|raw| split("--self-preview-wearables", raw, wearable));
     let emotes = emotes.map(|raw| split("--self-preview-emotes", raw, emote));
     (
         SelfPreview(SelfPreviewOptions {
-            active: wearables.is_some() || emotes.is_some(),
+            active: collections_named || wearables.is_some() || emotes.is_some(),
             builder_collections,
             wearables,
             emotes,
             skipped,
+            builder_trusted: false,
         }),
         warnings,
     )
@@ -84,6 +139,26 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_scene_keeps_its_permissions_across_registrations() {
+        let id = "8a5e2f4c-1d3b-4e6f-9a0b-2c4d6e8f0a1b";
+        let scene = || format!("{}-sw-male", draft_hash(id));
+        let (first, second) = (scene(), scene());
+        assert_ne!(first, second);
+        assert_eq!(permission_scene(&first), permission_scene(&second));
+        assert_eq!(
+            permission_scene(&first),
+            format!("builder-preview-{id}-sw-male")
+        );
+        for other in [
+            "bafkreiscene-sw-male",
+            "builder-preview-x",
+            "builder-preview-é",
+        ] {
+            assert_eq!(permission_scene(other), other);
+        }
+    }
 
     #[test]
     fn a_list_of_blanks_and_commas_names_no_value() {
@@ -121,9 +196,9 @@ mod tests {
     }
 
     #[test]
-    fn builder_collections_alone_do_not_make_a_session() {
+    fn builder_collections_alone_make_a_session() {
         let (preview, warnings) = lists(Some("0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6"), None, None);
-        assert!(!preview.active);
+        assert!(preview.active);
         assert_eq!(preview.builder_collections.len(), 1);
         assert!(warnings.is_empty());
     }

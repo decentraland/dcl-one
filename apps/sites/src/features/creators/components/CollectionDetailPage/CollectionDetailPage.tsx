@@ -66,7 +66,7 @@ import {
   useCollectionDiscounts,
   useDiscountFlags
 } from '../../hooks/useCollectionDiscounts'
-import { useFeatureFlag } from '../../hooks/useFeatureFlag'
+import { useFeatureFlag, usePreviewTarget } from '../../hooks/useFeatureFlag'
 import { useMediaQuery } from '@dcl/one-ui'
 import { useItemSyncs } from '../../hooks/useItemSync'
 import {
@@ -248,6 +248,7 @@ const CollectionDetailPage = () => {
   const showForumPost = !!standardCollection && isForumPostRelevant(standardCollection, status)
   // Sales here are off-chain public orders only: with the flag off there is no other way to list an item.
   const canListItems = useFeatureFlag(FeatureFlag.OFFCHAIN_PUBLIC_ITEM_ORDERS).enabled
+  const previewTarget = usePreviewTarget()
   const isApprovedForSale = canListItems && !!collection && hasBeenApproved(collection)
   const isSeller = canListItems && !!collection && canSellCollectionItems(collection, address)
   const canSend = useMemo(
@@ -814,7 +815,9 @@ const CollectionDetailPage = () => {
                   address={address}
                   onPreviewInWorld={
                     // Only for who edits the items: a minter just sends copies of what is already approved.
-                    hasItems && canManage ? () => previewCollectionFromDetail(collection.id, total) : undefined
+                    hasItems && canManage && previewTarget
+                      ? () => previewCollectionFromDetail(collection.id, total, previewTarget)
+                      : undefined
                   }
                   items={allItems}
                   showActivity={autoCuration && !!curationAddress && !!standardCollection?.isPublished}

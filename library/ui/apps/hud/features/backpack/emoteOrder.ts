@@ -5,7 +5,8 @@ const RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', '
 const rank = (e: Emote): number => RARITIES.indexOf(e.rarity ?? '')
 const byUrn = (a: Emote, b: Emote): number => a.urn.localeCompare(b.urn)
 const byName = (a: Emote, b: Emote): number => a.name.localeCompare(b.name) || byUrn(a, b)
-const isBase = (e: Emote): boolean => (e.rarity ?? 'base') === 'base'
+/** A base emote: no rarity and not a builder draft. */
+export const isBase = (e: Emote): boolean => e.draft !== true && (e.rarity ?? 'base') === 'base'
 
 function newestFirst(a: Emote, b: Emote): number {
   if (a.lastAcquiredAt == null || b.lastAcquiredAt == null) return Number(a.lastAcquiredAt == null) - Number(b.lastAcquiredAt == null) || byUrn(a, b)

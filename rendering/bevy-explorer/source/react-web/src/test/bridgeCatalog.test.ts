@@ -12,7 +12,7 @@ vi.mock('../../bridge-scene/src/http', () => http)
 const look = vi.hoisted(() => ({ current: null as { emotes: string[] } | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => look.current, editLook: () => {} }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {}, onPlayer: () => {} } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player.current }))
 
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => ({}) }))

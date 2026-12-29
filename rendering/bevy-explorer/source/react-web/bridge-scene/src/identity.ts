@@ -2,6 +2,8 @@
 
 export type IdentityHub = {
   onChange: (reset: () => void) => void
+  /** Runs `listener` each time a player appears where there was none, after any resets. */
+  onPlayer: (listener: () => void) => void
   /** A guard for a pending reply. Welcome can acquire its first player after the request starts. */
   session: (readAddress: () => string | null) => () => boolean
   logout: () => void
@@ -11,6 +13,8 @@ export type IdentityHub = {
 
 export function createIdentityHub(): IdentityHub {
   const resets = new Set<() => void>()
+  const arrivals = new Set<() => void>()
+  let present = false
   let last: string | null | undefined
   let generation = 0
   let active: string | null = null
@@ -34,21 +38,26 @@ export function createIdentityHub(): IdentityHub {
     onChange: (reset) => {
       resets.add(reset)
     },
+    onPlayer: (listener) => {
+      arrivals.add(listener)
+    },
     observe: (address) => {
       observeSession(address)
-      if (last === undefined || address === null) {
-        if (address !== null) last = address
-        return
-      }
-      if (address === last) return
-      last = address
-      for (const reset of resets) {
-        try {
-          reset()
-        } catch (e) {
-          console.error('[identity] reset failed', e)
-        }
-      }
+      const arrived = address !== null && !present
+      present = address !== null
+      if (last !== undefined && address !== null && address !== last) runAll(resets)
+      if (address !== null) last = address
+      if (arrived) runAll(arrivals)
+    }
+  }
+}
+
+function runAll(listeners: Set<() => void>): void {
+  for (const listener of listeners) {
+    try {
+      listener()
+    } catch (e) {
+      console.error('[identity] listener failed', e)
     }
   }
 }

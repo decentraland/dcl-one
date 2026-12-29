@@ -1,8 +1,11 @@
 import { Env } from './config'
 import { config } from './config'
-import { siteUrl } from '../catalyst/bases'
 import { track } from './analytics'
 import { openExternal, openProtocolLink } from './navigation'
+import { playUrl, siteUrl } from '../catalyst/bases'
+
+/** Where Preview in World opens: the web Explorer at `/play`, or the desktop client through its deep link. */
+export type PreviewTarget = 'web' | 'desktop'
 
 type LaunchOptions = {
   /** How long to wait for the tab to lose focus before assuming no desktop client is installed. */
@@ -27,6 +30,18 @@ export function buildCollectionPreviewDeepLink(collectionId: string): string {
   params.set('realm', config.get('PREVIEW_WORLD'))
   params.set('force-open-backpack', 'true')
   return `decentraland://?${params.toString()}`
+}
+
+/**
+ * The web Explorer at `/play` on the collection self-preview, with the same world and Backpack as the deep link.
+ * It reads the builder from its own base domain, as this site does, so no service URL travels in the link.
+ */
+export function buildCollectionPreviewUrl(collectionId: string): string {
+  return playUrl({
+    selfPreviewBuilderCollections: collectionId,
+    realm: config.get('PREVIEW_WORLD'),
+    forceOpenBackpack: 'true'
+  })
 }
 
 function isElectronApp(): boolean {
@@ -77,11 +92,20 @@ export function launchCollectionPreview(
   })
 }
 
+/** A web launch settles after this, so a double click opens one tab. */
+const WEB_SETTLE_MS = 1000
+
 /**
- * Jumps into the collection preview, or sends the user to get the desktop app when none is installed.
- * Resolves whether the desktop client took over.
+ * Opens the collection preview on `target` and resolves whether it opened: always `true` for the web, whose tab
+ * can't be observed. The web tab opens before any await so the browser counts the click; the desktop falls back to
+ * the download page when no client takes over.
  */
-export async function previewCollection(collectionId: string): Promise<boolean> {
+export async function previewCollection(collectionId: string, target: PreviewTarget): Promise<boolean> {
+  if (target === 'web') {
+    openExternal(buildCollectionPreviewUrl(collectionId))
+    await new Promise(resolve => setTimeout(resolve, WEB_SETTLE_MS))
+    return true
+  }
   const launched = await launchCollectionPreview(collectionId)
   if (!launched) openExternal(siteUrl('/download'))
   return launched
@@ -90,15 +114,16 @@ export async function previewCollection(collectionId: string): Promise<boolean> 
 const launching = new Set<string>()
 
 /** Launches the preview from a collection page and tracks it; a click while that launch is settling is ignored. */
-export function previewCollectionFromDetail(collectionId: string, itemCount: number): void {
+export function previewCollectionFromDetail(collectionId: string, itemCount: number, target: PreviewTarget): void {
   if (launching.has(collectionId)) return
   launching.add(collectionId)
-  void previewCollection(collectionId)
+  void previewCollection(collectionId, target)
     .then(launched =>
       track('bd_preview_in_world_opened', {
         collection_id: collectionId,
         item_count: itemCount,
         launched,
+        target,
         trigger: 'detail'
       })
     )

@@ -427,8 +427,8 @@ and `AutopilotPhase`.
 - Both formats live once in `crates/perf_output/src/format.rs`; the desktop sinks and the page's
   stream take its bytes unchanged. The log layer first replaces every credential in a message or
   a category with `REDACTED` (`crates/common/src/scrub.rs`): `access_token=` values, string
-  fields named `access_token`, `accessToken`, `privateKey`, `private_key` or `signature`, and
-  base64 blobs that decode to text naming a private key. The log is the run's artifact, so what
+  fields named `access_token`, `accessToken`, `privateKey`, `private_key` or `signature`, the
+  grant in a builder preview URL, and base64 blobs that decode to text naming a private key. The log is the run's artifact, so what
   logs it cannot leak a room token or an identity. On web a panic's block comes from the engine's
   panic hook through the same scrub (`perf_output::layer::panic_block`); the page's own blocks
   hold fixed messages only ([Browser stream](#browser-stream)). `--log-file` adds a sink: the
