@@ -8,7 +8,7 @@
     pbr_types,
 }
 #import boimp::shared::{compose_over, pack_pbrinput, pack_props, passes_depth_check, unpack_props};
-#import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, scene_outside_amount, SCENE_PLAIN_EMISSIVE, SCENE_ALPHA_TEXTURE}
+#import "embedded://shaders/scene_bounds.wgsl"::{scene_bounds, scene_edge_reach, scene_outside_amount, SCENE_PLAIN_EMISSIVE, SCENE_ALPHA_TEXTURE}
 
 struct BakeDims {
     width: u32,
@@ -91,9 +91,9 @@ fn fragment(
     // check bounds
     let outside_amt = scene_outside_amount(world_position);
 
-    // 5 cm of tolerance as in bound_material.wgsl: a material the bake does not rebind (text)
-    // carries the player's out-of-bounds setting, which can be 0
-    if outside_amt > max(scene_bounds.distance, 0.05) {
+    // a material the bake does not rebind (text) carries the player's out-of-bounds setting,
+    // which can be 0
+    if outside_amt > scene_edge_reach() {
         discard;
     }
 
