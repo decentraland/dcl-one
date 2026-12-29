@@ -33,6 +33,14 @@ export function useUrlFilters<T extends Record<string, FilterValue>>(defaults: T
   return [values, setFilters];
 }
 
+/** The address of the same list on another page, counted from zero: the first has no `page` of its own. */
+export function pageParams(params: URLSearchParams, page: number): URLSearchParams {
+  const next = new URLSearchParams(params);
+  if (page === 0) next.delete("page");
+  else next.set("page", String(page + 1));
+  return next;
+}
+
 export function useScrollTopOnChange(key: string): void {
   const first = useRef(true);
   useEffect(() => {

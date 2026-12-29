@@ -269,7 +269,7 @@ describe("WalletsSettings", () => {
   });
 
   it.each([
-    [new CatalystError("MANA transfer history is synchronizing", "u", 503, true), "Transaction history is not available on this node."],
+    [new CatalystError("MANA transfer history is synchronizing", "u", 503, true), "Transaction history is not available right now."],
     [new CatalystError("HTTP 503", "u", 503), "We couldn't load your transactions. Please try again later."],
     [new Error("offline"), "We couldn't load your transactions. Please try again later."],
   ])("says the history could not be read (%s), not that it is empty, and reads it again on Try again", async (failure, message) => {

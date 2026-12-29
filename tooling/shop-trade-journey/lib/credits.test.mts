@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { creditsProblem } from "./credits.mts";
+import { cents, creditsOf, creditsProblem, endOf, issued, settledOrBack, type CreditsPurchase } from "./credits.mts";
 
 const ready = { authorizeEnabled: true, ready: true, chainId: 80002, contract: AMOY_CREDITS_MANAGER };
 
@@ -17,4 +17,59 @@ describe("creditsProblem", () => {
   ] as const) {
     it(`names ${why}`, () => assert.match(creditsProblem(status) ?? "", says));
   }
+});
+
+describe("an amount of Credits", () => {
+  it("is a whole number of cents, and nothing else is one", () => {
+    assert.deepEqual([0, 6, 12.3].map(cents), [0, 60, 123]);
+    for (const no of [NaN, Infinity, -1, 0.05]) assert.throws(() => cents(no), /no amount of Credits/);
+  });
+  it("is read from the site only when it says one", async (t) => {
+    let available: unknown;
+    t.mock.method(globalThis, "fetch", async () => Response.json({ available }));
+    const read = (says: unknown) => ((available = says), creditsOf(`0x${"11".repeat(32)}`, "0xAA", "https://testnet.example.com"));
+    assert.deepEqual([await read("12.3"), await read("0")], [12.3, 0]);
+    for (const says of ["", "—", null, "NaN", undefined]) await assert.rejects(read(says), /the site says that it has/);
+  });
+});
+
+describe("what a credit was asked for", () => {
+  it("is the items of the request, and says when it is anything else", () => {
+    const answer = { credit: { id: "0x01", amount: "1", expiresAt: 1, signature: "0x02" }, maxCreditedValue: "1", usdCents: 10 };
+    const items = [{ contractAddress: "0xAA", itemId: "1" }, { contractAddress: "0xAA", itemId: "0" }, { contractAddress: "0xAA", itemId: "1", tradeId: "t" }, { name: "any" }];
+    assert.deepEqual(issued({ items }, answer).items, ["0xaa:1", "0xaa:0", "something else", "something else"]);
+    assert.deepEqual(issued(items[0], answer).items, ["0xaa:1"]);
+  });
+});
+
+describe("how a purchase with Credits ended", () => {
+  const [item, SALT, HASH] = [{ contract: "0xAA", itemId: "1" }, `0x${"0a".repeat(32)}`, `0x${"12".repeat(32)}`] as const;
+  const line = (o: Partial<CreditsPurchase> = {}): CreditsPurchase => ({ id: "1", salt: SALT, contractAddress: "0xaa", itemId: "1", status: "SETTLED", txHash: HASH, ...o });
+  const [spent, back] = [{ had: 20, left: 14, price: 6 }, { had: 20, left: 20, price: 6 }];
+  const minted = [{ hash: HASH }];
+  it("is known once nothing of that credit is pending, whatever became of others", () => {
+    const other = line({ id: "2", salt: `0x${"0b".repeat(32)}`, status: "EXPIRED" });
+    assert.deepEqual([endOf([other], SALT), endOf([other, line({ status: "PENDING" })], SALT), endOf([other, line({ salt: SALT.toUpperCase().replace("0X", "0x") })], SALT)?.length], [undefined, undefined, 1]);
+  });
+  it("isn't waited for once the site says something else of it", () => assert.equal(endOf([line({ status: undefined as never })], SALT)?.length, 1));
+  it("is with the item and without the Credits, or the other way around", () => {
+    assert.match(settledOrBack([line()], item, minted, spent), /^Spent: from 20 to 14/);
+    assert.match(settledOrBack([line({ status: "EXPIRED", txHash: null })], item, [], back), /^Back: A has its 20 Credits/);
+  });
+  for (const [what, lines, got, credits, says] of [
+    ["another item", [line({ itemId: "2" })], minted, spent, /which was of item 1/],
+    ["an item of another collection", [line({ contractAddress: "0xbb" })], minted, spent, /which was of item 1/],
+    ["two purchases", [line(), line({ id: "2" })], minted, spent, /which was of item 1/],
+    ["a mint in another transaction", [line()], [{ hash: `0x${"34".repeat(32)}` }], spent, /another transaction/],
+    ["a mint that the site names no transaction for", [line({ txHash: null })], minted, spent, /another transaction/],
+    ["Credits spent and no item", [line()], [], spent, /A got 0 of the item/],
+    ["an item and no Credits spent", [line()], minted, back, /went from 20 to 20/],
+    ["two of the item", [line()], [...minted, ...minted], spent, /A got 2/],
+    ["Credits given back and the item kept", [line({ status: "EXPIRED" })], minted, back, /says EXPIRED, A got 1/],
+    ["Credits not given back", [line({ status: "EXPIRED" })], [], spent, /says EXPIRED/],
+    ["no status, and nothing moved", [line({ status: undefined as never })], [], back, /“undefined” of this purchase/],
+    ["a status that nobody knows, and nothing moved", [line({ status: "RETIRED" as never })], [], back, /“RETIRED” of this purchase/],
+    ["a price that can't be read", [line()], minted, { ...spent, price: NaN }, /no amount of Credits/],
+    ["a balance that can't be read", [line({ status: "EXPIRED" })], [], { ...back, left: NaN }, /no amount of Credits/],
+  ] as const) it(`fails with ${what}`, () => assert.throws(() => settledOrBack([...lines], item, [...got] as never, credits), says));
 });

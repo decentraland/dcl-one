@@ -15,8 +15,9 @@ the cells both logs have (or every cell of one log), it prints:
   jump apex error            sum of `peak`, cm (a cell without a jump adds nothing)
   glide_n2, jog_n4           position P95 of those two cells, cm
 
-Positions are taken at the cell's one best shift (`pos p95 at the latency`; a rig that prints no
-such field reports `pos p50/p95/max` at that shift), so two receivers compare on the same measure.
+Positions and jerks are taken at the cell's one best shift (`pos p95 at the latency`, `jerks N (M
+at the latency)`; a rig that prints no such field reports `pos p50/p95/max` and `jerks N` at that
+shift), so two receivers compare on the same measure.
 `peak` is what the rig prints: at its best shift before the rig measured peaks at the observer's
 playhead, at the playhead since.
 """
@@ -30,6 +31,7 @@ POS = re.compile(r"pos p50/p95/max [-\d.NaN]+/(?P<v>[-\d.NaN]+)/[-\d.NaN]+ cm")
 POS_AT_L = re.compile(r"pos p95 at the latency (?P<v>[-\d.NaN]+) cm")
 PEAK = re.compile(r"peak (?P<v>[-\d.NaN]+) cm")
 JERKS = re.compile(r"jerks (?P<v>\d+)")
+JERKS_AT_L = re.compile(r"jerks \d+ \((?P<v>\d+) at the latency\)")
 # With --test-threads=1, libtest prints `test <name> ... ` and the test's first output on one line.
 LIBTEST = re.compile(r"^test \S+ \.\.\. (?=cell )")
 CELLS = ("glide_n2", "jog_n4")
@@ -54,7 +56,8 @@ def parse(path):
             report = line.rsplit(" | ", 1)[-1]
             pos = POS_AT_L.search(report) or POS.search(report)
             out[name] = {"past": number(PAST.search(report)), "pos": number(pos),
-                         "peak": number(PEAK.search(report)), "jerks": number(JERKS.search(report))}
+                         "peak": number(PEAK.search(report)),
+                         "jerks": number(JERKS_AT_L.search(report) or JERKS.search(report))}
     if not out:
         raise SystemExit(f"{path}: no `cell` lines (run the tests with --nocapture)")
     return out

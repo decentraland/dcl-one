@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeAbiParameters, encodeEventTopics, erc20Abi, erc721Abi, zeroAddress, type Hex, type TransactionReceipt } from "viem";
-import { issued, mintsIn, saleIn } from "./chain.mts";
+import { issued, mintsAfter, mintsIn, saleIn } from "./chain.mts";
 import { AMOY_MANA } from "./contracts.mts";
 
 const [A, B, FEES, COLLECTION, OTHER] = ["a", "b", "f", "c", "d"].map((c) => `0x${c.repeat(40)}` as Hex) as [Hex, Hex, Hex, Hex, Hex];
@@ -20,6 +20,16 @@ describe("mintsIn", () => {
     assert.deepEqual(mintsIn([receipt(nft(COLLECTION, B, A, 1n), nft(COLLECTION, zeroAddress, B, 2n), nft(OTHER, zeroAddress, A, 3n))], COLLECTION, A), []));
 });
 
+describe("mintsAfter", () => {
+  it("asks for what the buyer got of the collection past a block, and reads it as a receipt's", async () => {
+    let asked: object | undefined;
+    const getContractEvents = async (q: object) => ((asked = q), receipt(nft(COLLECTION, zeroAddress, A, TOKEN), nft(COLLECTION, B, A, 1n)).logs);
+    assert.deepEqual((await mintsAfter({ getContractEvents } as never, COLLECTION, A, 9n)).map((t) => [t.itemId, t.hash]), [["2", HASH]]);
+    const { address, args, fromBlock } = asked as { address: string; args: object; fromBlock: bigint };
+    assert.deepEqual([address, args, fromBlock], [COLLECTION, { from: zeroAddress, to: A }, 10n]);
+  });
+});
+
 describe("issued", () => {
   it("is the number the Shop shows, and the item", () => assert.deepEqual([issued({ contract: COLLECTION, tokenId: String(TOKEN) }), issued({ contract: COLLECTION, tokenId: "15" })], ["#7 of item 2", "#15 of item 0"]));
 });
@@ -27,7 +37,9 @@ describe("issued", () => {
 describe("saleIn", () => {
   const token = { contract: COLLECTION, tokenId: "7" };
   it("adds up all the buyer paid and what reached the seller", () =>
-    assert.deepEqual(saleIn([receipt(mana(B, A, 975n), mana(B, FEES, 25n), nft(COLLECTION, A, B, 7n))], token, A, B), { hash: HASH, paid: 1000n, received: 975n }));
+    assert.deepEqual(saleIn([receipt(mana(B, A, 975n), mana(B, FEES, 25n), nft(COLLECTION, A, B, 7n))], token, A, B, AMOY_MANA), { hash: HASH, paid: 1000n, received: 975n }));
   it("is nothing for another token, or one that went the other way", () =>
-    assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 8n)), receipt(nft(COLLECTION, B, A, 7n))], token, A, B), undefined));
+    assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 8n)), receipt(nft(COLLECTION, B, A, 7n))], token, A, B, AMOY_MANA), undefined));
+  it("counts no other contract's amounts as MANA", () =>
+    assert.equal(saleIn([receipt(mana(B, A, 975n), nft(COLLECTION, A, B, 7n))], token, A, B, OTHER as Hex)?.paid ?? 0n, 0n));
 });

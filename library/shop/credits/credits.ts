@@ -341,19 +341,18 @@ export async function fetchUserPurchases(
 }
 
 /**
- * Pack-order statuses accepted by Shop. In order status reads, Catalyst uses `processing`
- * for unsettled orders, including unpaid ones. `initiated` remains payable. A provider returning
- * `crediting` has confirmed payment and is still granting Credits. `credited`, `failed`, and
- * `abandoned` end the order.
+ * An order's status in the buyer's list. `initiated`: no payment recorded, its checkout may still be open. `processing`: the
+ * payment is on its way. `crediting`: paid, a provider is still granting the Credits. `reversed`: the payment went back, by a
+ * refund or a dispute, whole or in part. The read of one order (`pollCreditGrant`) says `processing` for an unpaid one too.
  */
-export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "failed" | "abandoned";
+export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "reversed" | "partially_reversed" | "failed" | "abandoned";
 
 export type CreditOrder = { id: string; credits: number; usdCents: number; status: CreditOrderStatus; createdAt: number };
 
 /** A seller payout row the credit-orders endpoint may carry; the unified Shop pays no resale proceeds in credits, so it is only read. */
 export type Payout = { txHash?: string; credits?: number; status?: string; availableAt?: number };
 
-const ORDER_STATUSES: readonly CreditOrderStatus[] = ["initiated", "processing", "crediting", "credited", "failed", "abandoned"];
+const ORDER_STATUSES: readonly CreditOrderStatus[] = ["initiated", "processing", "crediting", "credited", "reversed", "partially_reversed", "failed", "abandoned"];
 
 export function decodeCreditOrder(v: unknown): CreditOrder | null {
   const o = obj(v);
@@ -363,8 +362,10 @@ export function decodeCreditOrder(v: unknown): CreditOrder | null {
 }
 
 /** A credit order's status in the Activity pill's vocabulary. */
-export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING" | "UNFINISHED" | "FAILED" {
+export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING" | "UNFINISHED" | "FAILED" | "REVERSED" | "PARTLY_REVERSED" {
   if (status === "credited") return "SETTLED";
+  if (status === "reversed") return "REVERSED";
+  if (status === "partially_reversed") return "PARTLY_REVERSED";
   if (status === "failed" || status === "abandoned") return "FAILED";
   if (status === "initiated") return "UNFINISHED";
   return "PENDING";
@@ -399,8 +400,8 @@ export async function cancelCreditOrder(orderId: string, client: ShopClient): Pr
   }
 }
 
-/** Four different things to SAY about reopening a checkout, never collapsed into one. */
-export type ResumeResult = { kind: "url"; url: string } | { kind: "expired" } | { kind: "paid" } | { kind: "unavailable" };
+/** Six different things to SAY about reopening a checkout, never collapsed into one. */
+export type ResumeResult = { kind: "url"; url: string } | { kind: "expired" } | { kind: "paid" } | { kind: "processing" } | { kind: "failed" } | { kind: "unavailable" };
 
 /** Reopen a pack checkout the buyer left, or say why it cannot be (the 409 body carries the order's status). */
 export async function resumeCreditOrder(orderId: string, client: ShopClient): Promise<ResumeResult> {
@@ -411,9 +412,10 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
     if (!isShopApiError(e) || (e as ShopApiError).status !== 409) return { kind: "unavailable" };
     const status = obj((e as ShopApiError).body)?.status;
     if (status === "crediting" || status === "credited") return { kind: "paid" };
-    // A provider can complete the checkout while its payment is still processing.
-    if (status === "processing") return { kind: "unavailable" };
-    return typeof status === "string" && status ? { kind: "expired" } : { kind: "unavailable" };
+    // The checkout is complete, and its payment not confirmed yet.
+    if (status === "processing") return { kind: "processing" };
+    if (status === "failed") return { kind: "failed" };
+    return status === "abandoned" ? { kind: "expired" } : { kind: "unavailable" };
   }
 }
 

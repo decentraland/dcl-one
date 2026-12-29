@@ -1,8 +1,9 @@
 // The item page's activity, drawn as the design system's pdp-activity (an item's listings, owners and offers in one
 // block of tabs, each sorted from a dropdown, five rows a page with a "Showing" summary and the pagination; on a phone
-// every row is a stacked card) and pdp-sales-table (the latest sales). The caller reads the data, sorts and pages it,
+// every row is a stacked card) and pdp-sales-table (the latest sales). The caller requests one ordered page
 // and hands over the rows, its routes and its router's link.
 import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
@@ -12,7 +13,7 @@ import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
-import { GeneralRightArrow } from '../../foundations/icons/general'
+import { GeneralRightArrow, GeneralSale } from '../../foundations/icons/general'
 import { GeneralUser } from '../../foundations/icon-additions'
 import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -90,15 +91,25 @@ export function ShopActivityFooter({
   label,
   previousLabel = pdpText('activity.previous'),
   nextLabel = pdpText('activity.next'),
-  pageSize = SHOP_ACTIVITY_PAGE
-}: Paging & { label: string; previousLabel?: string; nextLabel?: string; pageSize?: number }) {
+  pageSize = SHOP_ACTIVITY_PAGE,
+  showRange = true
+}: Paging & {
+  label: string
+  previousLabel?: string
+  nextLabel?: string
+  pageSize?: number
+  showRange?: boolean
+}) {
   const count = Math.max(1, Math.ceil(total / pageSize))
   const phone = useMediaQuery(PHONE)
+  if (!showRange && count <= 1) return null
   const from = total === 0 ? 0 : page * pageSize + 1
   const to = Math.min(total, (page + 1) * pageSize)
   return (
     <div className={styles.footer}>
-      <p className={styles.summary}>{pdpText('activity.showing', { from, to, total })}</p>
+      {showRange ? (
+        <p className={styles.summary}>{pdpText('activity.showing', { from, to, total })}</p>
+      ) : null}
       {count > 1 ? (
         <Pager
           variant="catalogue"
@@ -225,6 +236,8 @@ function Panel({
   action = false,
   chevron = false,
   loading = false,
+  listingPage = false,
+  unavailable = false,
   empty,
   notice,
   footer,
@@ -236,17 +249,29 @@ function Panel({
   header: string[] | null
   action?: boolean
   chevron?: boolean
-  /** Its reads haven't answered: placeholder rows, no summary (never "Showing 0-0 of 0"). */
+  /** Until the read answers, keep a known listing total and show placeholders. */
   loading?: boolean
+  listingPage?: boolean
+  unavailable?: boolean
   empty: ReactNode
   /** Above the rows: a read that failed while others answered. */
   notice?: ReactNode
   footer: ReactNode
   children: ReactNode
 }) {
+  const sortSlot = <div className={styles.sortSlot}>{sort}</div>
+  if (unavailable) {
+    return (
+      <>
+        {sortSlot}
+        {notice}
+        {footer}
+      </>
+    )
+  }
   return (
     <>
-      <div className={styles.sortSlot}>{sort}</div>
+      {sortSlot}
       {empty ?? (
         <>
           {notice}
@@ -271,13 +296,13 @@ function Panel({
               {loading
                 ? Array.from({ length: SHOP_ACTIVITY_PAGE }, (_, i) => (
                     <li key={i} className={styles.row} aria-hidden="true" data-testid="activity-placeholder">
-                      <Skeleton tone="neutral" className={styles.placeholder} />
+                      <Skeleton tone={listingPage ? undefined : 'neutral'} className={styles.placeholder} />
                     </li>
                   ))
                 : children}
             </ul>
           </div>
-          {loading ? null : footer}
+          {loading && !listingPage ? null : footer}
         </>
       )}
     </>
@@ -305,12 +330,17 @@ function ActivityFailed({
   testId?: string
 }) {
   return (
-    <p className={styles.failed} role="alert" data-testid={testId}>
-      {message}{' '}
-      <button type="button" className={styles.retry} onClick={onRetry}>
-        {t('loadMore.retry')}
-      </button>
-    </p>
+    <Alert
+      tone="error"
+      data-testid={testId}
+      actions={
+        <Button variant="secondary" size="sm" onClick={onRetry}>
+          {t('loadMore.retry')}
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
   )
 }
 
@@ -346,11 +376,14 @@ export function ShopActivityListings({
     network: ShopActivityNetwork
     onNavigate?(href: string): void
   }) {
-  // Figma's phone Buy is a label alone; the desktop one leads with the sale glyph.
+  // Figma's phone Buy is a label alone; the desktop one leads with the price tag (`general/sale`).
   const phone = useMediaQuery(PHONE)
+  const unavailable = Boolean(failed && rows.length === 0)
   return (
     <Panel
+      unavailable={unavailable}
       label={pdpText('activity.listings')}
+      listingPage
       loading={!loaded && !failed && rows.length === 0}
       sort={
         <SortDropdown
@@ -368,9 +401,7 @@ export function ShopActivityListings({
       ]}
       action
       empty={
-        failed && rows.length === 0 ? (
-          <ActivityFailed onRetry={failed.onRetry} />
-        ) : loaded && total === 0 ? (
+        !failed && loaded && total === 0 ? (
           <EmptyState
             variant="inline"
             size="lg"
@@ -382,18 +413,24 @@ export function ShopActivityListings({
           />
         ) : null
       }
-      // One read failed and another answered: its rows show, and the notice says some may be missing (the failed one
-      // may hold the cheapest copy).
       notice={
-        failed && rows.length > 0 ? (
+        failed ? (
           <ActivityFailed
             onRetry={failed.onRetry}
-            message={failed.message ?? pdpText('activity.someListingsMissing')}
+            message={failed.message ?? (rows.length ? pdpText('activity.someListingsMissing') : t('history.loadError'))}
           />
         ) : null
       }
       footer={
-        <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.listings')} />
+        total > 0 ? (
+          <ShopActivityFooter
+            page={page}
+            total={total}
+            onPage={onPage}
+            showRange={!unavailable}
+            label={pdpText('activity.listings')}
+          />
+        ) : null
       }
     >
       {rows.map((r) => (
@@ -428,7 +465,7 @@ export function ShopActivityListings({
                 size="sm"
                 className={styles.buy}
                 href={r.href}
-                startIcon={phone ? undefined : <ShopSale size={16} aria-hidden="true" />}
+                startIcon={phone ? undefined : <GeneralSale size={16} aria-hidden="true" />}
                 data-testid="activity-buy"
                 onClick={follow(r.href, onNavigate)}
               >
