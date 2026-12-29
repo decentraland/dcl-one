@@ -124,6 +124,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
     );
   if (screen) return screen;
 
+  // The marketplace holds it no more, and the read of how its removal ended got no answer.
+  const untold = unheld && !!removal && !view.review && !view.busy && view.funds !== "checking";
   const changed: Block = { text: <>We couldn&apos;t match the listing of {named} to the one shown here, so nothing was sent. Open it again to see how it is now.</> };
   const block: Block | null = !capable
     ? { text: <>Removing listings from this account isn&apos;t available right now.</> }
@@ -131,8 +133,8 @@ export function RemoveEthereumListing({ token, keep, onClose, env }: { token: To
       ? { text: <>You don&apos;t own {named}, so you can&apos;t remove its listing.</> }
       : gone || (unheld && (!removal || view.review)) || (listing && !reviewed)
         ? changed
-        : book.isError || prepared.kind === "unread"
-          ? { text: "We couldn't verify your active listings.", action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton> }
+        : book.isError || prepared.kind === "unread" || untold
+          ? { text: "We couldn't verify your active listings.", action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : untold ? void view.refresh() : again())}>Try again</DialogButton> }
           : book.isSuccess && orders.length === 0
             ? { text: <>{named} isn&apos;t for sale.</> }
             : null;

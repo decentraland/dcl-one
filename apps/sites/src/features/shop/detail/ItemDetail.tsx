@@ -877,8 +877,8 @@ export default function ItemDetail() {
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum from a web3 wallet or, with the
-  // switch, from an email account's own address; selling, editing and taking a listing down are a web3 wallet's, and an
-  // email account's where it may trade (`emailTrades`).
+  // switch, from an email account's own address; selling and editing are a web3 wallet's, and an email account's where it
+  // may trade (`emailTrades`).
   const transfersByEmail = byEmail && current.chainId === landChainId() && isSendable(contractAddress, current.chainId);
   const canTransfer = marketplaceWeb3 || (marketplacePublic && (transfersByEmail || relayedTransfer({ chainId: current.chainId, category: current.category })));
   const canReprice = !reported && (marketplaceWeb3 || emailTrades);
