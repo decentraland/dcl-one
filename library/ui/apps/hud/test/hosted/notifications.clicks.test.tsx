@@ -78,6 +78,7 @@ describe('notifications panel clicks', () => {
           notifications={panel({
             list: [
               notice('bad', 'events_started', { title: 'Odd party started', link: `${link}&realm=https%3A%2F%2Fevil.example`, world: true }),
+              notice('unnamed', 'events_started', { title: 'Unnamed party started', link, world: true }),
               notice('w', 'events_started', { title: 'World party started', link: `${link}&realm=party.dcl.eth`, world: true })
             ]
           })}
@@ -88,7 +89,9 @@ describe('notifications panel clicks', () => {
       </>
     )
     await userEvent.click(screen.getByRole('button', { name: /Odd party started/ }))
-    expect(screen.getByText('This event’s world cannot be reached.')).toBeInTheDocument()
+    expect(screen.getAllByText('This event’s world cannot be reached.')).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: /Unnamed party started/ }))
+    expect(screen.getAllByText('This event’s world cannot be reached.')).toHaveLength(2)
     expect(map.changeRealm).not.toHaveBeenCalled()
     expect(map.teleportToPlace).not.toHaveBeenCalled()
     expect(closeAllPanels).not.toHaveBeenCalled()
