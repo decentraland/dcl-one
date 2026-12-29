@@ -1272,6 +1272,33 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         (Some(3), Some("primary"), Some("male"))
     );
     assert!(listing["coupon"].is_null() && listing["compareAtCredits"].is_null());
+    // Each feed's row tells a smart wearable from another.
+    for (item_type, smart) in [("smart_wearable_v1", true), ("wearable_v2", false)] {
+        sqlx::query(
+            "UPDATE shop.items SET item_type = $1 WHERE contract_address = $2 AND item_id = 1",
+        )
+        .bind(item_type)
+        .bind(&c1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for feed in [
+            "/v3/catalog/shop?",
+            "/v3/catalog/unified?",
+            "/v3/catalog/unified?groupBy=item&",
+        ] {
+            let filter = if smart { "&isSmart=true" } else { "" };
+            let uri = format!("{feed}contractAddress={c1}&itemId=1&source=native{filter}");
+            let (status, body) = get(app(), &uri).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let row = &body["data"][0];
+            assert_eq!(
+                (row["itemId"].as_str(), row["isSmart"].as_bool()),
+                (Some("1"), Some(smart)),
+                "{uri}: {body}"
+            );
+        }
+    }
     // `creator` takes a comma-separated list, any of which matches, in any case (the Shop's creators filter).
     let stranger = "0x00000000000000000000000000000000000000aa";
     for feed in ["/v3/catalog/shop?", "/v3/catalog/unified?groupBy=item&"] {
