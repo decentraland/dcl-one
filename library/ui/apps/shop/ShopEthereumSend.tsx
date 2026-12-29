@@ -11,7 +11,7 @@ import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
-import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, youHave, type ShopEthereumUsd } from './shopEthereumFunds'
 import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import { BLOCKED, type ShopEthereumItem, type ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
@@ -630,8 +630,9 @@ function Body({
     const half = state.steps.some(isHalfDone)
     const sentSome = half || state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
-    const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
+    // From the about figure as it reads (rounded up), so the two never read cents apart.
+    const feeUsd = formatUsdAbout(shown.likelyWei, usd?.eth)
     const short = state.ethBalance < state.fee.max
     // Behind another send of the account's: nothing else goes until it ends, and confirming would only meet it.
     const waitFirst = waits && !reported && !changed && onCheckAgain ? onCheckAgain : null
@@ -661,7 +662,8 @@ function Body({
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
-                up to {shown.max} · you have {shown.held}
+                up to {shown.max}
+                {youHave(shown.held)}
               </span>
             </dd>
           </div>
