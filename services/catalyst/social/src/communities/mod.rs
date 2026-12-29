@@ -506,6 +506,7 @@ impl State {
 
     /// Attaches the node's DCL NAME source (selected once, by the shop).
     pub fn set_name_authority(&self, names: Arc<dyn crate::chain_index::names::NameAuthority>) {
+        self.profiles.registry().set_names(names.clone());
         let _ = self.name_authority.set(names);
     }
 

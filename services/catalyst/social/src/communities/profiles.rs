@@ -6,12 +6,16 @@
 //! SQL registry cache with the source600-second key lifetime. Public profile
 //! identity is separate from requested actor/authentication. Batch decoration
 //! can omit unavailable data; single owner lookups preserve source errors.
+//! A profile on the content denylist shows no name or picture of its own, and
+//! `hasClaimedName` holds only while the wallet holds the NAME, as the lambdas answer.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
 use sqlx::PgPool;
+
+use crate::chain_index::names::{NameAuthority, Purpose};
 
 /// A profile's `nameColor` as production writes it: upstream passes any
 /// truthy value through as stored (`src/logic/profiles.ts` at `fb3dcb8`,
@@ -200,6 +204,25 @@ pub struct RegistryProfile {
     pub name_color: Option<serde_json::Value>,
 }
 
+impl RegistryProfile {
+    /// A wallet whose profile the node withholds: named by its address, so a list still tells who it is.
+    fn withheld(wallet: &str) -> Self {
+        Self {
+            address: wallet.to_owned(),
+            name: wallet.to_owned(),
+            profile_picture_url: String::new(),
+            has_claimed_name: false,
+            name_color: None,
+        }
+    }
+}
+
+/// A profile read now, and whether it may be kept: not while the NAME source can't tell its claimed name.
+struct Fresh {
+    profile: RegistryProfile,
+    keep: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error(transparent)]
@@ -211,7 +234,8 @@ pub enum RegistryError {
 }
 
 const PROFILE_SQL: &str = "\
-    SELECT ap.pointer, d.entity_id, d.entity_metadata::jsonb #> '{v,avatars,0}' AS avatar \
+    SELECT ap.pointer, d.entity_id, d.entity_metadata::jsonb #> '{v,avatars,0}' AS avatar, \
+      EXISTS (SELECT 1 FROM content.denylist l WHERE l.id = d.entity_id) AS denied \
     FROM content.active_pointers ap \
     JOIN content.deployments d ON d.entity_id=ap.entity_id \
     WHERE ap.pointer=ANY($1::text[]) AND d.entity_type='profile' \
@@ -221,9 +245,10 @@ const CACHE_WRITE_SQL: &str = "INSERT INTO social.registry_profile_cache(profile
 
 /// Shared source registry cache over the existing pool. Each reader instance
 /// observes the same key/TTL facts; no native content cache is invalidated.
-#[derive(Debug)]
 pub struct RegistryReader {
     pool: Option<PgPool>,
+    /// Who holds a NAME now; a node without one shows `hasClaimedName` as deployed.
+    names: std::sync::OnceLock<Arc<dyn NameAuthority>>,
     /// Derives the picture of a profile that deployed no `face256`.
     faces: Option<FaceUrls>,
     #[cfg(test)]
@@ -233,6 +258,7 @@ impl RegistryReader {
     pub fn new(pool: Option<PgPool>) -> Self {
         Self {
             pool,
+            names: std::sync::OnceLock::new(),
             faces: None,
             #[cfg(test)]
             seen: Default::default(),
@@ -246,8 +272,9 @@ impl RegistryReader {
             ..Self::new(pool)
         }
     }
-    fn reduce(&self, entity_id: &str, avatar: &serde_json::Value) -> Option<RegistryProfile> {
-        reduce_registry_profile(avatar, entity_id, self.faces.as_ref())
+    /// Attaches the node's DCL NAME source (once).
+    pub fn set_names(&self, names: Arc<dyn NameAuthority>) {
+        let _ = self.names.set(names);
     }
     pub fn attached(&self) -> bool {
         self.pool.is_some()
@@ -316,10 +343,8 @@ impl RegistryReader {
             }
         }
     }
-    async fn avatars(
-        &self,
-        keys: &[String],
-    ) -> Result<Vec<(String, String, Option<serde_json::Value>)>, sqlx::Error> {
+    /// The active profiles of `keys`, `None` for one without a usable avatar.
+    async fn fresh(&self, keys: &[String]) -> Result<Vec<(String, Option<Fresh>)>, sqlx::Error> {
         let Some(pool) = &self.pool else {
             return Ok(Vec::new());
         };
@@ -333,39 +358,86 @@ impl RegistryReader {
                 .or_insert_with(|| key.clone());
         }
         let pointers = first_seen(keys.iter().map(|key| key.to_lowercase()));
-        let rows: Vec<(String, String, Option<serde_json::Value>)> = sqlx::query_as(PROFILE_SQL)
-            .bind(&pointers)
-            .fetch_all(pool)
-            .await?;
-        Ok(rows
+        let rows: Vec<(String, String, Option<serde_json::Value>, bool)> =
+            sqlx::query_as(PROFILE_SQL)
+                .bind(&pointers)
+                .fetch_all(pool)
+                .await?;
+        let mut read: Vec<(String, Option<RegistryProfile>)> = rows
             .into_iter()
-            .map(|(pointer, entity_id, avatar)| {
-                (
-                    actors.remove(&pointer).expect("requested pointer"),
-                    entity_id,
-                    avatar,
-                )
+            .map(|(pointer, entity_id, avatar, denied)| {
+                let profile = if denied {
+                    Some(RegistryProfile::withheld(&pointer))
+                } else {
+                    avatar.and_then(|avatar| {
+                        reduce_registry_profile(&avatar, &entity_id, self.faces.as_ref())
+                    })
+                };
+                (pointer, profile)
+            })
+            .collect();
+        let settled = self.settle_claimed_names(&mut read).await;
+        Ok(read
+            .into_iter()
+            .map(|(pointer, profile)| {
+                let fresh = profile.map(|profile| Fresh {
+                    keep: settled || !profile.has_claimed_name,
+                    profile,
+                });
+                (actors.remove(&pointer).expect("requested pointer"), fresh)
             })
             .collect())
+    }
+    /// Keeps `hasClaimedName` only for a wallet that still holds the NAME, as the lambdas answer it.
+    /// `false` while the source can't tell: the flags are then as deployed.
+    async fn settle_claimed_names(&self, read: &mut [(String, Option<RegistryProfile>)]) -> bool {
+        let Some(names) = self.names.get() else {
+            return true;
+        };
+        let claimed = |profile: &Option<RegistryProfile>| {
+            profile.as_ref().is_some_and(|p| p.has_claimed_name)
+        };
+        let wallets: Vec<String> = read
+            .iter()
+            .filter(|(_, profile)| claimed(profile))
+            .map(|(pointer, _)| pointer.clone())
+            .collect();
+        if wallets.is_empty() {
+            return true;
+        }
+        let owned = match names.owned_names_of(&wallets, Purpose::Display).await {
+            Ok(answer) => answer.value,
+            Err(error) => {
+                tracing::warn!(%error, "claimed names shown as deployed: the NAME source can't tell");
+                return false;
+            }
+        };
+        for (pointer, profile) in read {
+            if let Some(profile) = profile.as_mut().filter(|p| p.has_claimed_name) {
+                profile.has_claimed_name = owned
+                    .get(pointer.as_str())
+                    .is_some_and(|names| names.iter().any(|owned| owned.name == profile.name));
+            }
+        }
+        true
     }
     pub async fn single(&self, address: &str) -> Result<RegistryProfile, RegistryError> {
         let key = address.to_string();
         if let Some(profile) = self.cached(std::slice::from_ref(&key)).await?.remove(&key) {
             return Ok(profile);
         }
-        let Some((_, entity_id, avatar)) = self
-            .avatars(std::slice::from_ref(&key))
+        let Some((_, fresh)) = self
+            .fresh(std::slice::from_ref(&key))
             .await?
             .into_iter()
             .next()
         else {
             return Err(RegistryError::NotFound(key));
         };
-        let profile = avatar
-            .as_ref()
-            .and_then(|avatar| self.reduce(&entity_id, avatar))
-            .ok_or_else(|| RegistryError::Invalid(key.clone()))?;
-        self.put(&key, &profile).await;
+        let Fresh { profile, keep } = fresh.ok_or_else(|| RegistryError::Invalid(key.clone()))?;
+        if keep {
+            self.put(&key, &profile).await;
+        }
         Ok(profile)
     }
     pub async fn batch(
@@ -391,14 +463,13 @@ impl RegistryReader {
             .collect::<Vec<_>>();
         if !missing.is_empty() {
             let mut to_cache = Vec::new();
-            for (actor, entity_id, avatar) in self.avatars(&missing).await? {
-                let Some(profile) = avatar
-                    .as_ref()
-                    .and_then(|avatar| self.reduce(&entity_id, avatar))
-                else {
+            for (actor, fresh) in self.fresh(&missing).await? {
+                let Some(Fresh { profile, keep }) = fresh else {
                     continue;
                 };
-                to_cache.push((profile.address.clone(), profile.clone()));
+                if keep {
+                    to_cache.push((profile.address.clone(), profile.clone()));
+                }
                 profiles.push((actor, profile));
             }
             self.put_many(&to_cache).await;

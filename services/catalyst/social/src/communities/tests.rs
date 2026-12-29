@@ -41,6 +41,7 @@ mod native_notifications;
 mod owner_parity;
 mod post_create;
 mod post_edit;
+mod profile_rules;
 mod ranking_parity;
 mod referral_errors;
 mod referral_lifecycle;
