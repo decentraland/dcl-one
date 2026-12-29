@@ -96,11 +96,12 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
   if (identitySale(offer) !== offer.sale) {
     flag("saleIdentityMismatch", `a ${offer.sale} ${offer.kind} on a ${offer.asset.token.kind} id is judged as a resale`);
   }
-  // An offer with no MANA settlement (a MANA quote outage) names no call, so the route comes from the server's own
-  // guidance: none for a relayed route, and off Ethereum its gas flag is set only for the buyer's own transaction.
-  const relayedIfUnpriced = offer.eligibility.guidance ? !offer.eligibility.guidance.nativeGasRequired : true;
-  const rule = ruleFor(offer, session, relayedIfUnpriced);
   const server = offer.eligibility;
+  // An offer with no MANA settlement (a MANA quote outage, or MANA not offered) names no call, so the route comes from the
+  // server's own guidance: none for a relayed route, and off Ethereum its gas flag is set only for the buyer's own
+  // transaction. With none, it is relayed where the server offers MANA: a price below the relay's minimum is Credits only.
+  const relayedIfUnpriced = server.guidance ? !server.guidance.nativeGasRequired : server.allowed.includes("mana");
+  const rule = ruleFor(offer, session, relayedIfUnpriced);
   const manaOnly = !rule.allowed.includes("credits");
   const primary = rule.default ?? "mana";
 

@@ -9,6 +9,7 @@ use sqlx::{PgConnection, PgPool, Row as _};
 use std::time::{Duration, Instant};
 
 use super::chain_walk::ChainNet;
+use super::moderation::{Position, shown};
 use super::wire::NftCategory;
 use crate::chain_index::catalogue::{MAX_CLOCK_SKEW, READY_WINDOW, published_sql_on};
 use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
@@ -552,16 +553,17 @@ fn page_sql(wide: bool) -> String {
     let rows = format!(
         "q.seller = {seller} AND q.owner_match AND q.kind_code = ANY ($7::smallint[]){missing}"
     );
+    let tokens = shown(Position::AccountToken);
     bind_scalars(
         &format!(
         "WITH direct AS NOT MATERIALIZED (
            SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.minted
-           FROM shop.account_listing_token q WHERE {rows} AND {direct_sql}),
+           FROM {tokens} q WHERE {rows} AND {direct_sql}),
          custody AS NOT MATERIALIZED (
            SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.minted
            FROM unnest($6::text[]) ck
            -- One primary-key probe per admitted key (OFFSET 0 keeps it per key).
-           CROSS JOIN LATERAL (SELECT r.* FROM shop.account_listing_token r
+           CROSS JOIN LATERAL (SELECT r.* FROM {tokens} r
                WHERE (r.seller, r.network, r.contract, r.token_id, r.kind)
                    = ({venue}, 'ethereum', split_part(ck, '-', 1), split_part(ck, '-', 2)::numeric, 'land')
                OFFSET 0) q
@@ -577,7 +579,7 @@ fn page_sql(wide: bool) -> String {
              SELECT 1 FROM (
                SELECT q.seller, q.chain_id, q.contract_key, q.token_id, {legacy} AS legacy_ok, {v3_base} AS v3_base,
                       {witness} AS witness
-               FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
+               FROM {tokens} q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
              WHERE q.legacy_ok OR (q.v3_base AND (q.witness OR {probe}))
              UNION ALL SELECT 1 FROM custody) u LIMIT {limit}) x)
          SELECT total.n AS total, p.chain_id::bigint AS chain_id,
@@ -723,7 +725,7 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool, category: Option<NftCateg
                SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted FROM (
                  SELECT q.seller, q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted{key},
                         {legacy} AS legacy_ok, {v3_base} AS v3_base, {below}
-                 FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
+                 FROM {tokens} q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
                WHERE (q.legacy_ok OR (q.v3_base AND ({above} OR {probe}))){of_category}),
              page AS (
                SELECT * FROM listed q
@@ -739,6 +741,7 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool, category: Option<NftCateg
                           AND s.token_id = p.token_id AND s.kind = 'order_successful') END AS legacy_sold_at
              FROM total LEFT JOIN page p ON true
              ORDER BY p.minted DESC NULLS LAST, p.contract_key, p.token_id, p.chain_id, p.kind_code",
+            tokens = shown(Position::AccountToken),
             legacy = direct.legacy,
             v3_base = direct.v3_base,
             probe = direct.probe,
@@ -1030,7 +1033,7 @@ pub(super) async fn trade_orders(
                 (extract(epoch FROM w.expires_at) * 1000)::bigint AS expires_at, upper(w.network) AS network,
                 w.chain_id::bigint AS chain_id, mod(w.token_id, {shift}::numeric)::text AS issued_id
          FROM wanted k CROSS JOIN sc
-         CROSS JOIN LATERAL (SELECT t.* FROM shop.account_listing_token t
+         CROSS JOIN LATERAL (SELECT t.* FROM {tokens} t
              WHERE (t.seller, t.network, t.contract, t.token_id) = (shop.account_listing_address(k.owner), k.net, k.addr, k.tok::numeric)
              ORDER BY t.kind LIMIT 1) q
          -- The owner's index bumps on the row's network, read only while its cursor is not caught up.
@@ -1047,6 +1050,7 @@ pub(super) async fn trade_orders(
                AND {live}
              ORDER BY o.created_at DESC, o.trade_id::text, o.amount, o.beneficiary LIMIT 1) w
          WHERE {backing}",
+        tokens = shown(Position::AccountToken),
         shift = super::catalog::ITEM_ID_SHIFT,
         caught = by_chain("c_eth", "c_matic"),
         t_fold = by_chain("t_eth", "t_matic"),
@@ -1645,7 +1649,9 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             );
         }
         Switch::Serve if rebuild || !serving => {
-            if let Some(difference) = parity(state, epoch).await? {
+            // Every position is compared, those on a flagged asset too.
+            let compared = super::moderation::own(parity(state, epoch));
+            if let Some(difference) = compared.await? {
                 tracing::warn!(epoch, %difference, "the Account listing rows differ from the exact reader; not serving them");
                 bail!(
                     "the Account listing rows of epoch {epoch} differ from the exact reader: {difference}"

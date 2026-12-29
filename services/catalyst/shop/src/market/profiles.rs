@@ -15,12 +15,13 @@
 //! than serving cosmetics nobody proved or stripping items their owners
 //! hold: `POST /lambdas/profiles` answers `[]`, `GET /lambdas/profiles/:id`
 //! 404 and `GET /lambdas/profile/:id` an empty profile, each failure counted
-//! in `profiles_lookup_failures_total`. Two exceptions: a linked
-//! third-party item whose chain read failed leaves out only that profile's
-//! linked items, and while the nft walk holds its fold for a collection it
-//! took in late (`nft_index`), that collection's items are left out until
-//! its backfill folds, within `READY_WINDOW`; past it the reads fail as
-//! above.
+//! in `profiles_lookup_failures_total`. Two exceptions: a profile whose linked
+//! third-party items the chain did not answer for keeps those its deployment
+//! was checked for, not cached and counted, since a client that saved it
+//! without them would remove them for good; and while the nft walk holds its
+//! fold for a collection it took in late (`nft_index`), that collection's items
+//! are left out until its backfill folds, within `READY_WINDOW`; past it the
+//! reads fail as above.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.
@@ -81,9 +82,11 @@ fn is_default_pointer(address: &str) -> bool {
 /// one `POST /entities/active` a read-through node sends upstream.
 pub(super) const PROFILE_LOOKUP_CHUNK: usize = 1000;
 
-/// Counts profile answers that left something out because a lookup layer
-/// failed, by `route` and `layer` (`entities`, `ownership`). The Registry
-/// and Lambdas can use their normal response statuses for these failures.
+/// Counts profile answers a failed lookup layer changed, by `route` and
+/// `layer`: `entities` and `ownership` leave profiles out; `linked_items`
+/// (route `profiles`, every reader of processed profiles) serves one
+/// profile's linked items unchecked. The Registry and Lambdas can use their
+/// normal response statuses for these failures.
 pub(super) const PROFILE_LOOKUP_FAILURES: &str = "profiles_lookup_failures_total";
 const LOOKUP_FAILURE_COUNTER: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
     PROFILE_LOOKUP_FAILURES,
@@ -466,17 +469,26 @@ pub async fn process_profiles_positional(
     Ok(process_profiles_observed(state, entities)
         .await?
         .into_iter()
-        .map(|(profile, _)| profile)
+        .map(|processed| processed.profile)
         .collect())
 }
 
-/// [`process_profiles_positional`], each profile with the publications its
-/// chunk's ownership read observed (`None`: the chunk named no on-chain
-/// item, so nothing was read and the profile does not depend on the index).
+struct Processed {
+    profile: Option<Value>,
+    /// The publications the chunk's ownership read observed (`None`: the
+    /// chunk named no on-chain item, so nothing was read and the profile does
+    /// not depend on the index).
+    observed: Option<owned_items::Publications>,
+    /// The check of its linked items failed: they are as deployed, and the
+    /// profile is not to be cached.
+    unchecked: bool,
+}
+
+/// [`process_profiles_positional`], each profile with what its reads observed.
 async fn process_profiles_observed(
     state: &MarketplaceState,
     entities: &[Value],
-) -> Result<Vec<(Option<Value>, Option<owned_items::Publications>)>, String> {
+) -> Result<Vec<Processed>, String> {
     let collections = owned_items::walks_here(state);
     let index_names = names_from_index(state);
     state.warm_faces(
@@ -507,27 +519,26 @@ async fn process_profiles_observed(
         let mut owned: HashMap<String, OwnedTokens> = HashMap::new();
         let mut observed: Option<owned_items::Publications> = None;
         let mut names_by_address: HashMap<String, Vec<String>> = HashMap::new();
-        let mut third_party_by_address: HashMap<String, Vec<String>> = HashMap::new();
+        let mut third_party_by_address: HashMap<String, (Vec<String>, bool)> = HashMap::new();
         if !addresses.is_empty() {
-            // A profile whose linked items could not be checked keeps none
-            // of them; the others in the batch are unaffected.
+            // A profile keeps the linked items the chain did not answer for;
+            // the others in the batch are unaffected.
             let third_party_futs = addresses.iter().zip(&worn).map(|(a, worn)| async move {
-                let kept = if collections {
-                    third_party::sanitize_third_party_urns(state, a, worn)
-                        .await
-                        .unwrap_or_else(|e| {
-                            tracing::warn!(error = %e, address = %a, "profiles: third-party items could not be checked; leaving them out");
-                            Vec::new()
-                        })
-                } else {
-                    Vec::new()
-                };
-                (a.clone(), kept)
+                if !collections {
+                    return Ok::<_, String>((a.clone(), (Vec::new(), false)));
+                }
+                let shown = third_party::Unchecked::Shown;
+                let checked = third_party::sanitize_third_party_urns(state, a, worn, shown).await?;
+                if let Some(error) = &checked.unanswered {
+                    tracing::warn!(%error, address = %a, "profiles: linked items could not be checked; serving them as deployed");
+                    count_lookup_failure("profiles", "linked_items");
+                }
+                Ok((a.clone(), (checked.kept, checked.unanswered.is_some())))
             });
             // Collected first: a stream over the closure itself is not
             // `Send` for every lifetime the router asks of it.
             let third_party_futs: Vec<_> = third_party_futs.collect();
-            use futures::stream::StreamExt;
+            use futures::stream::{StreamExt, TryStreamExt};
             let (owned_res, names, third_party) = tokio::join!(
                 async {
                     if index_names {
@@ -560,7 +571,7 @@ async fn process_profiles_observed(
                 authority_names(state, &addresses),
                 futures::stream::iter(third_party_futs)
                     .buffer_unordered(THIRD_PARTY_CONCURRENCY)
-                    .collect::<HashMap<String, Vec<String>>>()
+                    .try_collect::<HashMap<String, (Vec<String>, bool)>>()
             );
             #[cfg(test)]
             state.test_hold_after_ownership().await;
@@ -581,7 +592,7 @@ async fn process_profiles_observed(
                     }
                 }
             }
-            third_party_by_address = third_party;
+            third_party_by_address = third_party?;
         }
         let nothing = OwnedTokens::new();
         for (address, metadata) in prepared.iter_mut().flatten() {
@@ -600,7 +611,7 @@ async fn process_profiles_observed(
                         avatars,
                         third_party_by_address
                             .get(address.as_str())
-                            .map(Vec::as_slice)
+                            .map(|(kept, _)| kept.as_slice())
                             .unwrap_or(&[]),
                     );
                 }
@@ -614,6 +625,11 @@ async fn process_profiles_observed(
             apply_claimed_name(metadata, names);
         }
         profiles.extend(chunk.iter().zip(prepared).map(|(entity, p)| {
+            let unchecked = p.as_ref().is_some_and(|(address, _)| {
+                third_party_by_address
+                    .get(address.as_str())
+                    .is_some_and(|(_, unchecked)| *unchecked)
+            });
             let profile = p.map(|(_, mut metadata)| {
                 json!({
                     "timestamp": entity.get("timestamp").cloned().unwrap_or(Value::Null),
@@ -624,7 +640,11 @@ async fn process_profiles_observed(
                         .unwrap_or_else(|| json!([])),
                 })
             });
-            (profile, observed)
+            Processed {
+                profile,
+                observed,
+                unchecked,
+            }
         }));
     }
     Ok(profiles)
@@ -689,7 +709,8 @@ pub(super) async fn active_entities(
 /// publications that check observed; one that named no on-chain item, and
 /// an absent pointer, under `looked_up` (the key read before, which they do
 /// not depend on). An entity that came without its metadata is not filed: a
-/// read of fewer ids may bring it.
+/// read of fewer ids may bring it. Nor is a profile whose linked items could
+/// not be checked: the next read checks them again.
 pub(super) async fn process_and_cache_profiles(
     state: &MarketplaceState,
     pointers: &[String],
@@ -716,13 +737,18 @@ async fn process_and_cache_observed(
     let processed = process_profiles_observed(state, entities).await?;
     let mut out = Vec::with_capacity(entities.len());
     let mut filled: HashSet<String> = Default::default();
-    for (entity, (profile, observed)) in entities.iter().zip(processed) {
+    for (entity, processed) in entities.iter().zip(processed) {
+        let Processed {
+            profile,
+            observed,
+            unchecked,
+        } = processed;
         let key = entity_eth_address(entity).unwrap_or_default();
         let profile = profile.unwrap_or(Value::Null);
         let first = !key.is_empty() && filled.insert(key.clone());
         if entity.get("metadata").is_none() {
             tracing::warn!(address = %key, asked = pointers.len(), "a stored profile past its share of the read was left out");
-        } else if first {
+        } else if first && !unchecked {
             state.profile_cache.insert(
                 (key.clone(), observed.unwrap_or(looked_up)),
                 profile.clone(),

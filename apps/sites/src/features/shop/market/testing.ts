@@ -10,7 +10,7 @@ import { noteSent } from "@shop/market/lib/sent";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import type { Bid } from "@shop/market/lib/api";
-import { LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC20_ABI, LEGACY_BID, LEGACY_BID_ABI, LEGACY_MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { setRpcTransport } from "./lib/rpc";
 import { createManaListing, TRADE_ASSET, usdCentsToUsdWei, type TradeCreation, type TradeDeps } from "./lib/trades";
 import type { ReceiptLog } from "./lib/tx";
@@ -100,12 +100,18 @@ export const STALL = Symbol("stall");
 /** `block`: the one the call is asked as of, or null for the newest. */
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[], block: number | null) => unknown };
 
+/** MANA of which everyone holds `holds` and lets any contract take `allows`: plenty of both by default. */
+export function manaStub(holds: () => bigint = () => 10n ** 24n, allows: () => bigint = holds): ContractStub {
+  return { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "balanceOf" ? holds() : fn === "allowance" ? allows() : 0n) };
+}
+
 /**
  * The Bid contract holding a legacy `bid` as its row says, or as `held` changes it: at index 3 of the token's `count` bids (4 by
- * default). A count of 3 or less holds it no more.
+ * default). A count of 3 or less holds it no more. Its bidder can pay it.
  */
 export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; price?: bigint; expiresAt?: bigint; count?: bigint } = {}): Record<string, ContractStub> {
   return {
+    [manaToken(bid.chainId).address]: manaStub(),
     [LEGACY_BID[bid.chainId]!.address]: {
       abi: LEGACY_BID_ABI,
       answer: (fn, args) => {

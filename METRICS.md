@@ -2353,43 +2353,6 @@ The studio and idempotency indexes occupied 13 MB each, the ledger index
 entry, so its cost grows with the ledger; it is an operator route. Write
 costs, production cardinalities and latency are unmeasured.
 
-## Seasonal photo progress
-
-A disposable PostgreSQL 18 fixture with 1,000,000 photo-goal receipts and
-500,000 retained Camera events measured the wallet/season/week `photosTaken`
-query with `EXPLAIN (ANALYZE, BUFFERS)` after `ANALYZE`. Returning two counted
-photos used a parallel sequential scan in 26.199 ms. The partial index on
-`(address, season_id, week_id, ordinal) WHERE outcome = 'counted'` selected an
-index scan in 0.030 ms with five shared-buffer reads. Its measured size was
-67 MB. Including `photo_id` increased it to 82 MB without improving this
-sample's execution time (0.031 ms), so the index has no included columns.
-
-The global oldest-unprocessed-event diagnostic took 182.756 ms with one
-pending event and 173.302 ms with none. Replacing the aggregate with an
-ordered limit still selected a hash anti-join and did not reliably reduce
-the work. The worker samples this diagnostic separately from photo
-processing, at most every five minutes, with a query deadline; diagnostic
-failure does not roll back completed work or prevent that pass's processing.
-
-These are single local samples with synthetic distributions and uncontrolled
-cache state. They establish the selected access path and the cost of the
-diagnostic in that fixture, not production latency, throughput, index write
-cost or capacity.
-
-## Seasonal room goal processing
-
-A local PostgreSQL 17 temporary-table fixture held 200,100 room facts (101
-pending) and 20,000 visits (101 with timers). After `ANALYZE`, `EXPLAIN (ANALYZE,
-BUFFERS)` selected the partial pending index to take 100 facts (0.044 ms), the
-session index to find a matching leave (0.025 ms), and the partial due index
-to take 100 timers (0.032 ms). The pending and due indexes were 16 KiB each,
-and the session index was 26 MiB. In a second fixture with 30,000 event and
-30,000 deployment rows, the webhook venue query used the world index
-(0.076 ms) or the deployment and coordinate indexes (0.173 ms). The partial
-enrollment index returned 100 pending dates from 200,100 login rows in
-0.035 ms. These synthetic queries measured local read paths. Production event
-volume and write cost remain unmeasured.
-
 ## Social notification polling and oversized-event expiry
 
 The explicit `rpc::tests::fanout::notification_and_spill_queries_use_bounded_index_paths`

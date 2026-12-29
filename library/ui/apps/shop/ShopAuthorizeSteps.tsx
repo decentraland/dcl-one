@@ -22,7 +22,8 @@ type PermissionOn = {
 }
 
 /**
- * What Authorize allows. `mana`: up to an exact amount of the account's MANA, for an offer or a purchase. `collection`:
+ * What Authorize allows. `mana`: up to an exact amount of the account's MANA, for an offer or a purchase, or as much as each
+ * later purchase takes, until the account turns it off (`purchases`). `collection`:
  * moving every item of one collection as it is sold, until the account turns it off. `rentals`: the same of its LAND, as
  * somebody rents it. Amounts are whole MANA to show, such as "180".
  */
@@ -34,6 +35,12 @@ export type ShopPermission =
             parts?: { offer: string; others: string }
           }
         | { for: 'purchase' }
+        | {
+            /** `total` is what the purchase under way takes. */
+            for: 'purchases'
+            /** Which one it is, when that purchase needs several contracts authorized. */
+            count?: { number: number; total: number }
+          }
       ))
   | (PermissionOn & {
       of: 'collection'
@@ -70,7 +77,8 @@ export type ShopAuthorizeStepsProps = {
 
 const MANA_USE = {
   offer: { use: 'when a seller accepts your offer', only: 'Only what this offer needs' },
-  purchase: { use: 'for this purchase', only: 'Only what this purchase needs' }
+  purchase: { use: 'for this purchase', only: 'Only what this purchase needs' },
+  purchases: { use: 'when you buy', only: 'Only the first time for this contract' }
 } as const
 
 /** What a sale's or a rental's permission covers: all of it, one of it, and what it is given for the first time. */
@@ -110,8 +118,9 @@ function says(permission: ShopPermission) {
     }
   const { use, only } = MANA_USE[permission.for]
   const parts = permission.for === 'offer' ? permission.parts : undefined
+  const count = permission.for === 'purchases' ? permission.count : undefined
   return {
-    title: 'Authorize MANA',
+    title: count && count.total > 1 ? `Authorize MANA (${count.number} of ${count.total})` : 'Authorize MANA',
     lead: (
       <>
         First, authorize the {contract} on {permission.chain} to use your MANA {use}.{' '}
@@ -171,6 +180,11 @@ export function ShopAuthorizeSteps(props: ShopAuthorizeStepsProps) {
           It covers every {SOLD[props.permission.of === 'rentals' ? props.permission.rents : (props.permission.sells ?? 'collection')].one} in your account,{' '}
           {settings ? <>until you turn it off in {settings}.</> : <>now and later. {kept}</>}{' '}
           {reopens(props.permission)}
+        </Alert>
+      ) : props.permission.for === 'purchases' ? (
+        <Alert tone="info" title={only}>
+          This purchase takes <ShopManaText network={props.permission.network} amount={props.permission.total} />. It stays authorized for later purchases too
+          {settings ? <>, until you turn it off in {settings}.</> : <>. {kept}</>}
         </Alert>
       ) : (
         <Alert tone="info" title={only}>

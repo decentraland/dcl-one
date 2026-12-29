@@ -1,6 +1,6 @@
 // The chat's conversation options and the gallery's photo options for the real-browser test
 // (library/ui/test/hud-menus.browser.build.test.ts): the real Chat, idle-open on Nearby with one line, and the real
-// ReelGrid with one photo. `?view=gallery` draws the grid instead of the chat. Escape stands in for the engine's
+// ReelGrid with one photo. `?view=gallery` draws the grid instead of the chat; `?message=` sets the chat's line. Escape stands in for the engine's
 // Cancel action, which peels the cancel layers; every keydown and keyup (`<key> up`) that reaches the window, as the
 // engine page's forwarding would hear it, is recorded in `window.engineKeys`.
 import { createRoot } from 'react-dom/client'
@@ -28,8 +28,9 @@ window.addEventListener('keyup', (event) => {
   window.engineKeys.push(`${event.key} up`)
 })
 
+const params = new URLSearchParams(location.search)
 const none = (): void => undefined
-const line: ChatLine = { sender: '0xabc', message: 'gm everyone', channel: 'Nearby', messageId: 'm1', id: 1, ts: 1_700_000_000_000 }
+const line: ChatLine = { sender: '0xabc', message: params.get('message') ?? 'gm everyone', channel: 'Nearby', messageId: 'm1', id: 1, ts: 1_700_000_000_000 }
 const chat: ChatState = {
   messages: [line],
   send: none,
@@ -67,7 +68,7 @@ const pixel =
   encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="#888"/></svg>')
 const photo: GalleryPhoto = { id: 'p1', url: pixel, dateTime: '1707000000', isPublic: false }
 
-const view = new URLSearchParams(location.search).get('view')
+const view = params.get('view')
 
 createRoot(document.getElementById('root')!).render(
   <div style={{ position: 'fixed', inset: 0, display: 'flex', alignItems: 'flex-end', gap: 24, padding: 24 }}>
