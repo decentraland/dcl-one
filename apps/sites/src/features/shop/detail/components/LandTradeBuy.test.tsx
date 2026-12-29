@@ -720,10 +720,47 @@ describe("LandTradeBuy from the keyboard and to a screen reader", () => {
     expect(buyTradeWithMana).toHaveBeenCalledOnce();
   });
 
+  it("only an old balance being read again holds Buy", async () => {
+    let answer = () => Promise.resolve();
+    open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    // Old, with nothing reading it: the dialog has been open for a while.
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE * 2n, { updatedAt: Date.now() - 31_000 }));
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-balance")).toHaveTextContent(/\b2\b/));
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    // Fresh, and read again all the same.
+    const again = held<void>();
+    answer = () => again.promise;
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE * 3n));
+    await vi.waitFor(() => expect(screen.getByTestId("land-trade-buy-balance")).toHaveTextContent(/\b3\b/));
+    act(() => void pageQueries!.refetchQueries({ queryKey: stale.balance }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(pageQueries!.isFetching({ queryKey: stale.balance })).toBe(1);
+    expect(screen.getByTestId("order-buy")).toBeEnabled();
+    await act(async () => again.settle());
+  });
+
+  it("an old balance that falls short keeps saying so while it is read again", async () => {
+    let answer = () => Promise.resolve();
+    open({ mana: () => answer() });
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    const again = held<void>();
+    answer = () => again.promise;
+    act(() => void pageQueries!.setQueryData(stale.balance, PRICE / 2n, { updatedAt: Date.now() - 31_000 }));
+    act(() => void pageQueries!.refetchQueries({ queryKey: stale.balance }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(pageQueries!.isFetching({ queryKey: stale.balance })).toBe(1);
+    expect(screen.getByTestId("mana-short")).toHaveTextContent("You have 0.5 MANA on Polygon");
+    expect(screen.getByTestId("order-buy")).toBeDisabled();
+    expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
+    await act(async () => again.settle());
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+  });
+
   it("offline, says at once that the balance can't be read, and reads it once back online", async () => {
     onTestFinished(() => onlineManager.setOnline(true));
     onlineManager.setOnline(false);
-    open({ mana: () => (onlineManager.isOnline() ? Promise.resolve() : Promise.reject(new Error("Failed to fetch"))) });
+    open({ mana: PRICE });
     expect(await screen.findByTestId("mana-unread")).toHaveTextContent("We couldn't read your MANA balance, so this purchase can't start yet.");
     expect(screen.getByTestId("order-buy")).toBeDisabled();
     expect(screen.getByTestId("order-buy")).not.toHaveAttribute("aria-busy", "true");
