@@ -286,7 +286,8 @@ fn player_config_added<T: AVPlayer>(
 }
 
 /// Where a player's volume and panning are decided: its config, the user's streaming setting, its
-/// distance and direction while it is spatial, and silence while the user is outside its scene.
+/// distance and direction while it is spatial, and silence while the user is outside its scene or an
+/// isolated view hides it.
 /// The backend applies them at its output.
 fn update_av_volume<T: AVPlayer>(
     mut av_players: Query<(
@@ -890,7 +891,10 @@ mod snapshot_tests {
 #[cfg(test)]
 mod spatial_tests {
     use super::*;
-    use common::{structs::PrimaryCameraRes, util::AudioReceiver};
+    use common::{
+        structs::{IsolatedView, PrimaryCameraRes},
+        util::AudioReceiver,
+    };
     use dcl_component::{
         proto_components::sdk::components::{PbAudioStream, PbVideoPlayer},
         SceneEntityId,
@@ -1180,6 +1184,19 @@ mod spatial_tests {
             ),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn a_player_out_of_an_isolated_view_is_silent() {
+        let mut setup = Setup::new::<VideoPlayer>(Spatial::default(), Vec3::ZERO);
+        let volume = setup.volume();
+        assert!(volume.is_some_and(|volume| volume > 0.0));
+        for (shown, expected) in [(true, Some(0.0)), (false, volume)] {
+            setup
+                .app
+                .insert_resource(IsolatedView { shown, ..default() });
+            assert_eq!(setup.volume(), expected, "isolated: {shown}");
+        }
     }
 
     /// A scene's camera can listen beside the user's: a player near both is no louder than full.

@@ -2897,7 +2897,9 @@ intents, and the object pass recreates the changed due/creator indexes.
 Event notification delivery is owned by Social in
 `social.event_notification_intents`. Explore inserts an event transition snapshot
 through qualified SQL in the same transaction as the event change; Social owns
-recipient progress and completion. This shared-database edge has no reverse Rust
+recipient progress and completion. Moderation and community rows queued before the
+snapshot kept the event's `world` flag lack it, and so do their notices; reminders
+and starts read the current event. This shared-database edge has no reverse Rust
 dependency or internal HTTP transport. No event foreign key is used: committed
 host notices must survive removal of a mirrored catalogue row.
 
@@ -4398,7 +4400,7 @@ and, through `chain_index::curations` ("Committee curations"),
 and the `collections` cursor of `shop.chain_cursor` (`indexer`, `network`,
 `chain_id`, for the chain that read is bound to; the readiness columns are
 "Builder chain state workload"'s). Changing a column it reads updates this
-section and root `AGENTS.md`'s builder paragraph in the same change.
+section and `docs/ownership/builder.md` in the same change.
 
 One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
 source's readiness and published fold, the catalogue's rows and their
@@ -7095,7 +7097,7 @@ never waits for a connection; one that finds every routing slot taken is dropped
 
 Inputs are a community uuid from the packet topic and the sender's LiveKit identity, lowercased
 (member addresses are stored lowercase). No table, index or column is added. Changing a column
-either query reads updates this section and the root `AGENTS.md` comms ownership in the same
+either query reads updates this section and `docs/ownership/comms.md` in the same
 change.
 
 ## Profile image jobs workload
@@ -7221,7 +7223,7 @@ Invariants:
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
   another schema's table: changing `entity_type`, `entity_id`, `entity_pointers` or
-  `entity_timestamp` there updates the trigger, this section and the root `AGENTS.md` ownership
+  `entity_timestamp` there updates the trigger, this section and `docs/ownership/social.md`
   in the same change.
 
 The two tables, the four indexes, the two functions and the trigger are new objects: an
@@ -7845,9 +7847,9 @@ transaction that clears its block. Balance, stream and progress requests combine
 a flag lookup with the operator block by wallet. Only the boolean and a generic
 message are public to that wallet. The admin listing retains the evidence.
 Spending and reservation check the operator's
-block alone, so a flag never holds credits a wallet has. Other readers are a studio's grant
-(`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
-studio's own checks) and the admin list
+block alone, so a flag never holds credits a wallet has. A studio's grant
+(`studio_grants.rs`) and a scene's reward (`scene_rewards.rs`) read both under the
+studio's lock, after their own checks. The other reader is the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
@@ -7870,8 +7872,8 @@ INSERT` to one role, or a `SECURITY DEFINER` function, would name the writer
 and keep the flags raised while no listener is up: the next step if the
 database gains other roles.
 
-Invariants. A flag sets the wallet's claim block indicator and
-refuses a studio's grant to the wallet. The admin's unflag
+Invariants. A flag sets the wallet's claim block indicator and, as the operator's
+block does, refuses a studio's grant or a scene's reward to the wallet. The admin's unflag
 or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,
@@ -8186,7 +8188,11 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     cannot cover, written in its own statement once the debit rolled back,
     so the fold's retries add nothing. The first use of a credit that still
     held its price is measured against the balance alone, any other debit
-    against the balance net of live pledges;
+    against the balance net of live pledges; keyed by
+    `chain:block:log:headroom` (payload `headroom: true`): a purchase that
+    settled while its wallet could not cover the headroom its first use
+    consumed, a debit without a hold, written in the settlement's transaction
+    ("Credits purchase share and headroom settlement");
   - `name_route_other_credit`, keyed by `chain:block:log`: a credit spent
     through a NAME route that was not issued for it (the settlement's kind of
     the same name, "Credits NAME route workload");
@@ -8863,7 +8869,7 @@ Social crate. It writes nothing there. The shared notification path
 (`shared::notifications`) does not carry the receipt: its delivery rows hang
 off an inbox entry, go only to that account email under its opt-outs, and
 render Social's one template. Changing those columns updates this section and
-`AGENTS.md`.
+`docs/ownership/shop.md`.
 
 Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's
@@ -9061,7 +9067,9 @@ holds this request's `usd_cents`, whose `amount_wei` is at least the MANA
 this publication settles, and that expires after the call it would co-sign
 is answered again at its own `amount_wei`, so a MANA rate that moved between
 the two requests neither re-prices the fee nor asks the wallet for more than
-it already holds. A rate that moved far enough for the pledge to carry less
+it already holds; its `purchase_wei` is raised to this call's share when that
+is higher, never above its `amount_wei`, and stays NULL on a row that has
+none ("Credits purchase share and headroom settlement"). A rate that moved far enough for the pledge to carry less
 than the call pulls fails that comparison, so the relay never sends a credit
 the chain would reject. Its `request_digest` is then set to this call's hash:
 the second writer of that column, and the only one that writes it outside the
@@ -9099,6 +9107,81 @@ when the CreditUsed index reads the credit's use, expires or is released by
 the sweep, and is listed in the wallet's purchases, as any authorization.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
+
+## Credits purchase share and headroom settlement
+
+`CREDITS_CAP_HEADROOM_PCT` above 100 signs a credit for more MANA than its
+purchase needs, and the chain lets the buyer spend the rest. A later
+CreditUsed log of the credit is debited as a `remainder`; the part a first
+log consumes above the purchase is debited the same way, so headroom costs
+the same in whichever log it is spent. With the default of 100 no credit has
+such a part and none of the below writes or reads a row.
+
+Facts and their writers:
+- `credits.authorizations.purchase_wei`: the part of `amount_wei` that is the
+  purchase's. Written once, by the reservation that inserts the row
+  (`authorize.rs` `reserve_group`), from the sizing the credit was signed
+  with (`CreditSizing::purchase_share`): the value without the cap headroom,
+  and no less than the MANA need the credit was signed for plus the oracle
+  buffer when it was sized from one (a publication at the rarities contract's
+  price, a USD-pegged group at its marketplace's feed); a Credits part's whole
+  value. Never above `amount_wei`. A publication pledge taken for a later call
+  is the one update: raised to that call's share ("Credits publication fee
+  workload"). The settlement therefore reads no setting, and a change of
+  `CREDITS_CAP_HEADROOM_PCT` or `CREDITS_ORACLE_BUFFER_BPS` moves no credit
+  already signed.
+- `credits.usage_settlements.unpaid_credits`: on a credit's first settlement,
+  the credits its log consumed above `purchase_wei` (counted up to
+  `amount_wei`, at the credit's oracle rate, rounded up as a remainder is)
+  while the wallet cannot cover them. The purchase's hold covers its charge
+  alone, so the settlement debits the charge under `credit-used:<salt>` as
+  ever (a credit that still held its price against the balance alone), then
+  that part as a second ledger spend, `credit-used:<salt>:headroom`, behind a
+  savepoint. No hold covers that part, so it and its retry are measured
+  against the balance net of the wallet's live pledges, as a remainder is:
+  what other open credits hold is not spent on it. Refused, only its own
+  idempotency claim is taken back, the purchase settles with
+  `debited_credits` the charge, and the part is stored here. Debited, it is
+  added to `debited_credits` and this column stays NULL.
+
+Workload: the retry reads the rows with `unpaid_credits` of one chain and
+manager in log order, 200 a statement, through the partial
+`usage_settlements_unpaid_idx` (`(chain_id, block_number, log_index) WHERE
+unpaid_credits IS NOT NULL`), joined to `credits.usages` by primary key for
+the manager. It runs only in the full pass of the fold (`/admin/reconcile`),
+after the unsettled logs, so a purchase's charge is debited before any
+headroom, and it skips the rows the same pass settled. The index holds a row
+only between a refused headroom debit and its retry that lands: empty unless
+headroom is above 100 and a wallet spent what its purchase did not hold.
+Each retry is one transaction: the settlement row `FOR UPDATE`, the spend
+under the same key (so two passes debit once), then the one update a
+settlement row takes, `debited_credits = debited_credits + unpaid_credits,
+unpaid_credits = NULL`. A wallet that still cannot cover it changes nothing
+and is listed by the reconcile as unpaid (kind `headroom`).
+
+Readers: the purchase audit, the daily summary and the Shop activity read
+`debited_credits` and count the headroom once it is debited, in the row and the day of the purchase's `settled_at`. A daily
+summary already queued for that day is not rewritten when a retry lands
+later. The unpaid-usage gauge counts logs without a settlement row, so it
+does not count a purchase that still owes headroom; the alert and the
+reconcile report do.
+
+Invariants: `unpaid_credits` is NULL or positive, and positive only on a
+credit's first settlement. `debited_credits` equals the sum of the ledger
+spends under the row's `tx_ref` and `tx_ref || ':headroom'`. A row without
+`purchase_wei` (signed before the column, or by a build that does not write
+it) settles its first use at the charge alone, whatever it consumed: the
+buyer is never debited above the quote for a share nobody recorded.
+
+Migration step `0146_credits_purchase_share` adds both columns, nullable with
+no default, so it rewrites no row, and the check on `unpaid_credits`, NULL on
+every existing row, `NOT VALID`, so no settlement is scanned under the lock;
+the fresh schema has it validated. The object pass creates
+`usage_settlements_unpaid_idx` in the migrate transaction: a partial index
+that holds no existing row, over a table with a row per settled credit use.
+A build that does not know the columns keeps working on the migrated
+database: it inserts rows without them, and the credits it signs settle at
+the flat charge on either build.
 
 ## Credits NAME route workload
 
@@ -9556,6 +9639,30 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
     (`neighbours::weighted_neighbours_of`).
   - Equal scores keep the order of the `contract-itemId` ids, then the
     network.
+  - The personal shortlist holds up to three times the requested count of
+    eligible listings for the diversity pass. The weighted query scores at
+    most 270 seeds (200 held, 20 saved, 30 equipped, 20 requested) with 50
+    neighbours each. It keeps the strongest seed with each result.
+  - The first query limits its output to three times the page size (36 for
+    a page of 12). When the eligible items fill the page, the diversity pass
+    uses just those matches. If the page is short and the limit could have
+    hidden more neighbours, a second score query excludes the checked keys
+    by network and returns a bounded tail in order. Only eligible
+    items count toward the expanded shortlist.
+  - One personal pass checks at most 676 keys in three lookups. The second
+    checks up to 128 and the third up to 512 within that total. The reader
+    starts no further listing lookup 250 ms after it begins widening.
+    A statement already running keeps its normal timeout. All lookups use
+    the same catalogue snapshot, clock and conversion rate. Each key gets
+    one listing check per pass. The reader takes qualifying keys in score
+    order before applying the diversity rules. A failed batch fails the
+    read. A budget stop keeps the matches found so far and can leave
+    lower-scored available items out.
+  - A full personal page skips the sales floor. With fewer than four personal
+    rows only the floor can answer. When that floor needs a remote sales
+    signal, the reader releases the snapshot before that call and rebuilds
+    the personal page on the new snapshot. This puts a ceiling of two
+    personal passes on one request.
 
 Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
@@ -11788,9 +11895,16 @@ Invariants:
   still counts in the duplicate-listing refusal: it may still execute, or
   be verified later. The routes that list, price or report
   the status of trades refuse with the `trade-events-index` envelope until
-  the index is current on both networks. `/v1/trades` and
-  `/v1/trades/{id}` serve the stored records, which carry no status, so
-  they wait for the trades mirror only.
+  the index is current on both networks. `/v1/trades` serves the stored
+  records, which carry no status, and `/v1/trades/{id}` serves one with its
+  status, so they wait for the trades mirror only.
+- A single trade's status (`trade_events::status_of`) is one statement by the
+  trade's key: `sold` or `cancelled` from a published verdict, `open` when the
+  open-listing reads would list it (their same predicate), else `unknown`.
+  `/v1/trades/{id}` returns it. A Credits authorization or price for a named
+  trade reads it too and refuses `sold` and `cancelled`; an `unknown` one is
+  left for the chain to check. `POST /v1/purchase-offers` refuses the same two
+  from the verdict it already reads.
 
 ## Shop open-trade listing legs
 
@@ -13379,10 +13493,18 @@ second scan of the token index per item. Each open Polygon order adds one
 index entry until its status changes or the row is deleted. On existing
 databases the object pass builds it concurrently after the migration
 transaction commits (`schema_migrate::CONCURRENT_INDEXES`).
-The rank uses the later of the first off-chain mint listing
-and the item's first listing for `newest`, and the item's sale time for
-`recently_sold`. The reader counts all qualifying items before pagination
-and fetches complete legacy listing values for the page keys.
+The reader counts all qualifying items before pagination and fetches
+complete legacy listing values for the page keys. The `recently_sold`
+rank uses the item's sale time.
+
+For v2 `newest` searches with an item ID list, the order in that list
+takes priority. The next sort key, or the first key for other `newest`
+requests, is the later of the first off-chain mint listing and the item's
+first listing. Ties, including items without either date, use
+`shop.items.created_at` descending, then contract, item ID and network ascending.
+The candidate and final sorts use the same keys so a page boundary
+preserves that order. The on-sale ranking carries
+the creation time from the item row it already reads.
 
 **Legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
@@ -18693,6 +18815,37 @@ The capped total of every open order reads each open order's owner until it
 counts 5,000 open ones; in the synthetic data 98% of the open orders' tokens
 had moved or had no owner row, so it read all 130,050. Production row counts are
 unmeasured.
+
+### Item detail listings
+
+The item page requests up to five resales at a time for one network,
+collection and item. It needs the exact total even for an empty page.
+Each request reads the published order and NFT folds, catalogue and
+trades on one read-only snapshot with a single clock and conversion rate.
+An external order book cannot supply that snapshot.
+
+The classic leg uses the open order reader's predicates, including the
+Polygon token range or the Ethereum NFT's wearable and collection URN.
+Classic identity is order ID plus token ID. The unified leg takes eligible
+secondary trades by trade ID, in the feed's cheapest-first order. A token
+page can exclude that token from the trade leg alone. Distinct orders
+on the same token count separately. The two legs share no listings.
+
+The count and ordered window read the same eligible keys. The count also
+returns `soleSeller` when all rows have the same known seller. Equal
+minimum and maximum token IDs in a nonempty book mean a single copy,
+even with orders in both sources. The field `singleCopy` is false for
+multiple token IDs and null for no rows or an unknown token. These
+summaries keep the buyer action
+independent of which five rows are shown. Neither
+read takes a viewer address. The catalogue, order, NFT and trade event
+checks use the requested network. The trades mirror is shared.
+Price and
+issue sorts compare numeric values, with unknown values last. Ties
+keep trades first and then each source's original price and identifier
+order. A later request can see later publications. A token's own trade
+is read separately by full item key and token ID, with the unified
+listing fields. The five display rows never determine purchase identity.
 
 ## Internal signed request replay workload
 

@@ -11,7 +11,7 @@ import { Modal } from '../../components/Modal/Modal'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { GeneralCheck, GeneralTime, GeneralWarning } from '../../foundations/icons/general'
 import type { ManaWei } from '../../../shop/model/money'
-import { formatEth, formatEthFee, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { formatEth, formatEthFee, formatUsdAbout, youHave, type ShopEthereumUsd } from './shopEthereumFunds'
 import { ShopEthereumExplorer } from './ShopEthereumExplorer'
 import { BLOCKED, type ShopEthereumItem, type ShopEthereumStep } from './ShopEthereumReview'
 import { ShopCatalogueManaAmount } from './ShopCataloguePrice'
@@ -75,6 +75,7 @@ export type ShopEthereumRefusal =
   | 'reported'
   | 'already-rented'
   | 'too-large'
+  | 'reserved'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -130,15 +131,18 @@ export type ShopEthereumSendProps = {
   /** Whether it is such a transfer: said even when neither of the two above could be read. */
   halfway?: boolean
   /**
-   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. Over a
-   * new fee, with `onCheckAgain`, the screen says so, links that send (`txUrl`) and reads again in place of the fee.
+   * The store holds this behind another send of the account: a new try would wait for it too, so none is offered. With
+   * `onCheckAgain`, over a new fee or a failure, the screen says so, links that send (`txUrl`) and reads again in place of
+   * the fee or of a new try. `'earlier-transfer'`: that send is an earlier transfer of the same token to someone else,
+   * which may not end by itself, and the screen says so in those words.
    */
-  waits?: boolean
+  waits?: boolean | 'earlier-transfer'
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
-   * `fee-moved` only, while the new fee is being confirmed: the button shows it, and nothing is confirmed twice. The
-   * button keeps the keyboard focus: it is guarded, not disabled.
+   * While what the main button does is under way: confirming a new fee or reading it again (`fee-moved`), or reading what a
+   * new try needs first (Try again, `failed` and `unconfirmed`). The button shows it and takes no second click. It keeps the
+   * keyboard focus: it is guarded, not disabled.
    */
   busy?: boolean
   /** `fee-moved` only, when the ETH doesn't cover the new fee: get more (Buy ETH). Without it the warning offers nothing. */
@@ -167,6 +171,12 @@ export type ShopEthereumSendProps = {
    */
   retryNote?: string
   /**
+   * `failed` that a new try could otherwise send, or `unconfirmed` once Ethereum no longer knows the transaction: why no new
+   * try can go (an Estate with no parcels). The screen says so in the warning box and offers only
+   * Done, with no `onRetry` or `onTryAgain`.
+   */
+  whyNoNewTry?: string
+  /**
    * `unconfirmed`, while there is no `onTryAgain`: look for the transaction again, and for what is on sale. `failed`, with no
    * `onRetry`, while the store waits for another send (`waits`): read it all again. `fee-moved`, when the last read couldn't
    * tell the balance (as after Buy ETH), or behind another send (`waits`): read the balance and the fee again. Short of ETH,
@@ -180,6 +190,12 @@ export type ShopEthereumSendProps = {
   onDismiss?: () => void
   /** The purchase couldn't be put away: the browser didn't keep it. */
   dismissFailed?: boolean
+  /**
+   * `sending` and `unconfirmed`, for a rent: what shows is a rental sent earlier, which goes on, and not the one just chosen
+   * in this dialog. The screen says so, and that nothing new was sent; or, with `onTryAgain`, that trying again rents what
+   * was just chosen.
+   */
+  earlier?: boolean
   /** `complete` only: open My Items. Without it the purchase complete offers only Continue shopping. */
   onMyItems?: () => void
   /** ETH/USD: the new fee shows about what it is in USD. */
@@ -290,6 +306,18 @@ const isHalfDone = ({ state, cleared }: ShopEthereumSentStep) => state === 'wait
 /** What a half done authorization leaves the account's other offers without. */
 const OFFERS_LEFT = "Until the authorization goes through, sellers can't accept the offers you have open."
 
+/** `waits` from the send the store waits for, if any: an earlier transfer of the token is told in its own words. */
+export const shopEthereumWaits = (wait: { earlierTransfer: boolean } | null): boolean | 'earlier-transfer' => (wait === null ? false : wait.earlierTransfer ? 'earlier-transfer' : true)
+
+/** Why `what` can't be sent yet, behind another send of the account (`waits`). */
+const behindAnother = (waits: boolean | 'earlier-transfer', what: string) =>
+  waits === 'earlier-transfer'
+    ? `An earlier transfer to someone else may still go through, so ${what} can't be sent until that's settled. If something you sent before that transfer didn't go through, try it again from the page where you sent it.`
+    : `Another transaction from your account is on its way, so ${what} can't be sent yet. Check again once it ends.`
+
+/** Whether a cleared authorization is the one open offers count on: a purchase's and a rental's are for other contracts. */
+const leavesOffers = (purpose: ShopEthereumPurpose) => purpose !== 'purchase' && purpose !== 'rent'
+
 function StepIcon({ state }: { state: ShopEthereumSentStep['state'] }) {
   if (state === 'confirmed') return <GeneralCheck className={styles.stepIcon} data-state={state} size={20} aria-hidden="true" focusable="false" />
   if (state === 'failed') return <GeneralWarning className={styles.stepIcon} data-state={state} size={20} aria-hidden="true" focusable="false" />
@@ -300,17 +328,17 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
   return (
     <ul className={dialog.box}>
       {steps.map((sent) => (
-        <li key={sent.step} className={`${dialog.benefit} ${styles.check}`} data-step={sent.step} data-state={sent.state}>
-          <span className={styles.checkInfo}>
-            <StepIcon state={sent.state} />
-            {stepLabel(sent)}
+        <li key={sent.step} className={dialog.benefit} data-step={sent.step} data-state={sent.state}>
+          <StepIcon state={sent.state} />
+          <span className={styles.stepText}>
+            <span>{stepLabel(sent)}</span>
+            {sent.fee !== undefined && sent.state !== 'sent' ? (
+              <span className={styles.stepCost}>
+                {/* What it cost, exactly: a figure rounded up would read above what was paid. */}
+                {sent.state === 'failed' ? 'fee spent' : 'fee paid'} · {formatEth(sent.fee, 'down', 18)} ETH
+              </span>
+            ) : null}
           </span>
-          {sent.fee !== undefined && sent.state !== 'sent' ? (
-            <span className={styles.stepCost}>
-              {/* What it cost, exactly: a figure rounded up would read above what was paid. */}
-              {sent.state === 'failed' ? 'fee spent' : 'fee paid'} · {formatEth(sent.fee, 'down', 18)} ETH
-            </span>
-          ) : null}
         </li>
       ))}
     </ul>
@@ -336,7 +364,8 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   'bidder-short': "The buyer can't pay this offer right now",
   reported: 'This item was reported as stolen',
   'already-rented': "You're already renting this LAND",
-  'too-large': 'This Estate has too many parcels to rent with this account'
+  'too-large': 'This Estate has too many parcels to rent with this account',
+  reserved: 'This listing is for another account'
 }
 
 /** A rent's refusals, whole sentences, in the rent page's words where it has them; then what was or wasn't sent (`RENT_UNSENT`). */
@@ -346,17 +375,36 @@ const FOR_RENT: Partial<Record<ShopEthereumRefusal, string>> = {
   'already-rented': "You're already renting this LAND.",
   'estate-empty': 'This Estate has no parcels, so there is no land to rent.',
   'estate-changed': "This Estate's parcels changed since you reviewed it.",
-  'too-large': 'This Estate has too many parcels to rent with this account.'
+  'too-large': 'This Estate has too many parcels to rent with this account.',
+  reserved: "This listing is for another account, so you can't rent it."
 }
 
+/**
+ * A rent's dialog showing a rental sent earlier, in place of the one just chosen (`earlier`). Once that one can be replaced,
+ * Try again reviews what was just chosen.
+ */
+const EARLIER_RENT = "This is the rental you sent earlier. What you chose now wasn't sent."
+const EARLIER_RENT_REPLACEABLE = 'This is the rental you sent earlier. To rent what you chose now, try again.'
+
 /** `charged`: the MANA authorization went through, and stays. */
-const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent." } as const
+const RENT_UNSENT = { charged: "The rental wasn't sent, and your MANA authorization stays.", free: "The rental wasn't sent.", after: 'Nothing more was sent.' } as const
+
+/** A rent's MANA authorization is for its own price: a rental of this LAND or another skips it only at that price or less. */
+const RENT_APPROVAL_STAYS = "The MANA stays authorized: another rental at the same price or less won't ask for it again."
 
 const approvedIn = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>) => state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
 
-/** A rent refused in its own words after its MANA authorization went through: that message already says it stays. */
+/**
+ * A rent refused in its own words after its MANA authorization went through: that message already says it stays. Not
+ * once a step was turned down, which it says instead (nothing more was sent): the footnote says it then.
+ */
 const rentSaysApprovalStays = (state: Extract<ShopEthereumSendState, { kind: 'failed' }>, purpose: ShopEthereumPurpose) =>
-  purpose === 'rent' && state.reason === 'rejected' && !!state.cause && !!FOR_RENT[state.cause] && approvedIn(state)
+  purpose === 'rent' &&
+  state.reason === 'rejected' &&
+  !!state.cause &&
+  !!FOR_RENT[state.cause] &&
+  approvedIn(state) &&
+  !state.steps.some((step) => step.state === 'failed')
 
 const TURNED_DOWN_LEAD = {
   offer: "The network turned the authorization down. Your offer wasn't sent and your MANA wasn't spent.",
@@ -381,13 +429,19 @@ const TRIES_LEFT =
 /** The same for an offer's acceptance: the earlier tries were for this item, this offer's or another's. */
 const ACCEPT_TRIES = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
 
+/** The same after a step of this acceptance was turned down: that step cost its fee, and nothing went after it. */
+const ACCEPT_TRIES_AFTER = "You've already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none does, you can accept this offer once another transaction from your account goes through."
+
 /** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
 function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
-  if (purpose === 'accept' && state.reason === 'rejected' && state.cause === 'too-many-tries') return ACCEPT_TRIES
+  // A step turned down earlier went, and its fee is spent: the steps list says so, and the lead says nothing more went.
+  const turnedDown = state.steps.some((step) => step.state === 'failed')
+  if (purpose === 'accept' && state.reason === 'rejected' && state.cause === 'too-many-tries') return turnedDown ? ACCEPT_TRIES_AFTER : ACCEPT_TRIES
   const why = failedBecause(state, charged, purpose)
   if (state.reason !== 'rejected') return why
   if (state.cause === 'too-many-tries') return `${why} ${TRIES_LEFT}`
-  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause]) return `${FOR_RENT[state.cause]} ${rentSaysApprovalStays(state, purpose) ? RENT_UNSENT.charged : RENT_UNSENT.free}`
+  if (purpose === 'rent' && state.cause && FOR_RENT[state.cause])
+    return `${FOR_RENT[state.cause]} ${turnedDown ? RENT_UNSENT.after : rentSaysApprovalStays(state, purpose) ? RENT_UNSENT.charged : RENT_UNSENT.free}`
   // The page's Estate is the one that changed: a new try from it would meet the same parcels.
   return state.cause === 'estate-changed' ? `${why} Reload the page to see it as it is now.` : why
 }
@@ -404,6 +458,10 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
     if (state.cause === 'record-moved') return 'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged.'
     return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
   }
+  // A step that was turned down is an earlier try's, kept as a failure is read again (after Try again, after Check again,
+  // or opened again over it): nothing went after it, which is true however the screen was reached.
+  if (state.steps.some((step) => step.state === 'failed'))
+    return state.cause ? `${REFUSED[state.cause]}, so nothing more was sent.` : 'Nothing more was sent.'
   const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : purpose === 'rent' ? 'the rental' : 'the rest of the authorization'
   if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
   return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
@@ -473,7 +531,7 @@ function halfwayLeft(
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, left: string | null): string {
   const why = whyFailed(state, charged, purpose)
   if (left) return `${why} ${left}`
-  const offers = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
+  const offers = leavesOffers(purpose) && state.steps.some((step) => step.cleared)
   return offers ? `${why} ${OFFERS_LEFT}` : why
 }
 
@@ -489,9 +547,18 @@ function notSentLead(
   stillOut: readonly string[],
   left: string | null
 ): string {
-  // A NAME's record step that went in this try was sent: it is the transfer that wasn't. What that leaves is `left`.
-  const handedOver = steps.some(isRecordGiven)
-  const why = cause ? `${REFUSED[cause]}, so ${handedOver ? 'the transfer' : 'this try'} wasn't sent.` : `${handedOver ? 'The transfer' : 'This try'} was stopped before it was sent.`
+  // A NAME's record step that went, in this try or in the lost one it was kept from, and a step that was turned down (an
+  // earlier try's, kept as a failure is read again): nothing went after it, however the screen was reached (Try again, Check
+  // again, or opened again). Saying the transfer wasn't sent would deny the one that can still go through. What a record
+  // that went leaves is `left`.
+  const nothingMore = steps.some((step) => step.state === 'failed' || isRecordGiven(step))
+  const why = nothingMore
+    ? cause
+      ? `${REFUSED[cause]}, so nothing more was sent.`
+      : 'Nothing more was sent.'
+    : cause
+      ? `${REFUSED[cause]}, so this try wasn't sent.`
+      : 'This try was stopped before it was sent.'
   const lead = cause === 'moved' ? why : `${why} ${canStillGo(stillOut)}`
   return left ? `${lead} ${left}` : lead
 }
@@ -530,9 +597,11 @@ function Body({
   onTryAgain,
   onRetry,
   retryNote,
+  whyNoNewTry,
   onCheckAgain,
   onDismiss,
   dismissFailed,
+  earlier = false,
   onMyItems,
   usd,
   wentTo,
@@ -561,6 +630,7 @@ function Body({
             : `Sending to Ethereum. It can take a few minutes; keep this open until ${purpose === 'purchase' ? 'the purchase' : thing} is sent.`}
         </Status>
         <Steps steps={state.steps} />
+        {earlier && purpose === 'rent' ? <Alert tone="info">{EARLIER_RENT}</Alert> : null}
         <div className={dialog.action}>
           <ShopEthereumExplorer txUrl={txUrl} />
         </div>
@@ -571,8 +641,9 @@ function Body({
     const half = state.steps.some(isHalfDone)
     const sentSome = half || state.steps.some((step) => step.state === 'confirmed')
     const approved = state.steps.some((step) => step.step === 'approve' && step.state === 'confirmed')
-    const feeUsd = formatUsdAbout(state.fee.likely, usd?.eth)
     const shown = formatEthFee(state.fee, state.ethBalance, state.confirmedMax)
+    // From the about figure as it reads (rounded up), so the two never read cents apart.
+    const feeUsd = formatUsdAbout(shown.likelyWei, usd?.eth)
     const short = state.ethBalance < state.fee.max
     // Behind another send of the account's: nothing else goes until it ends, and confirming would only meet it.
     const waitFirst = waits && !reported && !changed && onCheckAgain ? onCheckAgain : null
@@ -582,7 +653,7 @@ function Body({
       <>
         <Status>
           {sentSome
-            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && purpose !== 'purchase' ? ` ${OFFERS_LEFT}` : ''}`
+            ? `Ethereum got busier before we sent the rest${purpose === 'purchase' ? ' of your purchase' : ''}, and its fee rose past what you confirmed. Nothing else was sent.${half && leavesOffers(purpose) ? ` ${OFFERS_LEFT}` : ''}`
             : `Ethereum got busier before we sent ${thing}, and the fee rose past what you confirmed. ${stillOut.length > 0 ? `This try wasn't sent. ${canStillGo(stillOut)}` : state.replaces ? `This try wasn't sent. ${REPLACES}` : 'Nothing was sent and nothing was charged.'}`}
         </Status>
         {sentSome ? <Steps steps={state.steps} /> : null}
@@ -602,7 +673,8 @@ function Body({
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
-                up to {shown.max} · you have {shown.held}
+                up to {shown.max}
+                {youHave(shown.held)}
               </span>
             </dd>
           </div>
@@ -613,7 +685,7 @@ function Body({
           </Alert>
         ) : waitFirst ? (
           <Alert tone="warning" role="status">
-            {`Another transaction from your account is on its way, so ${sentSome ? 'the rest' : thing} can't be sent yet. Check again once it ends.`}
+            {behindAnother(waits, sentSome ? 'the rest' : thing)}
           </Alert>
         ) : short ? (
           <Alert
@@ -657,11 +729,13 @@ function Body({
   if (state.kind === 'failed') {
     const charged = state.steps.some((step) => step.state === 'confirmed' || step.state === 'failed' || isHalfDone(step))
     const turnedDown = state.steps.some((step) => step.state === 'failed')
-    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits)
+    const left = halfwayLeft(state, stillHeld, stillGiven, halfway, waits !== false)
     const approved = approvedIn(state) && !rentSaysApprovalStays(state, purpose)
-    const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? 'The approval stays: a new try skips it.' : null]
+    const note = [turnedDown ? 'On Ethereum the fee is paid even when a step fails.' : null, approved ? (purpose === 'rent' ? RENT_APPROVAL_STAYS : 'The approval stays: a new try skips it.') : null]
       .filter(Boolean)
       .join(' ')
+    // Behind another send of the account's, which its link opens: why a new try waits for it, unless the lead already says so.
+    const behind = waits && onCheckAgain !== undefined && !(state.reason === 'rejected' && state.cause === 'another-pending')
     return (
       <>
         <Status art={<Illustration src={illustrationError} />}>
@@ -673,17 +747,27 @@ function Body({
               : failedLead(state, charged, purpose, left)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
-        {/* Why a new try can't go yet, in the same warning box as a lost transfer's; the note under it only explains. */}
-        {onRetry && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
+        {/* Why a new try can't go yet, or at all, in the same warning box as a lost transfer's; the note under it only explains. */}
+        {behind ? (
+          <Alert tone="warning" role="status">
+            {behindAnother(waits, 'a new try')}
+          </Alert>
+        ) : onRetry && retryNote ? (
+          <Alert tone="warning">{retryNote}</Alert>
+        ) : !onRetry && whyNoNewTry ? (
+          <Alert tone="warning">{whyNoNewTry}</Alert>
+        ) : null}
         <div className={dialog.action}>
           {note ? <p className={dialog.footnote}>{note}</p> : null}
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
-            <Button size="lg" className={dialog.wide} onClick={onRetry}>
+            // While what a new try reads first is being read (`busy`), it shows so, and takes no second click.
+            <Button size="lg" className={dialog.wide} onClick={onRetry} loading={busy}>
               Try again
             </Button>
           ) : onCheckAgain ? (
-            <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+            // The same while it reads again whether the other send ended.
+            <Button size="lg" className={dialog.wide} onClick={onCheckAgain} loading={busy}>
               Check again
             </Button>
           ) : null}
@@ -707,7 +791,8 @@ function Body({
             />
           }
         >
-          {onMyItems ? 'Your purchase was successful! You can find it in the My Items tab.' : 'Your purchase was successful!'}
+          {/* The index shows it in My Items only minutes after it lands. */}
+          {onMyItems ? 'Your purchase was successful! It shows in My Items in a few minutes.' : 'Your purchase was successful!'}
         </Status>
         <Steps steps={state.steps} />
         {txUrl ? (
@@ -723,17 +808,20 @@ function Body({
       <Status art={<GeneralTime size={40} aria-hidden="true" focusable="false" />}>
         {onTryAgain
           ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through. If you try again, the new one takes its place: ${purpose === 'transfer' ? 'only one of the two can go through' : "you can't be charged for both"}.`
-          : onDismiss
+          : whyNoNewTry
+            ? `Ethereum doesn't have ${thing} anymore, so it probably won't go through.`
+            : onDismiss
             ? purpose === 'rent'
               ? `Ethereum doesn't have your rental anymore, so it probably won't go through. ${onCheckAgain ? 'Check again, or stop showing this rental.' : 'You can stop showing this rental.'}`
               : `Ethereum doesn't have your purchase anymore, so it probably won't go through. ${onCheckAgain ? "We couldn't read what is on sale here now: check again, or stop showing this purchase." : 'There is nothing on sale here to try again with.'}`
             : `Ethereum hasn't confirmed ${thing} yet. It can still go through: check Etherscan before trying again.`}
       </Status>
+      {earlier && purpose === 'rent' ? <Alert tone="info">{onTryAgain ? EARLIER_RENT_REPLACEABLE : EARLIER_RENT}</Alert> : null}
       {dismissFailed ? (
         <Alert tone="error">This browser couldn&apos;t save that. Try again, or allow site data for this page.</Alert>
       ) : null}
-      {/* Why a new try can't go yet, in the warning box the new fee's screen uses for what stops it. */}
-      {onTryAgain && retryNote ? <Alert tone="warning">{retryNote}</Alert> : null}
+      {/* Why a new try can't go yet, or at all, in the warning box the new fee's screen uses for what stops it. */}
+      {onTryAgain && retryNote ? <Alert tone="warning">{retryNote}</Alert> : !onTryAgain && whyNoNewTry ? <Alert tone="warning">{whyNoNewTry}</Alert> : null}
       <div className={dialog.action}>
         <ShopEthereumExplorer txUrl={txUrl} />
         {onTryAgain ? (
@@ -744,7 +832,8 @@ function Body({
         ) : (
           <>
             {onCheckAgain ? (
-              <Button size="lg" className={dialog.wide} onClick={onCheckAgain}>
+              // A read under way shows so, and takes no second click.
+              <Button size="lg" className={dialog.wide} onClick={onCheckAgain} loading={busy}>
                 Check again
               </Button>
             ) : null}

@@ -1,9 +1,0 @@
-.more,
-.failure {
-  margin-top: var(--dcl-space-16);
-}
-
-.more {
-  display: flex;
-  justify-content: center;
-}

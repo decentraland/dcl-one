@@ -10,6 +10,7 @@ import { promptedLink } from '../../lib/promptedLink'
 
 export function MessageText({
   text,
+  sender,
   members,
   styles,
   onMention,
@@ -18,6 +19,8 @@ export function MessageText({
   onUrl
 }: {
   text: string
+  /** Who sent it: their own name in it is text, not a mention. */
+  sender?: string
   members: NearbyMember[]
   styles: { url: string; mention: string; location: string; world: string; bold: string; italic: string }
   /** A resolved @mention was clicked (address known). */
@@ -76,7 +79,7 @@ export function MessageText({
         }
         if (t.type === 'mention') {
           const addr = resolveMention(t, index)
-          if (!addr) return <span key={i} className={styled()}>{t.value}</span>
+          if (!addr || addr.toLowerCase() === sender?.toLowerCase()) return <span key={i} className={styled()}>{t.value}</span>
           return (
             <button
               key={i}

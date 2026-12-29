@@ -4,7 +4,7 @@
 //       (supersedes both)
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { Alert, Button, CreditsCard, EmptyState, GeneralRightArrow, ProgressBar, ShopCreditsAdded, ShopManaLine, Skeleton, shopCheckCircleUrl } from "@dcl/one-ui";
@@ -172,6 +172,22 @@ function CreditsScreen() {
   const faqRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+  // A pack on its way to the checkout ends with the account that pressed it, as the page commits. So it does back from
+  // Stripe through the browser's page cache, which brings the page back as it was left.
+  useLayoutEffect(() => {
+    const stop = () => {
+      packCheckouts.end();
+      setPhase((p) => (p === "redirecting" ? "select" : p));
+    };
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) stop();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pageshow", onShow);
+      stop();
+    };
+  }, [account, packCheckouts]);
 
   const clearReturnParams = useCallback(() => {
     setParams(
@@ -263,17 +279,22 @@ function CreditsScreen() {
     }
     setError(null);
     setCanceledNote(false);
-    // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's.
-    clearTopUpHandoffs();
     setPhase("redirecting");
+    const review = packCheckouts.begin();
     try {
-      const session = await createPackCheckout(pack.id, packCheckouts.begin(), services.client);
+      const session = await createPackCheckout(pack.id, review, services.client);
+      // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's. Dropped
+      // only once there is a checkout to open: a start that fails takes nobody's way back.
+      clearTopUpHandoffs();
       if (session.url) {
         services.openExternal(session.url);
         return;
       }
       void pollForGrant(session.orderId);
     } catch (e) {
+      // The buyer left, came back to the packs or signed in with another account while the order was created: however it
+      // was answered, there is nothing to say of it.
+      if (!review.live()) return;
       setError(friendly(e));
       setPhase("error");
     }
@@ -332,17 +353,15 @@ function CreditsScreen() {
                 </header>
 
                 {canceledNote ? (
-                  <p className="shop-credits__note" role="status">
-                    Payment canceled — no charge was made. Pick a pack whenever you’re ready.
-                  </p>
+                  <Alert className="shop-credits__note">Payment canceled — no charge was made. Pick a pack whenever you’re ready.</Alert>
                 ) : null}
 
                 {card === undefined || card === "open" ? (
                   <PackGrid packs={packs} loading={isLoading || card === undefined} onSelect={(p) => void startCheckout(p)} />
                 ) : (
-                  <p className="shop-credits__note" role="status" data-testid="credits-card-closed" data-card={card}>
+                  <Alert tone="warning" className="shop-credits__note" data-testid="credits-card-closed" data-card={card}>
                     {CARD_CLOSED[card]}
-                  </p>
+                  </Alert>
                 )}
               </div>
 

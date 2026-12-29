@@ -25,7 +25,7 @@ import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return"
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
-import { grantDirect, type DirectGrantLeg } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
+import { grantDirect } from "@dcl/one-ui/apps/shop/checkout/lib/directGrant";
 import { reviewCart, type CartReview, type ResolvedLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
@@ -139,15 +139,21 @@ function sentLines(state: PurchaseState | null): Set<string> {
   return new Set((state?.groups ?? []).filter((g) => g.status === "submitted" || g.status === "pending" || g.status === "confirmed").flatMap((g) => g.lineIds));
 }
 
-/**
- * `grant`: off the relay's chain, `onLeg` is told which approval the wallet is about to be asked for (once its fee checked
- * out), and `onCleared` once a clearing of the earlier approval mined.
- */
 export type PendingApproval = {
   request: ApprovalRequest;
-  grant(onLeg?: (leg: DirectGrantLeg) => void, onCleared?: () => void): Promise<void>;
+  grant(): Promise<void>;
   resolve(granted: boolean): void;
 };
+
+/** A payment of the interrupted checkout that isn't sent yet. `held`: the buyer's Credits or MANA don't let a resume take it now. */
+export type UnpaidGroup = CartGroup & { held: boolean };
+
+/**
+ * Why a resume can't take a payment of the interrupted checkout: `resold`, its items are sold another way since (moved from
+ * the collection's store to a listing, say), which the cart buys as they are sold now; `method`, the buyer can't pay them in
+ * its currency now (a web2 account with no MANA left).
+ */
+export type NotTaken = "resold" | "method";
 
 export type CheckoutView = {
   wallet: ShopWalletState;
@@ -189,7 +195,12 @@ export type CheckoutView = {
   blocks: Blocker[];
   canConfirm: boolean;
   canResume: boolean;
-  walletNeededKeys: string[];
+  /** The interrupted checkout's payments not sent yet, on their stored method and priced now, with what holds each one. */
+  unpaid: UnpaidGroup[];
+  /** Why a resume can't take the ones that aren't in `unpaid`, by `keyId`. */
+  notTaken: Record<string, NotTaken>;
+  /** A confirmation or a resume is checking the last prices: `checkout` is still as it was before it. */
+  settling: boolean;
   /** Null puts the line back on its default way to pay (credits where the rule allows them). */
   setMethod(lineId: string, method: PaymentMethod | null): void;
   setQuantity(lineId: string, quantity: number): void;
@@ -443,6 +454,7 @@ export function useCheckout(
 
   const [results, setResults] = useState<Record<string, GroupResult>>({});
   const [running, setRunning] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [topUp, setTopUp] = useState<{ shortCents: UsdCents } | null>(null);
   const [approval, setApproval] = useState<PendingApproval | null>(null);
   const [settlementIssues, setSettlementIssues] = useState<CheckoutView["settlementIssues"]>(null);
@@ -474,7 +486,6 @@ export function useCheckout(
       !g.lineIds.every((id) => views[id]?.options.some((o) => o.method === "mana" && o.state.kind !== "walletRequired")),
     [session.kind, views],
   );
-  const walletNeededKeys = useMemo(() => (partition?.groups ?? []).filter(needsWallet).map((g) => g.keyId), [partition, needsWallet]);
 
   // A MANA group a web2 account may pay but not now: its in-app signer pays MANA only through the relay, from a balance
   // read that covers the group. Until then the group waits with the reason, and neither a confirmation nor a resume opens
@@ -494,25 +505,31 @@ export function useCheckout(
   // method and taken only while it prices to the same settlement key; a line added since stays out of it.
   const storedGroups = useCallback(
     (taken: (status: GroupProgress["status"]) => boolean) => {
-      const out: CartGroup[] = [];
+      const same: CartGroup[] = [];
+      const notTaken: Record<string, NotTaken> = {};
       for (const stored of checkout?.groups ?? []) {
         if (!taken(stored.status)) continue;
         const own = lines.filter((l) => stored.lineIds.includes(l.id));
         if (own.length === 0) continue;
         const priced = priceCart(own.map((line) => ({ ...line, method: stored.key.method })));
+        if (priced.refused.length > 0) {
+          if (priced.refused.some((r) => r.code === "methodNotAllowed" && !(manaReading && r.method === "mana"))) notTaken[stored.keyId] = "method";
+          continue;
+        }
         const group = priced.groups.find((g) => g.keyId === stored.keyId);
-        if (group && priced.refused.length === 0 && priced.groups.length === 1) out.push(group);
+        if (group && priced.groups.length === 1) same.push(group);
+        else notTaken[stored.keyId] = "resold";
       }
-      return out;
+      return { same, notTaken };
     },
-    [checkout, lines, priceCart],
+    [checkout, lines, priceCart, manaReading],
   );
-  const resumeGroups = useMemo(
+  const { same: resumeGroups, notTaken } = useMemo(
     () => storedGroups((status) => status !== "confirmed" && status !== "submitted" && status !== "pending"),
     [storedGroups],
   );
   // The groups in flight, as their stored lines on their stored method: what a check follows, and what it receipts.
-  const inFlightGroups = useMemo(() => storedGroups((status) => status === "submitted" || status === "pending"), [storedGroups]);
+  const inFlightGroups = useMemo(() => storedGroups((status) => status === "submitted" || status === "pending").same, [storedGroups]);
   // MANA a sale in flight is about to spend, which the balance read may not show yet. A sale mined but not yet marked
   // confirmed may already show in the read and be counted twice: that holds a resume a moment longer, never pays one the
   // balance can't cover, and clears once the watch marks it confirmed.
@@ -535,7 +552,11 @@ export function useCheckout(
     () => (session.kind === "web3" || manaCovers(manaGroups) ? [] : manaGroups.map((g) => g.keyId)),
     [session.kind, manaGroups, manaCovers],
   );
-  // A resume sends only the interrupted checkout's unfinished groups: its MANA is counted on those alone.
+  // A resume sends only the interrupted checkout's unfinished groups: its Credits and its MANA are counted on those alone.
+  const resumeCreditsCovered = useMemo(
+    () => creditsBalance === null || resumeGroups.reduce((sum, g) => sum + (g.total.method === "credits" ? g.total.charged : 0), 0) <= creditsBalance,
+    [creditsBalance, resumeGroups],
+  );
   const resumeManaCovered = useMemo(
     () => session.kind === "web3" || manaCovers(resumeGroups.filter((g) => g.key.method === "mana" && !needsWallet(g))),
     [session.kind, resumeGroups, needsWallet, manaCovers],
@@ -590,8 +611,13 @@ export function useCheckout(
   const canResume =
     review.kind === "current" &&
     !wallet.accountMismatch &&
-    blocks.every((b) => b.kind === "inFlight" || b.kind === "running" || (b.kind === "manaHeld" && resumeManaCovered)) &&
+    blocks.every((b) => b.kind === "inFlight" || b.kind === "running" || b.kind === "creditsShort" || (b.kind === "manaHeld" && resumeManaCovered)) &&
+    resumeCreditsCovered &&
     resumableGroups.length > 0;
+  const unpaid = useMemo(
+    () => resumeGroups.map((g): UnpaidGroup => ({ ...g, held: g.key.method === "credits" ? !resumeCreditsCovered : !manaReading && !resumableGroups.includes(g) })),
+    [resumeGroups, resumableGroups, resumeCreditsCovered, manaReading],
+  );
 
   // A confirmation's run signs its purchases only as the buyer confirmed them (`intent`, from what the review showed).
   const railContext = useCallback((review: ReviewToken, intent?: PurchaseIntent): RailContext | null => {
@@ -611,24 +637,31 @@ export function useCheckout(
     };
   }, [account, provider, services, walletKind]);
 
+  // A run waits on its approval step, holding the account's payment lock: the page gone, nobody is left to answer it.
+  const unanswered = useRef<((granted: boolean) => void) | null>(null);
+  useEffect(() => () => unanswered.current?.(false), []);
   // The approval step for the run of `ctx`: its grant reads that run's token, before the wallet is asked and once it signed.
   const requestApproval = useCallback(
     (request: ApprovalRequest, ctx: RailContext) =>
-      new Promise<boolean>((resolve) => {
+      new Promise<boolean>((answer) => {
+        const resolve = (granted: boolean) => {
+          unanswered.current = null;
+          setApproval(null);
+          answer(granted);
+        };
+        unanswered.current = resolve;
         setApproval({
           request,
-          grant: async (onLeg, onCleared) => {
+          grant: async () => {
             const auth = request.auth as ShopAuthorization;
             // The run's token: signed or handed over after the purchase stopped being the caller's, it is neither recorded nor sent.
             const from = { provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, review: ctx.review };
             // Off the relay's chain the wallet grants exactly what the sale can pull, never in full.
-            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait, onLeg, onCleared });
+            if (request.direct) return grantDirect({ ...from, auth, cap: request.requiredWei, wait: ctx.wait });
             await setAuthorization({ ...from, auth, active: true, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl });
+            await request.inEffect?.();
           },
-          resolve: (granted) => {
-            setApproval(null);
-            resolve(granted);
-          },
+          resolve,
         });
       }),
     [],
@@ -839,6 +872,7 @@ export function useCheckout(
     reviewedCart.current = reviewOf(payableGroups);
     confirming.current = true;
     setRunning(true);
+    setSettling(true);
     setTopUp(null);
     try {
       const resolved = await settle(payableGroups);
@@ -874,6 +908,7 @@ export function useCheckout(
       }
       const begun = services.cart.getSnapshot().checkout;
       if (begun) setResults((prev) => resultsOf(prev, begun));
+      setSettling(false);
       // One group at a time, none while another is in flight (runGroups).
       const next = await runGroups(d, runnable, resolved, (group, result) => {
         setResults((prev) => ({ ...prev, [group.keyId]: result }));
@@ -887,6 +922,7 @@ export function useCheckout(
       reviewedCart.current = null;
       confirming.current = false;
       setRunning(false);
+      setSettling(false);
     }
   }, [account, allLines, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf, keepShownTerms]);
 
@@ -929,6 +965,7 @@ export function useCheckout(
     const d = deps(attempts.begin(), intentOf(resumableGroups));
     if (!state || !d) return;
     setRunning(true);
+    setSettling(true);
     try {
       if (!canResume || elsewhere) {
         await watchInFlight(state);
@@ -947,6 +984,7 @@ export function useCheckout(
         if (latest) await watchInFlight(latest);
         return;
       }
+      setSettling(false);
       const out = await resumeCheckout(d, latest, groups, resolved);
       const now = services.cart.getSnapshot().checkout ?? latest;
       setResults((prev) => watchedResults(prev, now.groups, out, now));
@@ -954,6 +992,7 @@ export function useCheckout(
     } finally {
       reviewedCart.current = null;
       setRunning(false);
+      setSettling(false);
     }
   }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf, intentOf]);
 
@@ -1107,7 +1146,9 @@ export function useCheckout(
     blocks,
     canConfirm,
     canResume,
-    walletNeededKeys,
+    unpaid,
+    notTaken,
+    settling,
     setMethod: (lineId, method) => services.cart.setMethod(lineId, method),
     setQuantity: (lineId, quantity) => {
       const available = offers[lineId]?.available ?? null;

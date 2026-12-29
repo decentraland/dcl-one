@@ -88,10 +88,12 @@ fn an_unavailable_view_counts_zero_with_no_parcels_and_is_unhealthy_only_after_n
         (0, Vec::new()),
         "total and parcels from one read"
     );
-    *clock.offset.lock() = ABOUT_HEALTHY_WITHIN;
-    assert!(reader.core_probe().0);
-    *clock.offset.lock() = ABOUT_HEALTHY_WITHIN + Duration::from_secs(1);
+    *clock.offset.lock() = Duration::from_secs(90);
+    assert_eq!(reader.core_probe(), (true, 0, false));
+    *clock.offset.lock() = Duration::from_millis(90_001);
     assert_eq!(reader.core_probe(), (false, 0, false));
+    view.replace_members_for_test(Vec::new(), 2);
+    assert_eq!(reader.core_probe(), (true, 0, true));
 }
 
 #[test]

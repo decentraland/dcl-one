@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
 import { openProfileCard } from '../../features/profileCard/ProfileCard'
@@ -105,6 +105,33 @@ describe('chat rich messages', () => {
     await userEvent.type(input, 'hey @Al')
     await userEvent.click(screen.getByText('Alice')) // the suggestion row
     expect((input as HTMLInputElement).value).toContain('@Alice ')
+  })
+
+  it('@mention autocomplete never offers the local user', async () => {
+    renderChat({
+      me: { address: '0xLULU', name: 'Lulu' },
+      members: [
+        { address: '0xlulu', name: 'Lulu', claimed: true },
+        { address: '0xluna', name: 'Luna', claimed: true }
+      ]
+    })
+    const input = screen.getByRole('textbox')
+    await userEvent.type(input, '@Lu')
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(1)
+    expect(options[0]).toHaveTextContent('Luna')
+    await userEvent.type(input, 'lu')
+    expect(screen.queryByRole('option')).toBeNull()
+  })
+
+  it('a sender naming themselves is plain text; anyone else naming them is a mention', () => {
+    const members = [{ address: '0xlulu', name: 'Lulu', claimed: true }]
+    renderChat({ messages: [line('I am @Lulu', '0xLULU')], members })
+    expect(screen.queryByRole('button', { name: '@Lulu' })).toBeNull()
+    expect(screen.getByText('@Lulu')).toBeInTheDocument()
+    cleanup()
+    renderChat({ messages: [line('hi @Lulu', '0xbob')], members })
+    expect(screen.getByRole('button', { name: '@Lulu' })).toBeInTheDocument()
   })
 
   it('does not linkify a bare name with no roster match', () => {

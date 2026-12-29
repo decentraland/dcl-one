@@ -106,7 +106,10 @@ function removeCall(
   const alone =
     source.slice(from, node.start).trim() === '' &&
     source.slice(node.end, lineEnd(source, node.end)).trim() === '';
-  if (alone) return { start: Math.max(0, from - 1), end: lineEnd(source, node.end), text: '' };
+  // The line goes with its own break: the one before it belongs to a line that may be removed too.
+  if (alone) {
+    return { start: from, end: Math.min(lineEnd(source, node.end) + 1, source.length), text: '' };
+  }
   let end = node.end;
   while (source[end] === ' ' || source[end] === '\t') end++;
   return { start: node.start, end, text: '' };
