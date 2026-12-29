@@ -18,7 +18,7 @@ use bevy::{
 use common::{
     lod::{LodGroup, LodHysteresis, LodSettings, LodState},
     sets::PostUpdateSets,
-    structs::{PrimaryCamera, ISOLATED_RENDERLAYER},
+    structs::{IsolatedView, PrimaryCamera},
 };
 
 pub(super) fn shader_defs() -> [ShaderDefVal; 5] {
@@ -46,6 +46,7 @@ impl Plugin for LodPlugin {
             .add_observer(detach)
             .init_resource::<Fades>();
         app.init_resource::<LodSettings>()
+            .init_resource::<IsolatedView>()
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
@@ -214,6 +215,7 @@ struct Selection {
 fn select(
     settings: Res<LodSettings>,
     time: Res<Time<Real>>,
+    isolated: Res<IsolatedView>,
     primary: Query<Entity, With<PrimaryCamera>>,
     cameras: Query<
         (
@@ -235,7 +237,6 @@ fn select(
     )>,
 ) {
     let primary = primary.single().ok().and_then(|id| cameras.get(id).ok());
-    let isolated = primary.is_some_and(|(.., mask)| mask == Some(&ISOLATED_RENDERLAYER));
     for (entity, group, margin, root, layers, mut cache, mut state) in &mut groups {
         let margin = margin.copied().unwrap_or_default();
         if !group.enabled {
@@ -260,7 +261,7 @@ fn select(
             .or_else(|| primary.filter(matches_layers));
         // an isolated view draws one entity of a scene: the groups it leaves out keep the level
         // the world showed, so none of them fades when it is back
-        let held = active.is_none() && isolated && cache.view != View::Missing;
+        let held = active.is_none() && isolated.shown && cache.view != View::Missing;
         let (view, position) = match active {
             _ if held => (cache.view, cache.origin),
             Some((_, Projection::Perspective(p), transform, _))
@@ -442,7 +443,7 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::lod::Lod;
+    use common::{lod::Lod, structs::ISOLATED_RENDERLAYER};
     use std::time::Duration;
 
     #[cfg(not(feature = "webgl2"))]
@@ -975,7 +976,13 @@ mod tests {
         };
         let [out, moved, shown] = std::array::from_fn(|_| world.spawn(group(Vec3::ZERO)).id());
         let state = |app: &App, group| *app.world().get::<LodState>(group).unwrap();
-        let look = |app: &mut App, layers: RenderLayers, z: f32| {
+        let look = |app: &mut App, shown: bool, z: f32| {
+            app.world_mut().resource_mut::<IsolatedView>().shown = shown;
+            let layers = if shown {
+                ISOLATED_RENDERLAYER
+            } else {
+                RenderLayers::default()
+            };
             let mut camera = app.world_mut().entity_mut(camera);
             camera.insert((layers, Transform::from_xyz(0., 0., z)));
             app.update();
@@ -986,7 +993,7 @@ mod tests {
             .insert(RenderLayers::default().union(&ISOLATED_RENDERLAYER));
 
         // close up, only the group in view changes its level
-        look(&mut app, ISOLATED_RENDERLAYER.clone(), 1.);
+        look(&mut app, true, 1.);
         assert_eq!(state(&app, out), LodState::Showing(1));
         assert!(matches!(state(&app, shown), LodState::Fading { .. }));
         // one that changes without a camera is measured again when it has one
@@ -998,7 +1005,7 @@ mod tests {
         app.update();
         assert_eq!(state(&app, moved), LodState::Showing(0));
 
-        look(&mut app, RenderLayers::default(), 10.);
+        look(&mut app, false, 10.);
         assert_eq!(state(&app, out), LodState::Showing(1));
         app.update();
         app.update();
