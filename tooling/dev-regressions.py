@@ -329,7 +329,7 @@ TEST_SCRIPT = [
     'for number, row in enumerate(rows):',
     'if time(row) is None:',
     'shards[number % total].append(row)',
-    'for row in sorted((row for row in rows if time(row) is not None), key=lambda row: (not socket(row), -time(row))):',
+    'for row in sorted((row for row in rows if time(row) is not None), key=placement):',
     'best = min((i for i in range(total) if taken[i] == min(taken)), key=lambda i: (cost(shards[i] + [row], i), i))',
     'shards[best].append(row)',
     'for row in order(shards[index - 1]):',
@@ -622,7 +622,7 @@ def inventory_targets(required=()):
         return shared | extra
     external_shard(os.environ)  # Validate both settings before slicing.
     index, total = map(int, (os.environ.get("CATALYST_TEST_SHARD") or "1/1").split("/"))
-    if total != 6:
+    if total != 8:
         return shared | extra
     pinned = {(name, kind) for name, kind, _ in EXTERNAL}
     selected = pinned.copy()

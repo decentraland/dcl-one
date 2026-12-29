@@ -109,8 +109,8 @@ raw_rows = [line.rstrip("\n").split("\t", 2) for line in sys.stdin]
 rows = []
 for row in raw_rows:
     count = slices_of.get((row[0], row[1]), 1)
-    if total == 6 and (row[0], row[1]) == ("shop/src/lib.rs", "lib") and count == 2:
-        count = 3
+    if total == 8 and (row[0], row[1]) == ("shop/src/lib.rs", "lib") and count == 2:
+        count = 5
     if total > 1 and count > 1:
         if re.search("/sockets_[^/]*$", row[2]) is not None:
             sys.exit(f"catalyst-test: socket test binary cannot be sliced: {row[0]}")
@@ -132,12 +132,12 @@ if total > 1:
             extra[int(val) - 1] += secs
 SLOTS = 2  # effective concurrent slots on 4-core runners (each binary runs 4 test threads + shared Postgres)
 def cost(shard, shard_index):
-    if total == 6:
+    if total == 8:
         # Account for per-target link work, CPU sharing and the separate socket phase.
         combined = sum(time(row) or 1 for row in shard) + extra[shard_index]
         serial = sum(time(row) or 1 for row in shard if socket(row)) + extra[shard_index]
-        # Building the large Shop test harness added about 100s in the six-runner trials.
-        build = 100 if any(row[:2] == ("shop/src/lib.rs", "lib") for row in shard) else 0
+        # Shop adds about 100 seconds of build time before either execution slot opens.
+        build = 2 * 100 if any(is_shop(row) for row in shard) else 0
         return (combined + build + 6 * len(shard) + serial // 2, combined)
     slots = [0] * SLOTS
     work = 0
@@ -158,8 +158,12 @@ shards = [[] for _ in range(total)]
 for number, row in enumerate(rows):
     if time(row) is None:
         shards[number % total].append(row)
-# Reserve the serial socket phase before filling the two effective concurrent slots.
-for row in sorted((row for row in rows if time(row) is not None), key=lambda row: (not socket(row), -time(row))):
+# On eight runners, place the five Shop builds before reserving the serial socket phase.
+def is_shop(row):
+    return row[:2] == ("shop/src/lib.rs", "lib")
+def placement(row):
+    return (total == 8 and not is_shop(row), not socket(row), -time(row))
+for row in sorted((row for row in rows if time(row) is not None), key=placement):
     taken = [sum(group(other) == group(row) for other in shard) if group(row) else 0 for shard in shards]
     best = min((i for i in range(total) if taken[i] == min(taken)), key=lambda i: (cost(shards[i] + [row], i), i))
     shards[best].append(row)
