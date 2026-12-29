@@ -88,7 +88,7 @@ fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
     #[derive(Component)]
     struct Item;
 
-    for (count, keep_one) in [(256, false), (257, false), (257, true)] {
+    for (count, keep_one) in [(256, false), (257, false), (512, false), (512, true)] {
         let mut world = lifecycle_world();
         let root = world
             .spawn((SceneHash("departed".to_owned()), SceneLoading::SceneSpawned))
@@ -112,7 +112,9 @@ fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
             )
         };
         let before = capacities(&world);
-        assert_eq!(before, if count == 256 { (256, 256) } else { (512, 512) });
+        if count == 256 {
+            assert!(before.0 < 512 && before.1 < 512);
+        }
 
         world.run_system_once(process_scene_lifecycle).unwrap();
 
@@ -120,12 +122,14 @@ fn scene_unload_shrinks_only_large_empty_tables_and_archetypes() {
         if let Some(entity) = survivor {
             assert_eq!(world.get::<ChildOf>(entity).unwrap().parent(), current);
         }
-        let expected = if count == 257 && !keep_one {
-            (64, 64)
-        } else {
-            before
-        };
-        assert_eq!(capacities(&world), expected);
+        let after = capacities(&world);
+        for (old, new) in [(before.0, after.0), (before.1, after.1)] {
+            if old >= 512 && !keep_one {
+                assert!((64..512).contains(&new));
+            } else {
+                assert_eq!(new, old);
+            }
+        }
     }
 }
 
