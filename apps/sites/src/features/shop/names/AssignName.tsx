@@ -59,8 +59,6 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
       <ShopNameCardArt name={name} size="regular" />
     </div>
   );
-  // Whatever became of the change, the purchase stands.
-  const owned = `${name} is already yours.`;
   const saving = "Changing your avatar's name…";
   const assigned = `Your avatar's name is now ${name}.`;
   const body = (): ReactNode => {
@@ -79,7 +77,7 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
       return (
         <DialogBody testId="assign-name-unconfirmed">
           <Alert tone="warning" title="We couldn't confirm the change.">
-            It may already be done: check your avatar&apos;s name in a few minutes. {owned}
+            It may already be done: check your avatar&apos;s name in a few minutes. {name} is yours either way.
           </Alert>
           <DialogCtas>
             <DialogButton variant="primary" onClick={onClose}>
@@ -95,9 +93,14 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
       const signIn = problem === "session" ? wallet.host?.onSignIn : undefined;
       return (
         <DialogBody testId="assign-name-failed">
-          <Alert tone="error" title={headline}>
-            {message} {owned}
-          </Alert>
+          {problem === "session" ? (
+            // Read by whoever is signed in, who may not be the buyer.
+            <Alert tone="error">{headline}</Alert>
+          ) : (
+            <Alert tone="error" title={headline}>
+              {message} {name} is already yours.
+            </Alert>
+          )}
           <DialogCtas>
             <DialogButton variant="secondary" onClick={onBack}>
               Cancel

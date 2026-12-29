@@ -152,7 +152,7 @@ describe("the Assign to avatar dialog", () => {
     show();
     await press("Assign to avatar");
     await press("Assign");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again with the account that bought this NAME. Nacho is already yours.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Sign in again with the account that bought this NAME\.$/);
     expect(did.assign).not.toHaveBeenCalled();
     await press("Sign in");
     expect(onSignIn).toHaveBeenCalledOnce();
@@ -160,7 +160,7 @@ describe("the Assign to avatar dialog", () => {
 
   it("never offers to repeat a change that may have been made", async () => {
     await assign("unconfirmed");
-    expect(await screen.findByTestId("assign-name-unconfirmed")).toHaveTextContent("We couldn't confirm the change.It may already be done: check your avatar's name in a few minutes. Nacho is already yours.");
+    expect(await screen.findByTestId("assign-name-unconfirmed")).toHaveTextContent("We couldn't confirm the change.It may already be done: check your avatar's name in a few minutes. Nacho is yours either way.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(onClose).toHaveBeenCalledOnce();
