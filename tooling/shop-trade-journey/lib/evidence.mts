@@ -20,10 +20,10 @@ const ASKED_MS = 500;
 const DECLINED_MS = 1_500;
 /** A dialog that keeps rewriting itself fills no report. */
 const MOST_SCREENS = 20;
-/** For a page's init script: covers each address it writes whole, or that someone types in a field, before it is drawn, so
- * no picture or video shows one. */
+/** For a page's init script: covers each address it writes whole, of a wallet or of the tests' inbox, or that someone types in
+ * a field, before it is drawn, and the code of a sign-in, so no picture or video shows one. */
 export const COVER_ADDRESSES = `(() => {
-  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])/;
+  const whole = /0x(?!0{40})[0-9a-fA-F]{40}(?![0-9a-fA-F])|[^\\s@]+[+][^\\s@]+@[^\\s@]+/;
   const field = (node) => node.matches?.("input, textarea") && node.toggleAttribute("data-e2e-address", whole.test(node.value));
   const cover = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -39,7 +39,7 @@ export const COVER_ADDRESSES = `(() => {
   }).observe(document, { childList: true, characterData: true, subtree: true });
   addEventListener("DOMContentLoaded", () => {
     const style = document.createElement("style");
-    style.textContent = "[data-e2e-address]{color:transparent!important;background:#8a8494!important}";
+    style.textContent = "[data-e2e-address],[data-testid^=otp-input]{color:transparent!important;background:#8a8494!important}";
     document.head.append(style);
   });
 })()`;
@@ -147,8 +147,6 @@ export type StepTools = {
   permission(): void;
   /** How many it asked for in this step. */
   permissions(): number;
-  /** The Shop stopped the person before the wallet had to be asked, which is right in this step. */
-  unasked(): void;
 };
 
 export class Evidence {
@@ -281,7 +279,6 @@ export class Evidence {
           await looked([a]);
         }).catch(() => {});
     }
-    let unasked = false;
     const tools: StepTools = {
       wait: async (what, probe, timeoutMs) => {
         const from = Date.now();
@@ -320,7 +317,6 @@ export class Evidence {
       sent: (hash, by) => void record.tx.push({ hash, by }),
       permission: () => void record.permissions++,
       permissions: () => record.permissions,
-      unasked: () => void (unasked = true),
     };
     const started = Date.now();
     let failure: unknown;
@@ -376,8 +372,8 @@ export class Evidence {
       } catch (e) {
         fails(plainError(e));
       }
-    } else if (stops && !unasked && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
-    else if (!unasked && record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
+    } else if (stops && record.ok && acting.some((a) => a.wallet.holds)) fails("the wallet was never asked to sign or send anything");
+    else if (record.ok && expected.left()) fails(`the wallet wasn't asked for ${expected.left()} of the ${(asks as unknown[]).filter((a) => typeof a === "function").length} things that this step takes`);
     if (failure instanceof Waiting && record.aside) this.run.blocked = record.error!;
     record.ms = Date.now() - started - capturing;
     for (const { a, sent, relay } of before) {

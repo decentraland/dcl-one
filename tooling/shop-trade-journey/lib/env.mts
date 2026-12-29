@@ -57,5 +57,6 @@ export function parseTopup(value: string | undefined): string {
 export function taggedInbox(address: string | undefined, tag: string): string {
   const [, user, host] = address?.trim().match(/^([^\s@+"]+)@([^\s@"]+)$/) ?? [];
   if (!user) throw new Error("E2E_INBOX_ADDRESS must be the tests' email address, with no +tag");
+  if (!/^[a-z0-9-]+$/.test(tag)) throw new Error("a tag may hold small letters, numbers and dashes");
   return `${user}+${tag}@${host}`;
 }

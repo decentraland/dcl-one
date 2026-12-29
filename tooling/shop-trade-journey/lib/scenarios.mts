@@ -58,6 +58,8 @@ export type Scenario = {
   signedOut?: ("a" | "b")[];
   /** The testnet it runs on; Amoy, unless it says so. */
   on?: Place;
+  /** A is an account that signs in by email, with no wallet: its window starts signed in, unless it is `signedOut`. */
+  email?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
   /** What it waits for. Its steps go as far as they can without it. */

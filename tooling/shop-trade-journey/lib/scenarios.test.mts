@@ -89,8 +89,8 @@ describe("the use cases in a run that sends", () => {
     t.mock.method(globalThis, "fetch", async () => Response.json({ data: { results: [{ tokenId: "1", startedAt: Date.now() - 2 * 86_400_000, rentedDays: 1 }] } }));
     for (const id of ["UC-30a", "UC-30b"]) assert.equal(await waits(id), null);
   });
-  it("are all the ones with something to send, except an offer on someone else's item and a wallet with no ETH", () => {
-    assert.deepEqual(CASES.filter((s) => !s.sends && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-25f", "UC-43a", "UC-44a"]);
+  it("are all the ones with something to send, except an offer on someone else's item, and an account by email, which has no funds", () => {
+    assert.deepEqual(CASES.filter((s) => !s.sends && !s.email && onPaper(s).some((x) => x.stops)).map((s) => s.id), ["UC-16c", "UC-43a", "UC-44a"]);
   });
   it("end with what must be so after it", () => {
     for (const s of sending) assert.ok(onPaper(s, true).some((x) => x.part === "then") || s.id === "UC-21a", s.id);

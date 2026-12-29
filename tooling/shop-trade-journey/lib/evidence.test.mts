@@ -191,9 +191,6 @@ describe("Evidence", () => {
     await assert.rejects(none.evidence.step("one", "A", async () => none.decline("to buy")), /does not expect/);
     const quiet = await holding("held-never");
     await assert.rejects(quiet.evidence.step("one", "A", async () => {}, "ends", wantsBuy), /never asked/);
-    const told = await holding("held-unasked");
-    await told.evidence.step("one", "A", async (s) => (s.unasked(), "The Shop says why"), "ends", wantsBuy);
-    assert.deepEqual([told.evidence.run.steps[0]!.ok, told.evidence.run.steps[0]!.detail], [true, "The Shop says why"]);
     for (const { evidence } of [other, none, quiet]) assert.deepEqual([evidence.run.steps[0]!.stopped, outcome(evidence.run)], [undefined, "failed"]);
   });
   it("fails a run whose page tried to send something all the same", async () => {
