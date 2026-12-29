@@ -34,6 +34,7 @@ pub mod av_player_debug;
 use std::{borrow::Borrow, marker::PhantomData, ops::Deref};
 
 use bevy::prelude::*;
+use common::structs::Rolloff;
 #[cfg(feature = "media-player")]
 use dcl_component::proto_components::sdk::components::VideoState;
 use dcl_component::proto_components::sdk::components::{PbAudioStream, PbVideoPlayer};
@@ -52,6 +53,9 @@ pub trait AVPlayer: Component {
     fn source(&self) -> Self::Source;
     fn config(&self) -> Self::Config;
     fn position(&self) -> Self::Position;
+    /// How the sound fades with its distance to the listener; `None` when it is heard the same
+    /// everywhere.
+    fn rolloff(&self) -> Option<Rolloff>;
 }
 
 /// A scene's volume as a player volume: unset is full, non-finite is silent, the rest 0..=1.
@@ -61,6 +65,27 @@ pub(crate) fn scene_volume(volume: Option<f32>) -> f32 {
         Some(volume) if volume.is_finite() => volume.clamp(0., 1.),
         Some(_) => 0.,
     }
+}
+
+/// A player's spatial fields as its rolloff: none unless `spatial` is true. An unset or
+/// non-finite distance is its default, and none is negative.
+fn scene_rolloff(
+    spatial: Option<bool>,
+    min_distance: Option<f32>,
+    max_distance: Option<f32>,
+) -> Option<Rolloff> {
+    const MIN_DISTANCE: f32 = 0.;
+    const MAX_DISTANCE: f32 = 60.;
+    let distance = |distance: Option<f32>, default: f32| {
+        distance
+            .filter(|d| d.is_finite())
+            .unwrap_or(default)
+            .max(0.)
+    };
+    spatial.unwrap_or(false).then(|| Rolloff::Linear {
+        min_distance: distance(min_distance, MIN_DISTANCE),
+        max_distance: distance(max_distance, MAX_DISTANCE),
+    })
 }
 
 pub trait AVPlayerConfig {
@@ -80,6 +105,9 @@ pub struct AVSinks<T: AVPlayer> {
     pub sent_event: f64,
     /// The last volume sent, to send only changes.
     pub sent_volume: Option<f32>,
+    /// The last panning sent, 0 (left) to 1 (right); `None` while the player is not spatial, which
+    /// plays its sound as it is.
+    pub sent_panning: Option<f32>,
     pub sent_state: VideoState,
     pub _phantom: PhantomData<T>,
 }
@@ -96,6 +124,7 @@ impl<T: AVPlayer> AVSinks<T> {
             rebind_pending: false,
             sent_event: 0.,
             sent_volume: None,
+            sent_panning: None,
             sent_state: UNREPORTED_STATE,
             _phantom: PhantomData,
         }
@@ -103,6 +132,24 @@ impl<T: AVPlayer> AVSinks<T> {
 
     fn send_command(&self, command: AVCommand) -> Result<(), MediaPlayerClosed> {
         self.player.send(command)
+    }
+
+    /// Records the player's level, and returns the commands that change it from the last one.
+    fn level_changes(
+        &mut self,
+        volume: f32,
+        panning: Option<f32>,
+    ) -> impl Iterator<Item = AVCommand> {
+        let panned = self.sent_panning != panning;
+        let turned = self.sent_volume != Some(volume);
+        self.sent_panning = panning;
+        self.sent_volume = Some(volume);
+        [
+            panned.then_some(AVCommand::Panning(panning)),
+            turned.then_some(AVCommand::Volume(volume)),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -141,6 +188,14 @@ impl AVPlayer for AudioStream {
 
     fn position(&self) -> Self::Position {
         AudioStreamPosition(0.)
+    }
+
+    fn rolloff(&self) -> Option<Rolloff> {
+        scene_rolloff(
+            self.spatial,
+            self.spatial_min_distance,
+            self.spatial_max_distance,
+        )
     }
 }
 
@@ -181,6 +236,14 @@ impl AVPlayer for VideoPlayer {
 
     fn position(&self) -> Self::Position {
         VideoPlayerPosition(self.position.unwrap_or(0.))
+    }
+
+    fn rolloff(&self) -> Option<Rolloff> {
+        scene_rolloff(
+            self.spatial,
+            self.spatial_min_distance,
+            self.spatial_max_distance,
+        )
     }
 }
 
@@ -353,7 +416,30 @@ pub const MAX_ENGINE_VIDEOS: usize = 2;
 
 #[cfg(test)]
 mod tests {
-    use super::scene_volume;
+    use super::*;
+
+    #[test]
+    fn spatial_fields_are_off_by_default_and_their_distances_are_usable() {
+        let linear = |min_distance, max_distance| {
+            Some(Rolloff::Linear {
+                min_distance,
+                max_distance,
+            })
+        };
+        assert_eq!(scene_rolloff(None, Some(1.), Some(2.)), None);
+        assert_eq!(scene_rolloff(Some(false), Some(1.), Some(2.)), None);
+        assert_eq!(scene_rolloff(Some(true), None, None), linear(0., 60.));
+        assert_eq!(scene_rolloff(Some(true), Some(5.), None), linear(5., 60.));
+        assert_eq!(scene_rolloff(Some(true), None, Some(9.)), linear(0., 9.));
+        assert_eq!(
+            scene_rolloff(Some(true), Some(f32::NAN), Some(f32::INFINITY)),
+            linear(0., 60.)
+        );
+        assert_eq!(
+            scene_rolloff(Some(true), Some(-3.), Some(-1.)),
+            linear(0., 0.)
+        );
+    }
 
     #[test]
     fn scene_volume_is_finite_and_within_unit_range() {

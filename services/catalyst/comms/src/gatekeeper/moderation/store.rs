@@ -297,6 +297,8 @@ impl Moderation {
         Ok((rows.into_iter().map(|(addr, _)| addr).collect(), total))
     }
 
+    /// A repeated ban takes the new author and time and asks for the removal
+    /// again; the player gets one notice until an unban.
     pub async fn scene_ban(
         &self,
         place_id: &str,
@@ -308,22 +310,25 @@ impl Moderation {
     ) -> Result<(), ApiError> {
         let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
         let at = super::lobby::prepare(&mut txn, lobby).await?;
-        let version:NaiveDateTime=sqlx::query_scalar("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at")
+        let (version, inserted): (NaiveDateTime, bool) = sqlx::query_as("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at, (xmax = 0)")
             .bind(place_id).bind(banned).bind(banned_by).bind(at).fetch_one(&mut *txn).await?;
         super::super::removal::scene(&mut txn, place_id, banned.as_str(), version, rooms).await?;
-        self.social()?
-            .notify_moderation_notification(
-                &mut txn,
-                &ModerationNotification {
-                    source_id: scene_source(place_id, version),
-                    recipient: banned.clone(),
-                    occurred_at: version,
-                    event: Notice::UserBannedFromScene {
-                        place_title: place_title.into(),
+        let social = self.social()?;
+        if inserted {
+            social
+                .notify_moderation_notification(
+                    &mut txn,
+                    &ModerationNotification {
+                        source_id: scene_source(place_id, version),
+                        recipient: banned.clone(),
+                        occurred_at: version,
+                        event: Notice::UserBannedFromScene {
+                            place_title: place_title.into(),
+                        },
                     },
-                },
-            )
-            .await?;
+                )
+                .await?;
+        }
         super::lobby::apply(
             &mut txn,
             lobby,

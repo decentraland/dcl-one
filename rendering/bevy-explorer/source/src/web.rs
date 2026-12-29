@@ -49,12 +49,17 @@ static CONSOLE_BRIDGE_SENDER: OnceCell<tokio::sync::mpsc::UnboundedSender<System
 /// (realm, position, …) swapped in.
 static LAUNCH_OPTIONS: OnceCell<EngineRunOptions> = OnceCell::new();
 static VIEWPORT_FPS_CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Set whenever the viewport goes inactive; taken by [`viewport_active_since_last_frame`].
+static VIEWPORT_WENT_INACTIVE: AtomicBool = AtomicBool::new(false);
 /// The `perfStream` page param and whether `perfCsv` was set, before `engine_run`.
 static PERF_STREAM: OnceCell<(String, bool)> = OnceCell::new();
 
 #[wasm_bindgen]
 pub fn engine_set_viewport_fps_cap(fps: Option<usize>) {
     VIEWPORT_FPS_CAP.store(fps.unwrap_or(usize::MAX).max(1), Ordering::Relaxed);
+    if fps.is_some() {
+        VIEWPORT_WENT_INACTIVE.store(true, Ordering::Relaxed);
+    }
 }
 
 static PAGE_HAS_FOCUS: AtomicBool = AtomicBool::new(true);
@@ -869,9 +874,13 @@ pub(crate) fn page_has_focus() -> bool {
     PAGE_HAS_FOCUS.load(Ordering::Relaxed)
 }
 
-/// Background frames still count as an inactive viewport for performance sampling.
-pub(crate) fn viewport_active() -> bool {
-    VIEWPORT_FPS_CAP.load(Ordering::Relaxed) == usize::MAX
+/// Whether the viewport is active and stayed active since the last call. Background frames count
+/// as an inactive viewport. A hidden tab may stop the animation frames that release the next
+/// frame, so the tab can be shown again before any frame sees it inactive: that frame's delta
+/// spans the hidden time and must not be sampled.
+pub(crate) fn viewport_active_since_last_frame() -> bool {
+    let went_inactive = VIEWPORT_WENT_INACTIVE.swap(false, Ordering::Relaxed);
+    VIEWPORT_FPS_CAP.load(Ordering::Relaxed) == usize::MAX && !went_inactive
 }
 
 /// Takes the HUD cost windows the page stored since the last take, summed; `None` when none

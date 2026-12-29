@@ -46,8 +46,12 @@ export class TokenMovedError extends Error {
   override name = "TokenMovedError";
 }
 
-/** What a wallet's owner authorized for a sale that another listing then held back. */
-export function StillMoves({ token }: { token: Sold }) {
+/** An email account's words for the permission it gave, which stays. */
+export const PERMISSION_STAYS = "The Marketplace's permission for this collection stays on. You can turn it off in the Shop settings.";
+
+/** What a wallet's owner authorized for a sale that something then held back. `byEmail`: an email account did. */
+export function StillMoves({ token, byEmail = false }: { token: Sold; byEmail?: boolean }) {
+  if (byEmail) return PERMISSION_STAYS;
   return (
     <>
       The Marketplace can still move {NAMED[token.category]?.all ?? "your items in this collection"}. You can turn that off in the{" "}
@@ -56,7 +60,7 @@ export function StillMoves({ token }: { token: Sold }) {
   );
 }
 
-/** What stays once the owner authorized it and the sale didn't go on. */
-export function staysAuthorized(token: Sold): string {
-  return `The Marketplace stays authorized for ${NAMED[token.category]?.all ?? "this collection"}. You can turn that off in Settings.`;
+/** What stays once the owner authorized it and the sale didn't go on. `byEmail`: an email account did. */
+export function staysAuthorized(token: Sold, byEmail = false): string {
+  return byEmail ? PERMISSION_STAYS : `The Marketplace stays authorized for ${NAMED[token.category]?.all ?? "this collection"}. You can turn that off in Settings.`;
 }

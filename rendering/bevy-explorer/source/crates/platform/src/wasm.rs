@@ -464,3 +464,46 @@ pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
     }
     callback.forget();
 }
+
+thread_local! {
+    static PAGE_AUDIO_CONTEXT: std::cell::OnceCell<web_sys::AudioContext> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// The page's audio context, created on first use and resumed on every gesture until it runs.
+/// Call on the page thread.
+///
+/// Autoplay policy: a context created before the page has had a user gesture starts `suspended`
+/// and stays silent. A sound started before the first gesture (a loop especially) never gets
+/// another `start()`, so the context is resumed explicitly.
+pub fn page_audio_context() -> web_sys::AudioContext {
+    PAGE_AUDIO_CONTEXT.with(|context| {
+        context
+            .get_or_init(|| {
+                let context = web_sys::AudioContext::new().unwrap();
+                resume_on_gesture(context.clone());
+                context
+            })
+            .clone()
+    })
+}
+
+fn resume_on_gesture(context: web_sys::AudioContext) {
+    use web_sys::AudioContextState;
+
+    on_page_gesture(move || {
+        if matches!(
+            context.state(),
+            AudioContextState::Running | AudioContextState::Closed
+        ) {
+            return;
+        }
+        if let Ok(promise) = context.resume() {
+            // `resume()` can reject or stay pending without activation; await and drop it so no
+            // unhandled rejection surfaces.
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+            });
+        }
+    });
+}

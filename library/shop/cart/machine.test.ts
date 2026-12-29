@@ -6,6 +6,7 @@ import {
   applyEvent,
   canTransition,
   checkoutSummary,
+  groupSent,
   InvalidTransition,
   newCheckout,
   prepareResume,
@@ -98,4 +99,30 @@ describe("the group state machine", () => {
     state = run(state, key, [{ type: "authorize" }, { type: "expired" }, { type: "authorize" }]);
     expect(state.groups[0]).toMatchObject({ status: "authorizing", attempts: 3, failure: null });
   });
+});
+
+describe("groupSent", () => {
+  const HASH = "0xd4";
+  it.each<[string, GroupEvent[], boolean]>([
+    ["being authorized", [{ type: "authorize" }], false],
+    ["handed to the wallet, which hasn't answered", [{ type: "authorize" }, { type: "submit" }], false],
+    ["declined", [{ type: "authorize" }, { type: "submit" }, { type: "failed", failure: { kind: "rejected", message: "Declined" } }], false],
+    ["with a hash", [{ type: "authorize" }, { type: "submit" }, { type: "hash", txHash: HASH }], true],
+    ["seen on its way, with no hash told", [{ type: "authorize" }, { type: "submit" }, { type: "observed" }], true],
+    ["confirmed, with no hash told", [{ type: "authorize" }, { type: "submit" }, { type: "confirmed" }], true],
+  ])("%s", (_, events, sent) => {
+    const state = checkout();
+    const { keyId } = state.groups[0]!;
+    expect(groupSent(run(state, keyId, events).groups[0]!)).toBe(sent);
+  });
+});
+
+it("a group's every change is later than its last one, on a clock that stands still or goes back", () => {
+  const state = checkout();
+  const { keyId, updatedAt } = state.groups[0]!;
+  const authorizing = applyEvent(state, keyId, { type: "authorize" }, updatedAt);
+  const failed = applyEvent(authorizing, keyId, { type: "failed", failure: { kind: "rejected", message: "Declined" } }, updatedAt - 50);
+  const again = applyEvent(failed, keyId, { type: "authorize" }, updatedAt);
+  const resumed = prepareResume(again, updatedAt);
+  expect([authorizing, failed, again, resumed].map((s) => s.groups[0]!.updatedAt - updatedAt)).toEqual([1, 2, 3, 4]);
 });

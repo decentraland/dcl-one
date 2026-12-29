@@ -1249,7 +1249,9 @@ fn a_capture_leaves_the_players_untouched_until_it_ends() {
     let sinks = crate::video_stream::noop_sinks::<VideoPlayer>(
         app.world().resource::<media_player::MediaPlayerSpawner>(),
         &ipfs,
-        Some(Handle::default()),
+        media_player::MediaPlayerOutput::AudioAndVideo {
+            image: Handle::default(),
+        },
     );
     let screen = app
         .world_mut()
@@ -1294,7 +1296,9 @@ pub(super) fn test_stalled_source_shutdown() {
         &ipfs,
         format!("http://{}/stalled.mp4", listener.local_addr().unwrap()),
         "hash".to_owned(),
-        Some(Handle::default()),
+        media_player::MediaPlayerOutput::AudioAndVideo {
+            image: Handle::default(),
+        },
         true,
         false,
     );
@@ -1400,7 +1404,7 @@ fn an_opened_source_is_reported_once_with_its_scene() {
             false,
         ))
         .id();
-    // inserting the source opens its player
+    // the empty stream takes the config and position commands; the source then opens one player
     let stream = app
         .world_mut()
         .spawn((
@@ -1409,9 +1413,13 @@ fn an_opened_source_is_reported_once_with_its_scene() {
                 root,
                 container_id: SceneEntityId::ROOT,
             },
-            crate::AudioStreamSource(silent_wav_url()),
+            AudioStream::from(PbAudioStream::default()),
         ))
         .id();
+    app.world_mut().flush();
+    app.world_mut()
+        .entity_mut(stream)
+        .insert(crate::AudioStreamSource(silent_wav_url()));
     app.world_mut().flush();
     assert!(app
         .world()

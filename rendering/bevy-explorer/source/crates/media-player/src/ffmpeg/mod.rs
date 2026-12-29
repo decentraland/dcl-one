@@ -1,6 +1,8 @@
 mod audio_context;
 pub(crate) mod sound;
 mod stream_processor;
+#[cfg(test)]
+mod test_output;
 mod util;
 mod video_context;
 
@@ -60,7 +62,8 @@ static AV_THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
 
 /// Decodes `path` (a content file of the entity `hash`, or an http(s) url) on a new thread,
 /// driven by `commands` and reporting frames on `frames` and its state on `state_sender`. Its
-/// audio is queued on `sounds` and plays in kira, at the volume `AVCommand::Volume` sets.
+/// audio is queued on `sounds` and plays in kira, at the volume and
+/// panning `AVCommand::Volume` and `AVCommand::Panning` set.
 pub(crate) fn spawn_av_thread(
     ipfs: IpfsResource,
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
@@ -251,18 +254,19 @@ fn ffmpeg_worker(
     };
 
     // try and get an audio context
-    let audio_context: Option<AudioContext> = match AudioContext::init(&input_context, audio) {
-        Ok(ac) => Some(ac),
-        Err(AudioError::NoStream) => None,
-        Err(AudioError::Failed(ffmpeg_err)) => Err(ffmpeg_err)?,
-    };
+    let audio_output = AudioOutput::new(audio_handle);
+    let audio_context: Option<AudioContext> =
+        match AudioContext::init(&input_context, audio, audio_output.mono()) {
+            Ok(ac) => Some(ac),
+            Err(AudioError::NoStream) => None,
+            Err(AudioError::Failed(ffmpeg_err)) => Err(ffmpeg_err)?,
+        };
 
     if video_context.is_none() && audio_context.is_none() {
         debug!("No data for video from path {path}.");
     }
 
     let input_context = InputWrapper::new(input_context, path);
-    let audio_output = AudioOutput::new(audio_handle);
 
     match (video_context, audio_context) {
         (None, None) => Ok(()),

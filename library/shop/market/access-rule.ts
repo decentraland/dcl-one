@@ -2,7 +2,7 @@
 // host's own pages (sites) can apply it without the Shop's components.
 import { assetKindOf } from "../discovery/cardPrice";
 import type { CartLine } from "../model/purchase";
-import { isPolygon } from "../model/chain";
+import { isEthereum, isPolygon } from "../model/chain";
 import type { Session } from "../model/settlement";
 
 /** Access stays pending while the wallet or flag could still change the answer. */
@@ -13,8 +13,8 @@ export type MarketplaceAccess = "pending" | "on" | "off";
  * - `everyone`: what only reads (rankings, accounts, shared favorites lists, LAND's page) and transferring what one owns;
  * - `mana`: what shows or spends MANA on Polygon (resales, offers): a web3 wallet session, or a web2 account holding
  *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop. What is
- *   sold on Ethereum (the page of one token or item there) counts an account that can pay for it there, from its own
- *   address, as a holder (`sendsOnEthereum`);
+ *   sold on Ethereum (the page of one token or item there, and an item's card) counts an account that can pay for it
+ *   there, from its own address, as a holder (`sendsOnEthereum`);
  * - `web3`: what a web3 wallet alone can do: anything else on Ethereum, which needs gas a web2 account cannot pay, and
  *   selling, accepting an offer and managing LAND;
  * - `resales` and `ethereumResales`: seeing, and keeping in the cart, what `mana` (resales, offers) and `web3` (NAME
@@ -51,6 +51,11 @@ export function needsMarketplace(line: CartLine): boolean {
   if (line.listing.rentalId) return true;
   if (line.asset.token.kind === "item") return false;
   return !(assetKindOf(line.display.category ?? "") === "name" && !!line.listing.name);
+}
+
+/** A line saved in the cart before for an item on Ethereum, where only copies are sold (`isEthereumItem`). */
+export function isEthereumItemLine(line: CartLine): boolean {
+  return line.asset.token.kind === "item" && isEthereum(line.asset.chainId);
 }
 
 /** The listings a visitor is offered: every kind with the Marketplace, creators' primary sales only without it. */

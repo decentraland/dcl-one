@@ -1,7 +1,7 @@
 use bevy::{platform::collections::HashMap, prelude::*, render::view::RenderLayers};
 use common::{
     structs::{AudioEmitter, AudioSettings, AudioType, OneShotAudio, PrimaryUser, SystemAudio},
-    util::VolumePanning,
+    util::{channel_gains, VolumePanning},
 };
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
@@ -116,12 +116,6 @@ impl WebAudio {
             duration,
         })
     }
-}
-
-/// The page's per-channel gains for a mono sound at `volume` and `panning`: kira's own pan law,
-/// so a web sound plays as loud and as far to one side as the native mixer plays it.
-fn channel_gains(volume: f32, panning: f32) -> kira::Frame {
-    kira::Frame::from_mono(volume).panned(panning)
 }
 
 pub struct AudioGraph {

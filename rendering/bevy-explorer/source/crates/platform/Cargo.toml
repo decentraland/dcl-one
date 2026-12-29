@@ -44,6 +44,9 @@ winreg = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { workspace = true, features = [
   "AddEventListenerOptions",
+  "AudioContext",
+  "AudioContextState",
+  "BaseAudioContext",
   "EventTarget",
 ] }
 wasm-bindgen = { workspace = true }

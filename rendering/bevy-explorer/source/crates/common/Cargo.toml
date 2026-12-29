@@ -42,6 +42,9 @@ tokio-util = { workspace = true }
 pin-project = "1"
 url = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+kira = { workspace = true }
+
 [dev-dependencies]
 itertools = { workspace = true }
 rand = { workspace = true }

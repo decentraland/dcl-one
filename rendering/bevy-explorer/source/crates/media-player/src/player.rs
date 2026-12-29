@@ -21,17 +21,17 @@ pub enum MediaPlayerSource {
 
 /// What a player outputs besides its audio.
 pub enum MediaPlayerOutput {
-    AudioOnly,
+    /// A `spatial` stream is loaded on the web with CORS, which its panning takes. One that is
+    /// panned later is loaded again for it.
+    AudioOnly { spatial: bool },
     /// Frames are kept in `image`.
-    AudioAndVideo {
-        image: Handle<Image>,
-    },
+    AudioAndVideo { image: Handle<Image> },
 }
 
 impl MediaPlayerOutput {
     fn into_image(self) -> Option<Handle<Image>> {
         match self {
-            MediaPlayerOutput::AudioOnly => None,
+            MediaPlayerOutput::AudioOnly { .. } => None,
             MediaPlayerOutput::AudioAndVideo { image } => Some(image),
         }
     }
@@ -66,7 +66,7 @@ impl std::fmt::Display for MediaPlayerClosed {
 
 impl std::error::Error for MediaPlayerClosed {}
 
-/// A source's reopen state. Only web sources reopen.
+/// A source's reopen state and whether it can be panned. Only web sources reopen or need CORS.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct MediaRetryStatus {
     /// Reopens since the source last played for 5 s.
@@ -78,6 +78,9 @@ pub struct MediaRetryStatus {
     pub gave_up: bool,
     /// The last failure's kind.
     pub last_error: Option<&'static str>,
+    /// The last load with CORS failed and the one without it plays, so the sound is unpanned
+    /// until a reopen tries CORS again.
+    pub panning_refused: bool,
 }
 
 /// The reopen schedule of failing sources.
@@ -147,6 +150,8 @@ impl MediaPlayerSpawner {
         source: MediaPlayerSource,
         output: MediaPlayerOutput,
     ) -> MediaPlayer {
+        #[cfg(target_arch = "wasm32")]
+        let spatial = matches!(output, MediaPlayerOutput::AudioOnly { spatial: true });
         let (mut player, frame_sender, state_sender) =
             MediaPlayer::unopened(output.into_image(), ImageResize::SceneSource);
 
@@ -183,6 +188,7 @@ impl MediaPlayerSpawner {
                 state_sender,
                 url,
                 player.image.is_some(),
+                spatial,
                 player.image.as_ref(),
             ));
             player.commands = Some(command_sender);
@@ -243,14 +249,18 @@ impl MediaPlayer {
         (player, frame_sender, state_sender)
     }
 
-    /// Sends `command` to the backend. [`AVCommand::Dispose`] to a gone backend is `Ok`: it is
-    /// already released.
+    /// Sends `command` to the backend. To a gone backend [`AVCommand::Dispose`] is `Ok`, as it is
+    /// already released, and so are the levels, which follow the user's steps: a backend ends by
+    /// itself when its source fails.
     pub fn send(&self, command: AVCommand) -> Result<(), MediaPlayerClosed> {
         let Some(commands) = &self.commands else {
             return Ok(());
         };
         match commands.send(command) {
-            Ok(()) | Err(mpsc::error::SendError(AVCommand::Dispose)) => Ok(()),
+            Ok(())
+            | Err(mpsc::error::SendError(
+                AVCommand::Dispose | AVCommand::Volume(_) | AVCommand::Panning(_),
+            )) => Ok(()),
             Err(_) => Err(MediaPlayerClosed),
         }
     }
@@ -410,6 +420,7 @@ mod tests {
             AVCommand::Repeat(true),
             AVCommand::Seek(2.0),
             AVCommand::Volume(0.5),
+            AVCommand::Panning(Some(0.5)),
             AVCommand::Dispose,
         ] {
             assert_eq!(player.send(command), Ok(()));
@@ -430,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gone_backend_refuses_commands_but_disposal() {
+    fn a_gone_backend_refuses_commands_but_disposal_and_levels() {
         let mut player = unheard();
         let (sender, mut receiver) = mpsc::unbounded_channel();
         player.commands = Some(sender);
@@ -438,7 +449,14 @@ mod tests {
         assert!(matches!(receiver.try_recv().unwrap(), AVCommand::Play));
         drop(receiver);
         assert_eq!(player.send(AVCommand::Pause), Err(MediaPlayerClosed));
-        assert_eq!(player.send(AVCommand::Dispose), Ok(()));
+        for command in [
+            AVCommand::Volume(0.5),
+            AVCommand::Panning(Some(0.5)),
+            AVCommand::Panning(None),
+            AVCommand::Dispose,
+        ] {
+            assert_eq!(player.send(command), Ok(()));
+        }
     }
 
     #[test]

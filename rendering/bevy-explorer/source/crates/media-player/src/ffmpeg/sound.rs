@@ -1,6 +1,6 @@
 //! A stream's kira sound: the decoder thread hands over the sound data and a sender for its
 //! handle; the main thread, which owns kira's audio manager, plays the sound and sends the handle
-//! back, so the thread applies the volume and stops it ([`super::stream_processor::AudioOutput`]).
+//! back, so the thread applies the volume and panning and stops it ([`super::stream_processor::AudioOutput`]).
 
 use bevy::prelude::*;
 use bevy_kira_audio::audio_output::AudioOutput;

@@ -737,6 +737,73 @@ fn web_bid_accept() -> (String, String) {
     (field("seller"), field("calldata"))
 }
 
+/// A price in dollars is held to the minimum as the MANA it settles for at the purchase quote's rate. While there is no
+/// rate, one that may be under it is refused for now, not as too low; beside a price in MANA under it no rate helps.
+#[tokio::test]
+async fn relay_policy_holds_a_dollar_price_to_the_minimum_in_mana() {
+    use crate::evm::abi::trade_fixtures::{accept_by, leg, trade_of};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            ..Settings::for_tests()
+        },
+    ));
+    let mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+        .parse()
+        .unwrap();
+    // A listing for so many hundredths of a dollar, and one for so many of a MANA.
+    let hundredths = |amount: u64| U256::from(amount) * U256::from(10_000_000_000_000_000u64);
+    let in_dollars = |cents: u64| leg(2, Address::ZERO, hundredths(cents));
+    let in_mana = |amount: u64| leg(1, mana, hundredths(amount));
+    let buy_all = async |prices: Vec<crate::evm::abi::offchain::Asset>| {
+        let buyer = PrivateKeySigner::random().address();
+        let nft = || vec![leg(3, Address::repeat_byte(0xd1), U256::ONE)];
+        let listings = prices.into_iter().map(|p| trade_of(nft(), vec![p]));
+        let calldata = format!("0x{}", hex::encode(accept_by(buyer, listings.collect())));
+        let market = OFF_CHAIN_MARKETPLACES[0];
+        post_transaction(&app, &format!("{buyer:#x}"), market, &calldata).await
+    };
+    let buy = async |cents: u64| buy_all(vec![in_dollars(cents)]).await;
+    let (status, body) = buy(60).await;
+    assert_eq!(
+        (status, &body["code"], &body["not_sent"]),
+        (503, &json!("unknown"), &json!(true)),
+        "no rate: {body}"
+    );
+    let (status, body) = buy_all(vec![in_mana(50), in_dollars(500)]).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (400, &json!("sale_price_too_low")),
+        "no rate, 0.5 MANA beside $5: {body}"
+    );
+    let (status, body) = buy_all(vec![in_mana(200), in_dollars(60)]).await;
+    assert_eq!(status, 503, "no rate, 2 MANA beside $0.60: {body}");
+    let (status, body) = buy(100).await;
+    assert_eq!((status, &body["ok"]), (200, &json!(true)), "{body}");
+    // At $0.50 per MANA it is 1.2 MANA, and $0.40 is 0.8.
+    sqlx::query("INSERT INTO economy.price_snapshots (mana_usd) VALUES (0.5)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = buy(60).await;
+    assert_eq!((status, &body["ok"]), (200, &json!(true)), "{body}");
+    let (status, body) = buy(40).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (400, &json!("sale_price_too_low")),
+        "{body}"
+    );
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 /// Polygon's off-chain marketplaces a bid may name, as the web knows them
 /// (`deployedOffChainMarketplaces`): v3, where it signs new trades (`latestOffChainMarketplace`),
 /// and v2 and v1, whose trades are still accepted there.
@@ -869,4 +936,53 @@ async fn relay_policy_prices_a_bid_acceptance_at_its_mana_on_every_route() {
         );
     }
     cleanup_user(&pool, &bid_seller).await;
+}
+
+/// The acceptance of a bid on a copy of a flagged item is neither forwarded nor recorded; it is
+/// relayed once the flag is cleared.
+#[tokio::test]
+async fn relay_policy_does_not_settle_a_sale_of_a_flagged_asset() {
+    use crate::market::moderation;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            ..Settings::for_tests()
+        },
+    ));
+    let (seller, calldata) = web_bid_accept();
+    let marketplace = OFF_CHAIN_MARKETPLACES[0];
+    let sold = crate::reported::relayed_assets(
+        137,
+        marketplace.parse().unwrap(),
+        &hex::decode(calldata.trim_start_matches("0x")).unwrap(),
+    )
+    .unwrap();
+    let [asset] = &sold[..] else {
+        panic!("one token is sold: {sold:?}")
+    };
+    // The token is copy 7 of item 2^255 / 2^216.
+    let (contract, item) = (asset.contract.to_string(), (1u64 << 39).to_string());
+    moderation::tests::flag(&pool, "matic", &contract, "item", &item).await;
+    let (status, body) = post_transaction(&app, &seller, marketplace, &calldata).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["message"],
+        moderation::Refusal::Flagged.to_string(),
+        "{body}"
+    );
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(row_count(&pool, &seller).await, 0, "nothing is reserved");
+
+    moderation::tests::clear(&pool, &contract).await;
+    let (status, body) = post_transaction(&app, &seller, marketplace, &calldata).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

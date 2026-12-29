@@ -5,14 +5,13 @@ use media_player::{AVCommand, MediaPlayerOutput, MediaPlayerSource, MediaPlayerS
 
 use crate::{AVPlayer, AVSinks};
 
-/// Opens `source` (a content file of the entity `hash`, or an http(s) url) on the media player,
-/// keeping its video in `image`.
+/// Opens `source` (a content file of the entity `hash`, or an http(s) url) on the media player.
 pub fn av_sinks<T: AVPlayer>(
     players: &MediaPlayerSpawner,
     ipfs: &IpfsResource,
     source: String,
     hash: String,
-    image: Option<Handle<Image>>,
+    output: MediaPlayerOutput,
     playing: bool,
     repeat: bool,
 ) -> AVSinks<T> {
@@ -22,7 +21,7 @@ pub fn av_sinks<T: AVPlayer>(
             path: source,
             content_hash: hash,
         },
-        player_output::<T>(image),
+        output,
     );
     if playing {
         player.send(AVCommand::Play).report();
@@ -35,18 +34,7 @@ pub fn av_sinks<T: AVPlayer>(
 pub fn noop_sinks<T: AVPlayer>(
     players: &MediaPlayerSpawner,
     ipfs: &IpfsResource,
-    image: Option<Handle<Image>>,
+    output: MediaPlayerOutput,
 ) -> AVSinks<T> {
-    AVSinks::new(players.spawn(
-        ipfs,
-        MediaPlayerSource::Placeholder,
-        player_output::<T>(image),
-    ))
-}
-
-fn player_output<T: AVPlayer>(image: Option<Handle<Image>>) -> MediaPlayerOutput {
-    match image.filter(|_| T::HAS_VIDEO) {
-        Some(image) => MediaPlayerOutput::AudioAndVideo { image },
-        None => MediaPlayerOutput::AudioOnly,
-    }
+    AVSinks::new(players.spawn(ipfs, MediaPlayerSource::Placeholder, output))
 }

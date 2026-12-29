@@ -496,10 +496,14 @@ pub async fn get_user_names(
     match names_of(&state, &address.to_lowercase()).await {
         Ok(names) => {
             let total = crate::market::casts::len_i64(names.len());
-            let data: Vec<ProfileName> = names
+            let mut page: Vec<_> = names
                 .into_iter()
                 .skip(crate::market::casts::page(f.skip))
                 .take(crate::market::casts::page(f.first))
+                .collect();
+            super::moderation::hide_name_prices(&state.pool, &mut page).await;
+            let data: Vec<ProfileName> = page
+                .into_iter()
                 .map(|n| ProfileName {
                     name: n.name,
                     contract_address: n.contract_address,

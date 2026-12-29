@@ -45,7 +45,6 @@ web-sys = { workspace = true, features = [
   "HtmlVideoElement",
   "HtmlCollection",
   "AudioContext",
-  "AudioContextState",
   "BaseAudioContext",
   "AudioBuffer",
   "AudioBufferSourceNode",
