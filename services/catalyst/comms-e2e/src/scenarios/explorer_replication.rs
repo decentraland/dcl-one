@@ -322,6 +322,7 @@ async fn measure(
         sender_world["realmName"] == observer_world["realmName"],
         "explorers are in different realms"
     );
+    source_reply(0.0, &sender_world)?;
     let wallet = sender_world["address"]
         .as_str()
         .context("sender has no wallet")?;
@@ -355,7 +356,7 @@ async fn measure(
                 return Err(format!("observer stands at {stands:?}"));
             }
             let report = observer.poll("/foreign_movement").await?;
-            let seen = observation(0.0, &report, wallet).map_err(|e| e.to_string())?;
+            let seen = observer_reply(0.0, &report, wallet).map_err(|e| e.to_string())?;
             if horizontal_distance(seen.position, ends[0]) < 1.0 {
                 Ok(())
             } else {
@@ -402,7 +403,7 @@ async fn measure(
     };
     let ((legs, moving), source_answers, observed_answers) = tokio::try_join!(
         walk,
-        sender.trace("/player_position", origin, watch.clone()),
+        sender.trace("/world_state", origin, watch.clone()),
         observer.trace("/foreign_movement", origin, watch),
     )?;
     let flows = [
@@ -442,33 +443,19 @@ async fn measure(
     pulse_alive(observer)
         .await
         .map_err(|reason| anyhow!(reason))?;
-    observation(
+    observer_reply(
         origin.elapsed().as_secs_f64(),
         &observer.query("/foreign_movement").await?,
         wallet,
     )?;
     let stands = vector(&observer.query("/world_state").await?["position"])
         .context("observer has no world position")?;
-    let source: Vec<Sample> = source_answers
-        .into_iter()
-        .map(source_sample)
-        .collect::<Result<_>>()?;
-    let observations: Vec<Observation> = observed_answers
-        .into_iter()
-        .map(|timed| {
-            ensure!(
-                timed.answer.ok,
-                "observer query failed: {}",
-                timed.answer.output
-            );
-            let report = timed
-                .answer
-                .json()
-                .context("observer query did not return JSON")?;
-            observation(timed.at.as_secs_f64(), &report, wallet)
-        })
-        .collect::<Result<_>>()?;
-    let observed = on_run_clock(&observations)?;
+    let source = on_run_clock(&read_answers("sender", source_answers, source_reply)?)?;
+    let observed = on_run_clock(&read_answers(
+        "observer",
+        observed_answers,
+        |at, report| observer_reply(at, report, wallet),
+    )?)?;
 
     let trace = ctx.work_dir().join("replication-trace.json");
     std::fs::write(
@@ -476,7 +463,7 @@ async fn measure(
         serde_json::to_vec_pretty(&json!({
             "profile": profile, "legs": legs, "sender": source, "observer": observed,
             "observer_stands": stands,
-            "common_clock": "seconds since measurement pre-roll; the sender's samples at console acceptance, the observer's at the frame that drew them",
+            "common_clock": "seconds since measurement pre-roll; each client's samples at the frames their positions belong to",
         }))?,
     )?;
     validate_proximity(&source, stands)?;
@@ -497,48 +484,58 @@ async fn measure(
     Ok(())
 }
 
-fn source_sample(timed: TimedAnswer) -> Result<Sample> {
-    ensure!(
-        timed.answer.ok,
-        "sender query failed: {}",
-        timed.answer.output
-    );
-    let output = timed.answer.output.trim();
-    let position: Vec<f64> = output
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .split(',')
-        .map(|piece| piece.trim().parse::<f64>())
-        .collect::<Result<_, _>>()?;
-    let position: [f64; 3] = position
-        .try_into()
-        .map_err(|_| anyhow!("invalid sender position: {output}"))?;
-    ensure!(
-        position.iter().all(|p| p.is_finite()),
-        "non-finite sender position"
-    );
-    Ok(Sample {
-        at_s: timed.at.as_secs_f64(),
-        position,
+/// One console answer that places the sender.
+#[derive(Clone, Copy, Debug)]
+struct Reply {
+    /// When the console accepted the command, on the run's clock.
+    accepted_s: f64,
+    /// When the frame `position` belongs to started, on the engine's clock.
+    frame_s: f64,
+    /// World coordinates, metres.
+    position: [f64; 3],
+    server_time_s: Option<f64>,
+    receipt_age_s: Option<f64>,
+}
+
+fn read_answers(
+    client: &str,
+    answers: Vec<TimedAnswer>,
+    read: impl Fn(f64, &Value) -> Result<Reply>,
+) -> Result<Vec<Reply>> {
+    answers
+        .into_iter()
+        .map(|timed| {
+            ensure!(
+                timed.answer.ok,
+                "{client} query failed: {}",
+                timed.answer.output
+            );
+            let report = timed
+                .answer
+                .json()
+                .with_context(|| format!("{client} query did not return JSON"))?;
+            read(timed.at.as_secs_f64(), &report)
+        })
+        .collect()
+}
+
+/// Where the sender's last whole frame left it, from its `/world_state`. Its `position` is no use
+/// here: the command can run before or after the player moves in its frame.
+fn source_reply(accepted_s: f64, world: &Value) -> Result<Reply> {
+    let frame = world
+        .get("lastFrame")
+        .context("the sender's explorer does not report `lastFrame`; use a newer build")?;
+    Ok(Reply {
+        accepted_s,
+        frame_s: frame["secs"].as_f64().context("sender has no frame time")?,
+        position: vector(&frame["position"]).context("sender has no world position")?,
         server_time_s: None,
         receipt_age_s: None,
     })
 }
 
-/// One `/foreign_movement` reply about the sender.
-#[derive(Clone, Copy, Debug)]
-struct Observation {
-    /// When the console accepted the command, on the run's clock.
-    accepted_s: f64,
-    /// When the frame that drew `position` started, on the engine's clock.
-    drawn_s: f64,
-    /// World coordinates, metres.
-    position: [f64; 3],
-    server_time_s: f64,
-    receipt_age_s: f64,
-}
-
-fn observation(accepted_s: f64, report: &Value, wallet: &str) -> Result<Observation> {
+/// The sender's avatar as the observer draws it, from the observer's `/foreign_movement`.
+fn observer_reply(accepted_s: f64, report: &Value, wallet: &str) -> Result<Reply> {
     ensure!(
         report["count"] == 1,
         "observer reports {} foreign players, expected one in the private test realm",
@@ -553,9 +550,13 @@ fn observation(accepted_s: f64, report: &Value, wallet: &str) -> Result<Observat
         "observer is not playing the sender's states"
     );
     // A build without the field never gains it: `fatal` ends the wait for readiness at once.
-    let drawn_s = report["timeline"]["drawn_secs"].as_f64().context(
-        "fatal: the observer's explorer does not report `timeline.drawn_secs`; use a newer build",
-    )?;
+    let frame_s = report["timeline"]
+        .get("drawn_secs")
+        .context(
+            "fatal: the observer's explorer does not report `timeline.drawn_secs`; use a newer build",
+        )?
+        .as_f64()
+        .context("the observer has not drawn the sender yet")?;
     let [x, y, z] = vector(&report["position"]).context("observer has no rendered transform")?;
     let server_time_s = report["timestamp"]
         .as_f64()
@@ -563,39 +564,37 @@ fn observation(accepted_s: f64, report: &Value, wallet: &str) -> Result<Observat
     let receipt_age_s = report["age"]
         .as_f64()
         .context("observer has no sample age")?;
-    Ok(Observation {
+    Ok(Reply {
         accepted_s,
-        drawn_s,
+        frame_s,
         position: [x, y, -z],
-        server_time_s,
-        receipt_age_s,
+        server_time_s: Some(server_time_s),
+        receipt_age_s: Some(receipt_age_s),
     })
 }
 
-/// Puts each reply at the frame that drew its pose. A command can wait a frame for its answer, so
-/// its acceptance time would show as speed the avatar never had. The engine's clock is moved onto
-/// the run's by one constant, the median distance between the two, which the fitted lag takes up.
-/// Replies from one frame hold the same pose and count once. The engine puts back a command it could
+/// Puts each of a client's replies at the frame its position belongs to. A command can wait a frame
+/// for its answer, so its acceptance time would show as speed the avatar never had. The engine's
+/// clock is moved onto the run's by one constant, the median distance between the two, which the
+/// fitted lag takes up. Replies from one frame count once. The engine puts back a command it could
 /// not run in its frame, behind later ones, so replies are ordered by their frames too.
-fn on_run_clock(observations: &[Observation]) -> Result<Vec<Sample>> {
-    let mut offsets: Vec<f64> = observations
+fn on_run_clock(replies: &[Reply]) -> Result<Vec<Sample>> {
+    let mut offsets: Vec<f64> = replies
         .iter()
-        .map(|seen| seen.accepted_s - seen.drawn_s)
+        .map(|reply| reply.accepted_s - reply.frame_s)
         .collect();
     offsets.sort_by(f64::total_cmp);
-    let offset = *offsets
-        .get(offsets.len() / 2)
-        .context("no observer samples")?;
-    let mut frames = observations.to_vec();
-    frames.sort_by(|a, b| a.drawn_s.total_cmp(&b.drawn_s));
-    frames.dedup_by_key(|seen| seen.drawn_s);
+    let offset = *offsets.get(offsets.len() / 2).context("no samples")?;
+    let mut frames = replies.to_vec();
+    frames.sort_by(|a, b| a.frame_s.total_cmp(&b.frame_s));
+    frames.dedup_by_key(|reply| reply.frame_s);
     Ok(frames
         .into_iter()
-        .map(|seen| Sample {
-            at_s: seen.drawn_s + offset,
-            position: seen.position,
-            server_time_s: Some(seen.server_time_s),
-            receipt_age_s: Some(seen.receipt_age_s),
+        .map(|reply| Sample {
+            at_s: reply.frame_s + offset,
+            position: reply.position,
+            server_time_s: reply.server_time_s,
+            receipt_age_s: reply.receipt_age_s,
         })
         .collect())
 }
@@ -1038,7 +1037,7 @@ mod tests {
 
     #[test]
     fn foreign_position_is_converted_to_world_coordinates() {
-        let seen = observation(1.0, &report(), "a").unwrap();
+        let seen = observer_reply(1.0, &report(), "a").unwrap();
         assert_eq!(seen.position, [1.0, 2.0, 3.0]);
     }
 
@@ -1046,7 +1045,7 @@ mod tests {
     fn a_sender_the_observer_does_not_play_is_rejected() {
         let mut report = report();
         report["timeline"]["lead_ms"] = Value::Null;
-        let error = observation(1.0, &report, "a").unwrap_err().to_string();
+        let error = observer_reply(1.0, &report, "a").unwrap_err().to_string();
         assert!(error.contains("not playing"), "{error}");
     }
 
@@ -1057,8 +1056,36 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("drawn_secs");
-        let error = observation(1.0, &report, "a").unwrap_err().to_string();
+        let error = observer_reply(1.0, &report, "a").unwrap_err().to_string();
         assert!(error.starts_with("fatal: "), "{error}");
+    }
+
+    /// A frame can start to play the sender before it draws it: that is not an old build.
+    #[test]
+    fn a_sender_not_drawn_yet_does_not_end_the_wait_for_readiness() {
+        let mut report = report();
+        report["timeline"]["drawn_secs"] = Value::Null;
+        let error = observer_reply(1.0, &report, "a").unwrap_err().to_string();
+        assert!(error.contains("not drawn"), "{error}");
+        assert!(!error.starts_with("fatal: "), "{error}");
+    }
+
+    #[test]
+    fn the_senders_position_comes_with_the_frame_that_moved_it() {
+        let world = json!({
+            "inWorld": true,
+            "position": [1.1, 2.0, 3.0],
+            "lastFrame": { "secs": 41.5, "position": [1.0, 2.0, 3.0] },
+        });
+        let reply = source_reply(1.0, &world).unwrap();
+        assert_eq!(reply.position, [1.0, 2.0, 3.0]);
+        assert!((reply.frame_s - 41.5).abs() < 1e-9);
+
+        let old = json!({ "inWorld": true, "position": [1.0, 2.0, 3.0] });
+        let error = source_reply(1.0, &old).unwrap_err().to_string();
+        assert!(error.contains("lastFrame"), "{error}");
+        let placeless = json!({ "position": null, "lastFrame": null });
+        assert!(source_reply(1.0, &placeless).is_err());
     }
 
     /// Commands accepted a few milliseconds off the frames that answer them add no jitter.
@@ -1066,15 +1093,15 @@ mod tests {
     fn observer_samples_take_the_time_of_the_frame_that_drew_them() {
         let source = trace(34, 0.0, shuttle);
         let drawn = trace(34, 0.3, shuttle);
-        let observations: Vec<Observation> = drawn
+        let observations: Vec<Reply> = drawn
             .iter()
             .enumerate()
-            .map(|(index, sample)| Observation {
+            .map(|(index, sample)| Reply {
                 accepted_s: sample.at_s + if index % 10 == 0 { 0.004 } else { 0.0 },
-                drawn_s: sample.at_s + 41.5,
+                frame_s: sample.at_s + 41.5,
                 position: sample.position,
-                server_time_s: sample.at_s,
-                receipt_age_s: 0.0,
+                server_time_s: Some(sample.at_s),
+                receipt_age_s: Some(0.0),
             })
             .collect();
 
@@ -1093,12 +1120,12 @@ mod tests {
 
     #[test]
     fn replies_from_one_frame_count_once() {
-        let seen = |accepted_s, drawn_s| Observation {
+        let seen = |accepted_s, frame_s| Reply {
             accepted_s,
-            drawn_s,
+            frame_s,
             position: [0.0; 3],
-            server_time_s: 0.0,
-            receipt_age_s: 0.0,
+            server_time_s: Some(0.0),
+            receipt_age_s: Some(0.0),
         };
         let samples =
             on_run_clock(&[seen(1.0, 41.0), seen(1.004, 41.0), seen(1.02, 41.02)]).unwrap();
@@ -1110,14 +1137,14 @@ mod tests {
     #[test]
     fn replies_are_placed_in_the_order_of_their_frames() {
         let source = trace(34, 0.0, shuttle);
-        let mut observations: Vec<Observation> = trace(34, 0.3, shuttle)
+        let mut observations: Vec<Reply> = trace(34, 0.3, shuttle)
             .iter()
-            .map(|sample| Observation {
+            .map(|sample| Reply {
                 accepted_s: sample.at_s,
-                drawn_s: sample.at_s + 41.5,
+                frame_s: sample.at_s + 41.5,
                 position: sample.position,
-                server_time_s: sample.at_s,
-                receipt_age_s: 0.0,
+                server_time_s: Some(sample.at_s),
+                receipt_age_s: Some(0.0),
             })
             .collect();
         for index in (100..observations.len() - 1).step_by(200) {
@@ -1153,7 +1180,7 @@ mod tests {
         let mut report = report();
         report["count"] = json!(2);
         assert!(
-            observation(1.0, &report, "a")
+            observer_reply(1.0, &report, "a")
                 .unwrap_err()
                 .to_string()
                 .contains("2 foreign players")

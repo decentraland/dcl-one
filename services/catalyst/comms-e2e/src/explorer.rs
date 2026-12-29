@@ -4,7 +4,7 @@
 //! everything the explorer sends and receives. [`Fronts`] holds those links.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -129,6 +129,33 @@ fn explorer_command(
     command
 }
 
+/// Keeps everything the explorer stores in `profile`, an absolute path, whatever the runner's own
+/// environment names.
+fn use_profile(command: &mut Command, profile: &Path) -> Result<()> {
+    std::fs::create_dir_all(profile)?;
+    if cfg!(windows) {
+        // Windows finds the data folders under USERPROFILE only where they exist, and the explorer
+        // cannot start without them, not even with DCL_PROFILE_DIR.
+        for folder in ["Local", "Roaming"] {
+            std::fs::create_dir_all(profile.join("AppData").join(folder))?;
+        }
+    }
+    for variable in [
+        // the explorer reads this one before the system's folders
+        "DCL_PROFILE_DIR",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        command.env(variable, profile);
+    }
+    Ok(())
+}
+
 fn explorer_target(ctx: &Ctx) -> Result<&ExplorerTarget> {
     ctx.stack()
         .explorer
@@ -246,25 +273,7 @@ impl Explorer {
             // The actor may have been launched with a relative --work-dir. Resolve the profile
             // before changing the child's working directory so HOME and XDG still name it.
             let profile = std::path::absolute(work_dir.join(name))?;
-            std::fs::create_dir_all(&profile)?;
-            if cfg!(windows) {
-                // Windows finds the data folders under USERPROFILE only where they exist, and the
-                // explorer cannot start without them.
-                for folder in ["Local", "Roaming"] {
-                    std::fs::create_dir_all(profile.join("AppData").join(folder))?;
-                }
-            }
-            for variable in [
-                "HOME",
-                "USERPROFILE",
-                "APPDATA",
-                "LOCALAPPDATA",
-                "XDG_CONFIG_HOME",
-                "XDG_DATA_HOME",
-                "XDG_CACHE_HOME",
-            ] {
-                command.env(variable, &profile);
-            }
+            use_profile(&mut command, &profile)?;
             profile
         } else {
             work_dir.clone()
@@ -458,7 +467,7 @@ impl Explorer {
     /// console accepts them, with a concurrent reader so collecting results does not halve the
     /// sampling cadence. The bounded queue limits outstanding calls. Acceptance times are
     /// independent of the response-polling latency, and within a frame or two of the engine's
-    /// frame times: a reply that carries its frame's own time is placed by that instead.
+    /// frame times. The engine can answer out of order: place a reply by its frame's own time.
     pub(crate) async fn trace(
         &self,
         line: &str,
@@ -700,6 +709,28 @@ mod tests {
             text,
             "first on standard error\nthen on standard output\nlast on standard error\n"
         );
+    }
+
+    #[test]
+    fn a_measurement_client_keeps_its_data_in_its_own_profile() {
+        let profile =
+            std::env::temp_dir().join(format!("comms-e2e-profile-{}", std::process::id()));
+        let mut command = Command::new("explorer");
+        use_profile(&mut command, &profile).unwrap();
+        let data_folders = ["Local", "Roaming"]
+            .iter()
+            .all(|folder| profile.join("AppData").join(folder).is_dir());
+        let _ = std::fs::remove_dir_all(&profile);
+        assert_eq!(data_folders, cfg!(windows));
+        for variable in ["DCL_PROFILE_DIR", "HOME", "USERPROFILE", "XDG_DATA_HOME"] {
+            assert!(
+                command
+                    .as_std()
+                    .get_envs()
+                    .any(|(key, value)| key == variable && value == Some(profile.as_os_str())),
+                "{variable}"
+            );
+        }
     }
 
     #[test]
