@@ -161,8 +161,9 @@ has a value of it (`share_with`; a repeat without one is left out of the pooled 
 not in the reference or is played otherwise (`<case>__<what>`), no metric of it could be decided (too few runs), one
 reference run holding most of the spread decides position (`spread` in `Rule`), the reference's runs lack a value that the
 layer's have or neither has a lag, an input gave no window or stopped early (its
-shortest window under 80 % of the reference runs', 40 % on a pause), or a case of the reference has no input (`--subset`
-allows that); 2 when an input cannot be read or a case's recordings play different things; 0 otherwise. A case without any lag makes no reference. A metric decides only with enough runs on each side
+shortest window under 80 % of the reference runs', 40 % on a pause), the runs' shortest windows fall on both sides of
+SETTLE_WINDOW (position, which leaves out SETTLE s only of a window that long, is not compared), or a case of the
+reference has no input (`--subset` allows that); 2 when an input cannot be read or a case's recordings play different things; 0 otherwise. A case without any lag makes no reference. A metric decides only with enough runs on each side
 that have a value of it; with fewer runs even a missing value decides nothing. `--layer headless` takes that layer's own rules.
 A 0 judges the ghost while the player moves, on the motion the observer drew without a hitch: it says nothing of what
 the ghost does while the player stands (M8 of `self-replica-table.py --perception` reads that from a recording or a
@@ -170,7 +171,11 @@ live pair), and the observer's frame rate decides nothing (`hitch_share`, `stead
 `--reference`, say how much motion was left out; `--min-fps` leaves slow observers out of the check as of the
 reference). The lag is judged by the runs' median, so fewer than half of them can be drawn later without a failure.
 Not detected yet, since the reference would need to keep more: a stall that begins as the player runs again after a
-stand (no hole) and a run that ended before its last repeat (not reported as stopped early).
+stand (no hole), a run that ended before its last repeat (not reported as stopped early), a run whose player stopped
+moving early while the recording ran on (only the window's length is compared), corrections and band changes diluted by
+standing time (`corr025_pm` and `tier_pm` count it), and outside `PAUSE_CASES` a freeze of several seconds in a minority
+of runs where the reference has holes of its own (`hole300_pm` counts a hole once however long, holds are not
+compared).
 `--lag-shift` is the layer's constant lag shift, 0 unless given; `fit` takes the median over the cases compared
 with runs enough to decide, which hides any shift on one case alone; the lag's line gives the `shift` taken off.
 """
@@ -1489,6 +1494,7 @@ def read_reference(path):
                    'runs_with': {f: sum(1 for r in c['runs'] if r.get(f) is not None) for f in FIELDS},
                    'sd': {f: sd([r.get(f) for r in c['runs']]) for f in FIELDS},
                    'stop_runs': [(r.get('stop_over_max_cm'), r.get('stops_cut')) for r in c['runs']],
+                   'settles': {r['window_s'] >= SETTLE_WINDOW for r in c['runs'] if r.get('window_s') is not None},
                    'plays': set(c.get('plays') or ())}
             for case, c in ref['cases'].items()}
 
@@ -1544,6 +1550,20 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 why = f"stopped early: {raw['window_s']:.1f} s of {full} s"
                 rows.append({'case': case, 'metric': None, 'ok': None, 'input': name, 'why': why})
                 unjudged = True
+    # position leaves out a window's first SETTLE s only in windows of SETTLE_WINDOW s or more: runs on both sides
+    # of it read position over different spans, so a case's position is not compared
+    settled_otherwise = set()
+    for case, named in sorted((runs or {}).items()):
+        theirs = (reference.get(case) or {}).get('settles') or set()
+        mine = {round(raw['window_s'], 1) >= SETTLE_WINDOW for _, raw in named}
+        if theirs and len(mine | theirs) > 1:
+            why = (f"position leaves out the first {SETTLE:g} s of a window of {SETTLE_WINDOW:g} s or more, and the "
+                   f"runs' shortest windows fall on both sides of it: the layer's "
+                   f"{'/'.join(sorted('over' if x else 'under' for x in mine))}, the reference's "
+                   f"{'/'.join(sorted('over' if x else 'under' for x in theirs))}")
+            rows.append({'case': case, 'metric': None, 'ok': None, 'why': why})
+            unjudged = True
+            settled_otherwise.add(case)
     played_otherwise = set()  # another scenario than the reference's: its metrics are not compared
     for case, named in sorted((runs or {}).items()):
         mine = {raw['play'] for _, raw in named if raw.get('play') is not None}
@@ -1595,6 +1615,8 @@ def compare(cells, reference, layer=None, shift_ms=0.0, dropped=None, subset=Fal
                 unjudged = True
                 if has == [True, False]:
                     v['why'] = 'missing in the reference'
+            if case in settled_otherwise and rule.metric in ('pos_p50_cm', 'pos_p95_cm'):
+                v.update(ok=None, why='windows on both sides of the settling cut')
             if rule.metric == 'lag_ms_med':
                 v['shift'] = shift_ms
             rows.append({'case': case, 'metric': rule.metric, **v})

@@ -255,8 +255,9 @@ a line per case and metric and exits 1 when a metric disagrees or more of the la
 when a case is not in the reference, is played otherwise than there or has too few runs to decide any
 metric, when one reference run holding most of the spread leaves position undecided, when the reference
 lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
-early (under 80 % of the reference runs' length, 40 % on a pause), or when a case of the reference has no input
-(`--subset` allows that). An input it cannot read exits 2, and so does a reference in
+early (under 80 % of the reference runs' length, 40 % on a pause), when the runs' windows fall on both sides
+of 30 s (position leaves out the first 8 s only of a window that long, so it is not compared), or when a
+case of the reference has no input (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
 another format: write that one again from its recordings. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
 
@@ -266,9 +267,13 @@ reads that from a recording or a live pair. Nor does the observer's frame rate d
 `hitch_share`, `steady_s` and `b_fps` say how much motion was left out (run the inputs once without
 `--reference` to see them), and `--min-fps` leaves slow observers out of the check as it does of the
 reference. The lag is judged by the runs' median, so fewer than half of them can be drawn later without
-a failure. Two cases are not detected yet, since the reference would need to keep more: a stall that
-begins as the player runs again after a stand is no hole, and a run that ended before its last repeat
-is not reported as stopped early.
+a failure. Not detected yet, since the reference would need to keep more: a stall that begins as the
+player runs again after a stand is no hole; a run that ended before its last repeat is not reported as
+stopped early; a run whose player stopped moving early while the recording ran on is judged on the
+motion it has (only the window's length is compared); corrections and band changes a minute count
+standing time too, so a longer stand dilutes them; and outside the pauses a freeze of several seconds
+in a minority of runs passes where the reference has holes of its own (a hole over 0.3 s counts once,
+however long, and the number of holds is not compared).
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:
