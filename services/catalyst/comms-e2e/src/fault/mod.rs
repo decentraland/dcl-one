@@ -580,8 +580,9 @@ impl FaultLink {
         Ok(())
     }
 
-    /// Everything passes again and a closed port reopens. Flows that were half-opened or
-    /// orphaned stay as they are: a stale socket does not come back.
+    /// New traffic passes and a closed port reopens. Queued packets are released at once;
+    /// packets already on a path, including those held, keep their arrival times.
+    /// Half-opened or orphaned flows stay as they are: a stale socket does not come back.
     pub fn restore(&self) {
         self.shared.port_closed.store(false, Ordering::SeqCst);
         self.set(Direction::Both, Fault::Pass);

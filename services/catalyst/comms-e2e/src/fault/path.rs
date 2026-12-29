@@ -48,12 +48,18 @@ pub struct Stall {
     /// the first period.
     pub at_ms: Option<f64>,
     /// From one start to the next; absent, or no longer than the stall, it comes once.
+    /// Repeats are scheduled for up to one day or 144,000 stalls per profile, whichever comes first.
     pub every_ms: Option<f64>,
     /// Each repeat starts up to this much earlier or later than a period after the one before,
     /// and no sooner than [`STALL_MIN_GAP_MS`] after that one ends.
     #[serde(default)]
     pub spread_ms: f64,
 }
+
+/// Bound the schedule built under the relay lock. A day at one stall every 600 ms fits;
+/// smaller periods also need a count limit, since a profile can ask for sub-millisecond gaps.
+const STALL_HORIZON_MS: f64 = 24.0 * 3_600_000.0;
+const MAX_STALLS: usize = 144_000;
 
 /// The shortest time between two stalls placed with a spread.
 pub const STALL_MIN_GAP_MS: f64 = 100.0;
@@ -504,7 +510,7 @@ impl<T: Clone> Path<T> {
             .max_by(f64::total_cmp)
     }
 
-    /// Places the stalls in turn until one starts past `at_ms`.
+    /// Place stalls through `at_ms`, up to the schedule limit.
     fn place_stalls(&mut self, stall: Stall, at_ms: f64) {
         let every = stall.every_ms.filter(|every| *every > stall.ms);
         if self.stalls.is_empty() {
@@ -517,14 +523,21 @@ impl<T: Clone> Path<T> {
         let Some(every) = every else {
             return;
         };
-        while let Some(&(start, _)) = self.stalls.last().filter(|(start, _)| *start <= at_ms) {
+        for _ in self.stalls.len()..MAX_STALLS {
+            let Some(&(start, _)) = self.stalls.last().filter(|(start, _)| *start <= at_ms) else {
+                break;
+            };
             let gap = if stall.spread_ms > 0.0 {
                 let off = (unit(&mut self.stall_draws) * 2.0 - 1.0) * stall.spread_ms;
                 (every + off).max(stall.ms + STALL_MIN_GAP_MS)
             } else {
                 every
             };
-            self.stalls.push((start + gap, start + gap + stall.ms));
+            let next = start + gap;
+            if next <= start || next >= self.began_ms + STALL_HORIZON_MS {
+                break;
+            }
+            self.stalls.push((next, next + stall.ms));
         }
     }
 }
@@ -845,6 +858,26 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(after(0), after(17));
+    }
+
+    #[test]
+    fn a_long_delay_bounds_the_stall_schedule_even_for_tiny_periods() {
+        for (period, expected) in [(2000.0, 43_200), (0.5, MAX_STALLS)] {
+            let mut path = Path::new(7);
+            let profile = LinkProfile {
+                delay_ms: std::time::Duration::MAX.as_secs_f64() * 1000.0,
+                stall: Some(Stall {
+                    ms: period / 2.0,
+                    at_ms: Some(0.0),
+                    every_ms: Some(period),
+                    spread_ms: 0.0,
+                }),
+                ..LinkProfile::default()
+            };
+            path.begin(0.0, profile);
+            path.send(0.0, BYTES, ());
+            assert_eq!(path.stalls.len(), expected);
+        }
     }
 
     #[test]

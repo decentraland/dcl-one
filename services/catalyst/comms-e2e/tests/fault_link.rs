@@ -1545,6 +1545,40 @@ async fn a_delay_keeps_packets_in_order() {
     assert_eq!(back, (10..60).collect::<Vec<u8>>());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_ended_hold_over_repeating_stalls_does_not_stop_the_relay() {
+    let ctx = ctx("udp-hold-forever");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = udp_client(&link).await;
+    link.set(
+        Direction::Uplink,
+        Fault::Path(LinkProfile {
+            stall: Some(catalyst_comms_e2e::fault::Stall {
+                at_ms: Some(0.0),
+                ms: 500.0,
+                every_ms: Some(600.0),
+                spread_ms: 0.0,
+            }),
+            ..LinkProfile::default()
+        }),
+    );
+    link.hold(Direction::Uplink, Duration::ZERO, Duration::MAX)
+        .unwrap();
+    client.send(b"one").await.unwrap();
+    client.send(b"two").await.unwrap();
+    expect_or(&ctx, "the relay takes both", SOON, || {
+        (link.counters().up_packets == 2)
+            .then_some(())
+            .ok_or(format!("{:?}", link.counters()))
+    })
+    .await
+    .unwrap();
+    assert_eq!(receive(&client, QUIET).await, None);
+}
+
 /// A delay too long for the clock holds what it delays; the relay goes on relaying.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delay_too_long_for_the_clock_does_not_stop_the_relay() {
