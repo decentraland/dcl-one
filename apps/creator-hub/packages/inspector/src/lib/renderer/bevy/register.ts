@@ -310,7 +310,9 @@ export function registerBevyRenderer(): void {
           hideCameraAttachments: isEditingWithFreeCamera,
           requestReload: reason => buildReload.requestReload(reason),
         });
-        void forwardBridge.showStage(bevy.context.stage?.root ?? null);
+        forwardBridge
+          .showStage(bevy.context.stage?.root ?? null)
+          .catch(error => console.warn('[bevy] could not show the open blueprint:', error));
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged
         // by the reverse-channel, not written to the CRDT). Push each straight to
@@ -823,7 +825,6 @@ export function registerBevyRenderer(): void {
         return getBounds([...(await entityHulls.read(new Set(within))).values()].flat(2));
       };
       bevy.whenDrawn = () => cameraBridge.whenDrawn();
-      bevy.canShowStage = async () => (await forwardBridge?.canShowStage()) ?? true;
       let cameraOfScene = bevy.editorCamera.getMode();
       bevy.showStage = async stage => {
         reverseChannel.showStage(stage);
@@ -834,8 +835,11 @@ export function registerBevyRenderer(): void {
         if (stage && !wasShown) cameraOfScene = bevy.editorCamera.getMode();
         if (stage) bevy.editorCamera.setMode('free');
         cameraBridge.setStageShown(!!stage, stage?.backdrop);
-        await forwardBridge?.showStage(stage?.root ?? null);
-        if (!stage && wasShown) bevy.editorCamera.setMode(cameraOfScene);
+        try {
+          await forwardBridge?.showStage(stage?.root ?? null);
+        } finally {
+          if (!stage && wasShown) bevy.editorCamera.setMode(cameraOfScene);
+        }
       };
       const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(syncSpawnMarkers);
       const offSpawnMarkersPendingRun = bevy.onPendingRunChange(syncSpawnMarkers);

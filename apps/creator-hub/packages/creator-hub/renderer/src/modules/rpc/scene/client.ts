@@ -299,13 +299,13 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
     try {
       if (!(await this.request('has_unsaved_blueprint', {}))) return true;
     } catch {
-      // An inspector without blueprints, or none.
+      // No inspector on screen, or one that is still loading: nothing is open in it.
       return true;
     }
     return this.request('ask_to_save_blueprint', {});
   };
 
-  /** Whether the viewport shows an open blueprint in place of the scene. */
+  /** Whether the viewport shows an open blueprint in place of the scene. Not while it loads. */
   isBlueprintShown = (): Promise<boolean> =>
     this.request('is_blueprint_shown', {}).catch(() => false);
 

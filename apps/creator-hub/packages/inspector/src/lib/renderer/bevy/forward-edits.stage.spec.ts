@@ -8,7 +8,7 @@ import { createForwardEditBridge } from './forward-edits';
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
 /** What the engine would have: the parent of each entity, and the ones it was told to delete. */
-function openViewport(engine: { isOld?: boolean } = {}) {
+function openViewport(engine: { isBroken?: boolean } = {}) {
   const context = new BevySceneContext();
   const parents = new Map<number, number>();
   const sent: string[] = [];
@@ -19,7 +19,7 @@ function openViewport(engine: { isOld?: boolean } = {}) {
     send: async (command, args) => {
       sent.push([command, ...args.slice(0, command === 'editor_isolate' ? 1 : 2)].join(' '));
       if (command === 'crdt_snapshot') return '{}';
-      if (command === 'editor_isolate' && engine.isOld) throw new Error('unknown command');
+      if (command === 'editor_isolate' && engine.isBroken) throw new Error('no such entity');
       if (command === 'set_component' && args[1] === 'Transform') {
         const { parent } = JSON.parse(args[2]);
         parents.set(Number(args[0]), parent ?? 0);
@@ -82,11 +82,27 @@ describe('the viewport while a blueprint is open', () => {
     expect(sent).toEqual([`set_component ${tower} Transform`, 'editor_isolate off']);
   });
 
-  it.each([true, false])('should ask the engine once whether it can: old %s', async isOld => {
-    const { bridge, sent } = openViewport({ isOld });
-    expect(await bridge.canShowStage()).toBe(!isOld);
-    expect(await bridge.canShowStage()).toBe(!isOld);
-    expect(sent.filter(command => command !== 'scene_stats')).toEqual(['editor_isolate off']);
+  it('should say so when the engine refuses, and have the scene back after it', async () => {
+    const { bridge, parents, stage, update } = openViewport({ isBroken: true });
+    const gate = stage();
+    await update();
+    await expect(bridge.showStage(gate)).rejects.toThrow('no such entity');
+    await expect(bridge.showStage(null)).rejects.toThrow('no such entity');
+    expect(parents.get(gate)).toBe(PARKED);
+  });
+
+  it('should go on when the scene is loaded again meanwhile, and be shown after it', async () => {
+    const engine = { isBroken: true };
+    const { bridge, sent, stage, update } = openViewport(engine);
+    const gate = stage();
+    await update();
+    bridge.noteReloadStarted(1);
+    await bridge.showStage(gate);
+    engine.isBroken = false;
+    sent.length = 0;
+    bridge.reconcileAfterReload(1);
+    await settle();
+    expect(sent).toContain(`editor_isolate ${gate}`);
   });
 
   it('should bring a deleted part back without loading the scene again', async () => {

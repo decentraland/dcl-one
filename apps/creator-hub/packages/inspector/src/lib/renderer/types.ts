@@ -719,12 +719,10 @@ export interface IRenderer {
 
   /**
    * Shows an open blueprint and nothing else, or the scene for null. What is on the stage and not
-   * shown stays out of view. See `lib/sdk/stage.ts`. Resolves once it is drawn.
+   * shown stays out of view. See `lib/sdk/stage.ts`. Resolves once it is drawn, and rejects when
+   * the viewport can't do it or takes too long.
    */
   showStage?(stage: Stage | null): Promise<void> | void;
-
-  /** Whether it can: an older engine may not. Without it, `showStage` always works. */
-  canShowStage?(): Promise<boolean>;
 
   /**
    * Resolves once the viewport shows what was asked of it before, but for a flight that takes time.

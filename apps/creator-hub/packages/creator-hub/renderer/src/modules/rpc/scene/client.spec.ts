@@ -80,10 +80,6 @@ describe('SceneRpcClient settleBlueprint', () => {
     vi.useRealTimers();
   });
 
-  it('should go on with an inspector that knows no blueprints', async () => {
-    expect(await client.settleBlueprint()).toBe(true);
-  });
-
   it('should go on when no inspector answers', async () => {
     inspector.handle('has_unsaved_blueprint', () => new Promise(() => undefined));
     const settled = client.settleBlueprint();
@@ -91,8 +87,7 @@ describe('SceneRpcClient settleBlueprint', () => {
     expect(await settled).toBe(true);
   });
 
-  it('should know whether the viewport shows a blueprint, not in an older inspector', async () => {
-    expect(await client.isBlueprintShown()).toBe(false);
+  it('should know whether the viewport shows a blueprint', async () => {
     inspector.handle('is_blueprint_shown', async () => true);
     expect(await client.isBlueprintShown()).toBe(true);
   });

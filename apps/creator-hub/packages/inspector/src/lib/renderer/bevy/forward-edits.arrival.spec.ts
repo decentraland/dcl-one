@@ -316,6 +316,7 @@ describe('opening a blueprint with models', () => {
     return {
       ...editor,
       add,
+      top,
       parts,
       isShown,
       show,
@@ -374,17 +375,21 @@ describe('opening a blueprint with models', () => {
   });
 
   it.each(['editor_isolate', 'set_component'])(
-    'should not take longer than its limit when the engine never answers %s',
+    'should give up after its limit when the engine never answers %s',
     async silent => {
-      const { isShown, show, silence } = openBlueprint(1, () => '');
+      const { bridge, top, isShown, update, silence } = openBlueprint(1, () => '');
       silence(silent);
       vi.useFakeTimers();
       try {
-        void show();
-        await vi.advanceTimersByTimeAsync(4900);
+        void update();
+        await vi.advanceTimersByTimeAsync(100);
+        bridge.showStage(top).then(isShown, isShown);
+        await vi.advanceTimersByTimeAsync(6900);
         expect(isShown).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(200);
-        expect(isShown).toHaveBeenCalled();
+        expect(isShown).toHaveBeenCalledWith(
+          new Error('The 3D engine did not answer. Try again once the scene is on screen'),
+        );
       } finally {
         vi.useRealTimers();
       }

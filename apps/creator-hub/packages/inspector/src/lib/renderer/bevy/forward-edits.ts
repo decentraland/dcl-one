@@ -220,6 +220,8 @@ const SCENE_SETTLED_LIMIT_MS = 60_000;
 
 /** How long a blueprint may take to be drawn whole before it is on screen without the rest. */
 const STAGE_LIMIT_MS = 5000;
+/** How long the engine may take to answer. It says itself when the models took too long. */
+const STAGE_ANSWER_LIMIT_MS = STAGE_LIMIT_MS + 2000;
 /**
  * New entities the engine is told about at once. Its scene has room for 1000 answers of any kind
  * and drops the others, and what waits for one that was dropped would never go on.
@@ -257,10 +259,11 @@ export interface ForwardEditBridge {
    * `hideCameraAttachments`). Call when its inputs change: the camera mode or the
    * run state. */
   refreshCameraAttachments(): void;
-  /** Shows what is under this entity of the stage and nothing else, or the scene for null. */
+  /**
+   * Shows what is under this entity of the stage and nothing else, or the scene for null. Rejects
+   * when the engine refuses or does not answer.
+   */
   showStage(root: Entity | null): Promise<void>;
-  /** Whether the engine can show one entity alone. Asked once. */
-  canShowStage(): Promise<boolean>;
   /** Re-read the engine's copy of the scene (entities its code created, its root
    * lighting) while it is stopped. Call when the engine's entity set changes, e.g.
    * once the scene's `main()` has run after load. */
@@ -439,6 +442,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
           if (isStaged(entity)) forwardNewEntity(entity);
           else instantiated.add(entity);
         }
+        redrawStage();
         reconcileEditorOverridesOnArm();
       }, ARM_DELAY_MS);
   const shouldForward = options.shouldForward ?? (() => armed);
@@ -722,16 +726,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     const parent = context.Transform.getOrNull(entity)?.parent;
     return parent ? getRoot(parent) : entity;
   };
-  let canIsolate: Promise<boolean> | null = null;
-  const canShowStage = () =>
-    (canIsolate ??= send('editor_isolate', ['off']).then(
-      () => true,
-      () => false,
-    ));
+
+  /** How often the scene was loaded again, each of which empties the stage and fills it anew. */
+  let reloads = 0;
 
   /** Shows a blueprint alone. Resolves once the engine shows its models, or takes too long. */
   const drawStage = async (root: Entity) => {
     const deadline = Date.now() + STAGE_LIMIT_MS;
+    const reloadsBefore = reloads;
     await forwardTop(root);
     // The engine waits for the models it knows of.
     const parts = [...queues].filter(([entity]) => isStaged(entity) && getRoot(entity) === root);
@@ -741,32 +743,44 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       const left = Math.max(deadline - Date.now(), 0);
       await send('editor_isolate', [String(root), String(left)]);
     } catch (error) {
-      if (stageRoot === root) onError(`editor_isolate ${root}`, error);
+      // The scene went away under it, and it is shown again once that is back.
+      const isReloaded = reloadDeleteSerials.size > 0 || reloads !== reloadsBefore;
+      if (stageRoot === root && !isReloaded) throw error;
     }
+  };
+  const redrawStage = () => {
+    const root = stageRoot;
+    if (root === null) return;
+    drawStage(root).catch(error => onError(`editor_isolate ${root}`, error));
   };
 
   const swapStage = async (before: Entity | null, root: Entity | null) => {
-    if (root !== null) await drawStage(root);
-    // Out of the scene's way before the scene is in view, and after another one is.
-    if (before !== null) await forwardTop(before);
-    if (root !== null || stageRoot !== null) return;
     try {
-      // Answered once the scene is on screen again.
-      await send('editor_isolate', ['off']);
-    } catch (error) {
-      if (stageRoot === null) onError('editor_isolate off', error);
+      if (root !== null) await drawStage(root);
+    } finally {
+      // Out of the scene's way before the scene is in view, and after another one is.
+      if (before !== null) await forwardTop(before);
     }
+    if (root !== null || stageRoot !== null) return;
+    // Answered once the scene is on screen again.
+    await send('editor_isolate', ['off']);
   };
-  /** Resolves once the engine has it and shows the models of a blueprint, or takes too long. */
   const showStage = async (root: Entity | null) => {
     if (root === stageRoot) return;
     const before = stageRoot;
     stageRoot = root;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // For an engine that does not answer at all.
-    const limit = new Promise<void>(resolve => (timer = setTimeout(resolve, STAGE_LIMIT_MS)));
-    await Promise.race([swapStage(before, root), limit]);
-    clearTimeout(timer);
+    const limit = new Promise<never>((_, reject) => {
+      const error = new Error(
+        'The 3D engine did not answer. Try again once the scene is on screen',
+      );
+      timer = setTimeout(reject, STAGE_ANSWER_LIMIT_MS, error);
+    });
+    try {
+      await Promise.race([swapStage(before, root), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   const forgetEntity = (entity: Entity) => {
@@ -1461,6 +1475,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   //  - the fresh entities lost the forwarded overrides (placeholder GLTF, editor
   //    visibility, pointer-pickable mask, animation pause) — replay them.
   const reconcileAfterReload = (id?: number) => {
+    reloads++;
     runtimeVisibility.clear();
     // The reload re-ran the scene's code: what it made before is gone, and what
     // it makes now is found by the scan at the end of the reconcile.
@@ -1498,7 +1513,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     parkingSpot = null;
     for (const entity of restore) reinstantiateRestored(entity);
     // The engine's view stays empty until it is told of the entities that came back.
-    if (stageRoot !== null) void drawStage(stageRoot);
+    redrawStage();
     reconcileEditorOverridesOnArm();
     for (const entity of gltfOverrides.keys()) forwardGltf(entity);
     const coveredUpTo = Math.max(-1, ...reloadDeleteSerials.values());
@@ -1524,7 +1539,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   return {
     showStage,
-    canShowStage,
     disconnect: () => {
       disposed = true;
       attachmentChanges.dispose();
