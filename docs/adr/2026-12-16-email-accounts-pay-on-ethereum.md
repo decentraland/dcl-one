@@ -17,8 +17,7 @@ What an owner does with a token there is under its own headings below. The
 cart and the in-world Shop don't sell it one.
 
 What such an account can't do there isn't offered to it: a sale it can't pay
-shows as not for sale, with no price, and says that it can't be bought from
-that account. It has no wallet to connect or to switch to, so nothing it is
+shows its price, with no Buy. It has no wallet to connect or to switch to, so nothing it is
 shown names one.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),

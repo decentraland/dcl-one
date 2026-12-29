@@ -21,7 +21,6 @@ import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
 import type { CartAddInput } from "@shop/cart/store";
 import type { PaymentMethod } from "@shop/model/settlement";
-import { presentPayment } from "@shop/payment/present";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
 import FavoriteButton from "../market/components/FavoriteButton";
@@ -557,9 +556,13 @@ export default function ItemDetail() {
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
   const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified && !reported;
+  // A token on sale on Ethereum is on sale for an email account that can't send there too: the page shows its price, and
+  // no Buy (PaymentPanel).
+  const priceOnly = session.kind === "web2" && isTokenRoute && marketplacePublic && soldOnEthereum && !sendsOnEthereum && !!current.onSale && !unidentified && !reported;
+  const priced = forSale || priceOnly;
   const queries: OfferQuery[] = useMemo(
-    () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
-    [asset, forSale, listingRef],
+    () => (asset && priced ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
+    [asset, priced, listingRef],
   );
   const offers = useOffers(queries, session, wallet.revision);
   const services = useShopServices();
@@ -754,14 +757,6 @@ export default function ItemDetail() {
     onRead: invalidateShopQueries,
     onMyItems: () => navigate(myItemsRouteFor([current.category])),
   });
-  // An email account isn't shown a price it has no way to pay: what is sold on Ethereum while it can't send there, and, on
-  // Polygon, what only the buyer's own transaction settles (an older listing, or a price under the relay's minimum).
-  const notFromHere =
-    session.kind === "web2" &&
-    !onEthereum.offered &&
-    (offer
-      ? presentPayment(offer, session, { report: () => {} }).options[0]?.state.kind === "walletRequired"
-      : isTokenRoute && marketplacePublic && soldOnEthereum && !sendsOnEthereum && !!current.onSale);
   // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
   // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
   // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
@@ -999,13 +994,11 @@ export default function ItemDetail() {
   // Only an item, and so its copies, has one.
   const hasRarity = !isTokenRoute || isCopy;
   const notForSaleHint = (
-    notFromHere
-      ? ["itemDetail.notFromThisAccount"]
-      : isCopy
-        ? ["itemDetail.copyNotForSale"]
-        : isEthereumItem
-          ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
-          : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
+    isCopy
+      ? ["itemDetail.copyNotForSale"]
+      : isEthereumItem
+        ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
+        : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
   )
     .map((key) => pdpText(key))
     .join(" ");
@@ -1297,7 +1290,7 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                 </section>
-              ) : awaitingIdentity || (forSale && !outOfStock && !notFromHere) ? (
+              ) : awaitingIdentity || (priced && !outOfStock) ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">
                     <p role="status" data-testid="purchase-refused">

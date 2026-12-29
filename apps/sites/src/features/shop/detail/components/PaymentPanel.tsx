@@ -195,9 +195,10 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const manaHint = pdpText("itemDetail.resaleManaHint", { network: chainLabel(chainId) });
   const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : t("itemDetail.addToCart");
   // An email account (web2) can't pay this MANA from its session: on Ethereum it buys from its own address where the page
-  // offers it (`onEthereum`), and where it has no way to pay, the page shows no price at all (ItemDetail).
+  // offers it (`onEthereum`). Where it has no way to pay, the page shows the price and no Buy, on the phone's bar too.
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
+  const priceOnly = needsWallet && !onEthereum;
   // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
   const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
   const cartDisabled = props.atStockCap || props.canAdd === false || needsWallet;
@@ -232,7 +233,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         </Button>
       );
     if (current.state.kind === "topUpRequired" && !cardClosed) return <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} bar={bar} />;
-    if (current.state.kind === "walletRequired" && !needsWallet && wallet.onConnectWallet)
+    if (current.state.kind === "walletRequired" && wallet.onConnectWallet)
       return (
         <Button variant="primary" size="lg" className={className} onClick={wallet.onConnectWallet} data-testid={id("connect")}>
           {t("itemDetail.connectWallet")}
@@ -373,41 +374,45 @@ export default function PaymentPanel(props: PaymentPanelProps) {
 
       {/* Figma's pdp-buy-section: Button primary and secondary, lg and full width. The price inside Buy shows only in
           the pinned mobile bar (paymentpanel.css), which keeps its own layout until the redesigned bar lands. */}
-      <div className="shop-pay__ctas" ref={ctasRef}>
-        {primaryCta(false)}
-        {addToCart ? (
-          <Button
-            variant="secondary"
-            size="lg"
-            className="shop-pay__cart"
-            startIcon={<Icon name="cart" size={24} />}
-            onClick={addToCart}
-            disabled={cartDisabled}
-            aria-label={cartLabel}
-            data-testid="cta-add-to-cart"
-          >
-            <span className="shop-pay__cartlabel">{cartLabel}</span>
-          </Button>
-        ) : null}
-        {resale ? (
-          <Button variant="text" size="lg" className="shop-pay__resellers" onClick={resale.onViewAll} data-testid="view-resellers">
-            {pdpText("itemDetail.viewAllResellers")}
-          </Button>
-        ) : null}
-      </div>
+      {priceOnly && !resale ? null : (
+        <div className="shop-pay__ctas" ref={ctasRef}>
+          {priceOnly ? null : primaryCta(false)}
+          {addToCart && !priceOnly ? (
+            <Button
+              variant="secondary"
+              size="lg"
+              className="shop-pay__cart"
+              startIcon={<Icon name="cart" size={24} />}
+              onClick={addToCart}
+              disabled={cartDisabled}
+              aria-label={cartLabel}
+              data-testid="cta-add-to-cart"
+            >
+              <span className="shop-pay__cartlabel">{cartLabel}</span>
+            </Button>
+          ) : null}
+          {resale ? (
+            <Button variant="text" size="lg" className="shop-pay__resellers" onClick={resale.onViewAll} data-testid="view-resellers">
+              {pdpText("itemDetail.viewAllResellers")}
+            </Button>
+          ) : null}
+        </div>
+      )}
       {/* Figma pdp-buy-bar, on a phone only: the price, Buy now and the cart, pinned to the bottom of the screen while the
           buttons above are out of view. Hidden, it is out of the page and its reading order. */}
-      <div className="shop-pay__bar" hidden={!ctasOut} data-testid="buy-bar">
-        <span className="shop-pay__barprice">
-          <OptionPrice row={current} listing={listing} network={network} testId="" size="lg" />
-        </span>
-        {primaryCta(true)}
-        {addToCart ? (
-          <Button variant="dark" iconOnly size="lg" viewport="mobile" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
-            <Icon name="cart" size={36} />
-          </Button>
-        ) : null}
-      </div>
+      {priceOnly ? null : (
+        <div className="shop-pay__bar" hidden={!ctasOut} data-testid="buy-bar">
+          <span className="shop-pay__barprice">
+            <OptionPrice row={current} listing={listing} network={network} testId="" size="lg" />
+          </span>
+          {primaryCta(true)}
+          {addToCart ? (
+            <Button variant="dark" iconOnly size="lg" viewport="mobile" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
+              <Icon name="cart" size={36} />
+            </Button>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

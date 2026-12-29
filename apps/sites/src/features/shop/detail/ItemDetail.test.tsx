@@ -1486,18 +1486,17 @@ describe("the token route (one existing copy)", () => {
       expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     });
 
-    // Each of these only the buyer's own transaction settles, which it has no wallet to send: no price it can't pay, no
-    // button that leads nowhere, and no word of a wallet (test/unit/email-account-copy.ts reads the whole page).
+    // Each of these only the buyer's own transaction settles, which it has no way to send: it is on sale, so the page shows
+    // its price, with no button that leads nowhere and no word of a wallet (test/unit/email-account-copy.ts reads the whole page).
     it.each<[string, { chainId: number; network: string } | null, OfferSource]>([
       ["on Ethereum", { chainId: 1, network: "ETHEREUM" }, sold(CHAIN.ETHEREUM, { venues: { mana: BOOK.ethMarketplace } })],
       ["listed on an older marketplace", null, sold(CHAIN.POLYGON, { price: { manaWei: (12n * 10n ** 18n) as ManaWei }, venues: { mana: BOOK.legacy }, call: { kind: "one", asset: tokenAsset(CHAIN.POLYGON, BOOK.collection, TOKEN_ID) } })],
       ["priced under what the relay takes", null, sold(CHAIN.POLYGON, { price: { usdWei: 4n * 10n ** 17n }, belowMinimum: true })],
-    ])("shows a token as not for sale to it %s, saying that it can't buy it from this account", async (_, chain, offers) => {
+    ])("shows it the price of a token %s, and no Buy", async (_, chain, offers) => {
       visit(chain, offers);
-      const block = await screen.findByTestId("detail-not-for-sale");
-      expect(within(block).getByRole("img", { name: "Availability information" })).toHaveAccessibleDescription("You can't buy this from this account.");
-      expect(screen.queryByTestId("payment-panel")).toBeNull();
-      expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
+      expect(within(await screen.findByTestId("payment-panel")).getByTestId("item-price")).toHaveTextContent(/\d/);
+      expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^(Buy|Connect)/ })).toBeNull();
     });
   });
 
@@ -1570,7 +1569,8 @@ describe("the token route (one existing copy)", () => {
 
     it("stands, and sells nothing on Ethereum, when the order's price can't be read", async () => {
       await visit({ price: "twelve" });
-      expect(await screen.findByTestId("detail-not-for-sale")).toBeInTheDocument();
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
       expect(screen.queryByTestId("cta-buy-ethereum")).toBeNull();
     });
 
@@ -1594,12 +1594,13 @@ describe("the token route (one existing copy)", () => {
 
     it("isn't shown the offer where it can't send there, though it holds MANA on Polygon: only on that network", async () => {
       const { view } = await visit({ holds: true, sends: false });
-      expect(await screen.findByTestId("detail-not-for-sale")).toBeInTheDocument();
+      expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
       expect(screen.queryByRole("tab", { name: /Offers/ })).toBeNull();
       expect(screen.queryByTestId("cta-make-offer")).toBeNull();
       view.unmount();
       await visit({ holds: true, sends: false, chain: { chainId: 137, network: "MATIC" } });
-      await screen.findByTestId("detail-not-for-sale");
+      await screen.findByTestId("payment-panel");
       await waitFor(() => expect(screen.getByTestId("cta-make-offer")).toBeInTheDocument());
     });
 
@@ -2324,7 +2325,7 @@ describe("a LAND token", () => {
     expect(await screen.findByTestId("land-preview-skeleton")).toBeInTheDocument();
   });
 
-  it("a web2 session sees the LAND page, which anyone may browse, but nothing to buy or bid on: LAND is Ethereum, web3 only", async () => {
+  it("a web2 session sees the LAND page, which anyone may browse, with its price but nothing to buy or bid on: LAND is Ethereum, web3 only", async () => {
     const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL], total: 1 });
     const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: [], total: 0 }, "/v1/rentals-listings": { data: [], total: 0 } });
     render(
@@ -2334,7 +2335,8 @@ describe("a LAND token", () => {
     );
     expect(await screen.findByRole("heading", { level: 1, name: "Parcel 12,-4" })).toBeTruthy();
     expect(await screen.findByTestId("land-branch")).toBeInTheDocument();
-    expect(screen.queryByTestId("payment-panel")).toBeNull();
+    expect(await screen.findByTestId("payment-panel")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Buy|Connect)/ })).toBeNull();
     expect(screen.queryByTestId("make-offer")).toBeNull();
     // Nor the offers tab's invitation to make one.
     await waitFor(() => expect(screen.queryByTestId("land-activity")).toBeInTheDocument());

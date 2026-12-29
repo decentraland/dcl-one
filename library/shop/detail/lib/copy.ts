@@ -15,7 +15,6 @@ const LOCAL: Readonly<Record<string, string>> = {
   "itemDetail.ownResales": "{count, plural, one {The only copy on sale is yours.} other {The only copies on sale are yours.}}",
   "itemDetail.makeOffer": "Make offer",
   "itemDetail.copyNotForSale": "This copy isn't for sale right now.",
-  "itemDetail.notFromThisAccount": "You can't buy this from this account.",
   "itemDetail.noNewCopies": "No new copies are for sale.",
   "itemDetail.fromOwners": "You can buy one from its owners.",
   "itemDetail.notifyHint": "Get notified when it becomes available.",

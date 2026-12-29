@@ -53,7 +53,8 @@ export function optionStateText(method: "credits" | "mana", state: OptionState):
     case "insufficientMana":
       return "You don't have enough MANA for this purchase.";
     case "walletRequired":
-      return "You can't pay with MANA from this account.";
+      // No screen says it: a visitor is asked to sign in, and an email account that can't pay is offered no way to.
+      return null;
     case "unavailable":
       return outageText(method, state.missing, state.withheld);
   }

@@ -373,11 +373,13 @@ describe("a MANA-only purchase", () => {
     expect(screen.queryByTestId("cta-buy-ethereum")).toBeNull();
   });
 
-  it("an email account that can't pay on Ethereum is offered nothing to press, and no wallet to connect", () => {
+  it("an email account that can't pay on Ethereum sees the price, nothing to press and no word of a wallet", () => {
     show(parcelResale(web2()), web2(), { wallet: { onConnectWallet: vi.fn() } });
     expect(screen.queryByRole("button", { name: /wallet/i })).toBeNull();
     expect(screen.queryByText(/wallet/i)).toBeNull();
-    expect(screen.getByTestId("cta-buy")).toBeDisabled();
+    expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByTestId("buy-bar")).toBeNull();
   });
 
   it("one nobody knows how it signed in is told to sign in again, and nothing of the wallet here", () => {
