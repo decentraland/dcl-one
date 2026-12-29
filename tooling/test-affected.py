@@ -66,6 +66,8 @@ def web_project(path):
         return PLAY, "web-core"
     if path.startswith(("library/explorer-core/", UI + "/apps/hud/")):
         return PLAY, "play-shared"
+    if path.startswith(UI + "/components/") and JS_TEST.search(path) and not path.endswith(".test.tsx"):
+        return None
     if path.startswith((UI + "/components/", UI + "/apps/", UI + "/foundations/")):
         return UI, "components"
     return None
@@ -103,7 +105,7 @@ def web_matches(sources, files):
     if not modules:
         return
     for test in sorted(files):
-        if not JS_TEST.search(test) or not web_project(test) or not Path(test).is_file():
+        if not JS_TEST.search(test) or not Path(test).is_file():
             continue
         adjacent = JS_TEST.sub("", test)
         # Match foo.test.ts and foo.scenario.test.ts beside foo.ts.
@@ -126,22 +128,28 @@ def rust_target(path):
         if not (Path(crate) / "Cargo.toml").is_file():
             continue
         parts = file.relative_to(crate).with_suffix("").parts
-        if parts[0] == "src" and len(parts) > 1:
+        cwd, options = str(crate), ()
+        if cwd == CATALYST:
+            options = ("--features", "test-support")
+        elif cwd.startswith(("library/dcl-", "apps/dcl-scene-cli")):
+            # External workspace members use the toolchain pinned at the workspace root.
+            cwd, options = CATALYST, ("-p", crate.name)
+        if parts[0] == "src" and len(parts) > 1 and (Path(crate) / "src/lib.rs").is_file():
             modules = parts[1:]
             if modules[-1] == "mod":
                 modules = modules[:-1]
             if modules and modules[0] not in ("lib", "main", "bin"):
-                return str(crate), ("--lib",), "::".join(modules) + "::"
+                return cwd, (*options, "--lib"), "::".join(modules) + "::"
         if parts[0] == "tests" and len(parts) > 1:
             if str(crate) == CATALYST:
                 if parts[1] == "shop" and len(parts) > 2 and parts[2] != "main":
-                    return CATALYST, ("--test", "shop"), parts[2] + "::"
+                    return cwd, (*options, "--test", "shop"), parts[2] + "::"
                 if len(parts) == 2:
                     for group in Path(CATALYST, "tests").glob("*_[0-9].rs"):
                         if f'mod {parts[1]};' in group.read_text(encoding="utf-8"):
-                            return CATALYST, ("--test", group.stem), parts[1] + "::"
+                            return cwd, (*options, "--test", group.stem), parts[1] + "::"
             elif len(parts) == 2:
-                return str(crate), ("--test", parts[1]), ""
+                return cwd, (*options, "--test", parts[1]), ""
         break
     return None
 
@@ -153,7 +161,10 @@ def select(paths):
     pending = set()
     sources = set()
     for path in sorted(paths):
-        if os.getenv("FILES") and path not in files:
+        rust = path.endswith(".rs") and path.startswith((CATALYST + "/", "library/dcl-", "apps/dcl-scene-cli/"))
+        if rust:
+            sources.add(path)
+        if (rust or os.getenv("FILES")) and path not in files:
             pending.add(path)
         elif path.endswith(".md") and not path.startswith(SITES + "/content/"):
             continue
@@ -166,14 +177,13 @@ def select(paths):
                 jobs["python", ".", "unittest"][test].add(path)
             else:
                 pending.add(path)
-        elif path.endswith(".rs") and path.startswith((CATALYST + "/", "library/dcl-", "apps/dcl-scene-cli/")):
+        elif rust:
             target = rust_target(path)
             if target:
                 crate, flags, name = target
                 jobs["rust", crate, flags][name].add(path)
             else:
                 pending.add(path)
-            sources.add(path)
         elif (web_project(path) or path == UI + "/index.ts" or path.startswith("library/catalyst-api/")) and not re.search(
                 r"(^|/)(?:test-setup|setup|vitest\.config|vite\.config)\.", path):
             sources.add(path)
@@ -181,7 +191,11 @@ def select(paths):
         else:
             pending.add(path)
     for source, test in web_matches(sources, files):
-        package, project = web_project(test)
+        mapping = web_project(test)
+        if not mapping:
+            pending.add(f"{test} (unmapped test for {source})")
+            continue
+        package, project = mapping
         jobs["web", package, project][test].add(source)
         if not source.endswith(".rs"):
             pending.discard(source)
@@ -200,15 +214,18 @@ def run_web(cwd, target, selection):
         subprocess.run(["node", str(runner.resolve()), "run", "--project", target, "--maxWorkers=2",
                         "--reporter=default", "--reporter=json", f"--outputFile={report}", *files],
                        cwd=cwd, check=True)
-        results = json.loads(report.read_text(encoding="utf-8"))["testResults"]
-        ran = {Path(r["name"]).resolve() for r in results
-               if any(case["status"] == "passed" for case in r["assertionResults"])}
+        try:
+            results = json.loads(report.read_text(encoding="utf-8"))["testResults"]
+            ran = {Path(r["name"]).resolve() for r in results
+                   if any(case["status"] == "passed" for case in r["assertionResults"])}
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"Invalid Vitest report for {target}") from error
         missing = set(map(Path, files)) - ran
         if missing:
             raise ValueError("No passing cases in " + ", ".join(sorted(map(str, missing))))
 
 
-def run_rust(cwd, target, selection):
+def run_rust(cwd, target, selection, pending):
     cmd = ["cargo", "test", "--locked", "-j", "2", *target, "--"]
     filters = sorted(filter(None, selection))
     env = dict(os.environ)
@@ -219,8 +236,15 @@ def run_rust(cwd, target, selection):
     # libtest filters by substring. Keep only the requested module prefixes.
     if filters:
         cases = [case for case in cases if case.startswith(tuple(filters))]
-    if not cases or any(not any(case.startswith(f) for case in cases) for f in filters):
-        raise ValueError(f"Empty Rust test filter in {cwd}. Choose an explicit cargo test command.")
+    matched = []
+    for name, sources in selection.items():
+        if any(case.startswith(name) for case in cases):
+            matched.append(name)
+        else:
+            for source in sources:
+                pending.add(f"{source} (no matching Rust tests for {name or 'integration target'})")
+    if not cases:
+        return
     if len(cases) > MAX_RUST_TESTS:
         raise ValueError(f"{len(cases)} Rust cases exceed {MAX_RUST_TESTS}. Narrow the cargo test filter.")
     print(f"{len(cases)} Rust cases. Check service prerequisites for database and NATS tests.", flush=True)
@@ -230,8 +254,15 @@ def run_rust(cwd, target, selection):
     result.check_returncode()
     passed = {line.removeprefix("test ").removesuffix(" ... ok") for line in result.stdout.splitlines()
               if line.startswith("test ") and line.endswith(" ... ok")}
-    if not passed or any(not any(case.startswith(f) for case in passed) for f in filters):
+    if any(not any(case.startswith(f) for case in passed) for f in matched):
         raise ValueError(f"No passing Rust case for a selected filter in {cwd}. Check ignored tests.")
+
+
+def report_pending(pending):
+    if pending:
+        print("Needs a separate check:", *sorted(pending)[:20], sep="\n  ")
+        if len(pending) > 20:
+            print(f"  ... and {len(pending) - 20} more paths")
 
 
 def main():
@@ -243,10 +274,7 @@ def main():
         print(f"{cwd}  {shlex.join(target) if kind == 'rust' else target}")
         for test, sources in sorted(selected.items()):
             print(f"  {test or '(integration target)'} <- {', '.join(sorted(sources))}")
-    if pending:
-        print("Needs a separate check (no focused selection):", *sorted(pending)[:20], sep="\n  ")
-        if len(pending) > 20:
-            print(f"  ... and {len(pending) - 20} more paths")
+    report_pending(pending)
     if count > MAX_FILES:
         print(f"Selection exceeds {MAX_FILES}. Narrow it with FILES='path/to/a.test.ts'.")
     if os.getenv("PLAN") == "1":
@@ -258,25 +286,39 @@ def main():
         return 2 if pending else 0
     log = Path(".agent-work/test-affected.jsonl")
     log.parent.mkdir(exist_ok=True)
+    failed = False
     for key, selected in sorted(jobs.items()):
         kind, cwd, target = key
         start = time.monotonic()
         result = "failed"
+        unresolved = set()
         try:
             sys.stdout.flush()
             if kind == "python":
-                subprocess.run([sys.executable, "-m", "unittest", *sorted(selected)], check=True)
+                env = os.environ.copy()
+                search = [str(Path("tooling/tests").resolve())]
+                if env.get("PYTHONPATH"):
+                    search.append(env["PYTHONPATH"])
+                env["PYTHONPATH"] = os.pathsep.join(search)
+                subprocess.run([sys.executable, "-m", "unittest", *sorted(selected)], env=env, check=True)
             elif kind == "web":
                 run_web(cwd, target, selected)
             else:
-                run_rust(cwd, target, selected)
-            result = "passed"
+                run_rust(cwd, target, selected, unresolved)
+            result = "pending" if unresolved else "passed"
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            failed = True
+            print(f"test-affected: {error}", file=sys.stderr)
         finally:
+            report_pending(unresolved)
+            pending.update(unresolved)
             elapsed = round(time.monotonic() - start, 2)
             print(f"{cwd} {shlex.join(target) if kind == 'rust' else target}: {result} in {elapsed}s")
             with log.open("a", encoding="utf-8") as handle:
                 print(json.dumps(dict(package=cwd, target=target, selected=len(selected),
                                       seconds=elapsed, result=result)), file=handle)
+    if failed:
+        return 1
     return 2 if pending else 0
 
 

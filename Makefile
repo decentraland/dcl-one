@@ -10,6 +10,12 @@ check:
 	python3 tooling/ui_standards.py --kit-ceiling
 	python3 tooling/ui_standards.py --control-ceiling
 
+# Preserve literal dollar signs in route names passed on the command line.
+ifneq ($(filter test-affected,$(MAKECMDGOALS)),)
+override FILES := $(value FILES)
+export FILES
+endif
+
 test-affected:
 	python3 tooling/test-affected.py
 
