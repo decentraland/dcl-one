@@ -3,6 +3,7 @@
 // every row is a stacked card) and pdp-sales-table (the latest sales). The caller reads the data, sorts and pages it,
 // and hands over the rows, its routes and its router's link.
 import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
@@ -12,7 +13,7 @@ import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
-import { GeneralRightArrow } from '../../foundations/icons/general'
+import { GeneralRightArrow, GeneralSale } from '../../foundations/icons/general'
 import { GeneralUser } from '../../foundations/icon-additions'
 import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -305,12 +306,17 @@ function ActivityFailed({
   testId?: string
 }) {
   return (
-    <p className={styles.failed} role="alert" data-testid={testId}>
-      {message}{' '}
-      <button type="button" className={styles.retry} onClick={onRetry}>
-        {t('loadMore.retry')}
-      </button>
-    </p>
+    <Alert
+      tone="error"
+      data-testid={testId}
+      actions={
+        <Button variant="secondary" size="sm" onClick={onRetry}>
+          {t('loadMore.retry')}
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
   )
 }
 
@@ -346,7 +352,7 @@ export function ShopActivityListings({
     network: ShopActivityNetwork
     onNavigate?(href: string): void
   }) {
-  // Figma's phone Buy is a label alone; the desktop one leads with the sale glyph.
+  // Figma's phone Buy is a label alone; the desktop one leads with the price tag (`general/sale`).
   const phone = useMediaQuery(PHONE)
   return (
     <Panel
@@ -428,7 +434,7 @@ export function ShopActivityListings({
                 size="sm"
                 className={styles.buy}
                 href={r.href}
-                startIcon={phone ? undefined : <ShopSale size={16} aria-hidden="true" />}
+                startIcon={phone ? undefined : <GeneralSale size={16} aria-hidden="true" />}
                 data-testid="activity-buy"
                 onClick={follow(r.href, onNavigate)}
               >
@@ -523,7 +529,10 @@ export function ShopActivityOwners({
   )
 }
 
-/** Offers: bidder, price and expiry; with none open, Figma's empty state with a link to make one (`bidHref`). */
+/**
+ * Offers: bidder, price and expiry; with none open, Figma's empty state. Either way a link to make one (`bidHref`), or, for
+ * the token's owner, to the page where the open ones are accepted (`reviewHref`). With neither, they are only read.
+ */
 export function ShopActivityOffers({
   rows,
   loaded,
@@ -535,6 +544,7 @@ export function ShopActivityOffers({
   onPage,
   network,
   bidHref,
+  reviewHref,
   Link,
   accountHref,
   profiles,
@@ -547,10 +557,12 @@ export function ShopActivityOffers({
     sort: ShopOfferSort
     onSort(sort: ShopOfferSort): void
     network: ShopActivityNetwork
-    bidHref: string
+    bidHref?: string
+    reviewHref?: string
     onNavigate?(href: string): void
   }) {
   const offersLoading = !loaded && !failed && rows.length === 0
+  const actionHref = reviewHref ?? bidHref
   return (
     <Panel
       label={pdpText('activity.offers')}
@@ -579,8 +591,9 @@ export function ShopActivityOffers({
             icon={<ShopOffer size={48} aria-hidden="true" />}
             iconWash
             title={pdpText('activity.noOffers')}
-            subtitle={pdpText('activity.noOffersLine')}
+            subtitle={bidHref ? pdpText('activity.noOffersLine') : undefined}
             actions={
+              bidHref ? (
               <Button
                 variant="text"
                 size="lg"
@@ -590,6 +603,7 @@ export function ShopActivityOffers({
               >
                 {pdpText('activity.makeOffer')}
               </Button>
+              ) : undefined
             }
           />
         ) : null
@@ -597,7 +611,21 @@ export function ShopActivityOffers({
       notice={failed && rows.length > 0 ? <ActivityFailed onRetry={failed.onRetry} /> : null}
       footer={
         total ? (
-          <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+          <>
+            <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+            {actionHref ? (
+            <Button
+              variant="text"
+              size="lg"
+              className={styles.offerAction}
+              href={actionHref}
+              data-testid={reviewHref ? 'activity-review-offers' : 'activity-make-offer'}
+              onClick={follow(actionHref, onNavigate)}
+            >
+              {pdpText(reviewHref ? 'activity.reviewOffers' : 'activity.makeOffer')}
+            </Button>
+            ) : null}
+          </>
         ) : null
       }
     >

@@ -238,20 +238,30 @@ impl DecentralandAppConfig {
                 .realm_awaits_consent(common::trusted_realm::is_trusted_for_session)
     }
 
+    /// A link can set realmProvider as well as realm. Its /main must not load
+    /// the very World whose admission is still pending.
+    fn login_realm(default: String) -> String {
+        use common::base_domain::{composed_service, Service};
+        if ipfs::world_access::requires_admission(&map_realm_name(&default)) {
+            warn!("ignoring a realm provider that would start inside a World");
+            format!("{}/main", composed_service(Service::RealmProvider))
+        } else {
+            default
+        }
+    }
+
     /// A World cannot be the login realm, even when it is the player's pinned home.
     pub fn starting_realm(&self) -> String {
-        if self.boot_world {
-            common::structs::default_home_realm()
-        } else if self.realm_awaits_consent() {
-            let home = self.app_config.home_realm();
-            if ipfs::world_access::requires_admission(&map_realm_name(&home)) {
-                common::structs::default_home_realm()
-            } else {
-                home
+        if !self.boot_world {
+            if !self.realm_awaits_consent() {
+                return self.boot_server();
             }
-        } else {
-            self.boot_server()
+            let home = self.app_config.home_realm();
+            if !ipfs::world_access::requires_admission(&map_realm_name(&home)) {
+                return home;
+            }
         }
+        Self::login_realm(common::structs::default_home_realm())
     }
 
     /// An override belongs to the requested realm. Apply it when the held destination is entered.
@@ -1431,6 +1441,24 @@ mod tests {
             assert!(config.arguments.launch.preview, "{flag}");
             assert!(!config.boot_world, "{flag}");
         }
+    }
+
+    #[test]
+    fn a_world_in_the_realm_provider_cannot_be_the_login_realm() {
+        // ?realmProvider=https://worlds-content-server.decentraland.org/world/club.dcl.eth&realm=club.dcl.eth
+        let provider = "https://worlds-content-server.decentraland.org/world/club.dcl.eth";
+        let home = format!("{provider}/main");
+        assert_eq!(map_realm_name(&home), map_realm_name("club.dcl.eth"));
+        let login = DecentralandAppConfig::login_realm(home);
+        assert_eq!(login, common::structs::default_home_realm());
+        assert!(!ipfs::world_access::requires_admission(&map_realm_name(
+            &login
+        )));
+        let ordinary = "https://realm.example/main";
+        assert_eq!(
+            DecentralandAppConfig::login_realm(ordinary.into()),
+            ordinary
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

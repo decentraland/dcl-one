@@ -214,16 +214,14 @@ impl SafetyStore {
                 return Err(GatewayError::Unknown);
             }
             let mut tx = self.pool.begin().await.map_err(|_| GatewayError::Unknown)?;
-            for setting in [
-                "SET LOCAL lock_timeout = '1500ms'",
-                "SET LOCAL statement_timeout = '1500ms'",
-                "SET LOCAL idle_in_transaction_session_timeout = '5000ms'",
-            ] {
-                sqlx::query(setting)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| GatewayError::Unknown)?;
-            }
+            sqlx::query(
+                "SELECT set_config('lock_timeout', '1500ms', true),
+                        set_config('statement_timeout', '1500ms', true),
+                        set_config('idle_in_transaction_session_timeout', '5000ms', true)",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| GatewayError::Unknown)?;
             match rule {
                 Some(SourceRule::Current { audience, source }) => {
                     super::generation::lock(&mut tx, audience, source)
@@ -985,6 +983,12 @@ impl SafetyStore {
 }
 
 impl crate::gatekeeper::CommsState {
+    /// Whether an island credential needs the registered Pulse of the audience.
+    pub(crate) fn generation_required(&self) -> bool {
+        self.assignments
+            .as_ref()
+            .is_some_and(|fence| fence.generation_required())
+    }
     pub(crate) async fn generation_grant(
         &self,
         stamp: &super::fence::PulseAdmissionStamp,
@@ -1662,6 +1666,32 @@ mod durable_tests {
             .await
             .unwrap();
         assert_eq!(lease.snapshot.token_floor, final_attempt.cutoff);
+    }
+
+    #[tokio::test]
+    async fn a_lease_sets_its_limits_for_its_own_transaction() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "set CATALYST_TEST_DATABASE_URL"
+            );
+            return;
+        };
+        let limits = "SELECT ARRAY[current_setting('lock_timeout'),current_setting('statement_timeout'),current_setting('idle_in_transaction_session_timeout')]";
+        let before: Vec<String> = sqlx::query_scalar(limits).fetch_one(&pool).await.unwrap();
+        let wallet = format!("0x00000000{}", Uuid::new_v4().simple());
+        let mut lease = SafetyStore::new(pool.clone()).lock(&wallet).await.unwrap();
+        let held: Vec<String> = sqlx::query_scalar(limits)
+            .fetch_one(&mut *lease.tx)
+            .await
+            .unwrap();
+        assert_eq!(held, ["1500ms", "1500ms", "5s"]);
+        lease.commit().await.unwrap();
+        // One connection in the pool: this reads the session the lease used.
+        let after: Vec<String> = sqlx::query_scalar(limits).fetch_one(&pool).await.unwrap();
+        assert_eq!(after, before);
+        assert_ne!(after, held);
     }
 
     async fn isolated() -> Option<(SafetyStore, sqlx::PgPool, String)> {

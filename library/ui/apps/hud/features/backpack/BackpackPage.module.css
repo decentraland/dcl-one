@@ -386,6 +386,14 @@
 .gridAreaEmotes .pager {
   top: 753px;
 }
+/* In the pager's place, as the base emotes fill less than a page. */
+.restFailed {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: var(--type-16);
+  color: var(--error-text);
+}
 /* The emotes grid starts 51px higher; its empty state sits where the wearables' does. */
 .gridAreaEmotes .emptyState {
   top: 398px;
@@ -633,6 +641,13 @@
   left: 10px;
   width: 600px;
   --es-sub-width: 560px;
+}
+
+/* Saved Outfits scale whole in the modal, so one place does for both: the middle of the two rows. */
+.outfits .emptyState {
+  left: 0;
+  top: 374px;
+  width: 100%;
 }
 
 /* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */

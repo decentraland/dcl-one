@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
+import type { BackpackState, EmotesState } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
 
-function renderBackpack(over: Record<string, unknown> = {}) {
+function renderBackpack(over: Partial<BackpackState> = {}, emotes: Partial<EmotesState> = {}) {
   const s = fakeSession()
   const backpack = { ...s.backpack, open: true, list: [], total: 0, ...over }
-  render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+  render(<BackpackPage backpack={backpack} emotes={{ ...s.emotes, ...emotes }} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
 }
 
 describe('backpack empty and loading states', () => {
@@ -82,6 +83,81 @@ describe('backpack wearables that fail to load', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hat' }))
     expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ category: 'hat', page: 0 }))
     expect(retry).not.toHaveBeenCalled()
+  })
+})
+
+describe('backpack emotes that fail to load', () => {
+  const wave = { urn: 'urn:e', name: 'Wave', rarity: 'base' }
+
+  it('keeps the base ones, says that the others are missing and offers Retry', () => {
+    const [retry, equip] = [vi.fn(), vi.fn()]
+    renderBackpack({}, { failed: true, list: [wave], retry, equip })
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your other emotes")
+    expect(screen.queryByText("Couldn't load your emotes")).toBeNull()
+    fireEvent.doubleClick(screen.getByRole('button', { name: 'Wave' }))
+    expect(equip).toHaveBeenCalledWith(expect.any(Number), wave.urn)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('with nothing to show, says the emotes could not be loaded and offers Retry', () => {
+    const retry = vi.fn()
+    renderBackpack({}, { failed: true, list: [], retry })
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.getByText("Couldn't load your emotes")).toBeInTheDocument()
+    expect(screen.queryByText('No item selected')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the skeleton while they load', () => {
+    renderBackpack({}, { loading: true, list: [wave] })
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(document.querySelectorAll('[aria-busy="true"] > span')).toHaveLength(16)
+    expect(screen.queryByRole('button', { name: 'Wave' })).toBeNull()
+  })
+
+  it('an empty list has no Retry', () => {
+    renderBackpack()
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.getByText('No items in this category')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+})
+
+describe('backpack saved outfits that fail to load', () => {
+  const outfits = () => screen.getByRole('region', { name: 'Saved outfits' })
+
+  it('says the outfits could not be loaded and offers Retry, with no slot to save into', () => {
+    const retryOutfits = vi.fn()
+    renderBackpack({ outfitsLoaded: false, outfitsFailed: true, retryOutfits })
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    expect(within(outfits()).getByText("Couldn't load your outfits")).toBeInTheDocument()
+    expect(outfits()).toHaveAttribute('aria-busy', 'false')
+    expect(within(outfits()).getAllByRole('button')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retryOutfits).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for the pictures again once Retry asks for the outfits', () => {
+    const s = fakeSession()
+    const showOutfits = vi.fn()
+    const page = (outfitsFailed: boolean) => (
+      <BackpackPage backpack={{ ...s.backpack, open: true, outfitsLoaded: false, outfitsFailed, showOutfits }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />
+    )
+    const view = render(page(true))
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    expect(showOutfits).not.toHaveBeenCalled()
+    view.rerender(page(false))
+    expect(showOutfits).toHaveBeenLastCalledWith(true)
+  })
+
+  it('no saved outfits is not a failure', () => {
+    renderBackpack({ outfitsLoaded: true })
+    fireEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
+    expect(screen.queryByText("Couldn't load your outfits")).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 })
 

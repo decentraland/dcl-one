@@ -1,4 +1,5 @@
 import type { Edit } from './emit-adapter';
+import { isNameTaken, usesOfName } from './identifiers';
 
 interface AstNode {
   type: string;
@@ -41,26 +42,6 @@ function node_body(program: AstNode | undefined): unknown {
   return program?.body ?? program;
 }
 
-/** Can `from` reach `to` following edges in `refs`? Includes `from === to`. */
-export function reaches(refs: Map<string, string[]>, from: string, to: string): boolean {
-  if (from === to) return true;
-  const seen = new Set<string>();
-  const stack = [from];
-  while (stack.length) {
-    const cur = stack.pop() as string;
-    if (cur === to) return true;
-    if (seen.has(cur)) continue;
-    seen.add(cur);
-    for (const next of refs.get(cur) ?? []) stack.push(next);
-  }
-  return false;
-}
-
-/** Would nesting `child` inside `parent` create a cycle? Unsafe iff `child` already reaches `parent`. */
-export function wouldCycle(refs: Map<string, string[]>, parent: string, child: string): boolean {
-  return reaches(refs, child, parent);
-}
-
 function specifierBasename(spec: string): string {
   const last = spec.split('/').pop() ?? spec;
   return last.replace(/\.[tj]sx?$/, '');
@@ -81,14 +62,20 @@ export function referencesRoot(program: AstNode | undefined, name: string): bool
   return collectComponentRefNames(program, new Set([name])).length > 0;
 }
 
-/** Span edits that retarget every reference to root `oldName` in a referrer file onto `newName` (import source, specifier, and — for an unaliased import — JSX identifiers). */
+/**
+ * Span edits that retarget every reference to root `oldName` in a referrer file onto `newName`:
+ * the import source, the specifier and, for an unaliased import, the `<Name />` elements. A file
+ * that also uses the name as a value (`setUiRenderer(Hud)`), or uses `newName` for something of
+ * its own, keeps its name for the root: `import { New as Old }`.
+ */
 export function renameComponentRefEdits(
   program: AstNode | undefined,
   oldName: string,
   newName: string,
 ): Edit[] {
   const edits: Edit[] = [];
-  let renameJsx = false;
+  const uses = usesOfName(program, oldName);
+  const keepsName = uses.some(u => !u.jsx) || isNameTaken(program, newName);
 
   for (const stmt of (program?.body ?? []) as AstNode[]) {
     if (stmt.type !== 'ImportDeclaration') continue;
@@ -107,34 +94,12 @@ export function renameComponentRefEdits(
       const imported = s.imported;
       if ((imported?.name ?? imported?.value) !== oldName) continue;
       if (!fromMatches) continue;
-      edits.push({ start: imported.start, end: imported.end, text: newName });
-      if (s.local?.start === imported.start) renameJsx = true;
+      const aliased = s.local?.start !== imported.start;
+      const text = keepsName && !aliased ? `${newName} as ${oldName}` : newName;
+      edits.push({ start: imported.start, end: imported.end, text });
+      if (aliased || keepsName) continue;
+      edits.push(...uses.map(u => ({ start: u.node.start, end: u.node.end, text: newName })));
     }
-  }
-
-  if (renameJsx) {
-    const nameEdit = (n: any): void => {
-      const target = n?.type === 'JSXMemberExpression' ? n.object : n;
-      if (target?.type === 'JSXIdentifier' && target.name === oldName) {
-        edits.push({ start: target.start, end: target.end, text: newName });
-      }
-    };
-    const visit = (node: any): void => {
-      if (!node || typeof node !== 'object') return;
-      if (Array.isArray(node)) {
-        for (const n of node) visit(n);
-        return;
-      }
-      if (node.type === 'JSXElement') {
-        nameEdit(node.openingElement?.name);
-        nameEdit(node.closingElement?.name);
-      }
-      for (const key in node) {
-        if (key === 'type' || key === 'start' || key === 'end') continue;
-        visit(node[key]);
-      }
-    };
-    visit(program?.body);
   }
 
   return edits;

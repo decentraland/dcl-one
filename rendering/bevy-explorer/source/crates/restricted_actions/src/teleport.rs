@@ -189,9 +189,10 @@ pub fn teleport_player(
             // The parcel can't be applied now: it would resolve against the parcel grid of the
             // realm being left.
             debug!("teleport -> {to:?} in {realm}");
-            *realm_target = RealmInitialLocation::new(to, spawn_point);
+            let target = RealmInitialLocation::new(to, spawn_point);
             // answered once the realm is actually set (or failed, keeping the player where they are)
-            commands.send_event(ChangeRealmEvent {
+            commands.send_event(ChangeRealmEvent::Request {
+                target,
                 new_realm: realm,
                 content_server_override: None,
                 response,
@@ -225,6 +226,7 @@ pub fn teleport_player(
 
         debug!("teleport -> none");
         *realm_target = RealmInitialLocation::None;
+        commands.send_event(ChangeRealmEvent::KeepLocalLanding);
 
         response.send(Ok(()));
         info!("teleported to {to}");
@@ -1613,7 +1615,21 @@ mod tests {
     }
 
     fn realm_changes(app: &App) -> usize {
-        app.world().resource::<Events<ChangeRealmEvent>>().len()
+        app.world()
+            .resource::<Events<ChangeRealmEvent>>()
+            .iter_current_update_events()
+            .filter(|event| matches!(event, ChangeRealmEvent::Request { .. }))
+            .count()
+    }
+
+    fn requested_landing(app: &App) -> &RealmInitialLocation {
+        let changes = app.world().resource::<Events<ChangeRealmEvent>>();
+        let Some(ChangeRealmEvent::Request { target, .. }) =
+            changes.iter_current_update_events().last()
+        else {
+            panic!("expected a realm request");
+        };
+        target
     }
 
     #[test]
@@ -1665,6 +1681,10 @@ mod tests {
         assert_eq!(landing_spawn_point(&app, player), Some(None));
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert_eq!(
+            *requested_landing(&app),
             RealmInitialLocation::Parcel {
                 parcel: IVec2::new(3, 4),
                 spawn_point: Some("door".to_owned()),
@@ -1685,8 +1705,11 @@ mod tests {
             landing_spawn_point(&app, player),
             Some(Some("roof".to_owned()))
         );
-        // the realm change's landing is given up with its name, so its failing later has
-        // nothing of the local landing to clear
+        let changes = app.world().resource::<Events<ChangeRealmEvent>>();
+        assert!(matches!(
+            changes.iter_current_update_events().last(),
+            Some(ChangeRealmEvent::KeepLocalLanding)
+        ));
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
             RealmInitialLocation::None
@@ -1707,6 +1730,10 @@ mod tests {
 
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert_eq!(
+            *requested_landing(&app),
             RealmInitialLocation::Base {
                 spawn_point: Some("door".to_owned()),
             }

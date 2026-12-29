@@ -2,7 +2,7 @@
 // (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
 // Confirming here is what sends them: there is no wallet pop-up after it. On the web modal with its title bar, in the
 // Buy MANA dialog's look.
-import { useState, type RefObject } from 'react'
+import { useState, type ReactNode, type RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
 import { Button } from '../../components/Button/Button'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
@@ -12,6 +12,7 @@ import { Modal } from '../../components/Modal/Modal'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { formatEth, formatUsdAbout, type ShopEthereumUsd } from './shopEthereumFunds'
+import { ShopManaText } from './ShopManaText'
 import dialog from './ShopBuyManaDialog.module.css'
 import styles from './ShopEthereumPay.module.css'
 
@@ -19,7 +20,7 @@ import styles from './ShopEthereumPay.module.css'
  * A transaction a purchase sends: allowing the contract to take the MANA, then the purchase or the registration. `cancel`:
  * an offer of the account's is cancelled.
  */
-export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer' | 'record' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back'
+export type ShopEthereumStep = 'approve' | 'buy' | 'register' | 'cancel' | 'transfer' | 'record' | 'unlist' | 'allow' | 'allow-rentals' | 'accept' | 'take-back' | 'rent'
 
 /** What is being bought, as the confirmation and the purchase complete show it. */
 export type ShopEthereumItem = {
@@ -34,9 +35,9 @@ export type ShopEthereumItem = {
 
 /**
  * Why a purchase can't be confirmed: `history`, this browser can't read or keep what the account sent, so nothing can be
- * sent from it; `changed`, the listing isn't the one that was opened.
+ * sent from it; `changed`, the listing isn't the one that was opened; `reported`, the token was reported as stolen.
  */
-export type ShopEthereumBlock = 'history' | 'changed'
+export type ShopEthereumBlock = 'history' | 'changed' | 'reported'
 
 export type ShopEthereumReviewProps = {
   item: ShopEthereumItem
@@ -60,6 +61,11 @@ export type ShopEthereumReviewProps = {
   openOffers?: bigint
   /** It can't be confirmed: the review says why and what to do, with no button to confirm. */
   blocked?: ShopEthereumBlock | null
+  /** A rent (`rent`): its price is for `rentDays` days, and confirming rents it. A purchase when missing. */
+  purpose?: 'purchase' | 'rent'
+  rentDays?: number
+  /** What the page adds under the item before the price: a rent's operator, with what its address reads as. */
+  details?: ReactNode
   onConfirm(): void
   onClose(): void
   /** While the confirmation is being sent: the button shows it, and nothing can be confirmed twice. */
@@ -67,28 +73,40 @@ export type ShopEthereumReviewProps = {
   returnFocusRef?: RefObject<HTMLElement | null>
 }
 
-const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
+export const BLOCKED: Record<ShopEthereumBlock, { title: string; text: string }> = {
   history: {
     title: "This browser can't keep your purchases",
     text: 'Nothing can be sent without keeping track of it. Allow site data for this page, free up storage, or use another browser.'
   },
-  changed: { title: 'This listing changed', text: 'Close this and review it again.' }
+  changed: { title: 'This listing changed', text: 'Close this and review it again.' },
+  reported: { title: 'This item was reported as stolen', text: "It can't be bought, sold or rented here." }
 }
 
-const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Allow the marketplace', 'allow-rentals': 'Allow the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back' } as const
+const STEP_NAME = { approve: 'Authorize MANA', buy: 'Buy', register: 'Register', cancel: 'Cancel offer', transfer: 'Transfer', record: 'Hand over its ENS record', unlist: 'Remove listing', allow: 'Authorize the marketplace', 'allow-rentals': 'Authorize the Rentals contract', accept: 'Accept offer', 'take-back': 'Claim back', rent: 'Rent' } as const
 
 function stepText(
   step: ShopEthereumStep,
-  { spender, price, cap, kind: shown }: { spender: string; price: string; cap: string | null; kind: string }
-): string {
+  { spender, price, cap, kind: shown, days }: { spender: string; price: string; cap: string | null; kind: string; days?: number }
+): ReactNode {
   // "LAND" and "NAME" keep their capitals in a sentence; "Wearable" doesn't.
   const kind = shown === shown.toUpperCase() ? shown : shown.toLowerCase()
   if (step === 'approve')
     // What the authorization allows, never that it is used once: a cap above the price can leave MANA authorized.
-    return cap === null ? `Authorize MANA: lets ${spender} spend the ${price} MANA.` : `Authorize MANA: lets ${spender} spend up to ${cap} MANA.`
+    return (
+      <>
+        Authorize MANA: lets {spender} spend {cap === null ? 'the' : 'up to'} <ShopManaText network="ethereum" amount={cap ?? price} />.
+      </>
+    )
   if (step === 'register') return `Register: the ${kind} comes to your account.`
   if (step === 'cancel') return "Cancel offer: it can't be accepted any more."
   if (step === 'transfer') return `Transfer: the ${kind} goes to the other account, for good.`
+  // Who may deploy to it is the operator's, which may be another wallet: the step says only what the account gets.
+  if (step === 'rent')
+    return (
+      <>
+        Rent: pays the <ShopManaText network="ethereum" amount={price} /> and starts your {days === undefined ? 'rental' : `${days}-day rental`}.
+      </>
+    )
   if (step === 'record') return `Hand over its ENS record: the other account decides where the ${kind} points.`
   return `Buy: the ${kind} comes to your account.`
 }
@@ -105,6 +123,9 @@ export function ShopEthereumReview({
   usd,
   openOffers,
   blocked,
+  purpose = 'purchase',
+  rentDays,
+  details,
   onConfirm,
   onClose,
   busy,
@@ -120,23 +141,27 @@ export function ShopEthereumReview({
   const cap = approve != null && approve !== price ? formatMana(approve as ManaWei, { group: true }) : null
   const priceUsd = formatUsdAbout(price, usd?.mana)
   const feeUsd = formatUsdAbout(fee.likely, usd?.eth)
-  const final = steps.includes('register') ? 'register' : 'buy'
+  const final = steps.includes('register') ? 'register' : steps.includes('rent') ? 'rent' : 'buy'
   const approves = steps.includes('approve')
-  const action = approves ? `Authorize and ${final}` : final === 'register' ? 'Register' : 'Buy'
+  const action = approves ? `Authorize and ${final}` : final === 'register' ? 'Register' : final === 'rent' ? 'Rent' : 'Buy'
+  const rent = purpose === 'rent'
   const several = steps.length > 1
   return (
-    <Modal layout="titled" title="Confirm your purchase" onClose={onClose} returnFocusRef={returnFocusRef}>
+    <Modal layout="titled" title={rent ? 'Confirm your rental' : 'Confirm your purchase'} onClose={onClose} returnFocusRef={returnFocusRef}>
       <div className={dialog.column} data-testid="ethereum-review">
         <div className={styles.item}>
           <ItemThumb image={item.image} rarity={item.rarity} size={72} />
           <span className={styles.itemText}>
             <span className={styles.itemName}>{item.name}</span>
-            <span className={styles.itemKind}>{item.kind} · sold on Ethereum</span>
+            <span className={styles.itemKind}>
+              {item.kind} · {rent ? 'rented' : 'sold'} on Ethereum
+            </span>
           </span>
         </div>
+        {details}
         <dl className={dialog.box}>
           <div className={dialog.row}>
-            <dt className={dialog.rowLabel}>Price</dt>
+            <dt className={dialog.rowLabel}>{rent && rentDays !== undefined ? `Price for ${rentDays} ${rentDays === 1 ? 'day' : 'days'}` : 'Price'}</dt>
             <dd className={`${dialog.rowValue} ${dialog.figure}`}>
               <ManaAmount amount={shownPrice} network="ethereum" iconSize={16} />
               {priceUsd ? <span className={styles.usd}>{priceUsd}</span> : null}
@@ -159,7 +184,7 @@ export function ShopEthereumReview({
         {several ? (
           <ol className={styles.steps}>
             {steps.map((step) => (
-              <li key={step}>{stepText(step, { spender, price: shownPrice, cap, kind: item.kind })}</li>
+              <li key={step}>{stepText(step, { spender, price: shownPrice, cap, kind: item.kind, days: rentDays })}</li>
             ))}
           </ol>
         ) : null}
@@ -169,7 +194,8 @@ export function ShopEthereumReview({
           </Alert>
         ) : moved ? (
           <Alert tone="warning" role="alert" title="The price changed">
-            It was {formatMana(quoted as ManaWei, { group: true })} MANA and it is now {shownPrice} MANA.
+            It was <ShopManaText network="ethereum" amount={formatMana(quoted as ManaWei, { group: true })} /> and it is now{' '}
+            <ShopManaText network="ethereum" amount={shownPrice} />.
             <CheckboxLabel
               className={styles.accept}
               label="Buy at the new price"
@@ -180,7 +206,7 @@ export function ShopEthereumReview({
         ) : null}
         {openOffers && !blocked ? (
           <Alert tone="info">
-            It uses the MANA you authorized for your open offers ({formatMana(openOffers as ManaWei, { group: true })} MANA). To keep them valid, authorize
+            It uses the MANA you authorized for your open offers (<ShopManaText network="ethereum" amount={formatMana(openOffers as ManaWei, { group: true })} />). To keep them valid, authorize
             them again after you buy, in My items, under Bids.
           </Alert>
         ) : null}

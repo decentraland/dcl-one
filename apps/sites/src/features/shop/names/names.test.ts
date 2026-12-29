@@ -770,3 +770,154 @@ describe("an error answer from a read", () => {
     expect(released.value).toBe(true);
   });
 });
+
+describe("when the relay is too busy for a read", () => {
+  const ADDRESS = "0x0000000000000000000000000000000000000001";
+  let answers: Response[];
+  let released: number;
+  let fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>;
+  let read: (signal?: AbortSignal) => Promise<string>;
+
+  const busy = (retryAfter?: string) =>
+    new Response(new ReadableStream({ cancel: () => void released++ }), { status: 429, headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter } });
+  const served = () => Response.json({ jsonrpc: "2.0", id: 1, result: "0x2a" });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00Z") });
+    released = 0;
+    answers = [];
+    fetchImpl = vi.fn<typeof fetch>(async () => answers.shift()!);
+    const reader = rpcReader(CHAIN.SEPOLIA, { base: "https://peer.example", fetchImpl });
+    read = (signal) => reader.call(ADDRESS, "0x", signal);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("and a later try is served", () => {
+    beforeEach(() => {
+      answers = [busy(), busy(), served()];
+    });
+
+    it("should wait longer before each try, release each refused body and answer the read", async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+      expect(released).toBe(2);
+    });
+  });
+
+  describe.each([
+    ["seconds", "1", 1_000],
+    ["a date", "Thu, 01 Jan 2026 00:00:01 GMT", 1_000],
+    ["more than a page waits", "3600", 2_000],
+    ["no wait", "0", 500],
+    ["nothing readable", "soon", 500],
+  ])("and its Retry-After names %s", (_, retryAfter, wait) => {
+    beforeEach(() => {
+      answers = [busy(retryAfter), served()];
+    });
+
+    it(`should try again after ${wait} ms`, async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+    });
+  });
+
+  describe("and it never stops", () => {
+    beforeEach(() => {
+      answers = Array.from({ length: 9 }, () => busy());
+    });
+
+    it("should fail with the status after three more tries", async () => {
+      const failed = expect(read()).rejects.toThrow("The chain reader answered 429");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("and the read is aborted during the wait", () => {
+    let controller: AbortController;
+
+    beforeEach(() => {
+      controller = new AbortController();
+      answers = [busy(), served()];
+    });
+
+    it("should reject at once with the abort's reason and send nothing more", async () => {
+      const failed = expect(read(controller.signal)).rejects.toThrow("page closed");
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort(new Error("page closed"));
+      await failed;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe.each([
+    ["503 with a wait, full as a whole", () => new Response(null, { status: 503, headers: { "Retry-After": "1" } }), 1_000],
+    ["JSON-RPC's limit exceeded, for the node behind it", () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "The relay is busy; retry in a moment" } }), 500],
+  ])("and it answers %s", (_, full, wait) => {
+    beforeEach(() => {
+      answers = [full(), served()];
+    });
+
+    it(`should try again after ${wait} ms`, async () => {
+      const answer = read();
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(answer).resolves.toBe("0x2a");
+    });
+  });
+
+  describe("and the node behind it stays full", () => {
+    beforeEach(() => {
+      answers = Array.from({ length: 9 }, () => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "The relay is busy; retry in a moment" } }));
+    });
+
+    it("should fail with its message after three more tries", async () => {
+      const failed = expect(read()).rejects.toThrow("The relay is busy");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("and an error about the call answers the next try", () => {
+    beforeEach(() => {
+      answers = [busy(), Response.json({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted" } }), served()];
+    });
+
+    it("should fail with that error", async () => {
+      const failed = expect(read()).rejects.toThrow("execution reverted");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("and another error answers the next try", () => {
+    beforeEach(() => {
+      answers = [busy(), new Response(null, { status: 503 }), served()];
+    });
+
+    it("should fail with that status", async () => {
+      const failed = expect(read()).rejects.toThrow("503");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+  });
+});

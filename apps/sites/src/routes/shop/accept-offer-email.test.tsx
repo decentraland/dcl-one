@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import type { Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -18,9 +19,9 @@ import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { bid, LEGACY_BID_ROW, MANA, nftRow } from "@/features/shop/market/fixtures";
 import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "@/features/shop/market/lib/trades";
 import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
-import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
+import { fakeChain, type FakeRoute, fakeWallet, type FakeWallet, listingRow, openListings, STALL } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
-import { mountShop } from "./market-test-harness";
+import { mountShop, permissionNote } from "./market-test-harness";
 
 vi.mock("@/data/lib/creators/chain/collectionFactories", () => ({ isDecentralandCollection: async () => true, trustedRpc: () => async () => "0x" }));
 
@@ -37,8 +38,10 @@ const originalFetch = globalThis.fetch;
 let restoreChain: () => void;
 let relayed: Hex[];
 /** What the relay answers a call; `accept` and `setApprovalForAll` by name. */
-let answer: (fn: string) => Response;
-let approved: boolean;
+let answer: (fn: string) => Response | Promise<Response>;
+let approved: boolean | typeof STALL;
+/** The transactions the network hasn't confirmed. */
+let unconfirmed: Set<string>;
 /** What the bidder holds and lets the marketplace take, in MANA wei; `down`: the reads fail. */
 let funds: { balance: bigint; allowance: bigint; down?: boolean };
 const EIGHT_MANA = 8n * 10n ** 18n;
@@ -51,16 +54,19 @@ const innerCall = (call: Hex) => {
   return decodeFunctionData({ abi: MARKETPLACE_ABI, data: decodeFunctionData({ abi: MARKETPLACE_ABI, data: call }).args![1] as Hex });
 };
 const relayedCalls = () => relayed.map((call) => innerCall(call).functionName as string);
-const sent = () => new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }));
+const SENT = `0x${"e".repeat(64)}`;
+const sent = () => new Response(JSON.stringify({ ok: true, txHash: SENT }));
 const refused = (code: string, status = 400) => new Response(JSON.stringify({ ok: false, error: code, code, message: "refused", not_sent: true }), { status });
 
 beforeEach(() => {
   resetPendingPermissionsForTests();
   resetApprovalQueueForTests();
   resetCancelledOffersForTests();
+  invalidateShopQueries();
   relayed = [];
   answer = sent;
   approved = true;
+  unconfirmed = new Set();
   funds = { balance: EIGHT_MANA, allowance: EIGHT_MANA };
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (!String(url).endsWith("/transactions")) throw new Error(`unexpected fetch ${String(url)}`);
@@ -69,6 +75,7 @@ beforeEach(() => {
     return answer(innerCall(call).functionName as string);
   }) as typeof fetch;
   restoreChain = fakeChain({
+    pending: unconfirmed,
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
@@ -84,6 +91,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   restoreChain();
   globalThis.fetch = originalFetch;
@@ -105,9 +113,9 @@ async function signedOffer(over: Partial<Trade> = {}, by: FakeWallet = bidder): 
   return { ...trade, id: "bid-trade-b1", contract: MARKET, ...over } as Trade;
 }
 
-type Setup = { row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** How many reads of the offer answer before one never does. */ silentFrom?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
+type Setup = { /** Whether the node says the token was reported as stolen, on each read. */ reported?: () => boolean; row?: Partial<Bid>; reads?: Trade[]; onSale?: boolean; orders?: FakeRoute; owner?: () => string; /** How many reads of the offer answer; the later ones fail. */ readable?: number; /** How many reads of the offer answer before one never does. */ silentFrom?: number; /** Runs right after the signer's last look at the operation, its signature made: before the page goes on with it. */ onSigned?: () => void; /** The in-app wallet refuses to sign, with a wallet's "unauthorized" code. */ refuses?: boolean };
 
-async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, silentFrom = Infinity, onSigned, refuses = false }: Setup = {}) {
+async function open({ row, reads, onSale = false, orders, owner, readable = Infinity, silentFrom = Infinity, onSigned, refuses = false, reported = () => false }: Setup = {}) {
   const wallet = fakeWallet();
   setThirdwebSession({ token: "example-session-1", address: wallet.address });
   const sign = (typed: unknown, from: string) => refuses ? Promise.reject(Object.assign(new Error("refused"), { code: 4100 })) : wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] }) as Promise<string>;
@@ -127,7 +135,7 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
   const jacket = () => nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: owner?.() ?? wallet.address, ...(onSale ? { onSale: { price: MANA(9), tradeId: "own-1" } } : {}) });
   const offered = bid({ id: "b1", bidder: bidder.address, seller: wallet.address, expiresAt: ENDS, tradeContractAddress: MARKET, ...row });
   const listed = { ...jacket().order, marketplaceAddress: MARKET, expiresAt: ENDS };
-  mountShop({
+  const { setHost } = mountShop({
     path: PAGE,
     who: "web2",
     wallet,
@@ -136,14 +144,21 @@ async function open({ row, reads, onSale = false, orders, owner, readable = Infi
       { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [jacket()], total: 1 } }) },
       orders ?? { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: onSale ? [listed] : [], total: onSale ? 1 : 0 } }) },
       { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [offered], total: 1, page: 0, pages: 1, limit: 100 } } }) },
+      { method: "GET", path: /^\/v1\/reported-tokens\/137\/0x[0-9a-f]{40}\/105312$/, reply: () => ({ body: { ok: true, data: { reported: reported() } } }) },
       { method: "GET", path: /^\/v1\/trades\/bid-trade-b1$/, reply: () => (n >= silentFrom ? ((silent = true), new Promise<never>(() => undefined)) : n >= readable ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: trades[Math.min(n++, trades.length - 1)] } }) },
     ],
   });
-  return { wallet, reads: () => n, silent: () => silent };
+  /** The page takes the same account for a wallet's from here on. */
+  const asWallet = () => act(() => setHost({ walletKind: "web3" }));
+  return { wallet, asWallet, reads: () => n, silent: () => silent };
 }
 
 const review = async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+  return retype();
+};
+/** Types the offer's amount in the review on screen. */
+const retype = async () => {
   const confirm = await screen.findByTestId("shop-accept-confirm");
   fireEvent.change(within(confirm).getByRole("textbox"), { target: { value: "8" } });
   await waitFor(() => expect(within(screen.getByTestId("shop-accept-confirm")).getByRole("button", { name: "Accept offer" })).toBeEnabled());
@@ -169,11 +184,22 @@ describe("when an email account accepts an offer on its wearable", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("should show what the permission covers while it is still being read", async () => {
+    approved = STALL;
+    await open();
+    const note = within(await review()).getByTestId("shop-accept-approval");
+    expect(note).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection.");
+    // It isn't read aloud as it appears.
+    expect(note).toHaveAttribute("role", "note");
+  });
+
   it("should show what the permission covers and give it first when it is missing", async () => {
     approved = false;
     const { wallet } = await open();
     const confirm = await review();
-    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting it first lets it transfer all your items in this collection until you revoke that permission in the Shop settings. If you have older listings in this collection that you never removed and that haven't expired, they can be bought again at those prices."));
+    await waitFor(() => expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent("Accepting lets the Marketplace transfer your items in this collection. You can turn that off in the Shop settings. Any other listings you still have in this collection can be bought again at their prices."));
+    const settings = within(confirm).getByRole("link", { name: /Shop settings/ });
+    expect([settings.getAttribute("href"), settings.getAttribute("target")]).toEqual(["/shop/settings", "_blank"]);
     press(confirm);
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect([relayedCalls(), wallet.sent.length]).toEqual([["setApprovalForAll", "accept"], 0]);
@@ -193,7 +219,7 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(await review());
       const gone = await screen.findByTestId("shop-accept-gone");
       expect(gone).toHaveTextContent("The buyer can't pay this offer right now. Nothing was sent.");
-      expect(gone).not.toHaveTextContent(STAYS);
+      expect(permissionNote()).toBeNull();
       expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
       nothing(wallet);
     });
@@ -207,10 +233,42 @@ describe("when an email account accepts an offer on its wearable", () => {
       const { wallet } = await open();
       press(await review());
       const gone = await screen.findByTestId("shop-accept-gone");
-      expect(gone).toHaveTextContent(`The buyer can't pay this offer right now, so it wasn't accepted. ${STAYS}`);
+      expect(gone).toHaveTextContent("The buyer can't pay this offer right now, so it wasn't accepted.");
+      expect(permissionNote()).toBe(STAYS);
       expect(gone).not.toHaveTextContent("Nothing was sent");
       expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
     });
+  });
+
+  it("should offer to accept nothing on a token reported as stolen, and keep its offers readable", async () => {
+    const { wallet } = await open({ reported: () => true });
+    expect(await screen.findByTestId("token-reported")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    expect(await screen.findByTestId("shop-token-bid")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    nothing(wallet);
+  });
+
+  it("should ask for no permission when the token was reported after the review opened", async () => {
+    approved = false;
+    let known = false;
+    const { wallet } = await open({ reported: () => known });
+    const confirm = await review();
+    known = true;
+    press(confirm);
+    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    expect(screen.getByText("Offer can't be accepted")).toBeInTheDocument();
+    nothing(wallet);
+  });
+
+  it("should stop the review once its page reads the token as reported", async () => {
+    let known = false;
+    const { wallet } = await open({ reported: () => known });
+    await review();
+    known = true;
+    act(() => invalidateShopQueries());
+    expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
+    expect(screen.queryByRole("button", { name: "Accept offer" })).toBeNull();
+    nothing(wallet);
   });
 
   it("should ask for no permission when what the buyer can pay can't be read", async () => {
@@ -265,7 +323,8 @@ describe("when an email account accepts an offer on its wearable", () => {
     const offer = await signedOffer();
     const { wallet } = await open({ reads: [offer, offer, await signedOffer()] });
     press(await review());
-    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent(`It isn't the offer you reviewed anymore, so it wasn't accepted. ${STAYS}`);
+    expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It isn't the offer you reviewed anymore, so it wasn't accepted.");
+    expect(permissionNote()).toBe(STAYS);
     expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
   });
 
@@ -287,7 +346,7 @@ describe("when an email account accepts an offer on its wearable", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
     try {
       press(confirm);
-      expect(await screen.findByText("Checking the offer…")).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId("shop-accept-status")).toHaveTextContent("Checking the offer…"));
       // Its time runs from that read, which waits for the one of the permission: moved on before, the clock would skip nothing.
       await waitFor(() => expect(silent()).toBe(true));
       await act(() => vi.advanceTimersByTimeAsync(60_000));
@@ -325,15 +384,16 @@ describe("when an email account accepts an offer on its wearable", () => {
     const FAILS = "The offer can't go through now: it may have been cancelled, or its MANA spent.";
     it.each([
       ["is too low", "sale_price_too_low", false, `The offer wasn't accepted. ${LOW} Nothing was sent and you still have your item.`],
-      ["is too low, after the permission", "sale_price_too_low", true, `The offer wasn't accepted. ${LOW} You still have your item. ${STAYS}`],
+      ["is too low, after the permission", "sale_price_too_low", true, `The offer wasn't accepted. ${LOW} You still have your item.`],
       ["would fail", "invalid_transaction", false, `The offer wasn't accepted. ${FAILS} Nothing was sent.`],
-      ["would fail, after the permission", "invalid_transaction", true, `The offer wasn't accepted. ${FAILS} You still have your item. ${STAYS}`],
+      ["would fail, after the permission", "invalid_transaction", true, `The offer wasn't accepted. ${FAILS} You still have your item.`],
     ])("should say what was sent and what stays when the offer %s", async (_, code, asks, text) => {
       approved = !asks;
       answer = (fn) => (fn === "accept" ? refused(code) : sent());
       const { wallet } = await open();
       press(await review());
       expect((await screen.findByRole("alert")).textContent).toBe(text);
+      expect(permissionNote()).toBe(asks ? STAYS : null);
       // Too low stays too low: no other try, and nothing left to cancel.
       const low = code === "sale_price_too_low";
       expect(screen.queryAllByRole("button", { name: "Try again" })).toHaveLength(low ? 0 : 1);
@@ -343,12 +403,13 @@ describe("when an email account accepts an offer on its wearable", () => {
 
     it.each([
       ["before the permission", 1, false, "We couldn't check this offer, so nothing was sent. Try again in a moment."],
-      ["after the permission", 2, true, `We couldn't check this offer. Try again in a moment. ${STAYS}`],
+      ["after the permission", 2, true, "We couldn't check this offer. Try again in a moment."],
     ])("should say what was sent when the offer can't be read %s", async (_, readable, asks, text) => {
       approved = !asks;
       await open({ reads: [await signedOffer()], readable });
       press(await review());
       expect((await screen.findByRole("alert")).textContent).toBe(`The offer wasn't accepted. ${text}`);
+      expect(permissionNote()).toBe(asks ? STAYS : null);
     });
 
     it("should name the permission, not My items, when it can't tell whether that went out", async () => {
@@ -360,6 +421,79 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(await review());
       expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
       expect(screen.getByRole("dialog", { name: /^Permission not confirmed/ })).toBeInTheDocument();
+    });
+
+    it("should name the permission while the network hasn't confirmed it, with nothing accepted", async () => {
+      approved = false;
+      unconfirmed.add(SENT);
+      await open();
+      const confirm = await review();
+      // The network's answer is waited for minutes: the clock moves past that wait at once.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+      press(confirm);
+      await waitFor(() => expect(relayedCalls()).toEqual(["setApprovalForAll"]));
+      await act(() => vi.advanceTimersByTimeAsync(200_000));
+      expect(await screen.findByTestId("shop-accept-pending")).toHaveTextContent("Polygon hasn't confirmed the Marketplace's permission yet, so the offer wasn't accepted. Accept it once it does.");
+      expect(permissionNote()).toBeNull();
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+    });
+
+    it("should no longer say that the permission stays once it was turned off before another try", async () => {
+      approved = false;
+      answer = (fn) => {
+        // Turned off elsewhere as the acceptance fails: the next review reads it as missing.
+        approved = fn !== "accept";
+        return approved ? sent() : refused("invalid_transaction");
+      };
+      await open();
+      press(await review());
+      await screen.findByRole("alert");
+      expect(permissionNote()).toBe(STAYS);
+      answer = () => refused("relay_disabled", 503);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByTestId("shop-accept-approval");
+      // Back at the review, the sale can still go on: only what it asks for is said.
+      expect(permissionNote()).toBeNull();
+      const again = await retype();
+      // One it gave is read again for a few seconds before it counts as missing.
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      press(again);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("no network fee isn't available right now.");
+      expect(permissionNote()).toBeNull();
+      expect(relayedCalls()).toEqual(["setApprovalForAll", "accept", "setApprovalForAll"]);
+    });
+
+    it.each([
+      ["the permission", false, "Permission not confirmed", "We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted. Wait a few minutes before you try again."],
+      ["the acceptance", true, "Check My items", "We couldn't tell whether the offer for Neon Jacket was accepted. Wait a few minutes and check whether it's still in My items before you try again."],
+    ])("should keep an email account's words whatever the page takes it for by then, when it can't tell how %s went", async (_, given, title, text) => {
+      approved = given;
+      answer = () => {
+        throw new TypeError("Failed to fetch");
+      };
+      const { asWallet } = await open();
+      press(await review());
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent(text);
+      asWallet();
+      expect(screen.getByTestId("shop-accept-unknown")).toHaveTextContent(text);
+      expect(screen.getByRole("dialog", { name: new RegExp(`^${title}`) })).toBeInTheDocument();
+    });
+
+    it("should say that the permission it just gave stays on when it can't tell how the acceptance went, in the same words by then", async () => {
+      approved = false;
+      answer = (fn) => {
+        if (fn === "accept") throw new TypeError("Failed to fetch");
+        return sent();
+      };
+      const { asWallet } = await open();
+      press(await review());
+      await screen.findByTestId("shop-accept-unknown");
+      expect(permissionNote()).toBe(STAYS);
+      expect(screen.getByRole("link", { name: /^Shop settings/ })).toHaveAttribute("href", "/shop/settings");
+      asWallet();
+      expect(permissionNote()).toBe(STAYS);
     });
 
     it.each([
@@ -400,7 +534,22 @@ describe("when an email account accepts an offer on its wearable", () => {
       press(await review());
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(why);
-      expect(alert).toHaveTextContent(STAYS);
+      expect(permissionNote()).toBe(STAYS);
+      expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
+    });
+
+    it("should stop after the permission when its page reads the token as reported, and say so", async () => {
+      approved = false;
+      let known = false;
+      const page = await open({ reported: () => known });
+      answer = async () => {
+        known = true;
+        act(() => invalidateShopQueries());
+        await screen.findByTestId("token-reported");
+        return sent();
+      };
+      press(await review());
+      expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("This item was reported as stolen. It can't be bought, sold or rented here.");
       expect([relayedCalls(), signatures(page.wallet)]).toEqual([["setApprovalForAll"], 1]);
     });
 
@@ -425,25 +574,56 @@ describe("when an email account accepts an offer on its wearable", () => {
     });
   });
 
-  describe("and the item may be for sale", () => {
-    it("should say that accepting doesn't remove its listing", async () => {
-      await open({ onSale: true });
-      const confirm = await review();
-      await waitFor(() => expect(within(confirm).getByTestId("shop-accept-listed")).toHaveTextContent("This item is also for sale. Accepting the offer doesn't remove that listing: if you get this item back before it expires, it can be bought at that price."));
+  describe("and the item is for sale", () => {
+    const LISTED = "Neon Jacket is on sale. Remove the listing to accept this offer.";
+    const row = (seller: string) => listingRow({ contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, seller, { marketplaceAddress: MARKET });
+
+    it("should offer to remove its listing instead of accepting", async () => {
+      const { wallet } = await open({ onSale: true });
+      fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      expect(blocked).toHaveTextContent(LISTED);
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      fireEvent.click(within(blocked).getByRole("button", { name: "Remove listing" }));
+      expect(await screen.findByRole("dialog", { name: /^Remove listing/ })).toBeInTheDocument();
+      nothing(wallet);
     });
 
-    it("should say so conditionally, and still accept, when its listings can't be read", async () => {
-      await open({ orders: { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ status: 500, body: { ok: false, message: "down" } }) } });
+    it.each([
+      ["with the permission held", true],
+      ["before the permission it needs", false],
+    ])("should sign nothing for one made since the dialog opened, %s", async (_, held) => {
+      approved = held;
+      let rows: unknown[] = [];
+      const { wallet } = await open({ orders: openListings(() => rows) });
       const confirm = await review();
-      expect(within(confirm).getByTestId("shop-accept-listed")).toHaveTextContent("If this item is also for sale, accepting the offer doesn't remove that listing.");
+      rows = [row(wallet.address)];
       press(confirm);
-      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      const blocked = await screen.findByTestId("shop-accept-blocked");
+      expect(blocked).toHaveTextContent(LISTED);
+      expect(permissionNote()).toBeNull();
+      nothing(wallet);
     });
 
-    it("should say nothing once it is known not to be", async () => {
-      await open();
-      const confirm = await review();
-      await waitFor(() => expect(within(confirm).queryByTestId("shop-accept-listed")).toBeNull());
+    it("should accept nothing for one made while the permission was given, and say that the permission stays", async () => {
+      approved = false;
+      const { wallet } = await open({ orders: openListings(() => (relayed.length > 0 ? [row(fakeWallet().address)] : [])) });
+      press(await review());
+      expect(await screen.findByTestId("shop-accept-blocked")).toHaveTextContent(LISTED);
+      expect(permissionNote()).toBe(STAYS);
+      expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], 1]);
+    });
+
+    it("should sign nothing when its listings can't be read, and accept once they can", async () => {
+      let down = true;
+      const { wallet } = await open({ orders: openListings(() => (down ? Promise.reject(new Error("down")) : [])) });
+      press(await review());
+      expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
+      nothing(wallet);
+      down = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      press(await retype());
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     });
   });
 });

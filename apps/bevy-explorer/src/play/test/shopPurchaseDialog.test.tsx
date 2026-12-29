@@ -4,6 +4,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ShopConfirm, ShopPurchaseDialog, shopStepLeave, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
+import { PAYS_ALONE } from '@shop/model/payment'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { createTopUpOverlay } from '../shell/credits/overlay'
 
@@ -42,7 +43,7 @@ describe('the purchase dialog', () => {
     vi.useRealTimers()
   })
 
-  it('a mainnet NAME on its way: its phase, step, spinner and own words, its links, and CLOSE alone', () => {
+  it('a mainnet NAME on its way: its phase, step, spinner and own words, its Etherscan link, then CLOSE and CHECK AGAIN', () => {
     const hash = '0x' + 'ab'.repeat(32)
     const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn() }
     render(<ShopPurchaseDialog view={{ step: 'namePending', nameTransaction: { step: 'approve', hash, name: 'Mojito', buyer: '0x' + '11'.repeat(20), total: 2 } }} txUrl={h => `https://etherscan.io/tx/${h}`} {...handlers} />)
@@ -52,9 +53,32 @@ describe('the purchase dialog', () => {
     expect(screen.getByText(/takes about 15 minutes/)).toBeVisible()
     expect(screen.queryByText(/0x1111/)).toBeNull()
     expect(screen.getByRole('link', { name: 'View on Etherscan' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(handlers.onCheckAgain).toHaveBeenCalledOnce()
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Check now', 'Close'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Close', 'Check again'])
+  })
+
+  it.each([
+    [false, 'End checkout', 'You can check again, or end this checkout. Ending it doesn’t cancel a request that is open in your wallet or already sent.'],
+    [true, 'Buy on web', 'You can check again, or buy this NAME on the web instead.']
+  ] as const)('a mainnet NAME whose request is unknown (ended: %s): CLOSE, %s and CHECK AGAIN in its button row, and what each does', (ended, exit, words) => {
+    const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn(), onEndCheckout: vi.fn() }
+    render(<ShopPurchaseDialog view={{ step: 'namePending', message: 'We couldn’t confirm this request went out.', nameTransaction: { step: 'register', hash: null, name: 'Mojito', buyer: '0x' + '11'.repeat(20), total: 2 }, ...(ended ? { ended: true as const } : {}) }} {...handlers} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('We couldn’t confirm this request went out.')
+    expect(screen.getByText(words)).toBeVisible()
+    const row = screen.getByRole('button', { name: 'Check again' }).closest('[data-dialog-actions]') as HTMLElement
+    expect(within(row).getAllByRole('button').map(b => b.textContent)).toEqual(['Close', exit, 'Check again'])
+    expect(screen.getAllByRole('button')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: exit }))
+    expect(handlers.onEndCheckout).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(handlers.onCheckAgain).toHaveBeenCalledOnce()
+  })
+
+  it('a mainnet NAME’s End checkout says what stays blocked, and only here, without calling the NAME on hold', () => {
+    render(<ShopPurchaseDialog view={{ step: 'nameExit', name: 'Mojito', buyer: '0x' + '11'.repeat(20), stage: 'register', hash: null, message: 'We couldn’t confirm this request went out.' }} onClose={vi.fn()} onEndCheckout={vi.fn()} />)
+    expect(screen.getByText(/^Until we know how this request ends, you can’t start another checkout of this NAME here\./)).toBeVisible()
+    expect(screen.queryByText(/on hold/)).toBeNull()
   })
 
   it('a mainnet NAME approved: CANCEL ends this checkout, CONTINUE registers it', () => {
@@ -544,6 +568,20 @@ describe('the purchase dialog', () => {
         expect(h.onPay).not.toHaveBeenCalled()
       })
 
+      it('says which option to add while the one ticked doesn’t pay alone', () => {
+        vi.useFakeTimers()
+        show({ step: 'method', items: [item], credits: short, mana: { ...enough, pays: false }, split })
+        const reason = () => screen.queryByRole('status')?.textContent
+        expect(reason()).toBeUndefined()
+        fireEvent.click(box(/^Credits/))
+        expect(reason()).toBe(PAYS_ALONE.mana)
+        fireEvent.click(box(/^Credits/))
+        fireEvent.click(box(/^Polygon MANA/))
+        expect(reason()).toBe(PAYS_ALONE.credits)
+        fireEvent.click(box(/^Credits/))
+        expect(reason()).toBeUndefined()
+      })
+
       it('drops both when a new read no longer offers them together, and doesn’t tick them back', () => {
         vi.useFakeTimers()
         const onPay = vi.fn()
@@ -728,11 +766,22 @@ describe('the purchase dialog', () => {
 
     afterEach(() => vi.useRealTimers())
 
+    const marks = (text: HTMLElement): (string | null)[] => [...text.querySelectorAll('svg[data-network]')].map((mark) => mark.getAttribute('data-network'))
+
+    it('marks the amount with Ethereum\'s MANA for an allowance on Ethereum', () => {
+      show({ ...view, network: 'Ethereum', manaNetwork: 'ethereum', state: 'ready' })
+      const text = screen.getByText(/^To buy with MANA/)
+      expect(text).toHaveTextContent('To buy with MANA, allow the Marketplace on Ethereum to spend MANA from your wallet. This purchase needs 12.5 MANA.')
+      expect(marks(text)).toEqual(['ethereum'])
+    })
+
     it('names what may spend the MANA, where, and how much this purchase needs, and that the allowance is unlimited and stays', () => {
       vi.useFakeTimers()
       const h = show({ ...view, state: 'ready' })
       const text = screen.getByRole('dialog', { name: 'Authorize MANA' }).textContent
       expect(text).toContain('To buy with MANA, allow the Marketplace on Polygon to spend MANA from your wallet. This purchase needs 12.5 MANA.')
+      // The amount takes its network's mark; the permission's own "MANA" stays a word.
+      expect(marks(screen.getByText(/^To buy with MANA/))).toEqual(['polygon'])
       expect(text).toContain('The allowance is unlimited and stays after this purchase, so buying there again won’t ask for it.')
       // It appears where BUY was: a click meant for that one doesn't authorize.
       fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))

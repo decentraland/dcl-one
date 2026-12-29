@@ -388,6 +388,45 @@ Once the file is copied, `blobs builder-server --retry-missing` records it and
 the next `run builder-server --restart` takes the item (a catch-up run reads it
 only once upstream changes it; see "Re-runs").
 
+## Reconcile the Builder dry run
+
+Compare the dry run's write counts with the source on a fresh target.
+For a retry, compare IDs because earlier batches may already have committed.
+Keep separate sets of item IDs for blank names and missing files, then
+count their union. An item with all its files can still have a blank name.
+
+Group collection events by type. Compare their IDs at the source, in the
+[event extract](collection_event.extract.sql) and after the
+[event load](collection_event.load.sql) for the exact importer revision.
+Older loaders skip `review.approval_requested`. Check for a closing decision
+on the same collection before replaying history with a compatible schema.
+Never convert an approval request to `review.appeal_requested`.
+Keep the original event type in the source archive. Check item curations
+against [the curation loader](item_curation.load.sql) separately. A CID
+in `content_hash` fails the 64-hex-digit check even if the file exists.
+
+## Check slot cheques before cutover
+
+Run this query against the frozen Builder source. It counts signed cheques
+that cannot match a collection and provider in that snapshot.
+
+```sql
+SELECT count(*) AS total,
+       count(*) FILTER (WHERE c.id IS NULL) AS missing_collection,
+       count(*) FILTER (WHERE c.id IS NOT NULL AND
+                        c.third_party_id IS DISTINCT FROM q.third_party_id)
+           AS different_provider
+FROM slot_usage_cheques q
+LEFT JOIN collections c ON c.id = q.collection_id;
+```
+
+The loader joins on both fields in the target. Review the affected IDs
+privately and retain the signed source records. Do not reassign a cheque
+or invent a parent collection. After loading, compare source IDs with the
+target and account for all skips, including malformed salts or signatures,
+nonpositive quantities and duplicate salts. A completed checkpoint only
+confirms the walk finished.
+
 ## Not migrated
 
 - `projects`, `asset_packs`, `assets`, `deployments`, `pools`,
@@ -551,8 +590,9 @@ psql "$TARGET_DATABASE_URL" -X -f tooling/migration/sources/builder-server/start
    a `builder.collection_publications` or `builder.validation_requests` row,
    which only a builder write makes.
 4. It empties the nine tables the check reads, with
-   `builder.collection_publications`, `builder.validation_requests` and
-   the requests' `builder.validation_pictures`.
+   `builder.collection_publications`, `builder.validation_requests`, the
+   requests' `builder.validation_pictures` and the curators' Slack threads
+   (`builder.collection_slack_threads`).
 5. It deletes every row of `dcl_migration.builder_imported` and the
    `builder-server` rows of `dcl_migration.checkpoint`.
 

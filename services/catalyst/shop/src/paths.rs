@@ -101,6 +101,9 @@ pub const ALIASES: &[&str] = &[
     "GET /shop-api/admin/moderation/flags /marketplace-api/v1/admin/moderation/flags",
     "POST /shop-api/admin/moderation/{kind}/{hash}/flag /marketplace-api/v1/admin/moderation/{kind}/{hash}/flag",
     "DELETE /shop-api/admin/moderation/{kind}/{hash}/flag /marketplace-api/v1/admin/moderation/{kind}/{hash}/flag",
+    "GET /shop-api/admin/moderation/assets /marketplace-api/v1/admin/moderation/assets",
+    "PUT /shop-api/admin/moderation/assets/{network}/{contract}/{kind}/{id} /marketplace-api/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
+    "DELETE /shop-api/admin/moderation/assets/{network}/{contract}/{kind}/{id} /marketplace-api/v1/admin/moderation/assets/{network}/{contract}/{kind}/{id}",
     "GET /shop-api/admin/disputes /marketplace-api/v1/admin/disputes",
     "POST /shop-api/admin/disputes/{trade_hash}/open /marketplace-api/v1/admin/disputes/{trade_hash}/open",
     "POST /shop-api/admin/disputes/{trade_hash}/resolve /marketplace-api/v1/admin/disputes/{trade_hash}/resolve",
@@ -204,6 +207,14 @@ pub const CREDIT_PATHS: &[CreditPath] = &[
         &[
             "/shop-api/v3/catalog/shop",
             "/marketplace-api/v3/catalog/shop",
+        ],
+        CATALOG_FEED,
+    ),
+    credit(
+        "GET",
+        &[
+            "/shop-api/v3/catalog/token-resale",
+            "/marketplace-api/v3/catalog/token-resale",
         ],
         CATALOG_FEED,
     ),
@@ -344,8 +355,9 @@ pub(crate) mod tests {
         let subscriptions = Arc::new(subscriptions::State::new(
             pool.clone(),
             Arc::new(UnconfiguredMailer),
+            market.clone(),
             subscriptions::Settings {
-                shop_base_url: String::new(),
+                links: subscriptions::Links::default(),
                 delivery_interval: std::time::Duration::from_secs(60),
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),

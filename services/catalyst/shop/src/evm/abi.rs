@@ -8,10 +8,14 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use alloy_primitives::{Address, U256, address, keccak256};
+use alloy_sol_types::abi::AbiDecoderConfig;
 use alloy_sol_types::{SolCall, sol};
 
 use super::meta_tx::{OFF_CHAIN_MARKETPLACE_DOMAIN_NAME, audited_domains_for};
-use crate::types::{ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721};
+use crate::types::{
+    ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
+    ManaUsdRate, ManaWei,
+};
 
 sol! {
     function executeMetaTransaction(
@@ -47,6 +51,13 @@ sol! {
 
     function safeTransferFrom(address from, address to, uint256 tokenId, bytes data) external;
 
+    function safeBatchTransferFrom(
+        address from,
+        address to,
+        uint256[] tokenIds,
+        bytes data
+    ) external;
+
     function register(string _name, address _beneficiary) external;
 
     function approve(address spender, uint256 amount) external returns (bool);
@@ -76,6 +87,32 @@ pub const ERC721_TRANSFER_TOPIC0: [u8; 32] = [
 pub const EXEC_META_TX_SELECTORS: [[u8; 4]; 2] =
     [[0x0c, 0x53, 0xc5, 0x1c], [0xd8, 0xed, 0x1a, 0xcc]];
 
+/// The memory one call sent by a caller may take to decode. ABI offsets may
+/// share data, so a small call can expand to far more than its own size; the
+/// decoder's default bound is 1 GiB.
+const CALL_MEMORY: usize = 8 << 20;
+
+/// Decodes the calls a request carries, within [`CALL_MEMORY`].
+pub trait DecodeCall: SolCall {
+    /// The call, its selector first.
+    fn decode_call(data: &[u8]) -> alloy_sol_types::Result<Self> {
+        Self::abi_decode_with_config(data, AbiDecoderConfig::new().memory_limit(CALL_MEMORY))
+    }
+
+    /// The call from its arguments alone.
+    fn decode_call_args(data: &[u8]) -> alloy_sol_types::Result<Self> {
+        Self::abi_decode_raw_with_config(data, AbiDecoderConfig::new().memory_limit(CALL_MEMORY))
+    }
+
+    /// The call, only in the encoding this node would write.
+    fn decode_call_exact(data: &[u8]) -> alloy_sol_types::Result<Self> {
+        let config = AbiDecoderConfig::new().memory_limit(CALL_MEMORY);
+        Self::abi_decode_with_config(data, config.validate(true))
+    }
+}
+
+impl<C: SolCall> DecodeCall for C {}
+
 pub fn is_execute_meta_tx(full_data: &[u8]) -> bool {
     full_data.len() >= 4
         && EXEC_META_TX_SELECTORS.contains(&[
@@ -87,16 +124,16 @@ pub fn is_execute_meta_tx(full_data: &[u8]) -> bool {
 }
 
 pub fn decode_meta_tx(full_data: &[u8]) -> Option<Vec<u8>> {
-    executeMetaTransactionCall::abi_decode(full_data)
+    executeMetaTransactionCall::decode_call(full_data)
         .ok()
         .map(|c| c.functionSignature.to_vec())
 }
 
 pub fn decode_meta_tx_user_address(full_data: &[u8]) -> Option<Address> {
-    if let Ok(call) = executeMetaTransactionCall::abi_decode(full_data) {
+    if let Ok(call) = executeMetaTransactionCall::decode_call(full_data) {
         return Some(call.userAddress);
     }
-    combined_sig::executeMetaTransactionCall::abi_decode(full_data)
+    combined_sig::executeMetaTransactionCall::decode_call(full_data)
         .ok()
         .map(|call| call.userAddress)
 }
@@ -109,7 +146,7 @@ pub struct DecodedMetaTx {
 }
 
 pub fn decode_meta_tx_full(full_data: &[u8]) -> Option<DecodedMetaTx> {
-    if let Ok(call) = executeMetaTransactionCall::abi_decode(full_data) {
+    if let Ok(call) = executeMetaTransactionCall::decode_call(full_data) {
         let mut signature = Vec::with_capacity(65);
         signature.extend_from_slice(call.sigR.as_slice());
         signature.extend_from_slice(call.sigS.as_slice());
@@ -120,7 +157,7 @@ pub fn decode_meta_tx_full(full_data: &[u8]) -> Option<DecodedMetaTx> {
             signature,
         });
     }
-    combined_sig::executeMetaTransactionCall::abi_decode(full_data)
+    combined_sig::executeMetaTransactionCall::decode_call(full_data)
         .ok()
         .map(|call| DecodedMetaTx {
             user_address: call.userAddress,
@@ -624,6 +661,16 @@ impl ChainPrices {
     }
 }
 
+/// The MANA `amount` of a price asset settles for: dollars (USD-pegged MANA) at `rate`, as the
+/// purchase quote converts them. With no rate the dollars are weighed as that many MANA.
+fn mana_amount(asset: &offchain::Asset, amount: U256, rate: Option<ManaUsdRate>) -> U256 {
+    if asset_type(asset) != Some(ASSET_TYPE_USD_PEGGED_MANA) {
+        return amount;
+    }
+    rate.and_then(|rate| ManaWei::from_usd_wei(amount, rate))
+        .map_or(amount, ManaWei::get)
+}
+
 /// Which side of an accepted trade carries its price.
 enum TradeShape {
     /// The seller's trade: it receives the payment, priced at what it receives.
@@ -664,8 +711,12 @@ fn trade_shape(trade: &offchain::Trade, prices: &ChainPrices) -> Result<TradeSha
 }
 
 /// An `accept` priced at the cheapest of its trades, each checked (`trade_shape`) before the minimum is
-/// taken: a listing at what it receives, a bid at the MANA it sends.
-fn accept_price(trades: &[offchain::Trade], chain_id: u64) -> Result<U256, &'static str> {
+/// taken: a listing at the MANA of what it receives, a bid at the MANA it sends.
+fn accept_price(
+    trades: &[offchain::Trade],
+    chain_id: u64,
+    rate: Option<ManaUsdRate>,
+) -> Result<U256, &'static str> {
     if trades.is_empty() {
         return Err("an accept with no trades");
     }
@@ -673,7 +724,10 @@ fn accept_price(trades: &[offchain::Trade], chain_id: u64) -> Result<U256, &'sta
     let mut entries = Vec::with_capacity(trades.len());
     for trade in trades {
         entries.push(match trade_shape(trade, &prices)? {
-            TradeShape::Listing => trade.received.iter().map(|a| a.value).collect(),
+            TradeShape::Listing => {
+                let received = trade.received.iter();
+                received.map(|a| mana_amount(a, a.value, rate)).collect()
+            }
             TradeShape::Bid(mana) => vec![mana],
         });
     }
@@ -686,6 +740,7 @@ fn coupon_accept_price(
     trades: &[offchain::Trade],
     coupons: &[offchain::Coupon],
     chain_id: u64,
+    rate: Option<ManaUsdRate>,
 ) -> Result<U256, &'static str> {
     if trades.is_empty() {
         return Err("an accept with no trades");
@@ -696,16 +751,20 @@ fn coupon_accept_price(
             return Err("a coupon on a bid");
         }
     }
-    Ok(min_discounted_received_value(trades, coupons, chain_id))
+    Ok(min_discounted_received_value(
+        trades, coupons, chain_id, rate,
+    ))
 }
 
 /// `acceptWithCoupon` settles trade i after coupon i discounts it, so the
-/// checked amount is the discounted one. Fewer coupons than trades reverts on
-/// chain (priced at zero); extra coupons are never read.
+/// checked amount is the discounted one (dollars are discounted, then converted).
+/// Fewer coupons than trades reverts on chain (priced at zero); extra coupons are
+/// never read.
 fn min_discounted_received_value(
     trades: &[offchain::Trade],
     coupons: &[offchain::Coupon],
     chain_id: u64,
+    rate: Option<ManaUsdRate>,
 ) -> U256 {
     if coupons.len() < trades.len() {
         return U256::ZERO;
@@ -721,7 +780,7 @@ fn min_discounted_received_value(
             let Some(amount) = discounted_amount(&coupon.data, asset.value) else {
                 return U256::ZERO;
             };
-            discounted.push(amount);
+            discounted.push(mana_amount(asset, amount, rate));
         }
         entries.push(discounted);
     }
@@ -751,37 +810,40 @@ impl From<Result<U256, &'static str>> for SalePrice {
 const UNDECODED_TRADES: &str = "an accept whose trades do not decode";
 
 impl SaleMethod {
-    fn price(self, inner: &[u8], chain_id: u64) -> SalePrice {
+    fn price(self, inner: &[u8], chain_id: u64, rate: Option<ManaUsdRate>) -> SalePrice {
         let read = |price: Option<U256>| SalePrice::Priced(price.unwrap_or(U256::ZERO));
         match self {
             SaleMethod::Buy => {
-                read(buyCall::abi_decode(inner).ok().map(|call| {
+                read(buyCall::decode_call(inner).ok().map(|call| {
                     min_entry_amount(call.itemsToBuy.into_iter().map(|item| item.prices))
                 }))
             }
             SaleMethod::ExecuteOrder => {
-                read(executeOrderCall::abi_decode(inner).ok().map(|c| c.price))
+                read(executeOrderCall::decode_call(inner).ok().map(|c| c.price))
             }
             SaleMethod::SafeExecuteOrder => read(
-                estate::safeExecuteOrderCall::abi_decode(inner)
+                estate::safeExecuteOrderCall::decode_call(inner)
                     .ok()
                     .map(|c| c.price),
             ),
-            SaleMethod::PlaceBid => read(placeBidCall::abi_decode(inner).ok().map(|c| c._price)),
+            SaleMethod::PlaceBid => read(placeBidCall::decode_call(inner).ok().map(|c| c._price)),
             SaleMethod::PlaceBidWithFingerprint => read(
-                estate::placeBidCall::abi_decode(inner)
+                estate::placeBidCall::decode_call(inner)
                     .ok()
                     .map(|c| c._price),
             ),
-            SaleMethod::Accept => match offchain::acceptCall::abi_decode(inner) {
-                Ok(call) => accept_price(&call._trades, chain_id).into(),
+            SaleMethod::Accept => match offchain::acceptCall::decode_call(inner) {
+                Ok(call) => accept_price(&call._trades, chain_id, rate).into(),
                 Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
             },
-            SaleMethod::AcceptWithCoupon => match offchain::acceptWithCouponCall::abi_decode(inner)
-            {
-                Ok(call) => coupon_accept_price(&call._trades, &call._coupons, chain_id).into(),
-                Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
-            },
+            SaleMethod::AcceptWithCoupon => {
+                match offchain::acceptWithCouponCall::decode_call(inner) {
+                    Ok(call) => {
+                        coupon_accept_price(&call._trades, &call._coupons, chain_id, rate).into()
+                    }
+                    Err(_) => SalePrice::Unpriceable(UNDECODED_TRADES),
+                }
+            }
         }
     }
 }
@@ -797,8 +859,19 @@ pub fn refused_method(full_data: &[u8], kind: SaleKind) -> Option<&'static str> 
 }
 
 /// What a meta-transaction aimed at a registered sale target is to the relay (`SalePrice`), its
-/// wrapper and call decoded once.
+/// wrapper and call decoded once, a dollar price read as that many MANA.
 pub fn sale_price(full_data: &[u8], chain_id: u64, kind: SaleKind) -> SalePrice {
+    sale_price_at(full_data, chain_id, kind, None)
+}
+
+/// [`sale_price`] with a dollar price converted to MANA at `rate`. Without a rate it is read as
+/// that many MANA, less than it settles for while 1 MANA costs under 1 dollar.
+pub fn sale_price_at(
+    full_data: &[u8],
+    chain_id: u64,
+    kind: SaleKind,
+    rate: Option<ManaUsdRate>,
+) -> SalePrice {
     let Some(inner) = decode_meta_tx_full(full_data).map(|d| d.function_signature) else {
         return SalePrice::Priced(U256::ZERO);
     };
@@ -806,7 +879,7 @@ pub fn sale_price(full_data: &[u8], chain_id: u64, kind: SaleKind) -> SalePrice 
         return SalePrice::Priced(U256::ZERO);
     };
     match kind.sale_method(selector) {
-        Some(method) => method.price(&inner, chain_id),
+        Some(method) => method.price(&inner, chain_id, rate),
         None if kind.known_selectors().contains(&selector) => SalePrice::NotASale,
         None => SalePrice::Priced(U256::ZERO),
     }
@@ -1863,6 +1936,45 @@ mod tests {
             sale_price(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
             SalePrice::Priced(U256::ZERO),
             "modelled per chain"
+        );
+    }
+
+    #[test]
+    fn a_dollar_price_is_weighed_at_the_mana_it_settles_for() {
+        // $0.25 per MANA.
+        let rate = ManaUsdRate::new(U256::from(25_000_000u64), 8);
+        let listing = |asset_type: u64, tenths: u64| {
+            let amount = U256::from(tenths) * U256::from(ONE_MANA / 10);
+            trade_of(
+                vec![leg(3, Address::repeat_byte(0xd1), U256::ONE)],
+                vec![leg(asset_type, POLYGON_MANA, amount)],
+            )
+        };
+        let (mana, usd) = (|tenths| listing(1, tenths), |tenths| listing(2, tenths));
+        let price =
+            |data: &[u8], rate| sale_price_at(data, 137, SaleKind::OffChainMarketplace, rate);
+        let tenths = |n: u64| SalePrice::Priced(U256::from(n) * U256::from(ONE_MANA / 10));
+        // $0.30 settles for 1.2 MANA.
+        let data = accept_of(vec![usd(3)]);
+        assert_eq!(price(&data, rate), tenths(12));
+        assert_eq!(price(&data, None), tenths(3), "no rate");
+        // Each trade is converted before the cheapest is taken: 0.9 MANA is less than $0.50.
+        let batch = accept_of(vec![mana(9), usd(5)]);
+        assert_eq!(price(&batch, rate), tenths(9));
+        assert_eq!(price(&batch, None), tenths(5), "no rate");
+        // $0.30 less 50% settles for 0.6 MANA.
+        let discounted = wrap_combined(
+            offchain::acceptWithCouponCall {
+                _trades: vec![usd(3)],
+                _coupons: vec![coupon(MAINNET_COUPON, 1, 500_000)],
+            }
+            .abi_encode(),
+        );
+        assert_eq!(price(&discounted, rate), tenths(6));
+        assert_eq!(
+            price(&discounted, None),
+            SalePrice::Priced(U256::from(3 * ONE_MANA / 20)),
+            "no rate"
         );
     }
 

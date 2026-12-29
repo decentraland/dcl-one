@@ -203,7 +203,7 @@ export function StoreCurrencySwitch({
           data-testid={`store-currency-${option}`}
         >
           {/* The button's own title says what this view is: the mark's tip would draw a second one over it. */}
-          {option === 'usd' ? '$' : <ShopManaMark network="polygon" size={14} tip={false} />}
+          {option === 'usd' ? '$' : <ShopManaMark network="ethereum" size={14} tip={false} />}
         </button>
       ))}
     </div>

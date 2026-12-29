@@ -12,6 +12,7 @@ import { warnInvalid } from "../warn";
 import { tryQuoteCreditItems } from "./credit-quotes";
 import {
   CREATIONS_QUOTES_TIMEOUT_MS,
+  fetchAssetCreators,
   fetchProfileAssetCount,
   fetchProfileAssets,
   fetchProfileCreations,
@@ -175,14 +176,17 @@ describe("fetchProfileCreations", () => {
     });
   });
 
-  describe("when the item mints on Ethereum", () => {
-    beforeEach(() => {
-      json.mockResolvedValueOnce({ data: [item({ network: "ETHEREUM", chainId: 1 })], total: 1 });
-    });
-
-    it("should price it in MANA, which credits cannot buy", async () => {
+  describe("when the item is on Ethereum, where nothing sells it new", () => {
+    it.each([
+      // The item catalogue's own row of one, which names no resale (`Item` and its credit price in `market/items.rs`).
+      ["that its resales are unknown", { price: "0", priceCredits: 0, isOnSale: false, available: 296, tradeId: null }, { kind: "resalesUnknown" }],
+      ["the same, whatever sale its row names", {}, { kind: "resalesUnknown" }],
+      ["what its cheapest resale costs, from a row that says it", { minListingPrice: MANA(80) }, { kind: "mana", mana: "80" }],
+      ["nothing, from a row that says it has none", { minListingPrice: null }, { kind: "none" }],
+    ])("should say %s", async (_, row, payment) => {
+      json.mockResolvedValueOnce({ data: [item({ network: "ETHEREUM", chainId: 1, ...row })], total: 1 });
       const { items } = await read();
-      expect(items[0]?.payment).toEqual({ kind: "mana", mana: "369" });
+      expect(items[0]?.payment).toEqual(payment);
     });
   });
 
@@ -344,6 +348,14 @@ describe("fetchProfileCreations", () => {
 
 describe("fetchProfileAssets", () => {
   const read = () => fetchProfileAssets(CREATOR, { first: 24 });
+
+  it("only keeps item URNs for wearables and emotes", async () => {
+    const urn = "urn:decentraland:mainnet:collections-v1:hat:blue";
+    json.mockResolvedValueOnce({ data: ["wearable", "emote", "ens", "parcel", "estate"].map((category) =>
+      token({ category, urn })), total: 5 });
+    const normalized = urn.replace("mainnet", "ethereum");
+    expect((await read()).items.map((row) => row.urn)).toEqual([normalized, normalized, undefined, undefined, undefined]);
+  });
 
   describe("when no category is given", () => {
     let page: AssetsPage;
@@ -542,6 +554,39 @@ describe("fetchWornCollectibles", () => {
 
   beforeEach(() => {
     quotes.mockImplementation(async (refs) => refs.map(() => "12"));
+  });
+
+  it("keeps the equipped creator from the item without another read", async () => {
+    json.mockResolvedValueOnce({ data: [mask({ creator: CREATOR })], total: 1 });
+    const [card] = await fetchWornCollectibles([ETH_URN]);
+    expect(card.creator).toBe(CREATOR.toLowerCase());
+    expect(json).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads unique URNs per network and ignores missing or invalid creators", async () => {
+    const urn = matic(CONTRACT, "0");
+    const missing = matic(CONTRACT, "1");
+    json.mockResolvedValueOnce({ data: [item({ urn }), item({ urn: missing, creator: "unknown" })], total: 2 })
+      .mockResolvedValueOnce({ data: [mask({ creator: CREATOR })], total: 1 });
+    expect(await fetchAssetCreators([urn, urn, missing, ETH_URN])).toEqual({ [ETH_URN]: CREATOR.toLowerCase() });
+    expect(catalogPaths().map((path) => path.searchParams.getAll("urn"))).toEqual([[urn, missing], [ETH_URN]]);
+    expect(quotes).not.toHaveBeenCalled();
+  });
+
+  it("groups Amoy and Sepolia under the matching catalog networks without changing their URNs", async () => {
+    const amoy = matic(CONTRACT, "0").replace(":matic:", ":amoy:");
+    const sepolia = ETH_URN.replace(":ethereum:", ":sepolia:");
+    json.mockResolvedValueOnce({ data: [item({ urn: amoy, creator: CREATOR })], total: 1 })
+      .mockResolvedValueOnce({ data: [mask({ urn: sepolia, creator: OTHER })], total: 1 });
+    const creators = await fetchAssetCreators([amoy, sepolia]);
+    expect(catalogPaths().map(({ searchParams }) => [searchParams.get("network"), searchParams.getAll("urn")]))
+      .toEqual([["MATIC", [amoy]], ["ETHEREUM", [sepolia]]]);
+    expect(creators).toEqual({ [amoy]: CREATOR.toLowerCase(), [sepolia]: OTHER.toLowerCase() });
+  });
+
+  it("keeps creators from the other network when one fails", async () => {
+    json.mockRejectedValueOnce(new Error("503")).mockResolvedValueOnce({ data: [mask({ creator: CREATOR })], total: 1 });
+    expect(await fetchAssetCreators([matic(CONTRACT, "0"), ETH_URN])).toEqual({ [ETH_URN]: CREATOR.toLowerCase() });
   });
 
   describe("when the worn items are on both networks", () => {

@@ -3243,11 +3243,12 @@ pub struct SceneGlobalLight {
 pub struct TimeOfDay {
     /// secs since midnight
     pub time: f32,
-    /// The scene the player stands in holds the time of day and the player may not change it.
+    /// The scene the player stands in, or the realm, holds the time of day and the player may not
+    /// change it.
     pub locked: bool,
     /// The speed of the player's clock; 0 when it is stopped.
     pub speed: f32,
-    /// The player's clock sets the sky: no scene's time does.
+    /// The player's clock sets the sky: no scene's or realm's time does.
     pub follows_clock: bool,
 }
 
@@ -3287,6 +3288,10 @@ pub struct AudioEmitter {
     /// This write asks for the clip to play again from `seek_time`, replacing a play that has
     /// started.
     pub seek: bool,
+    /// This write keeps the play its emitter already asked for: the same clip, already asked to
+    /// play, no seek, and `loop` not turned on. It never starts a play, so one that has ended is
+    /// not played again.
+    pub continues: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.
     pub rolloff: Rolloff,
@@ -3303,6 +3308,7 @@ impl Default for AudioEmitter {
             global: false,
             seek_time: None,
             seek: false,
+            continues: false,
             ty: AudioType::System,
             rolloff: Rolloff::default(),
         }
@@ -3325,9 +3331,9 @@ impl AudioEmitter {
 }
 
 /// How a positioned sound's gain falls with its distance (metres) to the listener.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Rolloff {
-    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds and streams.
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds and emote sounds.
     #[default]
     Quadratic,
     /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
@@ -3336,6 +3342,12 @@ pub enum Rolloff {
     /// A nearby player's voice: full volume within 3 m, half at 8 m, 3% at 14 m, silent from
     /// 16 m, along a cubic curve through those points (see [`NEARBY_VOICE_CURVE`]).
     NearbyVoice,
+    /// A scene's positioned media: full volume to `min_distance`, then a straight line to silence
+    /// at `max_distance`.
+    Linear {
+        min_distance: f32,
+        max_distance: f32,
+    },
 }
 
 /// One point of [`NEARBY_VOICE_CURVE`]: a distance in metres, the gain there, and the slope (gain
@@ -3382,6 +3394,15 @@ impl Rolloff {
             Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
             Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
             Rolloff::NearbyVoice => Self::nearby_voice(distance),
+            Rolloff::Linear { min_distance, .. } if distance <= min_distance => 1.0,
+            Rolloff::Linear {
+                min_distance,
+                max_distance,
+            } if distance < max_distance => {
+                (max_distance - distance) / (max_distance - min_distance)
+            }
+            // past the maximum, or a distance that is not a number
+            Rolloff::Linear { .. } => 0.0,
         }
     }
 
@@ -3895,6 +3916,8 @@ pub struct ServerConfiguration {
     pub city_loader_content_server: Option<String>,
     pub map: Option<MapData>,
     pub local_scene_parcels: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub skybox: Option<RealmSkybox>,
 }
 
 impl ServerConfiguration {
@@ -3914,21 +3937,38 @@ impl ServerConfiguration {
             .filter_map(|parcel| IVec2Arg::from_str(parcel).ok())
             .map(|IVec2Arg(parcel)| parcel)
     }
+
+    /// The time the realm fixes the sky at, in secs since midnight. A negative one is how a realm
+    /// says it fixes none.
+    pub fn fixed_sky_time(&self) -> Option<f32> {
+        self.skybox
+            .as_ref()
+            .and_then(|skybox| skybox.fixed_hour)
+            .filter(|time| time.is_finite() && *time >= 0.0)
+            .map(|time| time.rem_euclid(24.0 * 60.0 * 60.0))
+    }
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RealmSkybox {
+    /// In secs since midnight, despite its name.
+    pub fixed_hour: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MapData {
     pub minimap_enabled: Option<bool>,
-    #[serde(default, deserialize_with = "lenient_satellite_view")]
+    #[serde(default, deserialize_with = "lenient")]
     pub satellite_view: Option<SatelliteView>,
     pub sizes: Vec<Region>,
 }
 
-// A malformed satellite view is treated as absent rather than failing the whole `/about`.
-fn lenient_satellite_view<'de, D: serde::Deserializer<'de>>(
+// A malformed value is treated as absent rather than failing the whole `/about`.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
-) -> Result<Option<SatelliteView>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
 }
@@ -4105,6 +4145,37 @@ mod tests {
             assert!(
                 (gain - expected).abs() < 1e-5,
                 "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// Positioned media holds full volume to its minimum distance and falls in a straight line to
+    /// silence at its maximum, which may be no farther than the minimum.
+    #[test]
+    fn a_linear_rolloff_falls_straight_between_its_distances() {
+        for (min_distance, max_distance, distance, expected) in [
+            (10.0, 30.0, 0.0, 1.0),
+            (10.0, 30.0, 10.0, 1.0),
+            (10.0, 30.0, 15.0, 0.75),
+            (10.0, 30.0, 20.0, 0.5),
+            (10.0, 30.0, 30.0, 0.0),
+            (10.0, 30.0, 500.0, 0.0),
+            (0.0, 60.0, 0.0, 1.0),
+            (10.0, 10.0, 10.0, 1.0),
+            (10.0, 10.0, 10.1, 0.0),
+            (30.0, 10.0, 20.0, 1.0),
+            (30.0, 10.0, 31.0, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+            (10.0, 30.0, f32::NAN, 0.0),
+        ] {
+            let rolloff = Rolloff::Linear {
+                min_distance,
+                max_distance,
+            };
+            let gain = rolloff.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{rolloff:?} at {distance} m: {gain}, expected {expected}"
             );
         }
     }
@@ -5548,6 +5619,30 @@ mod tests {
         assert!(config(r#"{"scenesUrn":["urn:decentraland:entity:a"]}"#).lists_scenes());
         assert!(!config(r#"{"scenesUrn":[]}"#).lists_scenes());
         assert!(!config(r#"{"realmName":"main"}"#).lists_scenes());
+    }
+
+    #[test]
+    fn a_realms_fixed_sky_time_is_in_seconds_and_a_negative_or_malformed_one_is_none() {
+        let time = |skybox: &str| {
+            let json = format!(r#"{{"realmName":"main"{skybox}}}"#);
+            serde_json::from_str::<ServerConfiguration>(&json)
+                .unwrap()
+                .fixed_sky_time()
+        };
+        assert_eq!(time(r#","skybox":{"fixedHour":79200}"#), Some(79200.0));
+        assert_eq!(time(r#","skybox":{"fixedHour":0}"#), Some(0.0));
+        assert_eq!(time(r#","skybox":{"fixedHour":90000}"#), Some(3600.0));
+        for none in [
+            "",
+            r#","skybox":null"#,
+            r#","skybox":{"textures":[]}"#,
+            r#","skybox":{"fixedHour":null}"#,
+            r#","skybox":{"fixedHour":-1}"#,
+            r#","skybox":{"fixedHour":"noon"}"#,
+            r#","skybox":7"#,
+        ] {
+            assert_eq!(time(none), None, "{none}");
+        }
     }
 
     #[test]

@@ -2,25 +2,39 @@
 
 use bevy::{ecs::event::EventCursor, prelude::*};
 use common::{
-    platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
+    platform_ban::PlatformBanStatus,
     rpc::{RpcResultReceiver, RpcResultSender},
     structs::{CurrentRealm, WorldHold},
 };
 use wallet::Wallet;
 
-use crate::{change_realm, world_access::SUPERSEDED, ChangeRealmEvent, RealmInitialLocation};
+use crate::{change_realm, ChangeRealmEvent, RealmInitialLocation};
 
 #[derive(Resource)]
 pub struct BootWorldRealm {
     realm: String,
-    parcel: Option<IVec2>,
+    target: RealmInitialLocation,
     reply: Option<RpcResultReceiver<Result<(), String>>>,
+}
+
+impl BootWorldRealm {
+    /// Only change_realm knows whether this request was invalidated. A refusal
+    /// message from a server must never cause an automatic retry.
+    pub(super) fn retry(&mut self) {
+        self.reply = None;
+    }
 }
 
 /// A link keeps the loading screen up until the final travel succeeds or is refused.
 /// The lobby starts on main without this marker and keeps its hold on refusal.
 #[derive(Resource)]
-pub struct HeldWorldLink;
+pub enum HeldWorldLink {
+    Direct,
+    /// Welcome or consent owns retries of this destination.
+    Host(String),
+    /// A player replaced the link and the replacement was refused by a ban.
+    ReleaseAfterBan,
+}
 
 /// A link can be refused before chat subscribes on a cold launch.
 #[derive(Resource)]
@@ -33,7 +47,7 @@ pub struct BootWorldPlugin {
 
 impl Plugin for BootWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(HeldWorldLink).add_systems(
+        app.add_systems(
             PostUpdate,
             enter_boot_world
                 .before(change_realm)
@@ -44,11 +58,14 @@ impl Plugin for BootWorldPlugin {
     fn finish(&self, app: &mut App) {
         // All launch plugins have built. Welcome and consent request their
         // own change when the player enters, even if installed after us.
-        if !app.world().contains_resource::<WorldHold>() {
-            app.insert_resource(WorldHold)
+        if app.world().contains_resource::<WorldHold>() {
+            app.insert_resource(HeldWorldLink::Host(crate::map_realm_name(&self.realm)));
+        } else {
+            app.insert_resource(HeldWorldLink::Direct)
+                .insert_resource(WorldHold)
                 .insert_resource(BootWorldRealm {
                     realm: self.realm.clone(),
-                    parcel: self.parcel,
+                    target: RealmInitialLocation::new(self.parcel, None),
                     reply: None,
                 });
         }
@@ -60,15 +77,19 @@ fn enter_boot_world(
     mut boot: ResMut<BootWorldRealm>,
     mut changes: ResMut<Events<ChangeRealmEvent>>,
     mut seen: Local<EventCursor<ChangeRealmEvent>>,
-    mut target: ResMut<RealmInitialLocation>,
     wallet: Option<Res<Wallet>>,
     ban: Option<Res<PlatformBanStatus>>,
     current: Res<CurrentRealm>,
 ) {
     // A request from the player takes precedence even if it arrives with our reply.
-    if seen.read(&changes).next().is_some() {
-        commands.remove_resource::<BootWorldRealm>();
-        return;
+    for event in seen.read(&changes) {
+        match event {
+            ChangeRealmEvent::Request { .. } => {
+                commands.remove_resource::<BootWorldRealm>();
+                return;
+            }
+            ChangeRealmEvent::KeepLocalLanding => boot.target = RealmInitialLocation::None,
+        }
     }
     if let Some(reply) = &mut boot.reply {
         let result = match reply.poll_once() {
@@ -77,11 +98,6 @@ fn enter_boot_world(
             Err(()) => Err("realm change cancelled".to_owned()),
         };
         match result {
-            // No other request was issued. The login changed, so keep the destination for
-            // the next login. It may already be here, even with the same wallet address.
-            Err(reason) if reason == SUPERSEDED || reason == REALM_CHANGE_BANNED => {
-                boot.reply = None
-            }
             Err(reason) => {
                 commands.remove_resource::<BootWorldRealm>();
                 commands.insert_resource(BootWorldRefusal(format!(
@@ -104,10 +120,10 @@ fn enter_boot_world(
     {
         return;
     }
-    *target = RealmInitialLocation::new(boot.parcel, None);
     let (response, reply) = RpcResultSender::channel();
     boot.reply = Some(reply);
-    changes.send(ChangeRealmEvent {
+    changes.send(ChangeRealmEvent::Request {
+        target: boot.target.clone(),
         new_realm: boot.realm.clone(),
         content_server_override: None,
         response,
@@ -119,6 +135,7 @@ fn enter_boot_world(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world_access::SUPERSEDED;
 
     const WORLD: &str = "boot.dcl.eth";
     const PARCEL: IVec2 = IVec2::new(-8, 12);
@@ -155,20 +172,27 @@ mod tests {
             .collect()
     }
 
-    fn request(app: &mut App) -> ChangeRealmEvent {
+    fn request(app: &mut App) -> RpcResultSender<Result<(), String>> {
         let mut changes = tick(app);
         assert_eq!(changes.len(), 1);
-        let change = changes.pop().unwrap();
-        assert_eq!(change.new_realm, WORLD);
-        assert!(!change.report);
+        let ChangeRealmEvent::Request {
+            new_realm,
+            response,
+            report,
+            target,
+            ..
+        } = changes.pop().unwrap()
+        else {
+            panic!("expected a World entry")
+        };
+        assert_eq!(new_realm, WORLD);
+        assert!(!report);
+        assert_eq!(target, RealmInitialLocation::new(Some(PARCEL), None));
         assert_eq!(
             *app.world().resource::<RealmInitialLocation>(),
-            RealmInitialLocation::Parcel {
-                parcel: PARCEL,
-                spawn_point: None
-            }
+            RealmInitialLocation::None
         );
-        change
+        response
     }
 
     fn messages(app: &mut App) -> Vec<String> {
@@ -205,7 +229,7 @@ mod tests {
         login(&mut app, 7);
         let change = request(&mut app);
         assert!(tick(&mut app).is_empty());
-        change.response.send(Ok(()));
+        change.send(Ok(()));
         assert!(tick(&mut app).is_empty());
         assert!(!app.world().contains_resource::<BootWorldRealm>());
         assert!(messages(&mut app).is_empty());
@@ -216,9 +240,7 @@ mod tests {
         let mut app = app();
         resolve_main(&mut app);
         login(&mut app, 7);
-        request(&mut app)
-            .response
-            .send(Err("password cancelled".to_owned()));
+        request(&mut app).send(Err("password cancelled".to_owned()));
         assert!(tick(&mut app).is_empty());
         assert!(app.world().contains_resource::<WorldHold>());
         assert!(app.world().contains_resource::<HeldWorldLink>());
@@ -235,24 +257,34 @@ mod tests {
     }
 
     #[test]
-    fn login_cancellation_retries_silently_after_sign_in_or_an_immediate_switch() {
-        for sign_out in [false, true] {
-            let mut app = app();
-            resolve_main(&mut app);
-            login(&mut app, 7);
-            request(&mut app).response.send(Err(SUPERSEDED.to_owned()));
-            app.insert_resource(RealmInitialLocation::None);
-            if sign_out {
-                app.insert_resource(Wallet::default());
-                assert!(tick(&mut app).is_empty());
-                assert!(messages(&mut app).is_empty());
-            }
-            login(&mut app, if sign_out { 7 } else { 8 });
-            let _retry = request(&mut app);
-            assert!(app.world().contains_resource::<WorldHold>());
-            assert!(messages(&mut app).is_empty());
-            assert!(tick(&mut app).is_empty());
-        }
+    fn refusal_text_alone_cannot_cause_a_retry() {
+        let mut app = app();
+        resolve_main(&mut app);
+        login(&mut app, 7);
+        request(&mut app).send(Err(SUPERSEDED.to_owned()));
+        assert!(tick(&mut app).is_empty());
+        assert!(!app.world().contains_resource::<BootWorldRealm>());
+        assert_eq!(messages(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn a_local_landing_clears_only_the_link_parcel_even_on_retry() {
+        let mut app = app();
+        resolve_main(&mut app);
+        login(&mut app, 7);
+        let reply = request(&mut app);
+        app.world_mut()
+            .send_event(ChangeRealmEvent::KeepLocalLanding);
+        reply.send(Err(SUPERSEDED.to_owned()));
+        app.world_mut().resource_mut::<BootWorldRealm>().retry();
+        let changes = tick(&mut app);
+        assert!(matches!(
+            &changes[..],
+            [ChangeRealmEvent::KeepLocalLanding, ChangeRealmEvent::Request {
+                new_realm, target: RealmInitialLocation::None, ..
+            }] if new_realm == WORLD
+        ));
+        assert!(messages(&mut app).is_empty());
     }
 
     #[test]
@@ -262,10 +294,11 @@ mod tests {
             resolve_main(&mut app);
             if started {
                 login(&mut app, 7);
-                request(&mut app).response.send(Err(SUPERSEDED.to_owned()));
+                request(&mut app).send(Err(SUPERSEDED.to_owned()));
             }
             let (response, _) = RpcResultSender::channel();
-            app.world_mut().send_event(ChangeRealmEvent {
+            app.world_mut().send_event(ChangeRealmEvent::Request {
+                target: RealmInitialLocation::BASE,
                 new_realm: "elsewhere".to_owned(),
                 content_server_override: None,
                 response,
@@ -285,9 +318,8 @@ mod tests {
         let mut app = app();
         resolve_main(&mut app);
         login(&mut app, 7);
-        request(&mut app)
-            .response
-            .send(Err(REALM_CHANGE_BANNED.to_owned()));
+        let _pending = request(&mut app);
+        app.world_mut().resource_mut::<BootWorldRealm>().retry();
         let mut ban = PlatformBanStatus::new();
         ban.apply_platform_ban(
             Some(PlatformBanInfo::from_refusal("fixture ban")),

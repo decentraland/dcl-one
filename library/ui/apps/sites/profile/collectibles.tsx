@@ -233,7 +233,7 @@ export type CollectiblesState =
     }
 
 type CollectiblesPanelProps = {
-  /** Caps the creation grid at six columns and puts View all below the filters on phones. */
+  /** Puts the Creations View all link below the filters on phones. */
   creations?: boolean
   /** The category tabs; shown above every state. */
   filters?: ReactNode

@@ -221,6 +221,10 @@
     fill: var(--shop-card-rarity);
   }
 
+  .card[data-flap-tone='neutral'] .flapSolid {
+    fill: var(--dcl-neutrals-cloudy-sky);
+  }
+
   .flapShadow {
     fill: var(--dcl-neutrals-shadow);
     opacity: 0.2;
@@ -436,6 +440,24 @@
   .meta[data-price-align='start'] > .price {
     order: -1;
     margin-left: 0;
+  }
+
+  /* One price too long for its row makes the cards beside it as tall: each puts its price at its own bottom. */
+  @media (min-width: 721px) {
+    .meta[data-price-align='bottom'] {
+      flex: 1 0 auto;
+      column-gap: var(--dcl-space-4);
+    }
+
+    .meta[data-price-align='bottom'] > .tags {
+      align-self: flex-start;
+    }
+
+    /* As tall as the tags, so beside them it is centred on them. */
+    .meta[data-price-align='bottom'] > .price {
+      align-self: flex-end;
+      min-height: 26px;
+    }
   }
 
   .tags {
