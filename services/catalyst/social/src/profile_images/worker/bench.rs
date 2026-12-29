@@ -21,6 +21,8 @@
 //! `PROFILE_IMAGES_BENCH_REPORT` names a file the Markdown report is appended
 //! to. Every phase has a database and a blob store of its own; all share one
 //! engine data directory, empty when the first phase starts.
+//! Set `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS` above 1 to reuse Bevy
+//! between jobs in phases with a batch size of 1. Each worker has its own process.
 //!
 //! A phase lasts until none of its jobs is open, so a job that waits for a
 //! short retry (a download that failed, an avatar the renderer refused) is
@@ -135,6 +137,10 @@ impl Draw for Timed {
         })
     }
 
+    fn idle(&self) {
+        self.inner.idle();
+    }
+
     fn time_limit(&self, entries: usize) -> Duration {
         self.inner.time_limit(entries)
     }
@@ -172,7 +178,7 @@ async fn phase(
     profiles: &[(String, Value)],
     workers: usize,
     batch: usize,
-    renderer: Arc<dyn Draw>,
+    renderer: impl Fn(usize) -> Arc<dyn Draw>,
 ) -> Option<Phase> {
     // Each worker holds a subscription and uses a connection or two.
     let connections = u32::try_from(workers * 3 + 4).unwrap_or(u32::MAX);
@@ -197,22 +203,28 @@ async fn phase(
         .unwrap();
     }
 
-    let timed = Arc::new(Timed {
-        inner: renderer,
-        runs: Mutex::new(Vec::new()),
-        not_started: AtomicBool::new(false),
-    });
-    let limit = timed.time_limit(1) * u32::try_from(profiles.len()).unwrap_or(u32::MAX)
+    let timed: Vec<_> = (0..workers.max(1))
+        .map(|_| {
+            Arc::new(Timed {
+                inner: renderer(batch),
+                runs: Mutex::new(Vec::new()),
+                not_started: AtomicBool::new(false),
+            })
+        })
+        .collect();
+    let not_started = || timed.iter().any(|t| t.not_started.load(Ordering::Relaxed));
+    let limit = timed[0].time_limit(1) * u32::try_from(profiles.len()).unwrap_or(u32::MAX)
         + 2 * RETRY_ALLOWANCE;
     let cancel = CancellationToken::new();
     let (began, started) = (jobs::now(), Instant::now());
-    let running: Vec<_> = (0..workers.max(1))
-        .map(|_| {
+    let running: Vec<_> = timed
+        .iter()
+        .map(|renderer| {
             let worker = Arc::new(Worker::new(
                 pool.clone(),
                 storage.clone(),
                 ImageCache::new(pool.clone(), storage.clone(), 0, None),
-                timed.clone(),
+                renderer.clone(),
                 WorkerSettings {
                     batch,
                     poll: Duration::from_secs(1),
@@ -230,10 +242,7 @@ async fn phase(
         if open.busy > 0 {
             last_busy = Instant::now();
         }
-        if over(open, last_busy.elapsed())
-            || timed.not_started.load(Ordering::Relaxed)
-            || started.elapsed() > limit
-        {
+        if over(open, last_busy.elapsed()) || not_started() || started.elapsed() > limit {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -260,8 +269,10 @@ async fn phase(
     let (drawn, drawn_after) = done.into_iter().unzip();
     pool.close().await;
     let _ = std::fs::remove_dir_all(&dir);
-    let runs = std::mem::take(&mut *timed.runs.lock());
-    let not_started = timed.not_started.load(Ordering::Relaxed);
+    let runs = timed
+        .iter()
+        .flat_map(|t| std::mem::take(&mut *t.runs.lock()))
+        .collect();
     Some(Phase {
         name: name.to_string(),
         profiles: profiles.len(),
@@ -271,7 +282,7 @@ async fn phase(
         drawn,
         drawn_after,
         runs,
-        not_started,
+        not_started: not_started(),
     })
 }
 
@@ -379,7 +390,7 @@ async fn a_renderer_that_cannot_start_ends_its_phase_at_once() {
         super::tests::entity("bench"),
         json!({ "avatars": [ { "avatar": super::tests::avatar() } ] }),
     )];
-    let Some(done) = phase("missing", &profiles, 1, 1, Arc::new(Missing)).await else {
+    let Some(done) = phase("missing", &profiles, 1, 1, |_| Arc::new(Missing)).await else {
         return;
     };
     assert!(done.not_started);
@@ -399,7 +410,7 @@ async fn step(
     profiles: &[(String, Value)],
     workers: usize,
     batch: usize,
-    renderer: Arc<dyn Draw>,
+    renderer: impl Fn(usize) -> Arc<dyn Draw>,
 ) -> bool {
     let Some(done) = phase(name, profiles, workers, batch, renderer).await else {
         eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
@@ -554,6 +565,12 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         render_timeout_seconds: variable("PROFILE_IMAGES_RENDER_TIMEOUT_SECONDS")
             .and_then(|n| n.parse().ok())
             .unwrap_or(0),
+        render_jobs_per_process: variable("PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS")
+            .map(|n| {
+                n.parse()
+                    .expect("PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS must be an integer")
+            })
+            .unwrap_or(1),
         content_public_url: content_url.clone(),
         ..Default::default()
     };
@@ -587,31 +604,27 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let renderer: Arc<dyn Draw> = Arc::new(AvatarRenderer::new(
-        render,
-        settings.content_public_url.clone(),
-    ));
+    let renderer = |batch| -> Arc<dyn Draw> {
+        Arc::new(AvatarRenderer::new(
+            RenderSettings {
+                batch,
+                ..render.clone()
+            },
+            settings.content_public_url.clone(),
+        ))
+    };
     let mut phases = Vec::new();
     let most = workers.iter().copied().max().unwrap_or(1);
     for name in [
         "One profile, empty engine data",
         "One profile, kept engine data",
     ] {
-        if !step(&mut phases, name, &sampled[..1], 1, batch, renderer.clone()).await {
+        if !step(&mut phases, name, &sampled[..1], 1, batch, renderer).await {
             return;
         }
     }
     let first_pass = "Backlog, first pass (wearables downloaded)";
-    if !step(
-        &mut phases,
-        first_pass,
-        &sampled,
-        most,
-        batch,
-        renderer.clone(),
-    )
-    .await
-    {
+    if !step(&mut phases, first_pass, &sampled, most, batch, renderer).await {
         return;
     }
     // The first pass sorted the profiles: the phases after it draw the ones it
@@ -633,16 +646,7 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         for batch in &batches {
             for count in &workers {
                 let name = format!("Backlog, at most {batch} to a run");
-                if !step(
-                    &mut phases,
-                    &name,
-                    &drawable,
-                    *count,
-                    *batch,
-                    renderer.clone(),
-                )
-                .await
-                {
+                if !step(&mut phases, &name, &drawable, *count, *batch, renderer).await {
                     return;
                 }
             }
@@ -659,14 +663,9 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         })
         .collect();
     let alone = "No renderer: the worker and the stores alone";
-    if !step(
-        &mut phases,
-        alone,
-        &instant,
-        most,
-        batch,
-        Arc::new(Stub::default()),
-    )
+    if !step(&mut phases, alone, &instant, most, batch, |_| {
+        Arc::new(Stub::default())
+    })
     .await
     {
         return;
@@ -679,6 +678,7 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         report,
         "Renderer `{renderer_name}`, {} on {} with {cores} cores; {} profiles, {} of them drawn in the first \
          pass and used by the phases after it; at most {batch} avatars to a run unless a phase says otherwise. \
+         Single-avatar Bevy phases allow up to {} jobs per process. \
          Each worker runs one renderer at a time and takes a full run's worth of jobs, so workers do not split \
          a small backlog evenly. A phase lasts until none of its jobs is open, so a job's wait for a retry is \
          in its time.\n",
@@ -686,6 +686,7 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         std::env::consts::ARCH,
         sampled.len(),
         drawable.len(),
+        render.jobs_per_process,
     );
     let _ = writeln!(
         report,

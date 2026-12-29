@@ -11,21 +11,23 @@ use serde::Serialize;
 use sqlx::Row;
 
 use super::query::{
-    EXCLUDE_FROM_RANKING_SQL, IS_PRIVATE_SQL, SHOW_IN_PLACES_SQL, SINGLE_PLAYER_SQL,
-    USER_DISLIKE_SQL, USER_FAVORITE_SQL, USER_LIKE_SQL, textsearch_column_sql,
+    DISABLED_REASON_SQL, EXCLUDE_FROM_RANKING_SQL, IS_PRIVATE_SQL, SHOW_IN_PLACES_SQL,
+    SINGLE_PLAYER_SQL, USER_DISLIKE_SQL, USER_FAVORITE_SQL, USER_LIKE_SQL, textsearch_column_sql,
 };
 use crate::sanitize::{
     ContentOrigin, sanitize_image_url, sanitize_place_description, strip_all_markup_opt,
 };
 
-/// The 30-day visitors a row answers: the mirrored, network-wide figure when
-/// the row carries one, else this node's count from the presence archive
-/// (`explore.place_visits`, `places::visits`), else 0. A derived row has no
-/// mirrored figure, so the local count fills it, and a mirrored place never
-/// trades the network's count for this node's smaller sample. A PK probe per
-/// row without a mirrored figure; the `user_visits` order sorts on the same
-/// expression.
-pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, (SELECT pv.visits_30d FROM explore.place_visits pv WHERE pv.place_id = place_indexed.id), 0)";
+/// Prefer the mirrored count, then count current visitors only for a local
+/// Genesis place. Sorting and projection use the same statement clock.
+pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, CASE \
+    WHEN place_indexed.world OR place_indexed.disabled OR v.place_id IS NULL THEN 0 \
+    WHEN timezone('UTC',statement_timestamp()) >= v.valid_from \
+    AND timezone('UTC',statement_timestamp()) < v.valid_until THEN v.visitors \
+    ELSE explore.local_visits(place_indexed.id, timezone('UTC',statement_timestamp())) END)";
+
+pub(super) const VISITS_JOIN: &str =
+    "LEFT JOIN explore.place_visit_totals v ON v.place_id = place_indexed.id";
 
 /// The lookup is outside the candidate/page sort and uses the world name primary key.
 pub(super) const WORLD_THUMBNAIL_JOIN: &str = "LEFT JOIN (SELECT name AS thumbnail_world_name, \
@@ -51,7 +53,7 @@ pub(super) fn place_columns() -> &'static str {
     content_rating,
     disabled,
     disabled_at_ts AS disabled_at,
-    raw->>'disabled_reason' AS disabled_reason,
+    {DISABLED_REASON_SQL} AS disabled_reason,
     created_at_ts AS created_at,
     updated_at_ts AS updated_at,
     place_indexed.favorites + COALESCE(ic.favorites, 0) AS favorites,
@@ -75,7 +77,6 @@ pub(super) fn place_columns() -> &'static str {
     {USER_FAVORITE_SQL} AS user_favorite,
     {USER_LIKE_SQL} AS user_like,
     {USER_DISLIKE_SQL} AS user_dislike,
-    user_count_num AS user_count,
     {USER_VISITS_SQL} AS user_visits,
     settings_version_num AS settings_version,
     CASE WHEN ic.imported > 0 THEN ic.like_rate ELSE COALESCE(ic.like_rate, like_rate_num) END AS like_rate,
@@ -184,12 +185,14 @@ impl PlaceRow {
     /// in the place. Upstream reads them off the hot scenes of every realm;
     /// this node knows one realm, its own, so the list is that realm with
     /// the row's headcount, or empty when nobody is there. Worlds carry none.
+    /// A row whose headcount is unknown (`user_count` is `None`) carries none
+    /// either: an empty list would say the place is known to be empty.
     pub fn apply_realms_detail(&mut self, realm: Option<&str>) {
         let Some(realm) = realm else { return };
         if self.world {
             return;
         }
-        let users = self.user_count.unwrap_or(0);
+        let Some(users) = self.user_count else { return };
         self.realms_detail = Some(if users > 0 {
             vec![serde_json::json!({ "serverName": realm, "usersCount": users })]
         } else {
@@ -318,15 +321,14 @@ impl From<PlaceRow> for WorldRow {
     }
 }
 
-/// The rows that lead `order_by=most_active`: on `GET /api/places` the base
-/// positions with players (`Place/model.ts:291-303,630`); without a presence
-/// snapshot, there and on the destinations, the mirrored headcount.
+/// The rows that lead `order_by=most_active` on `GET /api/places`: the places
+/// with players (`Place/model.ts:291-303,630`), by id, as `live::Live::counts_by_id`
+/// lists them. Without players (or without a known population) nobody leads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ActiveRows {
     #[default]
     All,
     Live(Vec<String>),
-    Mirrored,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -373,19 +375,24 @@ pub struct PlaceListFilters {
     pub destinations_mode: bool,
     pub require_content_places: bool,
     pub require_content_worlds: bool,
+    /// The headcount of each place that has players, by place id
+    /// (`live::Live::counts_by_id`), which `query::build_live_user_count_order`
+    /// sorts on. A place not listed counts 0.
     pub place_user_counts: Vec<(String, i32)>,
-    pub world_user_counts: Vec<(String, i32)>,
     /// Lowercased signer whose favorites/likes ride along in the page query.
     pub viewer: Option<String>,
     /// Restrict the page to `viewer`'s favorites inside the query (EXISTS).
     pub viewer_favorites_only: bool,
+    /// Lowercased names of Worlds to leave out
+    /// ([`super::world_names::WorldNames`]); `PlacesComponent` sets it.
+    pub refused_worlds: std::sync::Arc<Vec<String>>,
 }
 
 /// Viewer interaction columns; `idx` is the placeholder bound to the lowercased address.
 pub(super) fn viewer_columns(idx: usize) -> String {
     format!(
-        r#", EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = place_indexed.id AND lower(uf."user") = ${idx}) AS viewer_favorite,
-    (SELECT ul."like" FROM explore.user_likes ul WHERE ul.entity_id = place_indexed.id AND lower(ul."user") = ${idx} LIMIT 1) AS viewer_like"#
+        r#", EXISTS (SELECT 1 FROM explore.user_favorites uf WHERE uf.entity_id = place_indexed.id AND uf."user" = ${idx}) AS viewer_favorite,
+    (SELECT ul."like" FROM explore.user_likes ul WHERE ul.entity_id = place_indexed.id AND ul."user" = ${idx} LIMIT 1) AS viewer_like"#
     )
 }
 
@@ -430,7 +437,10 @@ impl PlaceOrderBy {
             Self::UpdatedAt => "updated_at_ts",
             Self::CreatedAt => "created_at_ts",
             Self::UserVisits => USER_VISITS_SQL,
-            Self::MostActive => "COALESCE(user_count_num, 0)",
+            // No stored read: the headcount is the population's, and the mirrored
+            // `user_count_num` is never ordered on. A cast, not a bare `0`:
+            // ORDER BY reads that as a position.
+            Self::MostActive => "0::int",
         }
     }
 
@@ -612,7 +622,8 @@ pub(super) fn row_to_place(
         user_favorite,
         user_like,
         user_dislike,
-        user_count: r.try_get::<Option<i32>, _>("user_count").unwrap_or(None),
+        // Never the mirrored figure: `live::fill_user_counts` sets it.
+        user_count: None,
         user_visits: r.try_get::<i32, _>("user_visits").unwrap_or(0),
         like_rate: r.try_get::<Option<f64>, _>("like_rate").unwrap_or(None),
         like_score: r.try_get::<Option<f64>, _>("like_score").unwrap_or(None),

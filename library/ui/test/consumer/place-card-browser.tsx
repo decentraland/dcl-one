@@ -47,7 +47,12 @@ root.render(
           <PlaceCard
             {...place}
             product={product}
-            creator={{ name: 'PlayerName', fallbackInitial: true, profileHref: '#author' }}
+            creator={{
+              name: 'PlayerName',
+              fallbackInitial: true,
+              avatarBackground: '#a1ff40',
+              profileHref: '#author'
+            }}
           />
         </div>
         <div id={`${product}-password`}>
@@ -86,7 +91,12 @@ root.render(
         title="Live place"
         href="#live-details"
         jumpHref="#live-jump"
-        creator={{ name: 'Ada', profileHref: '#live-profile' }}
+        creator={{
+          name: 'Ada',
+          profileHref: '#live-profile',
+          fallbackInitial: true,
+          avatarBackground: '#a1ff40'
+        }}
       />
     </div>
   </div>

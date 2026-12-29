@@ -46,6 +46,7 @@ mod declarations;
 pub mod limits;
 pub use declarations::FAMILIES;
 mod metrics;
+mod socket_presence;
 #[cfg(test)]
 pub(crate) fn metrics_builder() -> anyhow::Result<dcl_metrics::PrometheusBuilder> {
     dcl_metrics::Registry::new(&[FAMILIES])?.builder(dcl_metrics::PrometheusBuilder::new())
@@ -92,16 +93,27 @@ use crate::rpc::drpc::server::{RpcServer, ServerEventsSender};
 use crate::rpc::profiles::Profiles;
 use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 
+/// The longest a socket waits for its first frame unless
+/// `WS_AUTH_TIMEOUT_IN_MS` says otherwise: a client signs and sends that frame
+/// as soon as the socket opens. Verifying the frame is not held to it (a
+/// contract wallet's check may take longer); see [`Settings::auth_timeout`].
+pub const DEFAULT_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).
 #[derive(Clone)]
 pub struct Settings {
-    /// `AUTH_WINDOW_SECS`: how long the first frame may take to arrive, and how
-    /// old its signature may be, when the `WS_AUTH_*` settings are unset.
+    /// `AUTH_WINDOW_SECS`: how old the first frame's signature may be and how
+    /// long the handshake may take, when the `WS_AUTH_*` settings are unset.
     pub auth_window_secs: i64,
-    /// WS_AUTH_TIMEOUT_IN_MS; unset keeps the legacy AUTH_WINDOW_SECS fallback.
+    /// WS_AUTH_TIMEOUT_IN_MS, from open to verdict; unset keeps the legacy
+    /// AUTH_WINDOW_SECS fallback, with [`DEFAULT_FIRST_FRAME_TIMEOUT`] for the
+    /// frame to arrive.
     pub ws_auth_timeout_ms: Option<f64>,
+    /// Stands in for [`DEFAULT_FIRST_FRAME_TIMEOUT`].
+    #[cfg(test)]
+    pub first_frame_timeout_for_tests: Option<Duration>,
     /// WS_AUTH_SIGNATURE_EXPIRATION_IN_MS, independent from the first-frame timer;
     /// unset keeps the legacy AUTH_WINDOW_SECS fallback.
     pub ws_auth_signature_expiration_ms: Option<f64>,
@@ -151,6 +163,8 @@ impl Default for Settings {
         Self {
             auth_window_secs: 300,
             ws_auth_timeout_ms: None,
+            #[cfg(test)]
+            first_frame_timeout_for_tests: None,
             ws_auth_signature_expiration_ms: None,
             ws_idle_timeout_secs: 300,
             private_voice_chat_expiration_ms: 60_000,
@@ -174,6 +188,24 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// How long a socket has, from open, to send its first frame:
+    /// [`Self::auth_timeout`], and at most [`DEFAULT_FIRST_FRAME_TIMEOUT`]
+    /// when `WS_AUTH_TIMEOUT_IN_MS` is unset.
+    pub(crate) fn first_frame_timeout(&self) -> Duration {
+        let timeout = self.auth_timeout();
+        if self.ws_auth_timeout_ms.is_some() {
+            return timeout;
+        }
+        #[cfg(test)]
+        if let Some(stand_in) = self.first_frame_timeout_for_tests {
+            return timeout.min(stand_in);
+        }
+        timeout.min(DEFAULT_FIRST_FRAME_TIMEOUT)
+    }
+
+    /// How long a socket has, from open, to be authenticated: the timer the
+    /// source runs until the verdict. A frame that arrived in time
+    /// ([`Self::first_frame_timeout`]) is verified under this one.
     pub(crate) fn auth_timeout(&self) -> Duration {
         let configured = self
             .ws_auth_timeout_ms
@@ -278,8 +310,8 @@ impl State {
 
     /// The RPC server loop (one job; at shutdown it ends every socket of
     /// both protocols with 1001 "Server shutting down", as upstream's
-    /// `ws-pool` stop) and the private-voice expiry sweep (a periodic job on
-    /// the configured tick).
+    /// `ws-pool` stop) and expiry handlers for pending calls and the friendship
+    /// limiter. Start expiry dispatch after registration.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if let Some(mut server) = self.server.lock().take() {
             let sockets = self.ctx.clone();
@@ -287,11 +319,7 @@ impl State {
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => {}
                     _ = server.run() => {}
-                    _ = async {
-                        let period = Duration::from_secs(30);
-                        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-                        loop { tick.tick().await; sockets.report_subscriber_metrics(); }
-                    } => {}
+                    _ = sockets.maintain_voice_presence() => {}
                 }
                 let (code, reason) = SHUTTING_DOWN;
                 sockets.end_sockets(code, reason, SHUTDOWN_BUDGET).await;
@@ -299,7 +327,7 @@ impl State {
             });
         }
         let limiter_ctx = self.ctx.clone();
-        jobs.spawn_periodic_leased_with_delay(
+        jobs.register_expiry_with_delay(
             "friendship-mutation-limit-expiry",
             PeriodicCfg::every(Duration::from_secs(1)),
             move |_job| {
@@ -327,19 +355,34 @@ impl State {
             self.ctx.clone(),
             self.settings.community_voice_chat_polling_job_interval_ms,
         );
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "private-voice-chat-expiry",
             PeriodicCfg::every(interval),
             move |_job| {
                 let ctx = ctx.clone();
                 async move {
-                    ctx.sweep_private_voice_chats_if_due(expiration_ms, batch_size)
-                        .await;
-                    Ok(())
+                    let swept = ctx
+                        .sweep_private_voice_chats_if_due(expiration_ms, batch_size)
+                        .await?;
+                    let due = ctx
+                        .db()
+                        .private_voice_sweep_due(chrono::Utc::now().timestamp_millis());
+                    Ok(private_voice_delay(swept, batch_size, due, interval))
                 }
             },
         );
     }
+}
+
+fn private_voice_delay(
+    swept: usize,
+    batch_size: i64,
+    overdue: bool,
+    interval: Duration,
+) -> Duration {
+    // A locked row may be overdue for many ticks. Only accelerate after progress.
+    let more = swept > 0 && (i64::try_from(swept) == Ok(batch_size) || overdue);
+    crate::jobs::expiry_batch_delay(more, interval).min(interval)
 }
 
 fn register_voice_notifications(jobs: &Jobs, context: Context, interval_ms: u64) {
@@ -377,7 +420,6 @@ fn build_rpc_server(
     server.set_on_transport_connected_handler(move |transport, transport_id| {
         let address = transport.address().to_string();
         bind_ctx.register_identity(transport_id, address.clone());
-        bind_ctx.register_kill_handle(transport_id, transport.close_handle());
         bind_ctx.mark_online(&address);
     });
     let forget_ctx = ctx.clone();
@@ -387,14 +429,7 @@ fn build_rpc_server(
         forget_ctx
             .admission()
             .release(&address, &transport.close_handle());
-        if forget_ctx.mark_offline(&address) {
-            let voice_ctx = forget_ctx.clone();
-            crate::shared::task::spawn(async move {
-                voice_ctx
-                    .end_private_voice_chat_on_disconnect(&address)
-                    .await;
-            });
-        }
+        forget_ctx.mark_offline(&address);
     });
     server.set_module_registrator_handler(service::register_service);
     (sender, server)

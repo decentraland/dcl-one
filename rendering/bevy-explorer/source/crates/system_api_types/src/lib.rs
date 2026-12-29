@@ -247,6 +247,22 @@ pub struct SatelliteView {
     pub top_left_offset: Vector2,
 }
 
+/// What kind of realm the player is in, as the realm's own `/about` says: a realm that lists no
+/// scenes is a city, one that lists them a world, and a project being developed is local. The
+/// HUD decides travel by this, never by an address or the map the realm advertises
+/// (`SatelliteView`), which only says whether Genesis City's imagery is drawn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RealmKind {
+    /// Lists no scenes: they are resolved around the player, over Genesis City's parcel grid.
+    GenesisCity,
+    /// Lists its scenes up front.
+    World,
+    /// A project being developed (a `dcl start` server, or the web editor's preview).
+    Local,
+}
+
 /// A community whose chat channel the local user listens to.
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
@@ -591,6 +607,17 @@ pub struct ProximityEvent {
     pub entity: u32,
     pub entity_position: Vector3,
     pub actions: Vec<HoverAction>,
+}
+
+/// A drop in performance the engine offers the player to report: one frame of `seconds` long
+/// enough to read as a freeze, or a mean frame rate of `fps` too low over a whole window.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum PerformanceIssue {
+    Freeze { seconds: f32 },
+    LowFrameRate { fps: f32 },
 }
 
 /// Photo mode as the HUD shows it: whether the in-world camera is open, what it is doing with

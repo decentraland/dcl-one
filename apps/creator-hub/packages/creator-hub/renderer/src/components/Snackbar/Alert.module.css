@@ -75,6 +75,14 @@
   margin-bottom: 4px;
 }
 
+/* A quiet second line: 12px regular in the secondary text colour. */
+.note {
+  margin-top: 2px;
+  color: var(--dcl-text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .actions {
   display: flex;
   flex: none;

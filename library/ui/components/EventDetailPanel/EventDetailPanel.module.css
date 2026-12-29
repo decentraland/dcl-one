@@ -1,0 +1,267 @@
+/* The event-info panel: a picture hero with the event's actions over a scrim, then its description, dates and
+   place, all in one scroller under a pinned close button. The panel's two glows have no foundation token. */
+@layer dcl.components {
+  .panel {
+    border-radius: var(--dcl-radius-xl);
+    position: relative;
+    flex: none;
+    width: min(880px, 100%);
+    height: 937px;
+    max-height: 100%;
+    overflow: hidden;
+    background:
+      radial-gradient(62% 45% at 92% -12%, rgba(255, 75, 237, 0.3), transparent),
+      radial-gradient(85% 30% at 50% 112%, rgba(255, 75, 237, 0.42), transparent),
+      var(--dcl-brand-purple-dark);
+    color: var(--dcl-text-primary, #fcfcfc);
+    font-family: Inter, system-ui, sans-serif;
+    font-weight: 400;
+  }
+  .scroll {
+    position: absolute;
+    inset: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .scroll:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow, #fcfcfc);
+    outline-offset: -4px;
+    border-radius: var(--dcl-radius-xl);
+  }
+
+  .hero {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    box-sizing: border-box;
+    min-height: 449px;
+    padding: 80px 50px 21px;
+  }
+  .image,
+  .scrim {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .image {
+    object-fit: cover;
+  }
+  /* Gradients/Image Scrim Bottom: no foundation token. */
+  .scrim {
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0) 10%, rgba(0, 0, 0, 0.9) 90%);
+  }
+  .info {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--dcl-space-4);
+  }
+  .badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: var(--dcl-space-4);
+  }
+  .time,
+  .title,
+  .organizer {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .time {
+    font-size: var(--dcl-font-size-heading-5, 18px);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .title {
+    font-size: var(--dcl-font-size-heading-1, 32px);
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  .organizer {
+    font-size: var(--dcl-font-size-body-md, 16px);
+    line-height: 1.5;
+  }
+  .organizer strong {
+    font-weight: 600;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 362px;
+    max-width: 100%;
+    padding-top: 20px;
+    box-sizing: border-box;
+  }
+  .actions:empty {
+    display: none;
+  }
+  .wide {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 30px;
+    padding: 30px 50px 40px;
+  }
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+  }
+  .label {
+    margin: 0;
+    color: var(--dcl-transparencies-white-60);
+    font-size: var(--dcl-font-size-label-md-caps, 16px);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
+  .description {
+    margin: 0;
+    font-size: var(--dcl-font-size-body-md, 16px);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .line {
+    width: 100%;
+    height: 1px;
+    flex: none;
+    margin: 0;
+    border: 0;
+    background: var(--dcl-transparencies-white-10);
+  }
+  .dates {
+    position: relative;
+  }
+  .clock {
+    position: absolute;
+    top: 4px;
+    left: 0;
+    width: 24px;
+    height: 24px;
+  }
+  .dateList {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .date {
+    border-radius: var(--dcl-radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--dcl-space-16);
+    box-sizing: border-box;
+    width: calc(100% - 30px);
+    min-height: 30px;
+    margin-left: 30px;
+    padding: 0 9px 0 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--dcl-font-size-body-md-strong, 16px);
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: left;
+    text-decoration: none;
+  }
+  .date:is(button, a) {
+    cursor: pointer;
+  }
+  /* Snow on Primary Alt is 2.6:1, and Snow on its darkest shade 4.3:1: black text and icon there are 7.8:1. */
+  .date:is(button, a):hover,
+  .date:is(button, a):focus-visible {
+    background: var(--dcl-primary-alt-primary-alt);
+    color: var(--dcl-neutrals-black);
+  }
+  .date:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow, #fcfcfc);
+    outline-offset: 2px;
+  }
+  .dateIcon {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+  .place {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 36px;
+  }
+  /* the design system's map pin, in the dates' clock column */
+  .pin {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+  .placeName {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--dcl-font-size-body-md-strong, 16px);
+    font-weight: 600;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .close {
+    position: absolute;
+    top: 20px;
+    right: 20px;
+  }
+
+  .panel[data-web] {
+    box-sizing: border-box;
+    width: 100%;
+    height: min(937px, calc(100dvh - 32px));
+  }
+
+  @media (max-width: 767px) {
+    .hero {
+      min-height: 360px;
+      padding: 64px var(--dcl-space-16) var(--dcl-space-16);
+    }
+    .body {
+      padding: var(--dcl-space-24) var(--dcl-space-16) var(--dcl-space-32);
+    }
+    .actions {
+      width: 100%;
+    }
+    .place {
+      flex-wrap: wrap;
+    }
+  }
+}
+
+/* ScrollThumb places its track outside the cascade layers, so the host's placement stays outside them too. */
+.thumb {
+  --scroll-thumb-w: 10px;
+  top: 71px;
+  right: 10px;
+  bottom: 20px;
+}
+
+@media (max-width: 767px) {
+  .thumb {
+    display: none;
+  }
+}

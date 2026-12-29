@@ -37,7 +37,7 @@ use crate::shared::routing::post;
 use axum::Router;
 
 use crate::evm::{SharedState, State};
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{PeriodicCfg, PeriodicGroup};
 use crate::shared::writes::DataWrites;
 
 /// The lifecycle of a broker purchase row (`shop.broker_purchases.status`),
@@ -125,9 +125,8 @@ pub fn shop_router(state: SharedState) -> Router {
     DataWrites::guard(api, enabled)
 }
 
-/// The NAME buys' reconciler, when the NAMEs chain signer exists to read
-/// receipts with.
-pub fn spawn_jobs(state: &Arc<State>, jobs: &Jobs) {
+/// Only a replica with the NAMEs signer can recover buys and transfers.
+pub(crate) fn register_broker(group: &mut PeriodicGroup<'_>, state: &Arc<State>) {
     if state.eth_signer.is_none() {
         tracing::info!(
             "checkout: broker reconciler not started (no NAMEs chain signer; nothing to poll receipts with)"
@@ -135,7 +134,7 @@ pub fn spawn_jobs(state: &Arc<State>, jobs: &Jobs) {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    group.register(
         "broker-reconcile",
         PeriodicCfg::every(
             state

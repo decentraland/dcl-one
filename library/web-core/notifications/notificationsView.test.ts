@@ -100,6 +100,21 @@ describe("the row view", () => {
     expect(notificationLink(row())).toBeNull();
   });
 
+  it("leads a friend request to its sender's profile", () => {
+    const request = (metadata: Record<string, unknown>) =>
+      notificationLink(row({ type: "social_service_friendship_request", metadata }));
+    const sender = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+    expect(request({ sender: { address: sender } })).toBe(`/profile/${sender.toLowerCase()}`);
+    expect(request({ sender: { address: sender }, link: "/social" })).toBe("/social");
+    expect(request({ sender: { address: "0x123" } })).toBeNull();
+    expect(request({ sender: null })).toBeNull();
+    expect(request({})).toBeNull();
+    // Only the request names someone to answer; an accepted one keeps no link.
+    expect(
+      notificationLink(row({ type: "social_service_friendship_accepted", metadata: { sender: { address: sender } } })),
+    ).toBeNull();
+  });
+
   it("takes the first non-blank image field in order", () => {
     expect(notificationImage(row({ metadata: { image: "i", thumbnailUrl: "t", badgeImageUrl: " " } }))).toBe("t");
     expect(notificationImage(row())).toBeNull();

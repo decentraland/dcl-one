@@ -8,6 +8,7 @@ import { useExternalAgentAccess } from '/@/hooks/useExternalAgentAccess';
 import { MissingScenes } from './MissingScenes';
 import { Generic } from './Generic';
 import { NewDependencyVersion } from './DependencyVersion';
+import { OutdatedSmartItems } from './OutdatedSmartItems';
 import { SdkSkills } from './SdkSkills';
 import { Deploy } from './Deploy';
 import { ExternalAgentAccess } from './ExternalAgentAccess';
@@ -36,13 +37,25 @@ export function SnackbarComponent() {
       case 'missing-scenes':
         return <MissingScenes onClose={close(notification.id)} />;
       case 'new-dependency-version':
-        return <NewDependencyVersion onClose={close(notification.id)} />;
+        return (
+          <NewDependencyVersion
+            onClose={close(notification.id)}
+            updates={notification.project.dependencyAvailableUpdates}
+          />
+        );
       case 'sdk-skills':
         return (
           <SdkSkills
             onClose={close(notification.id)}
             project={notification.project}
             installed={notification.installed}
+          />
+        );
+      case 'outdated-smart-items':
+        return (
+          <OutdatedSmartItems
+            onClose={close(notification.id)}
+            count={notification.count}
           />
         );
       case 'deploy':

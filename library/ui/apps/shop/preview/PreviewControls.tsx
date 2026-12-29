@@ -97,7 +97,7 @@ export function PreviewSurface({
 }: ControlsProps) {
   // The 3D preview loading under its thumbnail: the picture with a delayed spinner under it, and the preview
   // itself hidden (ItemPreview.module.css) until it has drawn, so its own loader and stand-in avatar never show through.
-  // It shows at once when drawn, as the thumbnail goes. Hidden, it is inert too: the keyboard and the pointer pass it by.
+  // While hidden the frame is inert, so neither the keyboard nor the pointer reaches it.
   const waiting = overlay && status === 'loading'
   // The ceiling belongs to the load it covers: a fresh frame or scene (another renderer after a failure, another item)
   // starts hidden with its own, and an earlier load's timer cannot reveal it.
@@ -110,6 +110,7 @@ export function PreviewSurface({
   }, [waiting, loadKey])
   const hidden = waiting && overdueFor !== loadKey
   const pending = hidden && !!thumbnail
+  const reveal = overlay && status === 'ready' && renderer === 'bevy' && !!thumbnail
   return (
     <div
       className={`shop-preview ${styles.root}`}
@@ -117,6 +118,7 @@ export function PreviewSurface({
       data-renderer={renderer}
       data-overlay={overlay || undefined}
       data-hidden={hidden || undefined}
+      data-reveal={reveal || undefined}
     >
       <div className={styles.stage} inert={hidden || undefined} data-testid="preview-stage">
         {children}
@@ -126,7 +128,7 @@ export function PreviewSurface({
           className={styles.thumb}
           data-cover={overlay || undefined}
           src={thumbnail}
-          alt={name}
+          alt={reveal ? '' : name}
         />
       )}
       {pending && (

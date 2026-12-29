@@ -8,7 +8,7 @@ import { enterAsGuest, fakeProfileState, fakeSession, renderSession, type Harnes
 
 const grey = { color: { r: 0.5, g: 0.5, b: 0.5, a: 1 } }
 const outfit = { bodyShape: '', eyes: grey, hair: grey, skin: grey, wearables: [], forceRender: [] }
-const QUESTION = 'Are you sure you want to delete this Outfit?'
+const QUESTION = 'Are you sure you want to delete this outfit?'
 
 describe('the session while the scene works on a saved outfit', () => {
   let h: Harness
@@ -103,6 +103,11 @@ describe('the session while the scene works on a saved outfit', () => {
     })
   })
 
+  it('should tell the scene when the player confirmed clearing the row', () => {
+    act(() => h.session().backpack.deleteOutfit(6, true))
+    expect(h.driver.sentOf('deleteOutfit')).toEqual([{ kind: 'deleteOutfit', slot: 6, clearExtraSlots: true }])
+  })
+
   describe('when the player asks to equip a saved outfit', () => {
     beforeEach(() => {
       act(() => h.session().backpack.equipOutfit(1))
@@ -192,7 +197,7 @@ describe('the session while the scene works on a saved outfit', () => {
 })
 
 describe('the Saved Outfits slots', () => {
-  let deleteOutfit: ReturnType<typeof vi.fn<(slot: number) => void>>
+  let deleteOutfit: ReturnType<typeof vi.fn<BackpackState['deleteOutfit']>>
   let saveOutfit: ReturnType<typeof vi.fn<(slot: number) => void>>
   let equipOutfit: ReturnType<typeof vi.fn<(slot: number) => void>>
 
@@ -214,11 +219,11 @@ describe('the Saved Outfits slots', () => {
         <PopupHost />
       </>
     )
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
   }
 
   beforeEach(() => {
-    deleteOutfit = vi.fn<(slot: number) => void>()
+    deleteOutfit = vi.fn<BackpackState['deleteOutfit']>()
     saveOutfit = vi.fn<(slot: number) => void>()
     equipOutfit = vi.fn<(slot: number) => void>()
   })
@@ -241,7 +246,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it("should fill each slot with the HUD's sweeping placeholder", () => {
-      const placeholders = Array.from(document.querySelectorAll('[class*="outfitSkeleton"]'))
+      const placeholders = Array.from(document.querySelectorAll('[data-state="loading"] > *'))
       expect(placeholders.length).toBeGreaterThan(0)
       for (const placeholder of placeholders) expect(placeholder.className).toMatch(/sweep/)
     })
@@ -293,12 +298,43 @@ describe('the Saved Outfits slots', () => {
       })
 
       it('should delete that outfit', () => {
-        expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(0)
+        expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(0, false)
       })
 
       it('should close the question', () => {
         expect(screen.queryByText(QUESTION)).toBeNull()
       })
+    })
+  })
+
+  describe('when clearing the second row needs confirmation', () => {
+    beforeEach(async () => {
+      await showOutfits({
+        outfitSlots: 10,
+        outfits: [{ slot: 0, outfit }, { slot: 5, outfit }, { slot: 6, outfit }],
+        warnAboutClearingExtraOutfits: true
+      })
+    })
+
+    it('should ask about every outfit in the row and send that choice on confirmation', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Delete Outfit 7' }))
+      expect(screen.getByText('Delete all outfits in the second row?')).toBeVisible()
+      expect(deleteOutfit).not.toHaveBeenCalled()
+      await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+      expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(6, true)
+    })
+
+    it('should leave the row intact on cancellation', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Delete Outfit 7' }))
+      await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+      expect(deleteOutfit).not.toHaveBeenCalled()
+    })
+
+    it('should still ask about one outfit in the first row', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Delete Outfit 1' }))
+      expect(screen.getByText(QUESTION)).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+      expect(deleteOutfit).toHaveBeenCalledExactlyOnceWith(0, false)
     })
   })
 
@@ -320,11 +356,11 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player delete a saved outfit', () => {
-      expect(screen.getByRole('button', { name: 'Delete Outfit 1' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete Outfit 1' })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player equip a saved outfit', () => {
-      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toBeDisabled()
+      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toHaveAttribute('aria-disabled', 'true')
     })
   })
 
@@ -338,7 +374,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player equip another outfit', () => {
-      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toBeDisabled()
+      expect(within(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!).getByRole('button', { name: 'EQUIP' })).toHaveAttribute('aria-disabled', 'true')
     })
   })
 
@@ -351,7 +387,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should show a spinner in that outfit\'s EQUIP button', () => {
-      expect(within(equipButtonOf(1)).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+      expect(equipButtonOf(1).querySelector('[data-loading-indicator]')).not.toBeNull()
     })
 
     it('should mark that EQUIP button busy and not let it be pressed again', () => {
@@ -360,7 +396,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player equip another outfit', () => {
-      expect(equipButtonOf(2)).toBeDisabled()
+      expect(equipButtonOf(2)).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player show that outfit again', () => {
@@ -368,7 +404,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player delete that outfit', () => {
-      expect(screen.getByRole('button', { name: 'Delete Outfit 1', hidden: true })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete Outfit 1', hidden: true })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player show another outfit', () => {
@@ -376,7 +412,7 @@ describe('the Saved Outfits slots', () => {
     })
 
     it('should not let the player delete another outfit', () => {
-      expect(screen.getByRole('button', { name: 'Delete Outfit 2' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete Outfit 2' })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should not let the player save into an empty slot', () => {

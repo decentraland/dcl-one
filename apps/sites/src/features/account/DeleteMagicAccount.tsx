@@ -1,19 +1,16 @@
-import { useEffect, useState } from "react";
-
-import { Button, GeneralDelete, Modal } from "@dcl/one-ui";
 import { useMutation } from "@tanstack/react-query";
 
 import { magicApiKey } from "@/data/lib/auth/magic-config";
-import { hasMagicSession, magicClient } from "@/data/lib/auth/magic-session";
+import { magicAccountState, magicClient } from "@/data/lib/auth/magic-session";
 import { getIdentity } from "@/data/lib/auth/session";
 import { signRequest } from "@/data/lib/auth/signer";
 
-import styles from "./AccountSidebar.module.css";
 import { ACCOUNT_COPY } from "./copy";
 
 const copy = ACCOUNT_COPY.magicDeletion;
 
-class DeletionError extends Error {
+/** A failed deletion; `support` marks the ones the member should take to support. */
+export class DeletionError extends Error {
   constructor(message: string, readonly support = false) {
     super(message);
   }
@@ -44,27 +41,23 @@ async function errorCode(response: Response): Promise<unknown> {
   return body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
 }
 
-export function DeleteMagicAccount({ address, onSignOut }: { address: string; onSignOut: () => void }) {
-  const [available, setAvailable] = useState(false);
-  useEffect(() => {
-    setAvailable(Boolean(magicApiKey()) && hasMagicSession());
-  }, []);
-
-  return available ? <DeleteMagicAccountAction address={address} onSignOut={onSignOut} /> : null;
-}
-
-function DeleteMagicAccountAction({ address, onSignOut }: { address: string; onSignOut: () => void }) {
-  const [open, setOpen] = useState(false);
-  const deletion = useMutation({
+/**
+ * Deletes the Magic account of `address`: a fresh Magic token, signed by the session that is on that
+ * address, sent to the auth relay. Refuses before any request when the session or Magic is on another account.
+ */
+export function useMagicAccountDeletion({ address, onDeleted }: { address: string; onDeleted: () => void }) {
+  return useMutation({
     mutationFn: async () => {
       const identity = getIdentity();
       if (!identity || identity.signer.toLowerCase() !== address.toLowerCase()) {
         throw new Error(copy.signInAgain);
       }
       const magic = await magicClient(magicApiKey());
-      if (!(await magic.user.isLoggedIn())) {
-        throw new Error(copy.magicSignIn);
-      }
+      // Its token authorizes the deletion: asked only while Magic is plainly logged in as this account (`magicAccountState`).
+      // Logged in as another, it would be that account's token, which the relay refuses as a mismatch, so it is said here.
+      const state = await magicAccountState(magic, address);
+      if (state === "another") throw new Error(copy.walletMismatch);
+      if (state !== "current") throw new Error(copy.magicSignIn);
       const didToken = await magic.user.getIdToken({ lifespan: 120 });
       const url = "/auth-api/accounts";
       const { headers } = await signRequest(identity, "DELETE", url, { didToken });
@@ -74,49 +67,6 @@ function DeleteMagicAccountAction({ address, onSignOut }: { address: string; onS
       if (!response.ok) throw deletionError(response.status, await errorCode(response));
       await response.body?.cancel().catch(() => {});
     },
-    onSuccess: () => {
-      setOpen(false);
-      onSignOut();
-    },
+    onSuccess: onDeleted,
   });
-
-  const close = () => {
-    deletion.reset();
-    setOpen(false);
-  };
-
-  return (
-    <>
-      <button type="button" className={styles.item} onClick={() => setOpen(true)}>
-        <GeneralDelete size={20} aria-hidden="true" />
-        <span className={styles.itemLabel}>{copy.action}</span>
-      </button>
-      {open && (
-        <Modal
-          title={copy.title}
-          description={copy.description}
-          onClose={close}
-          dismissible={!deletion.isPending}
-          actions={
-            <>
-              <Button variant="secondary" disabled={deletion.isPending} onClick={close}>{copy.cancel}</Button>
-              <Button loading={deletion.isPending} onClick={() => deletion.mutate()}>{copy.action}</Button>
-            </>
-          }
-        >
-          {deletion.error && (
-            <p role="alert">
-              {deletion.error.message}
-              {deletion.error instanceof DeletionError && deletion.error.support && (
-                <>
-                  {" "}
-                  <a href={copy.supportHref} target="_blank" rel="noopener noreferrer">{copy.support}</a>
-                </>
-              )}
-            </p>
-          )}
-        </Modal>
-      )}
-    </>
-  );
 }

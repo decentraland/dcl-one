@@ -275,51 +275,48 @@ pub fn marketplace_contracts(chain_id: ChainId) -> Vec<Contract> {
     ]
 }
 
-/// Every approved Polygon collection as a `Contract` (category wearable), name order
-/// (`COLLATE "C"`, the old sort), read in `read`'s snapshot and memoized
-/// 15 min under what it read: the old route cached the whole list for an
-/// hour and the mirror moves every 15 min anyway. The memo holds the read
-/// only in the request that computes it; a failed computation reaches the
-/// requests that waited on it. `Ok(None)`: the computation this request
-/// waited on ended with no outcome (its request went away), and it opens a
-/// new read and asks again.
+/// Approved Polygon contracts in the request's snapshot. Only an index
+/// publication identifies the rows precisely enough to share across requests.
 async fn all_collection_contracts(
     state: &MarketplaceState,
     held: &mut Option<CatalogueRead>,
 ) -> Result<Option<std::sync::Arc<serde_json::Value>>, ApiError> {
-    let copy = held.as_ref().expect("a request holds its read").key();
-    let key = format!("collections:contracts:{copy}");
-    memoized_holding(
-        state,
-        Ttl::M15,
-        key,
-        held,
-        async |read: &mut CatalogueRead| {
-            let rows = sqlx::query(
+    let read = held.as_mut().expect("a request holds its read");
+    if read.reads_mirrors() {
+        return collection_contracts(read)
+            .await
+            .map(|rows| Some(std::sync::Arc::new(rows)))
+            .map_err(ApiError::internal);
+    }
+    // Each publication files its own list, so an older one is never asked for.
+    let key = format!("collections:contracts:{}", read.key());
+    memoized_holding(state, Ttl::S30, key, held, collection_contracts)
+        .await
+        .map_err(ApiError::internal)
+}
+
+async fn collection_contracts(read: &mut CatalogueRead) -> Result<serde_json::Value, String> {
+    let rows = sqlx::query(
                 "SELECT contract_address, name, network FROM shop.collections \
              WHERE network = 'matic' AND is_approved ORDER BY name COLLATE \"C\" ASC, contract_address ASC",
             )
             .fetch_all(&mut *read.tx)
             .await
             .map_err(|e| e.to_string())?;
-            let out: Vec<Contract> = rows
-                .iter()
-                .map(|r| {
-                    let (network, chain_id) = network_and_chain(&r.get::<String, _>("network"));
-                    Contract {
-                        name: r.get("name"),
-                        address: r.get("contract_address"),
-                        category: NftCategory::Wearable,
-                        network,
-                        chain_id,
-                    }
-                })
-                .collect();
-            serde_json::to_value(out).map_err(|e| e.to_string())
-        },
-    )
-    .await
-    .map_err(ApiError::internal)
+    let out: Vec<Contract> = rows
+        .iter()
+        .map(|r| {
+            let (network, chain_id) = network_and_chain(&r.get::<String, _>("network"));
+            Contract {
+                name: r.get("name"),
+                address: r.get("contract_address"),
+                category: NftCategory::Wearable,
+                network,
+                chain_id,
+            }
+        })
+        .collect();
+    serde_json::to_value(out).map_err(|e| e.to_string())
 }
 
 /// Lists the curated Ethereum contracts and approved Polygon wearable collections.
@@ -515,8 +512,9 @@ pub async fn list_collections(
         let p = next(&mut binds, u.clone());
         wheres.push(format!("urn = {p}"));
     }
+    let on_sale = super::moderation::store_sells_sql();
     if f.is_on_sale {
-        wheres.push("search_is_store_minter = true".to_string());
+        wheres.push(format!("{on_sale} = true"));
     }
     if let Some(n) = &f.name {
         let p = next(&mut binds, n.clone());
@@ -545,7 +543,7 @@ pub async fn list_collections(
     let offset_p = binds.len() + 2;
     let sql = format!(
         "SELECT contract_address, creator, name, urn, items_count, created_at, updated_at, reviewed_at, first_listed_at, \
-                search_is_store_minter, network, COUNT(*) OVER() AS total \
+                {on_sale} AS search_is_store_minter, network, COUNT(*) OVER() AS total \
          FROM shop.collections {where_sql} ORDER BY {order}, contract_address ASC LIMIT ${limit_p} OFFSET ${offset_p}"
     );
     let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));

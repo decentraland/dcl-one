@@ -39,6 +39,12 @@ import {
 
 import './ImportAsset.css';
 
+/** The heading of the error view: how many of the selected files cannot be imported. */
+function failedToImportMessage(assets: { error?: unknown }[]): string {
+  const failed = assets.filter($ => $.error).length;
+  return failed > 1 ? `${failed} assets failed to import` : 'Asset failed to import';
+}
+
 type NativeFileDrop = { files: File[] };
 
 const ACCEPTED_FILE_TYPES_STR = Object.values(ACCEPTED_FILE_TYPES)
@@ -382,6 +388,7 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
     pendingAssets,
     areAssetsValid,
     importError,
+    textureToolsDownloadMb,
     startImport,
     submitImport,
     cancelImport,
@@ -415,20 +422,22 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
       <Modal
         isOpen={isModalOpen}
         onRequestClose={cancelImport}
-        className="ImportAssetModal"
+        className="ImportAssetModal Modal--glow"
         overlayClassName="ImportAssetModalOverlay"
       >
         {areAssetsValid ? (
           <Slider
             assets={pendingAssets}
             onSubmit={submitImport}
+            onCancel={cancelImport}
             isNameAvailable={isNameAvailable}
             isImporting={isImporting}
+            textureToolsDownloadMb={textureToolsDownloadMb}
           />
         ) : (
           <Error
             assets={pendingAssets}
-            errorMessage={importError ?? 'Asset failed to import'}
+            errorMessage={importError ?? failedToImportMessage(pendingAssets)}
             primaryAction={{ name: 'OK', onClick: cancelImport }}
           />
         )}

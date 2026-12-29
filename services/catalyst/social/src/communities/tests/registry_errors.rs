@@ -69,7 +69,9 @@ async fn community_registry_read_errors_propagate_but_cache_write_errors_do_not(
         &crate::http::Outbound::for_tests(),
         rig.state.explore.clone(),
     ));
-    state.pass_markers.insert(None, None);
+    state
+        .pass_markers
+        .insert(None, crate::shared::as_of::Freshness::Live);
     let app = Router::new().nest(
         "/social-api",
         crate::social_api_gateway(router(state.clone())),

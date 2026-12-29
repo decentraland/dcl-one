@@ -1,5 +1,5 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { skills, workspace } from '#preload';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { npm, pkg, skills, workspace } from '#preload';
 
 import type { Project } from '/shared/types/projects';
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
@@ -14,6 +14,7 @@ import { fetchENSList } from '../ens';
 import { fetchLandList } from '../land';
 import { fetchManagedProjectsFiltered } from '../management';
 import { actions as snackbarActions } from './slice';
+import type { SmartItemsNotice } from './types';
 import {
   SUCCESS_DURATION_IN_MS,
   createCustomNotification,
@@ -67,6 +68,37 @@ describe('snackbar slice', () => {
       expect(
         store.getState().snackbar.notifications.some($ => $.type === 'new-dependency-version'),
       ).toBe(false);
+    });
+  });
+
+  describe('when a dependency update ends', () => {
+    const noteOfUpdate = (store: ReturnType<typeof createTestStore>) =>
+      store.getState().snackbar.notifications.find($ => $.id === 'updatePackages');
+
+    afterEach(() => {
+      vi.mocked(pkg.getPackageVersion).mockReset();
+    });
+
+    it('should say the versions before and after the install, read from the scene', async () => {
+      let installed = '7.8.0';
+      vi.mocked(pkg.getPackageVersion).mockImplementation(async () => installed);
+      vi.mocked(npm.install).mockImplementationOnce(async () => {
+        installed = '7.10.0';
+      });
+      const store = createTestStore();
+
+      await store.dispatch(workspaceActions.updatePackages(projectWithOutdatedDeps));
+
+      expect(noteOfUpdate(store)).toMatchObject({ note: 'SDK 7.8.0 → 7.10.0' });
+    });
+
+    it('should name the version it asked for when the scene cannot be read', async () => {
+      vi.mocked(pkg.getPackageVersion).mockResolvedValue(null);
+      const store = createTestStore();
+
+      await store.dispatch(workspaceActions.updatePackages(projectWithOutdatedDeps));
+
+      expect(noteOfUpdate(store)).toMatchObject({ note: 'SDK 7.0.0 → 7.9.9' });
     });
   });
 
@@ -450,6 +482,52 @@ describe('snackbar slice', () => {
       it("should keep the previous account's failure off screen", () => {
         expect(toasts()).toEqual([]);
       });
+    });
+  });
+
+  describe('when the editor tells about the smart items of the scene', () => {
+    const path = '/tmp/scene';
+    let store: ReturnType<typeof createTestStore>;
+
+    const tell = (notice: SmartItemsNotice) =>
+      store.dispatch(snackbarActions.setSmartItemsNotice({ path, notice }));
+    const notifications = () => store.getState().snackbar.notifications;
+
+    beforeEach(() => {
+      store = createTestStore();
+      tell({ status: 'outdated', count: 3 });
+    });
+
+    it('should offer the update until it is closed', () => {
+      expect(notifications()).toEqual([
+        expect.objectContaining({ type: 'outdated-smart-items', count: 3, duration: 0 }),
+      ]);
+    });
+
+    it('should take the offer away when no item is outdated anymore', () => {
+      tell({ status: 'outdated', count: 0 });
+
+      expect(notifications()).toEqual([]);
+    });
+
+    it.each([
+      [{ status: 'updating', count: 3 }, 'loading'],
+      [{ status: 'updated', count: 3 }, 'success'],
+      [{ status: 'updated', count: 2, failed: 1 }, 'warning'],
+      [{ status: 'up-to-date', count: 0 }, 'success'],
+      [{ status: 'failed', count: 3 }, 'error'],
+      [{ status: 'half-updated', count: 0 }, 'error'],
+    ] as const)('should show only the latest notice: %o', (notice, severity) => {
+      tell(notice);
+
+      expect(notifications()).toEqual([expect.objectContaining({ type: 'generic', severity })]);
+    });
+
+    it('should close an update that is still running with the scene, which runs it', () => {
+      tell({ status: 'updating', count: 3 });
+      store.dispatch(editorActions.leaveProject());
+
+      expect(notifications()).toEqual([]);
     });
   });
 

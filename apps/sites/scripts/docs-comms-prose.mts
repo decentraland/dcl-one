@@ -43,8 +43,50 @@ const catalystOwner: readonly (readonly [RegExp, string])[] = [
 const sceneInsights = "creator/sdk7/debugging/scene-insights.md";
 
 const updates: Record<string, readonly (readonly [string | RegExp, string])[]> = {
-  // The hosted pod gauges and query semantics are specific to Scene Insights on ONE.
+  // The Explorer's budget: MAX_SCENE_PARTICLES and SMALL_EMITTER_PARTICLES in its particle_system crate.
+  "creator/sdk7/3d-essentials/particle-system.md": [
+    [
+      "The engine enforces a per-scene particle budget and will automatically scale down emission rates across all active particle systems in the scene if the total particle count would exceed the limit. Plan your scenes accordingly:",
+      [
+        "The Bevy-based explorer gives each scene a budget, currently about 5000 live particles. It adds up what the scene's particle systems ask for: the particles that each system's `rate` × `lifetime` and bursts keep alive, up to its `maxParticles`. A system with `loop: false` emits its rate for one second only, and stops counting once its particles have died.",
+        [
+          "- Within the budget, every system emits exactly as configured.",
+          "- Over the budget, every system that asks for more than 10 particles is reduced by the same factor, so that the scene holds about 5000. Both rates and bursts are scaled down, but a burst always emits at least one particle.",
+          "- Systems that ask for 10 particles or fewer emit in full, unless they fill the budget on their own.",
+        ].join("\n"),
+        "The budget can change, so don't tune a scene to the exact number. Plan your scenes accordingly:",
+      ].join("\n\n"),
+    ],
+    [
+      "- Use `active` or `playbackState` to disable systems that are off-screen or out of range.",
+      [
+        "- Turn off systems that are off-screen or out of range with `active: false` or `PS_STOPPED`. A paused system (`PS_PAUSED`) still counts in full against the budget, even if it shows few or no particles.",
+        "- Go easy on large particles close to the camera. On a weak GPU they cost far more than the same number of small ones.",
+      ].join("\n"),
+    ],
+    [
+      "The engine caps the number of maximum particles that are rendered at any given time to 1000. If you're emitting more particles than that, you may not be seeing all of them.",
+      "Other explorers have their own limits. The Unity explorer lowers emission rates once more than 1000 particles are alive in the scene. For the mobile app, see [Lights and particles](/docs/creator/build-for-mobile/develop/optimize-performance/#lights-and-particles).",
+    ],
+  ],
+  // Hosted lifecycle logs, persistent quotas and pod metrics are specific to Scene Insights on ONE.
   [sceneInsights]: [
+    [
+      "`executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.",
+      "`executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.\n\nWhen lifecycle logging is enabled, use `npx sdk-commands scene-insights logs --source engine --query \"[scene controller]\"` to find pod starts, stops, redeployments and failures. A restart summary includes the restart count and the latest known cause, such as a memory limit. The first report can include restarts from before logging was enabled. Several restarts can share one summary. A node drain, eviction or manual deletion can remove a pod before the controller sees its final state. Delivery failures and quota limits can also leave gaps.",
+    ],
+    [
+      "| Daily scene log quota | Soft cap of 500,000 lines or 128 MiB per server process; resets at 00:00 UTC |",
+      "| Daily scene log quota | Where enabled, 500,000 lines, 128 MiB of log text and 128 MiB of metadata per scene, resetting at 00:00 UTC |",
+    ],
+    [
+      "Daily quota counters are kept in memory. A server-process restart or a scene moving to another replica also resets its counters, so the daily quota is an approximate cap across such changes.",
+      "On deployments with collector quotas, usage follows the scene across restarts and redeployments. Where controller logging is enabled, its records count toward the same daily limits. Reaching any limit can prevent further logs from being stored.",
+    ],
+    [
+      "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Engine warning messages report drops and quota resets. Reaching the daily quota stops additional log persistence until the reset; the scene keeps running. Reduce repeated per-frame logging so useful messages fit within the budget.",
+      "Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Check the engine logs for `Rate limit: dropped` warnings to see how many lines and bytes the supervisor discarded. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.",
+    ],
     [
       "npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json",
       [

@@ -249,12 +249,15 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('console.closeWindow', async () => consoleWindow.closeConsoleWindow());
   handle('console.isWindowOpen', async () => consoleWindow.isConsoleWindowOpen());
   handle('console.mirrorPush', (_event, state) => consoleWindow.pushMirrorState(state));
+  handle('console.pushSceneLogs', (_event, output) => consoleWindow.pushSceneLogs(output));
+  handle('console.getSceneLogs', async () => consoleWindow.getSceneLogs());
   // optimizer (model/texture optimization)
   handle('optimizer.scan', (_event, path) => optimizer.scan(path));
   handle('optimizer.run', (_event, path, options) => optimizer.run(path, options));
   handle('optimizer.revert', (_event, path) => optimizer.revert(path));
   handle('optimizer.tools', () => optimizer.tools());
   handle('optimizer.installTools', (_event, path) => optimizer.installTools(path));
+  handle('optimizer.resizeTextures', (_event, textures) => optimizer.resizeTextures(textures));
   // session recorder (Record button: speech + editor actions for the AI assistant)
   handle('recording.start', (event, path, title, language) =>
     recording.start(event.sender, path, title, language),

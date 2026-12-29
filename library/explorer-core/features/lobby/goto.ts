@@ -70,6 +70,11 @@ export function worldOfRealm(realm: string): string | null {
   return WORLD.test(name) ? name.toLowerCase() : null
 }
 
+/** The address first: a worlds server may give a world's realm a name that is not the world's. */
+export function worldOfRealmReport(baseUrl: string, name: string): string | null {
+  return worldOfRealm(baseUrl) ?? worldOfRealm(name)
+}
+
 /** Whether a teleport may land on this parcel of Genesis City: on its terrain, which reaches past
  *  the city's parcels. */
 export function isGenesisTerrainParcel(x: number, y: number): boolean {

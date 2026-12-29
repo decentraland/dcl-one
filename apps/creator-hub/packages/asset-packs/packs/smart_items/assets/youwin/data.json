@@ -14,5 +14,6 @@
     "win screen"
   ],
   "description": "3D text that can be displayed when a player wins a game. Invisible until triggered.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 2
 }

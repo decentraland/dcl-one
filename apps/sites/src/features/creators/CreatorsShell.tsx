@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react'
-import { sectionField } from '@dcl/one-ui'
+import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react'
+import { sectionField, SitesLocaleContext } from '@dcl/one-ui'
 import SitesLayout from '../components/chrome/SitesLayout'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { MaintenancePage } from './components/MaintenancePage'
@@ -12,6 +12,7 @@ import { useWallet } from './store/wallet'
 import { setTrackContext } from '@/data/lib/creators/analytics'
 import { nodeEnvUnknown } from '@/data/lib/creators/config'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
+import { TranslationProvider } from '@/data/lib/creators/intl'
 import NotFoundPage from '../not-found/NotFoundPage'
 import './styles/index.css'
 import styles from './CreatorsShell.module.css'
@@ -53,6 +54,7 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
     () => true,
     () => false
   )
+  const locale = useContext(SitesLocaleContext)?.locale
   const maintenance = useFeatureFlag(FeatureFlag.MAINTENANCE)
   const livePreview = useFeatureFlag(FeatureFlag.BLENDER_LIVE_PREVIEW, { enabled: page === 'livePreview' })
   useFailureReports()
@@ -79,12 +81,21 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   const body = (
     <div className={`${styles.root} ${sectionField}`} data-creators data-fullscreen={fullscreen || undefined}>
       {!fullscreen && <SubNav />}
-      <main className={styles.page}>
-        <ErrorBoundary>
-          <Suspense fallback={<Loading />}>{content}</Suspense>
-        </ErrorBoundary>
-      </main>
-      <Toasts />
+      <TranslationProvider
+        locale={locale}
+        fallback={
+          <main className={styles.page}>
+            <Loading />
+          </main>
+        }
+      >
+        <main className={styles.page}>
+          <ErrorBoundary>
+            <Suspense fallback={<Loading />}>{content}</Suspense>
+          </ErrorBoundary>
+        </main>
+        <Toasts />
+      </TranslationProvider>
     </div>
   )
 

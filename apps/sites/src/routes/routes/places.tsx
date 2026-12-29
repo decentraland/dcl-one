@@ -4,6 +4,8 @@ import { useNavigate, useSearchParams, useRouteLoaderData } from "react-router";
 
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 import {
+  Alert,
+  Button,
   ExploreBand,
   type ExploreBandLabels,
   JumpInModal,
@@ -34,6 +36,7 @@ import {
   browsePlacesQuery,
   CATEGORY_OPTIONS,
   effectiveSearch,
+  liveFeedFrom,
   liveFeedQuery,
   LIVE_NOW_LIMIT,
   liveMinUsersFrom,
@@ -52,9 +55,11 @@ import { PlaceCardActions, type ActionNotice } from "@/features/places/PlaceCard
 import { PLACES_PAGE_VIEW } from "@/features/places/page-view";
 import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators, usePlacesHydrated } from "@/features/places/hooks";
 
+import { includeQuietScenes } from "../lib/live-min-users";
 import { PLACES_SECTION, destinationMeta, parcelCard, sectionCard, worldCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/places";
+import styles from "./places.module.css";
 
 const STORY: StoryId = "misc/browse-places";
 const SEARCH_DEBOUNCE_MS = 300;
@@ -104,6 +109,8 @@ const COPY = {
   signIn: "Sign In",
   error: "Something went wrong loading places.",
   retry: "Retry",
+  refreshFailed: "Couldn't refresh this list",
+  outOfDate: "What you see may be out of date.",
   loading: "Loading places…",
   loadingMore: "Loading more places…",
   loadMore: "Load more places",
@@ -180,15 +187,22 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       isUnread(answer) ? null : liveMinUsersFrom((flag) => remoteFlagOn(answer, flag), (flag) => remoteFlagVariantIn(answer, flag)),
     () => null,
   );
+  // A grid of every place starts with Live Now's rows, so one read serves both.
+  const everyPlace = view.section === "all" && view.category === "all" && !view.search;
   const reads = Promise.all([
     selectedPlace(request),
     view.section === "all"
-      ? client.fetchInfiniteQuery(browsePlacesQuery(view)).catch(() => {
-          // A visitor who left aborted the read: that is not an outage.
-          if (!request.signal.aborted) unavailable = true;
-        })
+      ? client.fetchInfiniteQuery(browsePlacesQuery(view)).then(
+          ({ pages }) => {
+            if (everyPlace) client.setQueryData(liveFeedQuery().queryKey, liveFeedFrom(pages[0]!));
+          },
+          () => {
+            // A visitor who left aborted the read: that is not an outage.
+            if (!request.signal.aborted) unavailable = true;
+          },
+        )
       : undefined,
-    showsLive(view) ? client.prefetchQuery(liveFeedQuery()) : undefined,
+    showsLive(view) && !everyPlace ? client.prefetchQuery(liveFeedQuery()) : undefined,
   ]);
   // The query functions read their own signal; cancelling the queries aborts it, and so the upstream reads.
   const cancel = () => void client.cancelQueries();
@@ -266,7 +280,7 @@ type ExplorerProps = { loaderSid?: string; loaderPlatform?: DetectedPlatform; un
 function CardDetail(props: Pick<ComponentProps<typeof JumpInModal>, "place" | "onClose" | "onJumpIn">) {
   const { identity, isConnected } = useAuth();
   const viewer = usePlaceDetailViewer(isConnected ? identity : null, props.place.id);
-  return <JumpInModal {...props} labels={MODAL_LABELS} viewerActions={viewer} />;
+  return <JumpInModal {...props} showMobileBackLabel labels={MODAL_LABELS} viewerActions={viewer} />;
 }
 
 function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }: ExplorerProps) {
@@ -301,7 +315,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (heldKey !== null && heldKey !== viewKey) setHeldKey(null);
   }, [heldKey, viewKey]);
   const browse = useBrowsePlaces({ category: view.category, search: view.search }, view.section === "all" && !held);
-  const live = useLiveRail(showsLive(view), liveMinUsers);
+  const live = useLiveRail(showsLive(view), includeQuietScenes(params) ? 0 : liveMinUsers);
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
@@ -315,8 +329,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const sectionRows = view.section === "all" ? exploreRows : member.rows;
   const visible = useMemo(() => [...liveRail, ...sectionRows], [liveRail, sectionRows]);
   const creatorGroups = useMemo(
-    () => [liveRail, ...(view.section === "all" ? browse.pageRows : [member.rows])],
-    [liveRail, view.section, browse.pageRows, member.rows],
+    () => [liveRail, ...(view.section === "all" ? browse.pageRows : member.pageRows)],
+    [liveRail, view.section, browse.pageRows, member.pageRows],
   );
   const profiles = usePlaceCreators(creatorGroups);
 
@@ -402,7 +416,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const place = places.get(card.id);
-    const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
+    const inPlace = opens === "modal" || (opens === "busy-navigates" && place?.user_count === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
     else void navigate(card.href, { state: { fromPlaces: true } });
   };
@@ -522,11 +536,44 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
         />
       );
     }
-    if (member.isError) {
+    if (member.isError && !member.data) {
       return <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void member.refetch() }} />;
     }
     if (member.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={label} />;
-    if (!sectionCards.length) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
-    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
+    const refresh = { label: COPY.retry, onClick: () => void member.refetch() };
+    const refreshNotice = member.refreshFailed ? (
+      <Alert className={styles.notice} tone="warning" title={COPY.refreshFailed} control={<Button size="sm" variant="secondary" onClick={refresh.onClick}>{refresh.label}</Button>}>
+        {COPY.outOfDate}
+      </Alert>
+    ) : null;
+    if (!sectionCards.length && !member.hasNextPage) {
+      return (
+        <>
+          {refreshNotice}
+          <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />
+        </>
+      );
+    }
+    return (
+      <>
+        {refreshNotice}
+        <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />
+        {member.refreshFailed && member.hasNextPage ? (
+          // The next page starts where the pages shown end, and only a refresh tells where that is.
+          <PlacesMessage message={COPY.error} action={refresh} />
+        ) : member.isFetchNextPageError ? (
+          <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void member.fetchNextPage() }} />
+        ) : (
+          <LoadMore
+            hasMore={member.hasNextPage}
+            // Not while the pages are read again, as after a place is taken out: the next one starts where they end.
+            loading={member.hasNextPage && member.isFetching}
+            onLoadMore={() => void member.fetchNextPage()}
+            loadingLabel={COPY.loadingMore}
+            loadMoreLabel={COPY.loadMore}
+          />
+        )}
+      </>
+    );
   }
 }

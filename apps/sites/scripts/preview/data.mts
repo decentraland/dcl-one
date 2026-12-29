@@ -6,8 +6,11 @@ import type { RouteTable } from "./routes.ts";
 
 // The node a preview talks to: every path this site does not serve goes there.
 export const DEFAULT_BACKEND = "https://dcl.dev";
+// Keep these and explorer-ci-sections.sh in sync with PUBLIC_PULSE_SERVER and PUBLIC_ABGEN_CDN on dcl.dev Sites.
+const DEFAULT_BACKEND_PULSE_SERVER = "dcl-one-poc-rt.decentraland.zone";
+const DEFAULT_BACKEND_ABGEN_CDN = "https://abgen-cdn.decentraland.org/dcl-dev";
 
-export type PreviewData = RouteTable & { docs: Record<string, string> };
+export type PreviewData = RouteTable & { pulseServer: string; abgenCdn: string; docs: Record<string, string> };
 
 function walk(dir: string, keep: (name: string) => boolean, prefix = ""): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -21,6 +24,8 @@ export function previewData(app: string, backend = DEFAULT_BACKEND): PreviewData
   const docs = path.join(app, "content/docs");
   return {
     backend,
+    pulseServer: backend === DEFAULT_BACKEND ? DEFAULT_BACKEND_PULSE_SERVER : "",
+    abgenCdn: backend === DEFAULT_BACKEND ? DEFAULT_BACKEND_ABGEN_CDN : "",
     files: walk(path.join(app, "build/client"), () => true).map((name) => `/${name}`).sort(),
     copied: walk(path.join(app, "public"), () => true).map((name) => `/${name}`).sort(),
     apiRoutes: sitesApiRoutes(path.join(app, "src/routes/routes")),

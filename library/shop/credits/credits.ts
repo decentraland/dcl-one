@@ -78,9 +78,8 @@ export function cardRefusal(e: unknown): Exclude<CardPurchases, "open"> | null {
 }
 
 /**
- * How long a surface waits for the card switch's read before it lets a pack be bought anyway (/play's question to the
- * app, the Shop's Buy): a read that is slow answers `open`, as a failed one does, and the node refuses a payment itself
- * while the switch is off. Well under the app's 10 s for a shell request.
+ * How long the Shop's Buy waits for the card switch's read before it lets a pack be bought anyway: a read that is slow
+ * answers `open`, as a failed one does, and the node refuses a payment itself while the switch is off.
  */
 export const CARD_READ_BOUND_MS = 5_000;
 
@@ -169,10 +168,11 @@ export type SignedSession = { walletKind: "web3" | "web2" };
 /** Keep the existing source on the wire for nodes that predate the optional surface detail. */
 export type CreditSurface = "website" | "client" | "mobile" | "in_world";
 
-export function creditOrigin(surface: CreditSurface) {
-  if (surface === "mobile") return { source: "website", shopSurface: surface } as const;
-  if (surface === "in_world") return { source: "client", shopSurface: surface } as const;
-  return { source: surface } as const;
+export function creditOrigin(surface: CreditSurface, shopCheckout?: CreditLineRequest["shopCheckout"]) {
+  const checkout = shopCheckout ? { shopCheckout } : {};
+  if (surface === "mobile") return { source: "website", shopSurface: surface, ...checkout } as const;
+  if (surface === "in_world") return { source: "client", shopSurface: surface, ...checkout } as const;
+  return { source: surface, ...checkout } as const;
 }
 
 /**
@@ -196,12 +196,13 @@ export async function authorizeUsdCreditGroup(
    * refused before anything is signed.
    */
   named?: NamedAuthorization,
+  shopCheckout?: CreditLineRequest["shopCheckout"],
 ): Promise<CreditBatchAuthorization> {
   assertReviewLive(review);
   if (named) assertOperationId(named.operationId);
   const beforeSend = named ? lastCheck(named, review) : undefined;
   return client.authorizations.authorizeGroup(
-    { items: lines, ...creditOrigin(source), ...(named ? { operationId: named.operationId } : {}) },
+    { items: lines, ...creditOrigin(source, shopCheckout), ...(named ? { operationId: named.operationId } : {}) },
     { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
   );
 }
@@ -242,6 +243,7 @@ export async function authorizeUsdCredit(
     creditsCents?: number;
     session?: SignedSession;
     source?: CreditSurface;
+    shopCheckout?: CreditLineRequest["shopCheckout"];
     /** The purchase the request names, and the caller's last check before it is sent (authorizeUsdCreditGroup's `named`). */
     named?: NamedAuthorization;
   } = {},
@@ -259,7 +261,7 @@ export async function authorizeUsdCredit(
     ...(opts.item ?? {}),
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
     ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
-    ...creditOrigin(opts.source ?? "website"),
+    ...creditOrigin(opts.source ?? "website", opts.shopCheckout),
     ...(opts.named ? { operationId: opts.named.operationId } : {}),
   }, signed);
 }
@@ -339,19 +341,18 @@ export async function fetchUserPurchases(
 }
 
 /**
- * Pack-order statuses accepted by Shop. In order status reads, Catalyst uses `processing`
- * for unsettled orders, including unpaid ones. `initiated` remains payable. A provider returning
- * `crediting` has confirmed payment and is still granting Credits. `credited`, `failed`, and
- * `abandoned` end the order.
+ * An order's status in the buyer's list. `initiated`: no payment recorded, its checkout may still be open. `processing`: the
+ * payment is on its way. `crediting`: paid, a provider is still granting the Credits. `reversed`: the payment went back, by a
+ * refund or a dispute, whole or in part. The read of one order (`pollCreditGrant`) says `processing` for an unpaid one too.
  */
-export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "failed" | "abandoned";
+export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "reversed" | "partially_reversed" | "failed" | "abandoned";
 
 export type CreditOrder = { id: string; credits: number; usdCents: number; status: CreditOrderStatus; createdAt: number };
 
 /** A seller payout row the credit-orders endpoint may carry; the unified Shop pays no resale proceeds in credits, so it is only read. */
 export type Payout = { txHash?: string; credits?: number; status?: string; availableAt?: number };
 
-const ORDER_STATUSES: readonly CreditOrderStatus[] = ["initiated", "processing", "crediting", "credited", "failed", "abandoned"];
+const ORDER_STATUSES: readonly CreditOrderStatus[] = ["initiated", "processing", "crediting", "credited", "reversed", "partially_reversed", "failed", "abandoned"];
 
 export function decodeCreditOrder(v: unknown): CreditOrder | null {
   const o = obj(v);
@@ -361,34 +362,33 @@ export function decodeCreditOrder(v: unknown): CreditOrder | null {
 }
 
 /** A credit order's status in the Activity pill's vocabulary. */
-export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING" | "UNFINISHED" | "FAILED" {
+export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING" | "UNFINISHED" | "FAILED" | "REVERSED" | "PARTLY_REVERSED" {
   if (status === "credited") return "SETTLED";
+  if (status === "reversed") return "REVERSED";
+  if (status === "partially_reversed") return "PARTLY_REVERSED";
   if (status === "failed" || status === "abandoned") return "FAILED";
   if (status === "initiated") return "UNFINISHED";
   return "PENDING";
 }
 
-/** The buyer's pack orders, newest first. Never throws: an unavailable endpoint reads as no orders. */
+/** The buyer's pack orders, newest first. Throws when they can't be read: that is not the same as having none. */
 export async function fetchUserCreditOrders(
   address: string,
   opts: { first?: number; skip?: number } = {},
   client: ShopClient,
-): Promise<{ items: CreditOrder[]; total: number; payouts: Payout[] }> {
-  try {
-    const json =
-      obj(
-        await client.credits.creditOrders<unknown>(address, {
-          ...(opts.first != null ? { limit: opts.first } : {}),
-          ...(opts.skip != null ? { offset: opts.skip } : {}),
-        }),
-      ) ?? {};
-    const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
-    const earnings = obj(json.earnings);
-    const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
-    return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
-  } catch {
-    return { items: [], total: 0, payouts: [] };
-  }
+): Promise<{ items: CreditOrder[]; total: number; returned: number; payouts: Payout[] }> {
+  const json =
+    obj(
+      await client.credits.creditOrders<unknown>(address, {
+        ...(opts.first != null ? { limit: opts.first } : {}),
+        ...(opts.skip != null ? { offset: opts.skip } : {}),
+      }),
+    ) ?? {};
+  const rows = Array.isArray(json.orders) ? json.orders : [];
+  const items = rows.map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
+  const earnings = obj(json.earnings);
+  const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), returned: rows.length, payouts };
 }
 
 /** The buyer walked away from a pack checkout. Best-effort and silent: the server expires it anyway. */
@@ -400,8 +400,8 @@ export async function cancelCreditOrder(orderId: string, client: ShopClient): Pr
   }
 }
 
-/** Four different things to SAY about reopening a checkout, never collapsed into one. */
-export type ResumeResult = { kind: "url"; url: string } | { kind: "expired" } | { kind: "paid" } | { kind: "unavailable" };
+/** Six different things to SAY about reopening a checkout, never collapsed into one. */
+export type ResumeResult = { kind: "url"; url: string } | { kind: "expired" } | { kind: "paid" } | { kind: "processing" } | { kind: "failed" } | { kind: "unavailable" };
 
 /** Reopen a pack checkout the buyer left, or say why it cannot be (the 409 body carries the order's status). */
 export async function resumeCreditOrder(orderId: string, client: ShopClient): Promise<ResumeResult> {
@@ -412,9 +412,10 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
     if (!isShopApiError(e) || (e as ShopApiError).status !== 409) return { kind: "unavailable" };
     const status = obj((e as ShopApiError).body)?.status;
     if (status === "crediting" || status === "credited") return { kind: "paid" };
-    // A provider can complete the checkout while its payment is still processing.
-    if (status === "processing") return { kind: "unavailable" };
-    return typeof status === "string" && status ? { kind: "expired" } : { kind: "unavailable" };
+    // The checkout is complete, and its payment not confirmed yet.
+    if (status === "processing") return { kind: "processing" };
+    if (status === "failed") return { kind: "failed" };
+    return status === "abandoned" ? { kind: "expired" } : { kind: "unavailable" };
   }
 }
 

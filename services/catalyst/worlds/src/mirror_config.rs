@@ -33,9 +33,6 @@ pub struct MirrorSettings {
     /// `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS`: a read-through fill also accepts a scene
     /// signed by a deployer the upstream lists as granted ([`Signatures::upstream_grant`]).
     pub trust_upstream_grants: bool,
-    /// `WORLDS_CONTENT_MIRROR_ENABLED`: the periodic pass runs. Off, the source only serves
-    /// the read-through ([`crate::WorldsState::fill_world`]): a world is mirrored when read.
-    pub scheduled: bool,
 }
 
 fn origin_of(url: &url::Url) -> Option<String> {
@@ -57,19 +54,14 @@ fn parse_names(names: &str) -> Vec<String> {
 }
 
 impl MirrorSettings {
-    /// The mirror `serve` runs: the periodic pass with `WORLDS_CONTENT_MIRROR_ENABLED`, else
-    /// the read-through alone when `READ_THROUGH_ENABLED` and a `WORLDS_CONTENT_MIRROR_SOURCE`
-    /// are set (worlds are mirrored one at a time as they are read, none crawled); `None`
-    /// otherwise.
+    /// Only explicitly enabled read-through may fetch a world on a request.
     pub fn from_config(
         config: &crate::config::Config,
         own_urls: &[String],
     ) -> Result<Option<Self>> {
         let worlds = &config.worlds_content;
-        let scheduled = worlds.worlds_content_mirror_enabled;
-        if !scheduled
-            && !(config.content.read_through_enabled
-                && !worlds.worlds_content_mirror_source.trim().is_empty())
+        if !config.content.read_through_enabled
+            || worlds.worlds_content_mirror_source.trim().is_empty()
         {
             return Ok(None);
         }
@@ -83,7 +75,6 @@ impl MirrorSettings {
             &worlds.worlds_content_mirror_names,
         )
         .context("WORLDS_CONTENT_MIRROR_* configuration")?;
-        settings.scheduled = scheduled;
         settings.scheduled_names = parse_names(&worlds.worlds_content_mirror_scheduled_names);
         settings.public_only = worlds.worlds_content_mirror_public_only;
         settings.trust_upstream_grants = worlds.worlds_read_through_trust_upstream_grants;
@@ -185,7 +176,6 @@ impl MirrorSettings {
             own_origins,
             allow_private_source,
             trust_upstream_grants: false,
-            scheduled: true,
         })
     }
 
@@ -210,14 +200,6 @@ impl MirrorSettings {
 
     pub fn allows_private_source(&self) -> bool {
         self.allow_private_source
-    }
-
-    /// Tests only: the read-through alone, as `from_config` builds it without
-    /// `WORLDS_CONTENT_MIRROR_ENABLED`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn read_through_only(mut self) -> Self {
-        self.scheduled = false;
-        self
     }
 
     /// Tests only: `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS`.

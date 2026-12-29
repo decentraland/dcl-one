@@ -181,6 +181,16 @@ describe('system-action menu shortcuts', () => {
     expect(h.session().gallery.open).toBe(false) // next press falls through to the panel
   })
 
+  it('a leaf layer that ends on another action (a chat held after its menu) lets the next Cancel reach the panel that action opened', async () => {
+    const h = await world()
+    const end = (): void => unregister()
+    const unregister = registerCancelLayer(end, end)
+    act(() => h.driver.emit(action('Map')))
+    expect(h.session().map.open).toBe(true)
+    act(() => h.driver.emit(action('Cancel')))
+    expect(h.session().map.open).toBe(false)
+  })
+
   it("a popup wins over a registered leaf layer (it renders on top of everything)", async () => {
     const h = await world()
     render(<PopupHost />)

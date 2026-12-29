@@ -1,5 +1,6 @@
 // from: decentraland-transactions@3.3.0:src/contracts/{bid,bidV2,rentals,manaToken,collectionStore,creditsManager,offChainMarketplace,offChainMarketplaceV2,offChainMarketplaceV3,couponManagerV2,couponManagerV3,erc721CollectionV2,marketplaceV2}.ts
 //       (the version shop@94584a5c's app/package-lock.json resolves), cross-checked with docs/shop/CONTRACTS.md "Addresses"
+import { previousManagerAddresses } from "./selection";
 import { evmAddress, type EvmAddress } from "../../model/address";
 import { CHAIN, type ChainId } from "../../model/chain";
 
@@ -10,7 +11,7 @@ export type ContractInfo = {
   chainId: ChainId;
   /** The contract's own name, its EIP-712 domain's: what a signature names, never changed for display. */
   name: string;
-  /** The name a person reads, where `name` is a technical one (one word, the network in it). */
+  /** The name a person reads after "the", where `name` is a technical one (one word, the network in it) or no contract's. */
   displayName?: string;
   version: string;
   metaTx: MetaTxStyle | null;
@@ -63,7 +64,7 @@ const market = (chainId: ChainId, label: string, address: string, name: string, 
 const POLYGON: ChainContracts = {
   chainId: CHAIN.POLYGON,
   mana: c(CHAIN.POLYGON, "MANAToken", "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", "(PoS) Decentraland MANA", "1", "functionSignature"),
-  creditsManager: c(CHAIN.POLYGON, "CreditsManager", "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5", "Decentraland Credits", "1.0.0", "functionData"),
+  creditsManager: { ...c(CHAIN.POLYGON, "CreditsManager", "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5", "Decentraland Credits", "1.0.0", "functionData"), displayName: "Decentraland Credits contract" },
   collectionStore: c(
     CHAIN.POLYGON,
     "CollectionStore",
@@ -86,7 +87,7 @@ const POLYGON: ChainContracts = {
 const AMOY: ChainContracts = {
   chainId: CHAIN.AMOY,
   mana: c(CHAIN.AMOY, "MANAToken", "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0", "Decentraland MANA(PoS)", "1", "functionSignature"),
-  creditsManager: c(CHAIN.AMOY, "CreditsManager", "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3", "Decentraland Credits", "1.0.0", "functionData"),
+  creditsManager: { ...c(CHAIN.AMOY, "CreditsManager", "0x8052a560e6e6ac86eeb7e711a4497f639b322fb3", "Decentraland Credits", "1.0.0", "functionData"), displayName: "Decentraland Credits contract" },
   collectionStore: c(
     CHAIN.AMOY,
     "CollectionStore",
@@ -153,9 +154,10 @@ export const COLLECTION_V2_DOMAIN = { name: "Decentraland Collection", version: 
 export function createShopContracts(
   configuredCreditsManager: (chainId: ChainId) => string | null,
   listedNameRoute: (chainId: ChainId) => NameRoute | null = (chainId) => BOOK[chainId]?.nameRoute ?? null,
+  buildCreditsManager: (chainId: ChainId) => string | null = () => null,
 ) {
   /**
-   * A chain's contracts. The CreditsManager is the deployment's own when the build names one for this chain
+   * A chain's contracts. The CreditsManager is the deployment's own when configured for this chain
    * (`configuredCreditsManager`; same contract, so same EIP-712 domain): it is the manager the server signs
    * credits for, the only one a credit may be spent through, and so the spender of a combined purchase's MANA.
    */
@@ -168,15 +170,14 @@ export function createShopContracts(
     return { ...book, creditsManager: { ...book.creditsManager, address: evmAddress(manager) } };
   }
 
-  /**
-   * The chain's registry CreditsManager when the build names another one: listed so approvals made to it
-   * still show their spender and can be revoked, never spent through.
-   */
-  function replacedCreditsManager(chainId: ChainId): ContractInfo | null {
-    const registry = BOOK[chainId]?.creditsManager ?? null;
-    const current = chainContracts(chainId)?.creditsManager ?? null;
-    if (!registry || !current || current.address === registry.address) return null;
-    return { ...registry, label: `${registry.label} (previous)` };
+  /** Include displaced build and registry managers so that any outstanding allowances can be revoked. */
+  function replacedCreditsManagers(chainId: ChainId): ContractInfo[] {
+    const registry = BOOK[chainId]?.creditsManager;
+    const current = chainContracts(chainId)?.creditsManager;
+    if (!registry || !current) return [];
+    return previousManagerAddresses(registry.address, buildCreditsManager(chainId), current.address).map((address) => ({
+      ...registry, address: evmAddress(address), label: `${registry.label} (previous)`,
+    }));
   }
 
   function requireContracts(chainId: ChainId): ChainContracts {
@@ -190,7 +191,7 @@ export function createShopContracts(
       [
         b.mana,
         b.creditsManager,
-        replacedCreditsManager(b.chainId),
+        ...replacedCreditsManagers(b.chainId),
         b.collectionStore,
         b.legacyMarketplace,
         b.bids,
@@ -205,5 +206,5 @@ export function createShopContracts(
     return allContracts().find((x) => x.chainId === chainId && x.address === lower) ?? null;
   }
 
-  return { chainContracts, replacedCreditsManager, requireContracts, allContracts, contractAt };
+  return { chainContracts, replacedCreditsManagers, requireContracts, allContracts, contractAt };
 }

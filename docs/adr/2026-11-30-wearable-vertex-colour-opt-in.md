@@ -29,7 +29,7 @@ Nothing in the glb tells the two apart, so the wearable has to say which it is.
 
 **An absent flag is off, for the wearables published before the field existed.** Each of them
 lacks it and draws as it did. This is compatibility for that content, not the default for new
-wearables: the creator tools are to set `data.useVertexColor: true` on every new wearable, so a
+wearables: the creator tools set `data.useVertexColor: true` on every new wearable, so a
 new wearable draws its `COLOR_0` as the glTF specification says unless its creator turns the
 flag off.
 
@@ -53,6 +53,20 @@ synced from another content server is therefore not asked: refusing it would lea
 without an entity its peers serve. Metadata is stored and served as deployed, so the flag
 reaches clients unchanged.
 
+**The creator tools write the flag.** The item editor sets `data.useVertexColor: true` on every
+wearable it creates (`buildItem`, `apps/sites/src/data/lib/creators/itemFactory.ts`), unless the
+zip's `wearable.json` carries a `data.useVertexColor`: it takes a boolean and writes `false` for a
+`null`. Its Options section has a switch for it. An item saved without the flag, or with a `null`
+one, shows the switch off and keeps its metadata as it is until its creator turns the switch on, so
+saving another edit of such an item changes nothing for the flag (`applyDraftToItem`,
+`itemDraft.ts`). The editor's previews, the thumbnail
+editor included, draw the item with the flag it has. The builder API keeps the key when it is a
+boolean or `null`, refuses another type with 400, and hashes it after `outlineCompatible`
+(`services/catalyst/builder/src/items/schema.rs`, `hash.rs`); the editor's entity builder
+(`buildWearableData`, `catalystEntity.ts`) writes it at the same place, and a test on each side
+pins the same hash. The SDK preview server (`serveWearable` in `@dcl/sdk-commands`) carries a
+boolean `data.useVertexColor` from `wearable.json`.
+
 **A value that is not a boolean is off.** A synced wearable can carry one, so the Explorer reads
 a string, a number or any other value as an absent flag and loads the wearable.
 
@@ -63,19 +77,14 @@ a string, a number or any other value as an absent flag and loads the wearable.
   before the item is approved; setting it on an approved item changes its hash.
 - A wearable that sets the flag draws with vertex colours only in a client that reads it. The
   Unity client and the web previews that do not use the Explorer's crates do not read it.
+- A new wearable whose export left a `COLOR_0` it does not mean draws it in the Explorer and in
+  the editor's preview and automatic thumbnail, where its creator sees it before publishing and
+  can turn the flag off. The editor's Unity fallback preview does not read the flag.
 - A mesh either keeps `COLOR_0` or loses it for the life of the asset; nothing is decided per
   avatar or per frame.
 
 ## Not yet supported
 
-- The creator tools do not write the flag. The item editor builds an entity's `data` from a
-  fixed list of keys (`buildWearableData`, `apps/sites/src/data/lib/creators/catalystEntity.ts`)
-  and leaves it out; its `wearable.json` import accepts `data.useVertexColor` and does not carry
-  it over. When the editor writes it, it sets `true` on every new wearable and leaves an
-  existing item's metadata as it is, so that the content hashes of existing items do not change.
-  Until then no new wearable carries the flag, and each draws without `COLOR_0`.
-- The SDK preview server (`serveWearable` in `@dcl/sdk-commands`) rebuilds `data` and drops the
-  flag.
 - `@dcl/schemas` does not declare the field.
 - The contributor documentation of the wearable entity (`/docs`, vendored from the
   `decentraland/docs` repository) does not list it.

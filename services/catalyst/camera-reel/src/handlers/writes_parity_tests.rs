@@ -150,6 +150,40 @@ async fn upload_requires_metadata_address_to_be_the_signer_in_any_case() {
 }
 
 #[tokio::test]
+async fn uploads_publish_to_the_outbox_without_a_seasonal_wakeup() {
+    let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let (state, dir) = state(pool).await;
+    let address = "0x0000000000000000000000000000000000000001";
+    let response = finalize_upload(
+        &state,
+        address,
+        png(),
+        Some("image/png".into()),
+        Some("shot.png"),
+        metadata(address, None),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    crate::jobs::assert_no_hint(state.db.pool(), &mut listener, "photo_taken").await;
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM camera_reel.photo_events WHERE kind='photo-taken'",
+    )
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, 1);
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
 async fn uploaded_screen_rect_survives_database_roundtrip_and_metadata_response() {
     let Some(pool) = catalyst_db::scratch::pool(4).await else {
         return;
@@ -689,6 +723,19 @@ async fn invalid_image_names_never_reach_authority_or_redirect() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_store_fault_reading_an_image_answers_a_fixed_message() {
+    let fault = std::io::Error::other("open /srv/blobs/ab12/photo: Input/output error");
+    let response = image_read_error(StorageError::Io(fault)).into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["message"], "failed to read image");
+    assert!(!body.to_string().contains("/srv/blobs"), "{body}");
 }
 
 #[tokio::test]

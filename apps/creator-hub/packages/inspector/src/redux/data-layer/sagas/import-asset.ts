@@ -3,6 +3,7 @@ import type { ActionPattern } from 'redux-saga/effects';
 
 import type { IDataLayer, importAsset } from '..';
 import { ErrorType, error, getAssetCatalog, getDataLayerInterface } from '..';
+import { modelImported } from '../../app';
 import type { Empty } from '../../../lib/data-layer/remote-data-layer';
 
 function* processImportAsset(action: ReturnType<typeof importAsset>) {
@@ -10,6 +11,10 @@ function* processImportAsset(action: ReturnType<typeof importAsset>) {
   if (!dataLayer) return;
   try {
     const _response: Empty = yield call(dataLayer.importAsset, action.payload);
+
+    // Only once the file is written: before that, the one it replaces would be drawn.
+    const { model } = action.payload;
+    if (model) yield put(modelImported(model));
 
     // Refresh catalog after each import
     // takeLatest on getAssetCatalog ensures only the last one executes

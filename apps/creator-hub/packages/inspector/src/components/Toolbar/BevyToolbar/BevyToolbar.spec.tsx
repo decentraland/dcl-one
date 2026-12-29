@@ -14,6 +14,13 @@ const mocks = vi.hoisted(() => ({
   previewStarted: false,
   autosaveEnabled: true,
   renderer: {} as Record<string, unknown>,
+  deactivateTool: vi.fn(),
+  updateSelectedEntity: vi.fn(),
+}));
+
+vi.mock('../../../lib/tools/active', async importActual => ({
+  ...(await importActual<object>()),
+  deactivateTool: mocks.deactivateTool,
 }));
 
 vi.mock('../../../lib/logic/analytics', async importActual => ({
@@ -34,8 +41,13 @@ vi.mock('../../../redux/hooks', () => ({
     }),
 }));
 
+vi.mock('../../../hooks/sdk/useSelectedEntity', () => ({ useSelectedEntity: () => null }));
 vi.mock('../../../hooks/sdk/useSdk', () => ({
-  useSdk: () => ({ renderer: mocks.renderer, operations: {}, engine: {} }),
+  useSdk: () => ({
+    renderer: mocks.renderer,
+    operations: { updateSelectedEntity: mocks.updateSelectedEntity, dispatch: vi.fn() },
+    engine: { RootEntity: 0 },
+  }),
 }));
 
 vi.mock('../../../hooks/sdk/useInspectorUIState', () => ({
@@ -393,6 +405,21 @@ describe('BevyToolbar buttons', () => {
 
     it('should show no save button', () => {
       expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    });
+  });
+
+  describe('when Edit scene settings is clicked with an editor tool open', () => {
+    beforeEach(() => {
+      mocks.autosaveEnabled = true;
+      mocks.renderer = {};
+      mocks.deactivateTool.mockClear();
+      render(<BevyToolbar />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit scene settings' }));
+    });
+
+    it('should close the tool and select the scene, so its settings show', () => {
+      expect(mocks.deactivateTool).toHaveBeenCalled();
+      expect(mocks.updateSelectedEntity).toHaveBeenCalledWith(0, false);
     });
   });
 });

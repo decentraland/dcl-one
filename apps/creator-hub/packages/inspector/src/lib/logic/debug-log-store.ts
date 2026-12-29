@@ -1,6 +1,9 @@
-export type DebugLogEntry = { id: number; text: string };
+/** Who wrote a line: the preview process the host runs, or the scene played in the editor. */
+export type DebugLogSource = 'preview' | 'scene';
+export type DebugLogEntry = { id: number; text: string; source: DebugLogSource };
 
-const MAX_ENTRIES = 1000;
+/** Lines kept of each source, so a scene that logs every frame can't push out compile errors. */
+export const MAX_ENTRIES = 1000;
 
 let entries: DebugLogEntry[] = [];
 let nextId = 0;
@@ -12,18 +15,21 @@ function notify() {
   }
 }
 
-export function push(lines: string[]) {
+function dropOldest(all: DebugLogEntry[], source: DebugLogSource): DebugLogEntry[] {
+  let excess = all.filter(entry => entry.source === source).length - MAX_ENTRIES;
+  return excess > 0 ? all.filter(entry => entry.source !== source || excess-- <= 0) : all;
+}
+
+export function push(lines: string[], source: DebugLogSource = 'preview') {
   if (lines.length === 0) return;
-  const newEntries = lines.map(text => ({ id: nextId++, text }));
-  entries = entries.concat(newEntries);
-  if (entries.length > MAX_ENTRIES) {
-    entries = entries.slice(-MAX_ENTRIES);
-  }
+  const newEntries = lines.map(text => ({ id: nextId++, text, source }));
+  entries = dropOldest(entries.concat(newEntries), source);
   notify();
 }
 
-export function clear() {
-  entries = [];
+/** Removes the lines of one source, or all of them. */
+export function clear(source?: DebugLogSource) {
+  entries = source ? entries.filter(entry => entry.source !== source) : [];
   notify();
 }
 

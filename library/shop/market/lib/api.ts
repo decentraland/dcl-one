@@ -12,13 +12,17 @@ import type { Account } from "@catalyst-api/market/Account";
 import type { Bid } from "@catalyst-api/market/Bid";
 import type { BidsEnvelope } from "@catalyst-api/market/BidsEnvelope";
 import type { Collection } from "@catalyst-api/market/Collection";
+import type { Item } from "@catalyst-api/market/Item";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { Order } from "@catalyst-api/market/Order";
 import type { Owner } from "@catalyst-api/market/Owner";
 import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
+import { readPages, type PagesOptions } from "../../api/pages";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
+import { CATALOG_IDS_PER_READ, catalogRowsByIds } from "../../discovery/lib/catalogRows";
 import { type ShopClient } from "../../api/shop";
+import { isPolygon } from "../../model/chain";
 import { parseManaWei, type ManaWei } from "../../model/money";
 
 export type { Account, Bid, Collection, Order, Owner, Sale };
@@ -97,7 +101,7 @@ export function toMyAsset(r: NftResult): MyAsset {
 }
 
 export type MyAssetsSort = "newest" | "name" | "cheapest";
-export type MyAssetsCategory = "wearable" | "emote" | "ens" | "parcel" | "estate";
+export type MyAssetsCategory = "wearable" | "emote" | "ens";
 
 export type MyAssetsFilters = {
   category?: MyAssetsCategory;
@@ -278,14 +282,101 @@ export async function fetchOpenBidsOf(client: ShopClient, bidder: string, networ
   return bids;
 }
 
+/**
+ * The open bids of a list, `BIDS_COUNTED` at most, one page after another. A bid made meanwhile pushes another onto the
+ * next page: it is listed once. An on-chain bid's id doesn't name its network.
+ */
+async function openBids(client: ShopClient, of: { seller: string } | { bidder: string } | { contractAddress: string; tokenId: string }, pages: PagesOptions): Promise<Bid[]> {
+  const { rows } = await readPages(
+    async ({ first, skip }) => {
+      const { results, total } = bidsPage(await client.market.bids({ ...of, status: "open", limit: first, offset: skip }, { signal: pages.signal }));
+      return { data: results, total };
+    },
+    BIDS_COUNTED,
+    pages,
+  );
+  return [...new Map(rows.map((bid) => [`${bid.chainId}:${bid.id}`, bid])).values()];
+}
+
 /** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */
-export async function fetchBidsByAddress(client: ShopClient, address: string): Promise<{ received: Bid[]; made: Bid[] }> {
+export async function fetchBidsByAddress(client: ShopClient, address: string, pages: PagesOptions = {}): Promise<{ received: Bid[]; made: Bid[] }> {
   const owner = address.toLowerCase();
-  const [received, made] = await Promise.all([
-    client.market.bids({ seller: owner, status: "open", limit: 1000 }),
-    client.market.bids({ bidder: owner, status: "open", limit: 1000 }),
-  ]);
-  return { received: bidsPage(received).results, made: bidsPage(made).results };
+  const [received, made] = await Promise.all([openBids(client, { seller: owner }, pages), openBids(client, { bidder: owner }, pages)]);
+  return { received, made };
+}
+
+/** The open bids on a token. */
+export function fetchBidsOnToken(client: ShopClient, contractAddress: string, tokenId: string, pages: PagesOptions = {}): Promise<Bid[]> {
+  return openBids(client, { contractAddress: contractAddress.toLowerCase(), tokenId }, pages);
+}
+
+/** What a bid is on, for a list: its name, its picture, its rarity (none for LAND and NAMEs) and a token's number. */
+export type BidAsset = { name: string; image: string; rarity: string | null; category: string; issuedId: string | null };
+
+type BidTarget = Pick<Bid, "chainId" | "contractAddress" | "tokenId" | "itemId">;
+
+/** A bid's asset in `fetchBidAssets`' answer. The chain is part of it: two can hold the same contract and number. */
+export const bidAssetKey = (bid: BidTarget): string => `${bid.chainId}:${bid.tokenId ? "token" : "item"}:${assetId(bid)}`;
+
+/** The id the API gives an asset, which says no chain. */
+const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId || bid.itemId || ""}`;
+
+/** Tokens asked for at once: each one's id and contract take up to 190 characters of the address. */
+const TOKENS_PER_READ = 40;
+/** Reads under way at once: a hundred bids seldom take more. */
+const ASSET_READS_AT_ONCE = 8;
+
+/**
+ * The assets of a list of bids, with the items, Polygon's tokens and each Ethereum contract's tokens read apart
+ * (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is kept only under
+ * its own chain, kind, contract and number, and only if a bid is on it: one the server doesn't know, or answers for another
+ * chain, is left out. So are those of a read that fails twice, unless every read does.
+ */
+export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarget[]): Promise<Record<string, BidAsset>> {
+  const asked = new Set(bids.map(bidAssetKey));
+  const assets: Record<string, BidAsset> = {};
+  const keep = (of: BidTarget, asset: BidAsset) => {
+    const key = bidAssetKey(of);
+    if (asked.has(key)) assets[key] = asset;
+  };
+  const readItems = async (id: string[]) => {
+    for (const item of await catalogRowsByIds<Item>(client, id)) {
+      keep({ chainId: item.chainId, contractAddress: item.contractAddress, itemId: item.itemId }, { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null });
+    }
+  };
+  const readTokens = async (id: string[]) => {
+    const contractAddress = [...new Set(id.map((token) => token.slice(0, token.indexOf("-"))))];
+    // Room for two rows per id: Ethereum and Polygon contracts can share an address.
+    for (const { nft } of (await client.market.nfts({ id, contractAddress, first: id.length * 2 })).data) {
+      const data = nft.data as { wearable?: { rarity?: string }; emote?: { rarity?: string } };
+      keep({ chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId }, { name: nft.name, image: nft.image, rarity: data.wearable?.rarity ?? data.emote?.rarity ?? null, category: nft.category, issuedId: nft.issuedId });
+    }
+  };
+
+  const items = new Set<string>();
+  const tokens = new Map<string, Set<string>>();
+  for (const bid of bids) {
+    if (!bid.tokenId) {
+      items.add(assetId(bid));
+      continue;
+    }
+    const group = isPolygon(bid.chainId) ? "polygon" : bid.contractAddress.toLowerCase();
+    if (!tokens.has(group)) tokens.set(group, new Set());
+    tokens.get(group)!.add(assetId(bid));
+  }
+  // One request each, so that one that fails is asked again, and goes missing, alone.
+  const reads: (() => Promise<void>)[] = [];
+  const schedule = (all: Iterable<string>, size: number, read: (id: string[]) => Promise<void>) => {
+    const ids = [...all];
+    for (let i = 0; i < ids.length; i += size) reads.push(() => read(ids.slice(i, i + size)));
+  };
+  schedule(items, CATALOG_IDS_PER_READ, readItems);
+  for (const group of tokens.values()) schedule(group, TOKENS_PER_READ, readTokens);
+  const done: PromiseSettledResult<void>[] = [];
+  for (let i = 0; i < reads.length; i += ASSET_READS_AT_ONCE) done.push(...(await Promise.allSettled(reads.slice(i, i + ASSET_READS_AT_ONCE).map((read) => read().catch(read)))));
+  const failed = done.filter((read) => read.status === "rejected");
+  if (failed.length > 0 && failed.length === done.length) throw failed[0]!.reason;
+  return assets;
 }
 
 /**
@@ -318,9 +409,9 @@ export async function fetchLegacyOrders(client: ShopClient, filters: { contractA
 }
 
 /** An open order of `owner` by its id (an old link naming only `?order=`), or null when it is not open any more. */
-export async function fetchOpenOrderById(client: ShopClient, owner: string, id: string): Promise<Order | null> {
-  const res = await client.market.orders({ owner: owner.toLowerCase(), status: "open", first: 1000 });
-  return res.data.find((o) => o.id === id && !!o.tokenId) ?? null;
+export async function fetchOpenOrderById(client: ShopClient, owner: string, id: string, pages: PagesOptions = {}): Promise<Order | null> {
+  const { rows } = await readPages((page) => client.market.orders({ owner: owner.toLowerCase(), status: "open", ...page }, { signal: pages.signal }), 1000, pages);
+  return rows.find((o) => o.id === id && !!o.tokenId) ?? null;
 }
 
 /** marketplace `GET /v1/owners`: who holds the tokens of an item. */

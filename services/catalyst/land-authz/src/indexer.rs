@@ -33,6 +33,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::chain_index::runtime::{Budget, ScanRange};
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::{Value, json};
@@ -46,7 +47,7 @@ use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Sett
 use crate::jobs::JobContext;
 
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
-use crate::chain_index::rpc::{Rpc, RpcError};
+use crate::chain_index::rpc::{Rpc, RpcCost, RpcError};
 use crate::shared::casts::{RowCount, len_i64, saturating_i64};
 
 /// A block height as its `bigint` column, saturated. Heights read from the
@@ -358,6 +359,73 @@ fn timestamp_header(block: &Value, expected: u64) -> Option<BlockHeader> {
         hash,
         timestamp,
     })
+}
+
+/// A provider can narrow a read, and timestamp hydration can narrow it again.
+/// Reject out-of-range logs before they can supply a timestamp barrier or
+/// enter a transaction with a cursor that does not cover them.
+fn timestamp_window(
+    request: ScanRange,
+    read_end: u64,
+    estate_registry: &str,
+    logs: &mut Vec<RpcLog>,
+) -> Result<(ScanRange, bool), IndexError> {
+    request
+        .check_prefix(read_end)
+        .map_err(|e| IndexError::Rpc(e.to_string()))?;
+    let mut missing = std::collections::BTreeSet::new();
+    let mut filtered = false;
+    for log in logs.iter() {
+        let block = hex_to_i64(&log.block_number)
+            .and_then(|n| u64::try_from(n).ok())
+            .filter(|n| (request.from..=read_end).contains(n))
+            .ok_or_else(|| {
+                IndexError::Rpc(format!(
+                    "invalid blockNumber {:?} for read {}..={read_end}",
+                    log.block_number.chars().take(32).collect::<String>(),
+                    request.from
+                ))
+            })?;
+        // Check coverage even for parcel documents discarded before hydration.
+        if !kept_log(log, estate_registry) {
+            filtered = true;
+            continue;
+        }
+        if log
+            .block_timestamp
+            .as_deref()
+            .and_then(hex_to_i64)
+            .is_none_or(|time| time <= 0)
+        {
+            missing.insert(block);
+        }
+    }
+    if filtered {
+        logs.retain(|log| kept_log(log, estate_registry));
+    }
+    let needs_headers = !missing.is_empty();
+    let mut read = ScanRange {
+        from: request.from,
+        to: read_end,
+    };
+    if let Some(first_uncovered) = missing.into_iter().nth(HEADER_BATCH) {
+        read.to = first_uncovered - 1;
+        logs.retain(|log| hex_to_i64(&log.block_number).is_some_and(|n| n <= row_block(read.to)));
+    }
+    Ok((read, needs_headers))
+}
+
+fn hydrated_end(read: ScanRange, unresolved: Option<u64>) -> Result<Option<u64>, IndexError> {
+    if unresolved == Some(read.from) {
+        return Ok(None);
+    }
+    let reached = unresolved.map_or(read.to, |block| block.saturating_sub(1));
+    read.check_prefix(reached).map_err(|e| {
+        IndexError::Rpc(format!(
+            "internal hydration barrier {unresolved:?} outside read {read:?}: {e}"
+        ))
+    })?;
+    Ok(Some(reached))
 }
 
 /// Resolve missing times and return the first unresolved block. Only logs
@@ -1335,13 +1403,7 @@ pub fn index_ready(cursor: &Cursor, now: DateTime<Utc>) -> bool {
 }
 
 fn index_ready_within(cursor: &Cursor, now: DateTime<Utc>, max_age: ChronoDuration) -> bool {
-    let Some(folded_at) = cursor.folded_at else {
-        return false;
-    };
-    let age = now.naive_utc().signed_duration_since(folded_at);
-    cursor.folded_block == Some(cursor.last_block)
-        && age >= ChronoDuration::zero()
-        && age <= max_age
+    cursor.folded_block == Some(cursor.last_block) && fold_published_within(cursor, now, max_age)
 }
 
 /// Whether a reader of `land_registry` and `estate_registry` may answer from
@@ -1367,11 +1429,13 @@ pub(crate) fn observation_ready_within(
     max_age: ChronoDuration,
 ) -> bool {
     let now = observation.observed_at.and_utc();
-    observation.cursor.land_registry == land_registry
-        && observation.cursor.estate_registry == estate_registry
-        && (index_ready_within(&observation.cursor, now, max_age)
-            || (!observation.events_past_fold
-                && fold_published_within(&observation.cursor, now, max_age)))
+    let cursor = &observation.cursor;
+    crate::publication::may_read(
+        cursor.land_registry == land_registry && cursor.estate_registry == estate_registry,
+        fold_published_within(cursor, now, max_age),
+        cursor.folded_block == Some(cursor.last_block),
+        observation.events_past_fold,
+    )
 }
 
 /// A published fold no older than `max_age`. With no authorization event
@@ -1854,6 +1918,15 @@ pub struct PassOutcome {
     pub reorg_rewound_to: Option<i64>,
 }
 
+fn land_rpc_cost(network: &str, phase: &'static str) -> RpcCost {
+    let label = match network {
+        crate::NETWORK_MAINNET => crate::NETWORK_MAINNET,
+        crate::NETWORK_SEPOLIA => crate::NETWORK_SEPOLIA,
+        _ => "other",
+    };
+    RpcCost::new("land_authz", label, phase)
+}
+
 /// Indexes `[from, to]` with at most `max(request_budget, 2)` RPC requests, each
 /// answered range committed with its cursor advance; returns where it
 /// stopped and whether it ran out of budget (or was cancelled) first.
@@ -1885,7 +1958,8 @@ pub async fn sync_range(
     .flatten();
     let mut next = from;
     while next <= to {
-        if ctx.is_some_and(|c| c.is_cancelled()) || outcome.requests >= request_budget {
+        let budget = Budget::strict(request_budget, outcome.requests);
+        if ctx.is_some_and(|c| c.is_cancelled()) || !budget.admits(1) {
             outcome.paused = true;
             return Ok(());
         }
@@ -1922,13 +1996,13 @@ pub async fn sync_range(
                 )));
             }
         }
-        let (mut logs, mut reached, used) = match rpc
+        let (mut logs, read_end, used) = match rpc
             .get_logs_bounded(
                 next,
                 upper,
                 &json!([state.settings.land_registry, state.settings.estate_registry]),
                 &json!([ALL_TOPICS]),
-                request_budget - outcome.requests,
+                budget.remaining(),
             )
             .await
             .map_err(IndexError::from)
@@ -1942,51 +2016,47 @@ pub async fn sync_range(
             }
             Err(error) => return Err(error),
         };
-        // The LAND registry's parcel data documents are not indexed: drop
-        // them before their timestamps are fetched.
-        logs.retain(|log| kept_log(log, &state.settings.estate_registry));
-        // Cap hydration at one batch and commit only that verified prefix.
-        // If log retries used the budget, keep their narrowed hint for the
-        // next pass; no cursor advance can outrun its mandatory timestamps.
-        let missing: std::collections::BTreeSet<i64> = logs
-            .iter()
-            .filter(|log| {
-                log.block_timestamp
-                    .as_deref()
-                    .and_then(hex_to_i64)
-                    .is_none_or(|time| time <= 0)
-            })
-            .filter_map(|log| hex_to_i64(&log.block_number))
-            .collect();
-        let needs_headers = !missing.is_empty();
-        if let Some(first_uncovered) = missing.into_iter().nth(HEADER_BATCH) {
-            reached = u64::try_from(first_uncovered - 1)
-                .map_err(|_| IndexError::Rpc(format!("bad blockNumber {first_uncovered}")))?;
-            logs.retain(|log| hex_to_i64(&log.block_number).is_some_and(|n| n < first_uncovered));
-        }
         outcome.requests += used;
-        if needs_headers && outcome.requests >= request_budget {
-            state.retry_upper.store(reached, Ordering::SeqCst);
+        let (read, needs_headers) = timestamp_window(
+            ScanRange {
+                from: next,
+                to: upper,
+            },
+            read_end,
+            &state.settings.estate_registry,
+            &mut logs,
+        )
+        .inspect_err(|error| {
+            crate::chain_index::rpc::invalid_land_log_coverage();
+            // Paths and query strings can contain provider credentials.
+            let endpoint = url::Url::parse(rpc.url()).ok();
+            tracing::warn!(host = endpoint.as_ref().and_then(url::Url::host_str), %error,
+                "land-authz: invalid log coverage");
+        })?;
+        // Both allowances are snapshots of the same request count.
+        let headers = Budget::strict(request_budget, outcome.requests);
+        if needs_headers && !headers.admits(1) {
+            state.retry_upper.store(read.to, Ordering::SeqCst);
             outcome.paused = true;
             return Ok(());
         }
-        if let Some(unresolved) = fill_missing_timestamps(
+        let unresolved = fill_missing_timestamps(
             state,
             rpc,
             &mut logs,
-            request_budget - outcome.requests,
+            headers.remaining(),
             &mut outcome.requests,
         )
-        .await?
-        {
-            reached = unresolved.saturating_sub(1);
-            state.retry_upper.store(reached.max(next), Ordering::SeqCst);
-            if reached < next {
-                outcome.paused = true;
-                return Ok(());
-            }
+        .await?;
+        let Some(reached) = hydrated_end(read, unresolved)? else {
+            state.retry_upper.store(next, Ordering::SeqCst);
+            outcome.paused = true;
+            return Ok(());
+        };
+        if reached < read.to {
+            state.retry_upper.store(reached, Ordering::SeqCst);
             logs.retain(|log| {
-                hex_to_i64(&log.block_number).is_some_and(|n| n < row_block(unresolved))
+                hex_to_i64(&log.block_number).is_some_and(|n| n <= row_block(reached))
             });
         }
         let events = decode_logs(&logs)?;
@@ -2277,6 +2347,8 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
     }
 }
 
+type HeadSender = tokio::sync::oneshot::Sender<(u64, DateTime<Utc>)>;
+
 /// One periodic pass: replay if requested, check the cursor block's hash
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
@@ -2285,6 +2357,7 @@ async fn run_pass_to_publication(
     state: &LandAuthzState,
     ctx: &JobContext,
     deadline: Option<tokio::time::Instant>,
+    observation: Option<HeadSender>,
 ) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
@@ -2336,7 +2409,8 @@ async fn run_pass_to_publication(
             .context("cursor row after the replay rewind")?;
         tracing::warn!(network = %settings.network, from, "land-authz: replay started; LAND rights are unavailable until it is folded at head. Unset LAND_AUTHZ_REPLAY_FROM_BLOCK once it has published: while it is set, every restart replays again");
     }
-    let rpc = Rpc::at(&state.http, rpc_url);
+    let cost = land_rpc_cost(&settings.network, "walk");
+    let rpc = Rpc::at(&state.http, rpc_url).with_cost(&cost);
     if let Some(to) = check_cursor_block(state, &rpc, row.last_block)
         .await
         .context("checking the cursor block's hash")?
@@ -2350,10 +2424,14 @@ async fn run_pass_to_publication(
             false,
         ));
     }
+    let observed_at = Utc::now();
     let head = rpc.head_block().await.context("eth_blockNumber")?;
     // Every height the pass handles is at most the head ([`row_block`]).
     if i64::try_from(head).is_err() {
         bail!("eth_blockNumber {head} is past the bigint range");
+    }
+    if let Some(sender) = observation {
+        let _ = sender.send((head, observed_at));
     }
     let confirmed = head.saturating_sub(settings.confirmations);
     let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
@@ -2458,16 +2536,72 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
 }
 
+/// Only the scheduled job identifies the provider for metrics. Use the
+/// walk's own head even on an empty range or if a later step fails. The
+/// observation shares no request budget or result with publication.
+pub(crate) async fn run_job_pass(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+) -> anyhow::Result<PassOutcome> {
+    use crate::chain_index::logs::{LogSource, RpcSource};
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let budget = crate::LIVE_PASS_TIME_LIMIT;
+    let deadline = tokio::time::Instant::now() + budget + LEGACY_REPAIR_TIME_LIMIT;
+    let pass = run_pass_inner(state, ctx, budget, Some(tx));
+    let observe = async {
+        let Ok((head, at)) = rx.await else { return };
+        let Some(url) = state.settings.rpc_url.as_deref() else {
+            return;
+        };
+        // LAND reads block hashes and height, neither of which verifies the
+        // chain. A previous pass (even at this URL) may predate a failover.
+        let cost = land_rpc_cost(&state.settings.network, "observation");
+        let source = RpcSource::new(Rpc::at(&state.http, url).with_cost(&cost));
+        let verify = async {
+            let Ok(chain) = source.chain_id().await else {
+                return;
+            };
+            if crate::chain_index::portal::dataset_chain(&state.settings.network)
+                == Some(chain.value)
+            {
+                crate::chain_index::observation::record(&state.pool, url, chain.value, head, at)
+                    .await;
+            }
+        };
+        // Never extend the live publication + repair allowance or hold up
+        // shutdown for an endpoint that ignores the identity request.
+        let until = deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+        tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => {}
+            _ = tokio::time::sleep_until(until) => {}
+            _ = verify => {}
+        }
+    };
+    let (result, ()) = tokio::join!(pass, observe);
+    result
+}
+
 pub(crate) async fn run_pass_with_budget(
     state: &LandAuthzState,
     ctx: &JobContext,
     budget: std::time::Duration,
 ) -> anyhow::Result<PassOutcome> {
+    run_pass_inner(state, ctx, budget, None).await
+}
+
+async fn run_pass_inner(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    budget: std::time::Duration,
+    observation: Option<HeadSender>,
+) -> anyhow::Result<PassOutcome> {
     let deadline = tokio::time::Instant::now() + budget;
     let refreshing = cursor(&state.pool, &state.settings.network)
         .await?
         .is_some_and(|cursor| cursor.folded_block.is_some());
-    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline));
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline), observation);
     // A first full replay can need the existing long fold budget. It cannot
     // supply financial evidence until it publishes. Live refreshes are bounded
     // so their publication gap has a finite freshness allowance.
@@ -2485,7 +2619,8 @@ pub(crate) async fn run_pass_with_budget(
         .rpc_url
         .as_deref()
         .context("ETH_RPC_URL is unset")?;
-    let rpc = Rpc::at(&state.http, rpc_url);
+    let cost = land_rpc_cost(&settings.network, "repair");
+    let rpc = Rpc::at(&state.http, rpc_url).with_cost(&cost);
     // Publish ordinary ownership before potentially slow historical repair.
     // A cancelled/timed-out repair retains committed chunks and leaves its
     // collaborator gate false until a subsequent pass observes an empty set.
@@ -2546,6 +2681,61 @@ pub const ESTATE_KINDS: [&str; 2] = [KIND_ADD_LAND, KIND_REMOVE_LAND];
 mod tests {
     use super::*;
 
+    #[test]
+    fn timestamp_window_checks_the_provider_prefix_and_each_log() {
+        let request = ScanRange { from: 100, to: 200 };
+        for end in [99, 201] {
+            assert!(timestamp_window(request, end, "estate", &mut vec![]).is_err());
+        }
+        let log: RpcLog = serde_json::from_value(json!({
+            "address": "", "topics": [], "data": "", "blockNumber": "0xb4", "logIndex": "0x0"
+        }))
+        .unwrap();
+        assert!(timestamp_window(request, 150, "estate", &mut vec![log.clone()]).is_err());
+        assert!(
+            timestamp_window(request, 180, "estate", &mut vec![log.clone()])
+                .unwrap()
+                .1
+        );
+
+        let parcel = RpcLog {
+            topics: vec![crate::events::TOPIC_UPDATE.into()],
+            ..log.clone()
+        };
+        let mut parcels = vec![parcel];
+        assert!(
+            timestamp_window(request, 150, "estate", &mut parcels)
+                .unwrap_err()
+                .to_string()
+                .contains("0xb4")
+        );
+        let (_, needs_headers) = timestamp_window(request, 180, "estate", &mut parcels).unwrap();
+        assert!(!needs_headers && parcels.is_empty());
+
+        let mut logs: Vec<_> = (0..=HEADER_BATCH)
+            .map(|i| RpcLog {
+                block_number: format!("0x{i:x}"),
+                ..log.clone()
+            })
+            .collect();
+        let end = u64::try_from(HEADER_BATCH).unwrap();
+        let (read, _) =
+            timestamp_window(ScanRange { from: 0, to: end }, end, "estate", &mut logs).unwrap();
+        assert_eq!(logs.len(), HEADER_BATCH);
+        assert_eq!(read.to, end - 1);
+        assert_eq!(hydrated_end(read, Some(0)).unwrap(), None);
+    }
+
+    #[test]
+    fn hydration_can_only_shorten_the_actual_log_read() {
+        let request = ScanRange { from: 100, to: 200 };
+        let (read, _) = timestamp_window(request, 150, "estate", &mut vec![]).unwrap();
+        assert!(hydrated_end(read, Some(180)).is_err());
+        assert_eq!(hydrated_end(read, None).unwrap(), Some(150));
+        assert_eq!(hydrated_end(read, Some(120)).unwrap(), Some(119));
+        assert_eq!(hydrated_end(read, Some(100)).unwrap(), None);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_live_pass_has_a_deadline_but_bootstrap_can_take_longer() {
         let slow = || async {
@@ -2580,6 +2770,29 @@ mod tests {
             full_replay_started: true,
             updated_at: now.naive_utc(),
         };
+        for last in [100, 101] {
+            for events_past_fold in [false, true] {
+                for age in [
+                    -ChronoDuration::microseconds(1),
+                    ChronoDuration::zero(),
+                    READY_WINDOW,
+                    READY_WINDOW + ChronoDuration::microseconds(1),
+                ] {
+                    let obs = CursorObservation {
+                        cursor: row(last, Some(100), Some(now - age)),
+                        observed_at: now.naive_utc(),
+                        events_past_fold,
+                    };
+                    let fresh = (ChronoDuration::zero()..=READY_WINDOW).contains(&age);
+                    assert_eq!(
+                        observation_ready(&obs, "", ""),
+                        fresh && (last == 100 || !events_past_fold)
+                    );
+                    assert!(!observation_ready(&obs, "other", ""));
+                    assert!(!observation_ready(&obs, "", "other"));
+                }
+            }
+        }
         assert!(!index_ready(&row(100, None, None), now));
         assert!(!index_ready(&row(101, Some(100), Some(now)), now));
         assert!(!index_ready(

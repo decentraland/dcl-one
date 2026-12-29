@@ -16,6 +16,7 @@ import { checkNoProfile } from "./profile";
 import {
   attributeInvitedSignIn,
   classifyReferralFailure,
+  completeReferralSignup,
   fetchReferralProgress,
   nextReferralTier,
   REFERRAL_TIERS,
@@ -223,5 +224,58 @@ describe("checkNoProfile", () => {
         fetchImpl: vi.fn(() => new Promise<Response>(() => {})),
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe("completeReferralSignup", () => {
+  const inviter = "0xabcdef0123456789abcdef0123456789abcdef01";
+  async function invite() {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(Response.json([]));
+    expect(await attributeInvitedSignIn(identity, inviter, { fetchImpl })).toBe(true);
+    client.postJSON.mockClear();
+  }
+
+  it("only completes an accepted invitation for the wallet that signed in, once", async () => {
+    await completeReferralSignup(identity);
+    expect(client.postJSON).not.toHaveBeenCalled();
+    await invite();
+    await completeReferralSignup({ ...identity, signer: inviter });
+    expect(client.postJSON).not.toHaveBeenCalled();
+    await Promise.all([completeReferralSignup(identity), completeReferralSignup(identity)]);
+    await completeReferralSignup(identity);
+    expect(client.postJSON).toHaveBeenCalledExactlyOnceWith(
+      "/v1/referral-progress", undefined, expect.objectContaining({ identity, method: "PATCH" }),
+    );
+  });
+
+  it("retries transient failures on a later confirmed read, stopping on a final answer", async () => {
+    await invite();
+    client.postJSON.mockRejectedValueOnce(new CatalystError("unavailable", "/v1/referral-progress", 503))
+      .mockRejectedValueOnce(new CatalystError("already signed up", "/v1/referral-progress", 400));
+    await completeReferralSignup(identity);
+    await completeReferralSignup(identity);
+    await completeReferralSignup(identity);
+    expect(client.postJSON).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves completion to the tab holding the wallet lock", async () => {
+    await invite();
+    const request = vi.fn(async (_key, _options, run) => run(null));
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      await completeReferralSignup(identity);
+      expect(request).toHaveBeenCalledWith(expect.stringContaining(identity.signer), { ifAvailable: true }, expect.any(Function));
+      expect(client.postJSON).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not complete a declined invitation", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(Response.json([]));
+    client.postJSON.mockRejectedValueOnce(new CatalystError("declined", "/v1/referral-progress", 403));
+    expect(await attributeInvitedSignIn(identity, inviter, { fetchImpl })).toBe(false);
+    await completeReferralSignup(identity);
+    expect(client.postJSON).toHaveBeenCalledTimes(1);
   });
 });

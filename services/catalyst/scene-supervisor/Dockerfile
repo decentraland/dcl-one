@@ -3,7 +3,8 @@
 # Dockerfile.dockerignore limits the context to the catalyst workspace's manifests and sources.
 # The Rust version matches services/catalyst/rust-toolchain.toml (left out of the context, so
 # the image's toolchain builds without fetching the wasm targets).
-FROM rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS build
+ARG REGISTRY=docker.io/library
+FROM ${REGISTRY}/rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS build
 WORKDIR /src
 COPY . .
 RUN cd services/catalyst \

@@ -392,7 +392,7 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The two leased jobs; every process that receives webhooks stores events ([`EventSink`]).
+/// The two handlers hold separate leases. Every webhook receiver stores events ([`EventSink`]).
 pub fn spawn_jobs(
     pool: PgPool,
     asset_base: String,
@@ -419,12 +419,12 @@ pub fn spawn_jobs(
             }
         },
     );
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "badges-presence-sweep",
         crate::jobs::PeriodicCfg::every(settings.sweep_interval)
             .with_jitter(Duration::from_secs(10))
             .with_error_backoff(Duration::from_secs(600)),
-        move |_ctx| {
+        move |ctx| {
             let (pool, settings, asset_base, occupancy) = (
                 pool.clone(),
                 settings.clone(),
@@ -439,7 +439,8 @@ pub fn spawn_jobs(
                     wait_for_scenes: false,
                 };
                 let occupancy = settings.sweeper_enabled.then_some(occupancy.as_ref());
-                let summary = sweep(&pool, &flow, occupancy).await?;
+                // Dropping the open transaction rolls back incomplete batches.
+                let summary = ctx.interruptible(sweep(&pool, &flow, occupancy)).await??;
                 if summary != SweepSummary::default() {
                     tracing::info!(?summary, "presence visits swept");
                 }

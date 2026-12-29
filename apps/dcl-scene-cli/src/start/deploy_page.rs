@@ -38,7 +38,7 @@ pub(super) async fn route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    page(&st, &headers, peer.ip().is_loopback()).await
+    page(&st, &headers, !remote_peer(false, peer, &headers)).await
 }
 
 pub(super) async fn target_route(
@@ -46,7 +46,18 @@ pub(super) async fn target_route(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    target_page(&st, &headers, peer.ip().is_loopback()).await
+    target_page(&st, &headers, !remote_peer(false, peer, &headers)).await
+}
+
+/// Whether a `GET /deploy` may start the review run on its own: a page that
+/// carries this run's token ([`super::page_token`]: a browser that opened
+/// the edit link, or the page's own polls), so a reader without it, a relayed
+/// request or another site's subresource only reads the page. With
+/// --allow-remote-deploy the other device holds no token, and its own
+/// navigation or same-origin poll starts the run.
+fn starts_review(st: &AppState, headers: &HeaderMap) -> bool {
+    super::page_token(st, headers).is_some()
+        || (st.allow_remote_deploy && cross_origin_refusal(headers).is_none())
 }
 
 /// The deploy entry's badge in the section nav, so a publish's liveness
@@ -173,7 +184,14 @@ pub(super) fn live_identity(st: &AppState) -> Option<deploy::DeployIdentity> {
 /// became of it. The proven address lands in the address slot.
 #[derive(Clone)]
 pub(super) struct Connect {
+    /// The request's id: the wait that started this hand-off is the only one
+    /// that may report its failure here.
+    id: String,
     url: String,
+    /// The digits the authorize page asks for. They are derived from the
+    /// link's own fields, so they tie an approval to this request; they do
+    /// not show the authorize page which app made it.
+    code: String,
     state: ConnectState,
 }
 
@@ -572,7 +590,7 @@ pub(super) async fn start(
         &headers,
         &form.token,
         "publishing runs on the machine hosting this preview; start it with --allow-remote-deploy to publish from elsewhere",
-        "stale or missing deploy token \u{2014} reload /deploy and press the button there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -766,14 +784,16 @@ fn verdict_json(verdict: &str, why: &str, remedy: Option<&str>) -> Response {
 
 /// `POST /deploy/preflight` — the refusal a catalyst would issue after the
 /// signature, said before it to the exact address about to sign. Gated like
-/// every signing route; the answer rides the cache the target page reads.
+/// `POST /deploy/sign`; the answer rides the cache the target page reads.
 pub(super) async fn preflight(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Json<PreflightReq>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
+    if let Some(blocked) =
+        signing_blocked(&st, peer, &headers).or_else(|| signing_token_refusal(&st, &headers))
+    {
         return blocked;
     }
     let address = match body {
@@ -867,6 +887,26 @@ pub(super) fn signing_blocked(
     rebound_origin_refusal(headers).map(forbidden)
 }
 
+/// The token of the panel's own routes, on top of [`signing_blocked`]: the
+/// run's bearer, which the page of the edit link carries, or the deploy
+/// token of the pending run, which a signing link carries in its fragment
+/// (`#token=`) for a browser that holds no page key. A page on this origin
+/// that was handed neither does not answer for the wallet. Not asked when
+/// --allow-remote-deploy opened signing to a device that is given neither.
+fn signing_token_refusal(st: &AppState, headers: &HeaderMap) -> Option<Response> {
+    if st.allow_remote_deploy || super::bearer_ok(st, headers) {
+        return None;
+    }
+    let given = headers
+        .get(super::deploy_api::TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let held = signer_slot(st)
+        .as_ref()
+        .is_some_and(|signer| crate::linker::token_matches(given, signer.deploy_token()));
+    (!held).then(|| forbidden(super::FORM_TOKEN_WHY))
+}
+
 /// `POST /deploy/sign` — the one signing endpoint; its panel is
 /// server-rendered inline on `/` and `/deploy`.
 pub(super) async fn sign_submit(
@@ -875,7 +915,9 @@ pub(super) async fn sign_submit(
     headers: HeaderMap,
     body: Result<Json<crate::linker::SignReq>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
+    if let Some(blocked) =
+        signing_blocked(&st, peer, &headers).or_else(|| signing_token_refusal(&st, &headers))
+    {
         return blocked;
     }
     let Ok(body) = body else {
@@ -1068,7 +1110,7 @@ pub(super) async fn target_address(
         &headers,
         &form.token,
         "the wallet this preview checks is chosen on the machine hosting it",
-        "stale or missing token \u{2014} reload /target and use the form there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1091,11 +1133,15 @@ pub(super) struct ConnectForm {
     token: String,
 }
 
-/// `POST /target/connect` — starts a Decentraland-account sign-in: the
-/// browser is bounced onto the authorize page (the configured target's own
-/// domain, or example.com) with a throwaway session key and this process's id in
-/// the query; a background task picks the signed delegation up from the
-/// single-read relay and remembers the address the signature proves.
+/// `POST /target/connect` — starts a Decentraland-account sign-in and sends
+/// the browser to this preview's own `GET /target/connect`, which shows the
+/// code and links to the authorize page (the configured target's own domain,
+/// or example.com). The bar offers this button on every page, so the code has
+/// to be on the page the POST lands on, with or without scripts. A
+/// background task picks the signed delegation up from the single-read relay
+/// and remembers the address the signature proves. The authorize page asks
+/// for the code before it signs, and the relay answers only this process's
+/// secret.
 pub(super) async fn target_connect(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1109,7 +1155,7 @@ pub(super) async fn target_connect(
         &headers,
         &form.token,
         "accounts connect on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the button there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1127,6 +1173,17 @@ pub(super) async fn target_connect(
             "no sign-in site: set DCL_SCENE_CLI_TARGET_SERVER to a node that serves /auth/native",
         );
     };
+    begin_connect(&st, bases, &headers)
+}
+
+/// Mints one sign-in request against `bases`, leaves it pending in the
+/// connect slot (replacing an earlier one), starts the wait on its answer
+/// and answers with the redirect to the page that shows its code.
+fn begin_connect(
+    st: &Arc<AppState>,
+    bases: deploy_rights::AuthBases,
+    headers: &HeaderMap,
+) -> Response {
     let (ephemeral, ephemeral_key) = loop {
         let key = hex(&rand::random::<[u8; 32]>());
         if let Ok(w) = dcl_auth::Wallet::from_hex(&key) {
@@ -1137,23 +1194,114 @@ pub(super) async fn target_connect(
     let expiration = (chrono::Utc::now() + chrono::Duration::hours(1))
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
+    let secret = hex(&rand::random::<[u8; 32]>());
+    let reader = deploy_rights::relay_reader(&secret);
     let url = format!(
-        "{}?id={id}&ephemeral={ephemeral}&expiration={expiration}",
+        "{}?id={id}&ephemeral={ephemeral}&expiration={expiration}&reader={reader}",
         bases.page
     );
-    *connect_slot(&st) = Some(Connect {
-        url: url.clone(),
+    *connect_slot(st) = Some(Connect {
+        id: id.clone(),
+        url,
+        code: deploy_rights::confirmation_code(&id, &ephemeral, &expiration, &reader),
         state: ConnectState::Waiting,
     });
     spawn_connect_poll(
         st.clone(),
         bases.relay,
         id,
+        secret,
         ephemeral,
         ephemeral_key,
         expiration,
     );
-    Redirect::to(&url).into_response()
+    Redirect::to(&format!("{}/target/connect", forwarded_prefix(headers))).into_response()
+}
+
+/// `GET /target/connect` — the page a started sign-in lands on: the code the
+/// authorize page asks for and the link that opens it. It reloads itself
+/// while the sign-in is pending and hands over to `/target` once it is not.
+pub(super) async fn target_connect_page(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let prefix = forwarded_prefix(&headers);
+    let connect = connect_slot(&st).clone();
+    let Some(connect) = connect else {
+        return Redirect::to(&format!("{prefix}/target")).into_response();
+    };
+    deploy_document(
+        &st,
+        &headers,
+        "target sign-in",
+        &prefix,
+        "target",
+        &format!(
+            r#"<main class="dash"><section id="target" class="sec">{panel}</section></main><script>{CONNECT_SCRIPT}</script>"#,
+            panel = connect_panel(&connect, &prefix),
+        ),
+    )
+}
+
+/// The shared bar behaviour plus following the pending sign-in by reloading.
+const CONNECT_SCRIPT: &str = concat!(
+    include_str!("page_common.js"),
+    r#"(() => {
+  if (document.getElementById('connect-pending')) pageRefreshWhen((doc) => !doc.getElementById('connect-pending'), 300000);
+})();"#
+);
+
+/// The sign-in page's one panel: the pending request's code and link, or why
+/// the last request did not finish. Everything is in the markup, so it reads
+/// the same with scripts off; those browsers follow along by a timed reload.
+fn connect_panel(connect: &Connect, prefix: &str) -> String {
+    let back = format!(
+        r#"<a class="btn btn--secondary btn--md" href="{}">Back to Target</a>"#,
+        esc(&format!("{prefix}/target"))
+    );
+    match &connect.state {
+        ConnectState::Waiting => format!(
+            r#"<div class="panel ui-card" id="connect-pending" data-request="{id_esc}"><h2>Sign in with Decentraland</h2>
+          <span class="note">Open the authorize page and enter this code there: <strong id="connect-code">{code_esc}</strong></span>
+          <span class="note">Enter it only on the page this link opens. This page follows along once you authorize.</span>
+          <span><a class="btn btn--primary btn--md" id="connect-open" href="{url_esc}" target="_blank" rel="noopener">Open the authorize page</a> {back}</span>
+          <noscript><meta http-equiv="refresh" content="3"></noscript></div>"#,
+            id_esc = esc(&connect.id),
+            code_esc = esc(&spaced_code(&connect.code)),
+            url_esc = esc(&connect.url),
+        ),
+        ConnectState::Failed(why) => warn(
+            "The sign-in did not finish",
+            format!(
+                "{} \u{2014} the bar's Connect button starts another. {back}",
+                esc(why)
+            ),
+        ),
+    }
+}
+
+/// The six digits in two groups, the way the authorize page's field hints.
+fn spaced_code(code: &str) -> String {
+    match code.is_char_boundary(3) && code.len() > 3 {
+        true => format!("{} {}", &code[..3], &code[3..]),
+        false => code.to_string(),
+    }
+}
+
+/// Records how the wait on request `id` ended. An approval clears whatever
+/// is pending, since the account is now connected. A failure is written only
+/// while `id` is still the pending request: a wait that outlived its request
+/// must not end the newer one that replaced it.
+fn settle_connect(st: &AppState, id: &str, outcome: Result<(), String>) {
+    let mut slot = connect_slot(st);
+    match outcome {
+        Ok(()) => *slot = None,
+        Err(why) => {
+            if let Some(c) = slot.as_mut().filter(|c| c.id == id) {
+                c.state = ConnectState::Failed(why);
+            }
+        }
+    }
 }
 
 /// Waits on the relay for the approval: success stores the proven address
@@ -1164,6 +1312,7 @@ fn spawn_connect_poll(
     st: Arc<AppState>,
     relay: String,
     id: String,
+    secret: String,
     ephemeral: String,
     ephemeral_key: String,
     expiration: String,
@@ -1177,6 +1326,7 @@ fn spawn_connect_poll(
             }
             let resp = deploy_status::status_client()
                 .get(format!("{relay}?id={id}"))
+                .header(deploy_rights::RELAY_SECRET_HEADER, &secret)
                 .send()
                 .await;
             if let Ok(resp) = resp {
@@ -1194,14 +1344,7 @@ fn spawn_connect_poll(
             tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
             delay = delay.saturating_mul(2).min(Duration::from_secs(5));
         };
-        match outcome {
-            Ok(()) => *connect_slot(&st) = None,
-            Err(why) => {
-                if let Some(c) = connect_slot(&st).as_mut() {
-                    c.state = ConnectState::Failed(why);
-                }
-            }
-        }
+        settle_connect(&st, &id, outcome);
     });
 }
 
@@ -1290,7 +1433,7 @@ pub(super) async fn target_point(
         &headers,
         &form.token,
         "the scene's destination is chosen on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the button there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1413,7 +1556,7 @@ pub(super) async fn target_base(
         &headers,
         &form.token,
         "the scene's base parcel is chosen on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the form there",
+        super::FORM_TOKEN_WHY,
     ) {
         return refused;
     }
@@ -1759,6 +1902,7 @@ pub(super) fn deploy_document(
             host: &format!("127.0.0.1:{}", st.port),
             account: known_account(st),
             token: form_token(st, headers),
+            read_only: super::read_only_here(st, headers),
         }),
         &format!("{meta}{body}"),
     ))
@@ -1897,6 +2041,7 @@ async fn page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response 
                 && !p.nameless_world;
             if clean
                 && may_publish
+                && starts_review(st, headers)
                 && !st.deploy_dry_run
                 && std::env::var_os("DCL_PRIVATE_KEY").is_none()
                 && live_identity(st).is_none()
@@ -2403,14 +2548,18 @@ fn account_row(rights: Option<&Rights>, connect: Option<&Connect>) -> String {
     }
     match connect {
         Some(Connect {
+            id,
             url,
+            code,
             state: ConnectState::Waiting,
         }) => {
             format!(
-                r#"<div class="jn2__noterow tgt__addr" id="connect-pending"><span class="knob__k">Account</span>
-          <span class="note">Authorize the connection on the page that opened — this page follows along. <a class="btn btn--secondary btn--md knob__go" href="{url_esc}">Reopen the authorize page</a></span>
+                r#"<div class="jn2__noterow tgt__addr" id="connect-pending" data-request="{id_esc}"><span class="knob__k">Account</span>
+          <span class="note">A sign-in is waiting: open the authorize page and enter the code <strong id="connect-code">{code_esc}</strong> there. This page follows along. <a class="btn btn--secondary btn--md knob__go" href="{url_esc}" target="_blank" rel="noopener">Open the authorize page</a></span>
           <noscript><meta http-equiv="refresh" content="3"></noscript></div>"#,
+                id_esc = esc(id),
                 url_esc = esc(url),
+                code_esc = esc(&spaced_code(code)),
             )
         }
         Some(Connect {

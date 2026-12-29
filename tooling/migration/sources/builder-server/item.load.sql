@@ -177,10 +177,10 @@ WITH refreshed AS (
   UPDATE builder.items AS i
      SET (collection_id, eth_address, name, description, thumbnail, video, type, rarity, price, beneficiary,
           data, metrics, utility, mappings, urn_suffix, blockchain_item_id, is_published, total_supply,
-          local_content_hash, content_hash, updated_at, video_named_by)
+          local_content_hash, content_hash, updated_at, video_named_by, sent_files)
        = (s.collection_id, s.eth_address, s.name, s.description, s.thumbnail, s.video, s.type, s.rarity, s.price,
           s.beneficiary, s.data, s.metrics, s.utility, s.mappings, s.urn_suffix, s.blockchain_item_id,
-          s.is_published, s.total_supply, s.local_content_hash, s.content_hash, s.updated_at, s.video_named_by)
+          s.is_published, s.total_supply, s.local_content_hash, s.content_hash, s.updated_at, s.video_named_by, NULL)
     FROM incoming_item s JOIN item_plan p ON p.id = s.id
    WHERE i.id = s.id AND p.imported AND p.fits
   RETURNING i.id, pg_temp.builder_item_fingerprint(i) AS fingerprint)

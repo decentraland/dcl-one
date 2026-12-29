@@ -1,8 +1,11 @@
-/* Not in Figma: the Explorer HUD's colour picker, as the Backpack and the passport draw it. A light button
-   with the colour, or a button the host draws, opens a light popup 406px wide with preset toggles and hue,
-   saturation and brightness bars. Sizes are the HUD canvas's px (1920 by 1080). These rules sit outside the
-   cascade layer: its buttons and range inputs are native controls a host's reset would restyle. The shadow,
-   the layer, the 7px, 7.5px and 10.7px corners and the 2.14px ring have no token. */
+/* The Explorer HUD's colour picker, as the Backpack and the passport draw it. A light button with the colour,
+   or a button the host draws (the Backpack's is Figma's squared palette trigger), opens Figma's
+   `color-picker` panel in its presets-sliders type: 350px of snow, 24px of padding above and below and 16px at
+   the sides, its sections 16px apart. Each label (14px semibold) and the preset grid sit 32px further in; the
+   presets are 38px cells holding a 32px colour, 6px apart in a row and 8px between rows; each bar is a 30px
+   track in a 44px row between two 28px step buttons, 4px apart. Sizes are the HUD canvas's px (1920 by 1080).
+   These rules sit outside the cascade layer: its buttons and range inputs are native controls a host's reset
+   would restyle. The shadow, the layer, the 6px gap, the 10px ring corners and the 2px ring have no token. */
 .root {
   position: relative;
   display: inline-flex;
@@ -40,15 +43,16 @@
 }
 .popup {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + var(--dcl-space-8));
   left: 0;
   z-index: 60; /* = HUD --z-overlay */
   display: flex;
   flex-direction: column;
-  gap: 23px;
-  width: 406px;
-  padding: 30px 70px 50px;
-  border-radius: var(--dcl-radius-md);
+  gap: var(--dcl-space-16);
+  box-sizing: border-box;
+  width: 350px;
+  padding: var(--dcl-space-24) var(--dcl-space-16);
+  border-radius: var(--dcl-radius-lg);
   background: var(--dcl-neutrals-snow);
   color: var(--dcl-neutrals-shadow);
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25); /* = HUD --shadow-popup */
@@ -56,68 +60,62 @@
 .section {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: var(--dcl-space-8);
 }
 .label {
-  height: 20px;
+  height: 18px;
+  padding-left: var(--dcl-space-32);
   font-size: var(--dcl-font-size-body-sm);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  line-height: 18px;
 }
 .presets {
   display: grid;
-  grid-template-columns: repeat(6, 40px);
-  gap: 6px 6.8px;
-  /* The colours start 15px under their label and end 46px above the first bar; the cells' 4px inset lines
-     them up with the bars. */
-  margin: 4px -4px -8px;
+  grid-template-columns: repeat(6, 38px);
+  gap: var(--dcl-space-8) 6px;
+  /* 12px under its label: the section's 8px and these 4px. */
+  margin-top: var(--dcl-space-4);
+  padding-left: var(--dcl-space-32);
 }
 .preset {
   position: relative;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   padding: 0;
   border: 0;
-  border-radius: 10.7px;
+  border-radius: 10px;
   background: transparent;
   cursor: pointer;
 }
 /* The ring runs round the cell's edge, clear of the colour inside it. */
 .preset[aria-checked='true'] {
-  box-shadow: inset 0 0 0 2.14px var(--dcl-primary-alt-primary-alt); /* = HUD --accent */
+  box-shadow: inset 0 0 0 2px var(--dcl-primary-alt-primary-alt); /* = HUD --accent */
 }
 .tint {
   position: absolute;
-  inset: 4px;
-  border-radius: 7.5px;
-  transform: scale(0.98);
+  inset: 3px;
+  border-radius: var(--dcl-radius-sm);
 }
 .barRow {
-  position: relative;
   display: flex;
+  gap: var(--dcl-space-4);
+  height: 44px;
   align-items: center;
 }
 .step {
-  position: absolute;
-  top: 50%;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
+  border-radius: var(--dcl-radius-full);
   background: none;
   color: var(--dcl-neutrals-cloudy-sky);
-  transform: translateY(-50%);
   cursor: pointer;
-}
-.step:first-child {
-  left: -30px;
-}
-.step:last-child {
-  right: -30px;
 }
 .step:hover:not(:disabled),
 .step:active:not(:disabled) {

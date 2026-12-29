@@ -409,6 +409,12 @@ static EVICTION_DEFERRED: std::sync::LazyLock<
     parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 > = std::sync::LazyLock::new(Default::default);
 
+const EVICTION_FAILED: &str =
+    "could not remove the corrupt local copy; a later retry will attempt it again";
+
+const EVICTION_UNAVAILABLE: &str =
+    "storage was unavailable, so the copy was kept for a later retry";
+
 /// Re-reads, re-verifies and unlinks a corrupt entity file under the exclusive store lock, so
 /// evictions in every process run one at a time, and a writer under the shared side (the sync
 /// flush, which stores a removed entity file again) runs before or after this one, never during.
@@ -426,6 +432,16 @@ async fn evict_corrupt_entity_file(
             return Ok(KEPT);
         }
     }
+    let batch = match crate::storage::gc::Pins::new(storage, &[])
+        .admit_unlink()
+        .await
+    {
+        Ok(batch) => batch,
+        Err(error) => {
+            warn!(entity_id, %error, "deferring corrupt entity eviction");
+            return Ok(EVICTION_UNAVAILABLE);
+        }
+    };
     let mut lock =
         match crate::storage::gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT).await {
             Ok(lock) => lock,
@@ -441,7 +457,7 @@ async fn evict_corrupt_entity_file(
                 return Ok(KEPT);
             }
         };
-    let outcome = evict_corrupt_entity_file_locked(&mut lock, storage, entity_id).await;
+    let outcome = evict_corrupt_entity_file_locked(&mut lock, batch, entity_id).await;
     if let Err(e) = lock.rollback().await {
         warn!(entity_id, error = %e, "releasing the store lock after a corrupt-file eviction");
     }
@@ -454,12 +470,12 @@ async fn evict_corrupt_entity_file(
 /// link, and a name the staging sweep removes if this process dies holding it.
 async fn evict_corrupt_entity_file_locked(
     conn: &mut sqlx::PgConnection,
-    storage: &Storage,
+    batch: crate::storage::gc::UnlinkBatch<'_>,
     entity_id: &str,
 ) -> Result<&'static str, crate::storage::StorageError> {
     const GONE: &str = "the corrupt local copy was already removed; \
                         a later retry will re-download it";
-    match storage.file_path_on(conn, entity_id).await {
+    match batch.storage().file_path_on(conn, entity_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return Ok(GONE),
         Err(error @ crate::storage::StorageError::Authority(_)) => return Err(error),
@@ -468,10 +484,10 @@ async fn evict_corrupt_entity_file_locked(
                     it was kept and a later retry will re-check it");
         }
     }
-    Ok(match storage.set_aside(entity_id).await {
+    Ok(match batch.set_aside(entity_id).await {
         Ok(Some(aside)) => settle_moved_entity_file(aside, entity_id).await,
         Ok(None) => GONE,
-        Err(_) => "could not remove the corrupt local copy; a later retry will attempt it again",
+        Err(_) => EVICTION_FAILED,
     })
 }
 
@@ -610,7 +626,7 @@ pub struct RemoteDeployment<'a> {
     pub report: Option<&'a Arc<DeploymentReport>>,
     pub retry_state: Option<(u32, u64)>,
     /// Refuse with [`SyncError::Overtaken`], before content is fetched or validated, an entity
-    /// whose file hashes to its id and that a newer active entity overtook
+    /// whose file hashes to its id and that newer active entities overtook
     /// ([`LiveSyncDeployer::is_overtaken`]).
     pub discard_overtaken: bool,
 }
@@ -622,20 +638,37 @@ pub async fn deploy_entity_streaming(
     deployer: &LiveSyncDeployer,
     target: RemoteDeployment<'_>,
 ) -> Result<(), SyncError> {
+    deploy_with_entity_file(source, deployer, target, false).await
+}
+
+/// The read-through has already stored and compared the entity. A peer sync
+/// or retry must verify any cached entity again when flushing its batch.
+pub(crate) async fn deploy_with_entity_file(
+    source: ContentSource<'_>,
+    deployer: &LiveSyncDeployer,
+    target: RemoteDeployment<'_>,
+    just_stored: bool,
+) -> Result<(), SyncError> {
     // Unwind safe: every lock, permit and reservation it holds is RAII or poison-tolerant.
-    crate::jobs::catch_panic(deploy_entity_streaming_unguarded(source, deployer, target))
-        .await
-        .unwrap_or_else(|panic| {
-            Err(SyncError::Other(format!(
-                "the deployment panicked: {panic}"
-            )))
-        })
+    crate::jobs::catch_panic(deploy_entity_streaming_unguarded(
+        source,
+        deployer,
+        target,
+        just_stored,
+    ))
+    .await
+    .unwrap_or_else(|panic| {
+        Err(SyncError::Other(format!(
+            "the deployment panicked: {panic}"
+        )))
+    })
 }
 
 async fn deploy_entity_streaming_unguarded(
     source: ContentSource<'_>,
     deployer: &LiveSyncDeployer,
     target: RemoteDeployment<'_>,
+    just_stored: bool,
 ) -> Result<(), SyncError> {
     let RemoteDeployment {
         entity_id,
@@ -656,7 +689,10 @@ async fn deploy_entity_streaming_unguarded(
         Err(SyncError::Overtaken { .. } | SyncError::Stopped) => {}
         outcome => metrics::entity_downloaded(entity_type, outcome.is_ok()),
     }
-    let (entity_data, files) = downloaded?;
+    let (entity_data, mut files) = downloaded?;
+    if just_stored && source.storage.has_read_views() {
+        files.verified.insert(entity_id.to_owned());
+    }
 
     let started = std::time::Instant::now();
     let deployed = deployer
@@ -667,21 +703,27 @@ async fn deploy_entity_streaming_unguarded(
             context,
             report,
             retry_state,
-            Some((source.storage.as_ref(), files.snapshots)),
+            Some(files),
         )
         .await;
     metrics::entity_deployed(entity_type, started.elapsed(), deployed.is_ok());
     deployed
 }
 
-/// The entity file and every content file it needs, stored and verified; the entity's bytes
-/// and the files it names.
-async fn download_entity(
-    source: &ContentSource<'_>,
+/// A successful download proves publication only on the store that received it.
+pub(crate) struct DownloadedFiles<'a> {
+    pub storage: &'a Storage,
+    pub snapshots: Vec<(String, String)>,
+    pub verified: HashSet<String>,
+}
+
+/// The entity file and the files its rows will name.
+async fn download_entity<'a>(
+    source: &'a ContentSource<'_>,
     deployer: &LiveSyncDeployer,
     entity_id: &str,
     discard_overtaken: bool,
-) -> Result<(bytes::Bytes, EntityFiles), SyncError> {
+) -> Result<(bytes::Bytes, DownloadedFiles<'a>), SyncError> {
     let ContentSource {
         client,
         storage,
@@ -689,15 +731,26 @@ async fn download_entity(
         ..
     } = source;
     let budget = deployer.inflight_bytes();
-    download_file(
-        client,
-        storage.as_ref(),
-        entity_id,
-        servers,
-        Some(budget),
-        DownloadPolicy::Required,
-    )
-    .await?;
+    // A cached entity is checked for corruption before comparing views.
+    let cached = storage.has_read_views() && storage.exist(entity_id).await?;
+    if !cached {
+        // The queue admits more entities than there are download slots. Release
+        // this one before the entity's own files compete for the same slots.
+        let _permit = source
+            .content_semaphore
+            .acquire()
+            .await
+            .map_err(|_| SyncError::Stopped)?;
+        download_file(
+            client,
+            storage.as_ref(),
+            entity_id,
+            servers,
+            Some(budget),
+            DownloadPolicy::Required,
+        )
+        .await?;
+    }
 
     let entity_data =
         storage
@@ -748,8 +801,18 @@ async fn download_entity(
         .chain(snapshot_hashes.iter().copied())
         .collect();
     let present = storage.exist_multiple(&refs).await?;
-    download_missing_files(source, budget, present, &snapshot_hashes).await?;
-    Ok((entity_data, files))
+    let mut verified = download_missing_files(source, budget, present, &snapshot_hashes).await?;
+    if storage.has_read_views() && !cached {
+        verified.insert(entity_id.to_owned());
+    }
+    Ok((
+        entity_data,
+        DownloadedFiles {
+            storage,
+            snapshots: files.snapshots,
+            verified,
+        },
+    ))
 }
 
 async fn download_missing_files(
@@ -757,7 +820,8 @@ async fn download_missing_files(
     budget: &Arc<ByteBudget>,
     present: std::collections::HashMap<String, bool>,
     snapshot_hashes: &HashSet<&str>,
-) -> Result<(), SyncError> {
+) -> Result<HashSet<String>, SyncError> {
+    let mut verified = HashSet::new();
     let mut tasks = tokio::task::JoinSet::new();
     let mut first_error = None;
     for (hash, exists) in present {
@@ -768,7 +832,7 @@ async fn download_missing_files(
         // downloads so neither waiting tasks nor finished handles grow with the file list.
         let permit = source.content_semaphore.clone().acquire_owned().await;
         while let Some(result) = tasks.try_join_next() {
-            record_download_result(result, &mut first_error);
+            record_download_result(result, &mut first_error, &mut verified);
         }
         let Ok(permit) = permit else {
             first_error.get_or_insert(SyncError::Stopped);
@@ -785,28 +849,33 @@ async fn download_missing_files(
         };
         tasks.spawn(async move {
             let _permit = permit;
-            download_file(&client, &storage, &hash, &servers, Some(&budget), policy)
-                .await
-                .map(drop)
+            let stored =
+                download_file(&client, &storage, &hash, &servers, Some(&budget), policy).await?;
+            Ok((stored && storage.has_read_views()).then_some(hash))
         });
     }
     while let Some(result) = tasks.join_next().await {
-        record_download_result(result, &mut first_error);
+        record_download_result(result, &mut first_error, &mut verified);
     }
-    first_error.map_or(Ok(()), Err)
+    first_error.map_or(Ok(verified), Err)
 }
 
 fn record_download_result(
-    result: Result<Result<(), SyncError>, tokio::task::JoinError>,
+    result: Result<Result<Option<String>, SyncError>, tokio::task::JoinError>,
     first_error: &mut Option<SyncError>,
+    verified: &mut HashSet<String>,
 ) {
     let result =
         result.unwrap_or_else(|error| Err(SyncError::Other(format!("task join error: {error}"))));
     // Missing peers leave the deployment unevaluated even if another file failed.
-    if let Err(error) = result
-        && (first_error.is_none() || matches!(error, SyncError::NoServers))
-    {
-        *first_error = Some(error);
+    match result {
+        Ok(Some(hash)) => {
+            verified.insert(hash);
+        }
+        Err(error) if first_error.is_none() || matches!(error, SyncError::NoServers) => {
+            *first_error = Some(error);
+        }
+        _ => {}
     }
 }
 
@@ -819,10 +888,16 @@ pub(crate) async fn touch_renders(
     storage: &Storage,
     entity_id: &str,
     renders: Vec<(String, String)>,
+    verified: &HashSet<String>,
 ) -> Result<Vec<(String, String)>, SyncError> {
     let mut held = Vec::with_capacity(renders.len());
     for (key, hash) in renders {
-        match storage.touch(&hash).await {
+        let touched = if verified.contains(&hash) {
+            storage.touch_verified(&hash).await
+        } else {
+            storage.touch(&hash).await
+        };
+        match touched {
             Ok(true) => held.push((key, hash)),
             Ok(false) => {}
             Err(crate::storage::StorageError::Io(e))
@@ -930,7 +1005,7 @@ pub async fn download_file(
     budget: Option<&ByteBudget>,
     policy: DownloadPolicy,
 ) -> Result<bool, SyncError> {
-    if storage.exist(hash).await? {
+    if storage.published(hash).await? {
         return Ok(true);
     }
     let required = policy == DownloadPolicy::Required;
@@ -1465,12 +1540,13 @@ mod tests {
             crate::sync::test_sync_client(reqwest::Client::new()),
             Vec::new(),
         );
+        let downloads = Arc::new(Semaphore::new(1));
         let attempt = deploy_entity_streaming(
             ContentSource {
                 client: &client,
                 storage,
                 servers: DownloadPeers::fixed(&servers),
-                content_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
+                content_semaphore: downloads.clone(),
             },
             &deployer,
             RemoteDeployment {
@@ -1486,10 +1562,13 @@ mod tests {
         let observe = async {
             asked.notified().await;
             let during = crate::sync_deployer::is_buffered(&id);
+            let free = downloads.available_permits();
             release.add_permits(1);
-            during
+            (during, free)
         };
-        let (result, held_during_download) = tokio::join!(attempt, observe);
+        let (result, (held_during_download, free)) = tokio::join!(attempt, observe);
+        assert_eq!(free, 0, "the entity request holds the only download slot");
+        assert_eq!(downloads.available_permits(), 1, "released after a miss");
         assert!(held_during_download, "held while its file downloads");
         assert!(result.is_err());
         assert!(
@@ -1571,12 +1650,13 @@ mod tests {
             crate::sync_test_support::signed_chain(&id).await,
             vec![url],
         );
-        deploy_entity_streaming(
+        // A single slot must suffice for the entity and all its renders.
+        let deployment = deploy_entity_streaming(
             ContentSource {
                 client: &client,
                 storage: storage.clone(),
                 servers: DownloadPeers::fixed(&servers),
-                content_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+                content_semaphore: Arc::new(Semaphore::new(1)),
             },
             &deployer,
             RemoteDeployment {
@@ -1588,9 +1668,11 @@ mod tests {
                 retry_state: None,
                 discard_overtaken: false,
             },
-        )
-        .await
-        .unwrap();
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(30), deployment)
+            .await
+            .expect("the entity must release its slot before fetching its files")
+            .unwrap();
         deployer.flush().await.unwrap();
 
         assert!(storage.exist(&body_hash).await.unwrap());
@@ -1728,11 +1810,13 @@ mod tests {
     #[test]
     fn no_servers_precedes_other_download_failures_across_completion_batches() {
         let mut first = None;
-        record_download_result(Ok(Err(SyncError::Stopped)), &mut first);
-        record_download_result(Ok(Err(SyncError::NoServers)), &mut first);
+        let mut verified = HashSet::new();
+        record_download_result(Ok(Err(SyncError::Stopped)), &mut first, &mut verified);
+        record_download_result(Ok(Err(SyncError::NoServers)), &mut first, &mut verified);
         record_download_result(
             Ok(Err(SyncError::Storage("unavailable".into()))),
             &mut first,
+            &mut verified,
         );
         assert!(matches!(first, Some(SyncError::NoServers)));
     }
@@ -1848,7 +1932,7 @@ mod tests {
             ("face256.png".to_string(), hidden),
             ("body256.png".to_string(), absent),
         ];
-        let touched = touch_renders(&storage, "entity", renders).await;
+        let touched = touch_renders(&storage, "entity", renders, &HashSet::new()).await;
         std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(touched.unwrap(), vec![("face.png".to_string(), held)]);
     }
@@ -2324,6 +2408,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn evict_checks_storage_before_waiting_for_the_lock() {
+        let (storage, tmp) = temp_storage("evict-guard").await;
+        let _tmp = RemoveOnDrop(tmp);
+        let entity_id = hash_bytes_v1(b"eviction guard");
+        storage
+            .store(&entity_id, bytes::Bytes::from_static(CORRUPT_BYTES))
+            .await
+            .unwrap();
+        let guarded = Storage::open_layout(storage.layout().clone(), true)
+            .await
+            .unwrap();
+        std::fs::remove_dir(&guarded.layout().item_files().dir).unwrap();
+        // Trying the lock first would report a busy store instead.
+        let pool = sqlx::PgPool::connect_lazy("postgres:///unused").unwrap();
+        pool.close().await;
+        assert_eq!(
+            evict_corrupt_entity_file(&pool, &guarded, &entity_id)
+                .await
+                .unwrap(),
+            EVICTION_UNAVAILABLE
+        );
+        assert!(storage.exist(&entity_id).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn evict_removes_a_proven_corrupt_copy() {
         crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
         let pool = db.pool.clone();
@@ -2383,13 +2492,17 @@ mod tests {
             .store(&entity_id, bytes::Bytes::from_static(CORRUPT_BYTES))
             .await
             .unwrap();
+        let batch = crate::storage::gc::Pins::new(&storage, &[])
+            .admit_unlink()
+            .await
+            .unwrap();
         let mut failed = db.pool.begin().await.unwrap();
         sqlx::query("SELECT 1 / 0")
             .execute(&mut *failed)
             .await
             .unwrap_err();
         assert!(matches!(
-            evict_corrupt_entity_file_locked(&mut failed, &storage, &entity_id).await,
+            evict_corrupt_entity_file_locked(&mut failed, batch, &entity_id).await,
             Err(crate::storage::StorageError::Authority(_))
         ));
         assert!(storage.exist(&entity_id).await.unwrap());

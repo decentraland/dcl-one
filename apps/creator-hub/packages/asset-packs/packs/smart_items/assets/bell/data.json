@@ -4,5 +4,6 @@
   "category": "sounds",
   "tags": ["bell", "sound", "alarm", "church"],
   "description": "A large metal bell that rings when clicked.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 2
 }

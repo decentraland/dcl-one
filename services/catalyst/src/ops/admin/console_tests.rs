@@ -106,7 +106,7 @@ fn assert_refused_in(status: StatusCode, body: &Value, switch: &str, key: &str) 
 async fn every_console_route_is_403_without_a_session_and_502_without_its_module() {
     let admin = PrivateKeySigner::random();
     let app = app(lazy_pool(), true, Domains::default(), &wallet(&admin)).await;
-    assert_eq!(CONSOLE_ROUTES.len(), 84);
+    assert_eq!(CONSOLE_ROUTES.len(), 83);
     for path in CONSOLE_ROUTES {
         let (status, _, body) = send(&app, "POST", path, &[], Some(json!({}))).await;
         assert_eq!(
@@ -130,7 +130,7 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
     let full = json!({
         "address": random_address(), "wallet": random_address(), "id": "x", "badge_id": "b", "world_name": "w.dcl.eth",
         "scene": "s", "name": "s", "image_id": "i", "collection_id": "c", "item_id": "i", "entity_id": "e", "network": "n",
-        "token": "mana", "vs": "usd", "position": "1,1", "enabled": "true",
+        "token": "mana", "vs": "usd", "contract": "c", "kind": "item", "asset": "1", "position": "1,1", "enabled": "true",
         "place_id": "p", "world_id": "w", "event_id": "e", "highlighted": "true", "content_rating": "T"
     });
     let create =
@@ -145,6 +145,119 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{path}: {body}");
         assert_eq!(body["body"]["error"], "not-configured", "{path}: {body}");
     }
+}
+
+#[tokio::test]
+async fn console_grant_treats_the_key_as_opaque() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let user = random_address();
+    let hash = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
+    let request =
+        json!({"address": user, "amount": "5", "idempotencyKey": format!("mana-topup:{hash}")});
+    for replayed in [false, true] {
+        let (status, body) = post(&app, &cookie, "/admin/api/credits/grant", request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["replayed"], replayed);
+    }
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id
+         WHERE l.address = $1 AND l.kind = 'grant' AND a.actor = $2",
+    )
+    .bind(&user)
+    .bind(&actor)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 1);
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
+async fn a_console_revoke_under_one_key_applies_once() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let state = crate::shop::credits::State::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::shop::credits::Settings {
+            writes_enabled: true,
+            admin_token: Some("credits-tok".into()),
+            ..crate::shop::credits::Settings::for_tests()
+        },
+        crate::shop::credits::Sources {
+            market: None,
+            price: None,
+        },
+        None,
+    );
+    let (app, actor, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            credits: Some(Arc::new(state)),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, _, page) = send(&app, "GET", "/admin/data", &[("cookie", &cookie)], None).await;
+    assert!(
+        page.as_str()
+            .unwrap_or_default()
+            .contains("data-fields=\"address,amount,reason,idempotencyKey\""),
+        "the Revoke button sends the key"
+    );
+
+    let user = random_address();
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/credits/grant",
+        json!({"address": user, "amount": "10", "idempotencyKey": key}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for replayed in [false, true] {
+        let (status, body) = post(
+            &app,
+            &cookie,
+            "/admin/api/credits/revoke",
+            json!({"address": user, "amount": "4", "idempotencyKey": key}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["body"],
+            json!({"address": user, "applied": "4", "available": "6", "uncovered": "0", "replayed": replayed})
+        );
+    }
+    cleanup(&pool, &actor).await;
 }
 
 #[tokio::test]
@@ -165,7 +278,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
             crate::shop::credits::Sources {
                 market: None,
                 price: None,
-                economy: None,
             },
             None,
         ))
@@ -184,7 +296,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
         crate::shop::credits::Sources {
             market: None,
             price: None,
-            economy: None,
         },
         None,
     ));
@@ -440,6 +551,107 @@ async fn price_overrides_take_the_price_bearer_and_the_data_switch() {
         ]
     );
     cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
+async fn asset_flags_take_the_market_bearer_and_the_data_switch() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    const CONTRACT: &str = "0x00000000000000000000000000000000000000f1";
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+         VALUES ('matic', $1, 7, $1, 1, 1, 1, 0, 1)",
+    )
+    .bind(CONTRACT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let market = |writes: bool, token: Option<&str>| {
+        let settings = crate::shop::market::Settings {
+            data_writes_enabled: writes,
+            market: crate::shop::market::MarketSettings {
+                admin_token: token.map(str::to_string),
+                ..Default::default()
+            },
+            ..crate::shop::market::Settings::for_tests()
+        };
+        Domains {
+            market: Some(Arc::new(crate::shop::market::MarketplaceState::new(
+                pool.clone(),
+                Outbound::for_tests(),
+                settings,
+            ))),
+            ..Default::default()
+        }
+    };
+    let flags = || async {
+        sqlx::query_scalar::<_, String>("SELECT reason FROM shop.moderated_assets")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let asset = json!({ "network": "matic", "contract": CONTRACT, "kind": "token", "asset": "7", "reason": "reported" });
+    let set = "/admin/api/market/asset-flag-set";
+
+    let (app, _, cookie) = console(&pool, true, market(false, Some(TOKEN))).await;
+    let (status, body) = post(&app, &cookie, set, asset.clone()).await;
+    assert_refused(status, &body, "DATA_WRITES_ENABLED");
+    let (app, _, cookie) = console(&pool, true, market(true, None)).await;
+    let (status, body) = post(&app, &cookie, set, asset.clone()).await;
+    assert_eq!(
+        (status, body["body"]["error"].as_str()),
+        (
+            StatusCode::FORBIDDEN,
+            Some("market-admin-token-not-configured")
+        )
+    );
+    assert!(flags().await.is_empty(), "a refused call flags nothing");
+
+    let (app, actor, cookie) = console(&pool, true, market(true, Some(TOKEN))).await;
+    let (_, _, page) = send(&app, "GET", "/admin/data", &[("cookie", &cookie)], None).await;
+    assert!(
+        page.as_str()
+            .unwrap_or_default()
+            .contains("An Estate is an asset of its own"),
+        "the card says that an Estate has its own flag"
+    );
+    let (status, body) = post(&app, &cookie, set, asset.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(flags().await, ["reported"]);
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/market/asset-flag-list",
+        json!({ "contract": CONTRACT }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["body"]["data"][0]["asset_id"], "7", "{body}");
+    let (status, body) = post(&app, &cookie, "/admin/api/market/asset-flag-clear", asset).await;
+    assert_eq!(
+        (status, body["body"]["removed"].as_bool()),
+        (StatusCode::OK, Some(true)),
+        "{body}"
+    );
+    assert!(flags().await.is_empty());
+    let target = format!("matic/{CONTRACT}/token/7");
+    let row = |action: &str, target: Option<&str>| {
+        (
+            "market".to_string(),
+            action.to_string(),
+            target.map(str::to_string),
+            "ok".to_string(),
+        )
+    };
+    assert_eq!(
+        console_rows(&pool, &actor).await,
+        vec![
+            row("asset.flag.clear", Some(&target)),
+            row("asset.flag.list", None),
+            row("asset.flag.set", Some(&target)),
+        ]
+    );
 }
 
 async fn social_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Domains {
@@ -774,6 +986,59 @@ async fn social_calls_follow_the_social_gate_and_name_the_wallet_as_moderator() 
         .await
         .ok();
     cleanup(&pool, &actor).await;
+}
+
+/// A page that goes away while a broadcast runs: the broadcast is stored and
+/// recorded.
+#[tokio::test]
+async fn a_call_whose_page_goes_away_is_recorded() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (app, actor, cookie) =
+        console(&pool, true, social_domains(&pool, true, Some(TOKEN)).await).await;
+    let mut lock = pool.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE social.notifications IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let body = json!({ "type": "badge_granted", "metadata": "{}", "addresses": random_address() });
+    let page = tokio::spawn({
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move { post(&app, &cookie, "/admin/api/notifications/broadcast", body).await }
+    });
+    let waits =
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))";
+    let until = async |sql: &'static str| {
+        for _ in 0..500 {
+            let met: bool = sqlx::query_scalar(sql)
+                .bind(holder)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if met {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    };
+    assert!(until(waits).await, "the broadcast waits on the lock");
+    page.abort();
+    assert!(page.await.unwrap_err().is_cancelled());
+    lock.rollback().await.unwrap();
+    let recorded = "SELECT $1 > 0 AND EXISTS (SELECT 1 FROM ops.admin_audit WHERE action = 'notifications.broadcast')";
+    assert!(until(recorded).await, "the broadcast is recorded");
+    let rows = console_rows(&pool, &actor).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].1.as_str(), rows[0].3.as_str()),
+        ("notifications.broadcast", "ok")
+    );
 }
 
 async fn worlds_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Domains {
@@ -1180,24 +1445,45 @@ async fn creator_calls_follow_the_create_gate() {
         StatusCode::BAD_REQUEST,
         "the builder's status rule: {body}"
     );
+    // The page sends its list as `item_ids`, an array.
+    for (name, ids) in [
+        ("itemIds", json!([item])),
+        ("item_ids", json!([item])),
+        ("item_ids", json!(item)),
+    ] {
+        let (status, body) = post(
+            &app,
+            &cookie,
+            "/admin/api/builder/items-status",
+            json!({ "collection_id": collection, name: ids, "status": "approved" }),
+        )
+        .await;
+        assert!(
+            matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+            ),
+            "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
+        );
+    }
     let (status, body) = post(
         &app,
         &cookie,
         "/admin/api/builder/items-status",
-        json!({ "collection_id": collection, "itemIds": [item], "status": "approved" }),
+        json!({ "collection_id": collection, "item_ids": [item, 5], "status": "approved" }),
     )
     .await;
-    assert!(
-        matches!(
-            status,
-            StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
-        ),
-        "the builder's own answer for an unknown collection, or while its copy can't tell: {status} {body}"
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a list with something else in it: {body}"
     );
     let rows = console_rows(&pool, &actor).await;
     assert_eq!(
         rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
         vec![
+            "builder.items.status",
+            "builder.items.status",
             "builder.items.status",
             "builder.item.status",
             "camera-reel.image.review",
@@ -1210,7 +1496,7 @@ async fn creator_calls_follow_the_create_gate() {
 
 #[tokio::test]
 async fn relay_calls_are_open_while_writes_are_off_and_audit_the_host_only() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     let relay = |token: Option<&str>| {
@@ -1574,6 +1860,60 @@ async fn the_console_pages_show_a_visitor_the_sign_in_card_and_an_operator_the_c
     );
 }
 
+/// The answer names the entry also when only the reload after it fails.
+#[tokio::test]
+async fn a_denylist_change_whose_reload_fails_names_the_stored_entry() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let content = Arc::new(ContentState::new(
+        pool.clone(),
+        ContentSettings::for_tests(),
+        storage().await,
+    ));
+    let settings =
+        crate::explore::api::Settings::for_tests(crate::explore::api::Sources::defaults());
+    let api =
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap();
+    let (app, _, cookie) = console(
+        &pool,
+        true,
+        Domains {
+            explorer_api: Some(api.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    // A column only the reload reads.
+    sqlx::query("ALTER TABLE explore_api.denylist_users RENAME COLUMN wallet_raw TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let wallet = json!({ "wallet": random_address() });
+    for (action, entry) in [
+        ("add", "added"),
+        ("remove", "undone"),
+        ("remove", "exempted"),
+    ] {
+        let path = format!("/admin/api/explorer-api/blocklist-{action}");
+        let (status, body) = post(&app, &cookie, &path, wallet.clone()).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["body"]["entry"], entry, "{body}");
+        assert!(body["body"]["error"].is_string(), "{body}");
+    }
+    // Nothing stored, no entry named.
+    sqlx::query("ALTER TABLE explore_api.denylist_users_local RENAME TO hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = "/admin/api/explorer-api/blocklist-add";
+    let (status, body) = post(&app, &cookie, path, wallet).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body["body"].get("entry").is_none(), "{body}");
+}
+
 #[tokio::test]
 async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -1706,7 +2046,20 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
         (StatusCode::OK, Some(true)),
         "{body}"
     );
+    assert_eq!(body["body"]["entry"], "undone", "{body}");
     assert!(!api.denylist.contains(&denied));
+    let (_, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/explorer-api/blocklist-remove",
+        json!({ "wallet": denied }),
+    )
+    .await;
+    assert_eq!(
+        (&body["body"]["removed"], &body["body"]["entry"]),
+        (&json!(false), &json!("exempted")),
+        "{body}"
+    );
 
     let (status, body) = post(
         &app,
@@ -1757,6 +2110,7 @@ async fn explorer_overlays_are_module_calls_behind_the_console_switch() {
             ("places.poi.delete", "ok"),
             ("places.pois.list", "ok"),
             ("places.poi.create", "ok"),
+            ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.remove", "ok"),
             ("explorer-api.blocklist.add", "ok"),
             ("explorer-api.flags.clear", "ok"),
@@ -1812,10 +2166,10 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         raw,
     };
     let rows = vec![
-        mirrored(&place, json!({ "id": place })),
+        mirrored(&place, json!({ "id": place, "user_count": 12 })),
         mirrored(
             &world,
-            json!({ "id": world, "world": true, "world_name": world_name }),
+            json!({ "id": world, "world": true, "world_name": world_name, "user_count": 12 }),
         ),
     ];
     crate::explore::places::mirror::upsert_rows(&pool, &rows)
@@ -1875,6 +2229,11 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         (status, body["body"]["data"]["content_rating"].as_str()),
         (StatusCode::OK, Some("A")),
         "{body}"
+    );
+    assert_eq!(
+        body["body"]["data"]["user_count"],
+        serde_json::Value::Null,
+        "no population is attached, and the mirrored headcount is no part of the answer: {body}"
     );
     let (status, body) = post(
         &app,

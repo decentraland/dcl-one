@@ -39,7 +39,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use crate::kept::Since;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder};
@@ -49,6 +48,7 @@ use crate::access::{OnCommittee, Wallet};
 use crate::chain_state::{self, ReadView};
 use crate::http::ApiError;
 use crate::items::ItemsComponent;
+use crate::shared::query_params::parse_int_js;
 use crate::third_parties::provider;
 
 use super::{CollectionListingRowOut, CollectionRow, PUBLIC_LISTING, body_columns, project};
@@ -202,23 +202,6 @@ impl ListQuery {
     }
 }
 
-/// JavaScript's `parseInt(s, 10)`: leading whitespace, a sign, the leading
-/// digits; `None` when there are none. Saturates.
-pub(crate) fn js_int(s: &str) -> Option<i64> {
-    let s = s.trim_start();
-    let (negative, rest) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let value = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if negative { -value } else { value })
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Page {
     pub(crate) limit: i64,
@@ -232,9 +215,9 @@ pub(crate) struct Page {
 pub(crate) fn page(q: &ListQuery, cap: i64) -> Result<Page, ApiError> {
     let limit = q
         .non_empty("limit")?
-        .and_then(js_int)
+        .and_then(parse_int_js)
         .filter(|l| *l < UNPAGINATED_LIMIT);
-    let page = q.non_empty("page")?.and_then(js_int);
+    let page = q.non_empty("page")?.and_then(parse_int_js);
     if limit.is_some_and(|l| l < 0) || page.is_some_and(|p| p < 0) {
         return Err(ApiError::bad_request("Invalid pagination")
             .with_data(json!({ "page": q.all("page"), "limit": q.all("limit") })));
@@ -349,6 +332,16 @@ fn curation_condition(status: &str, review_flow: bool) -> String {
             "({ON_CHAIN_UNAPPROVED} AND ({st} = 'approved' OR ({NO_CURATION} AND {REVIEWED_ON_CHAIN})))"
         ),
     }
+}
+
+/// Whether the collection `$1` is in the committee's queue to review (the
+/// listing's `status=to_review`), from the chain copy as it stands.
+pub(crate) fn to_review(review_flow: bool) -> String {
+    format!(
+        "SELECT {} FROM {} WHERE c.id = $1",
+        curation_condition("to_review", review_flow),
+        chain_state::collections_as_copied()
+    )
 }
 
 /// A listing request, validated.
@@ -669,7 +662,8 @@ struct Paginated<T> {
     results: Vec<T>,
 }
 
-/// The committee's listing: every collection, any filter, full rows.
+/// The committee's listing: every collection submitted for review, any
+/// filter, full rows.
 pub struct CommitteeListing {
     listing: Listing,
 }
@@ -700,9 +694,11 @@ impl CommitteeListing {
         q: &ListQuery,
         review_flow: bool,
     ) -> Result<Self, ApiError> {
-        Ok(Self {
-            listing: Listing::everyone(q, review_flow)?,
-        })
+        let mut listing = Listing::everyone(q, review_flow)?;
+        listing
+            .filters
+            .push(Filter::Fragment(chain_state::published_by_any_pass().1));
+        Ok(Self { listing })
     }
 }
 
@@ -758,18 +754,18 @@ fn listing_row(
 
 /// The listing's rows; a third-party row of a provider the registry has
 /// carries the provider's `is_programmatic`, so a page that holds one reads
-/// the registry after its rows, with no connection held.
+/// the registry after its rows, with no connection held; while the registry
+/// can't tell, the row goes without it.
 async fn programmatic_rows(
     network: &crate::network::Network,
     rows: Vec<ListedRow>,
     state: &crate::State,
-) -> Result<Vec<CollectionListingRowOut>, ApiError> {
+) -> Vec<CollectionListingRowOut> {
     let registry = match rows.iter().any(|r| r.collection.third_party()) {
-        true => Some(state.third_parties.registry(state, Since::read()).await?),
+        true => state.third_parties.registry_for_listing(state).await,
         false => None,
     };
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|r| {
             let programmatic = r
                 .collection
@@ -779,7 +775,7 @@ async fn programmatic_rows(
                 .map(|p| p.is_programmatic);
             listing_row(network, r, programmatic)
         })
-        .collect())
+        .collect()
 }
 
 impl ItemsComponent {
@@ -900,7 +896,7 @@ impl ItemsComponent {
         state: &crate::State,
     ) -> Result<Value, ApiError> {
         let (rows, total, _) = self.list(&request.listing, true).await?;
-        let results = programmatic_rows(&self.network, rows, state).await?;
+        let results = programmatic_rows(&self.network, rows, state).await;
         Self::envelope(&request.listing, results, total, None)
     }
 
@@ -914,7 +910,7 @@ impl ItemsComponent {
     ) -> Result<Value, ApiError> {
         let (rows, total, _) = self.list(&search.listing, true).await?;
         let results: Vec<Value> = programmatic_rows(&self.network, rows, state)
-            .await?
+            .await
             .into_iter()
             .map(|r| project(r, Some(PUBLIC_LISTING)))
             .collect::<Result<_, _>>()?;

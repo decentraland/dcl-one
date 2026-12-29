@@ -1,4 +1,4 @@
-import type { ElementType } from 'react'
+import type { ComponentPropsWithRef, ElementType } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
 import type { PolymorphicLinkProps } from '../../link.helpers'
 import styles from './TextArrow.module.css'
@@ -8,6 +8,7 @@ export type TextArrowProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
   {
     /** The link's text and accessible name ("See all", "Back"); `sm` sets it in capitals. */
     label: string
+    ref?: ComponentPropsWithRef<C>['ref']
     /** `end` puts the chevron after the label ("See all ›"), `start` before it ("‹ Back"). */
     arrow?: 'end' | 'start'
     size?: 'sm' | 'lg'

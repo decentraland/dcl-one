@@ -278,6 +278,22 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_INDEX_INTERVAL_SECS", default_value_t = 5)]
     pub marketplace_index_interval_secs: u64,
 
+    /// Allow eligible projections to poll less often while both heads stall.
+    /// A solo Committee pass can extend the interval up to 15 seconds only
+    /// if its final hint says no further solo walk is needed.
+    /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
+    /// including the mirror default of 30 seconds.
+    #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_idle_backoff: bool,
+
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    #[arg(long, env = "MARKETPLACE_INDEX_ADAPTIVE_WINDOWS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_adaptive_windows: bool,
+
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    #[arg(long, env = "MARKETPLACE_INDEX_SHARE_TIMESTAMPS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_share_timestamps: bool,
+
     /// Pause between two passes of the MANA executions tracker. A pass reads receipts only for
     /// the executions still open, so an idle one costs a database query and no RPC call.
     #[arg(
@@ -286,6 +302,16 @@ pub struct MarketplaceConfig {
         default_value_t = 5
     )]
     pub marketplace_executions_track_interval_secs: u64,
+
+    /// Upper bound for idle execution recovery. Zero keeps the fixed interval.
+    /// Set above the active interval to enable longer idle waits.
+    #[arg(
+        long,
+        env = "MARKETPLACE_EXECUTIONS_IDLE_SECS",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=60)
+    )]
+    pub marketplace_executions_idle_secs: u64,
 
     /// eth_getLogs calls one network's pass may make; the catch-up backpressure.
     #[arg(
@@ -338,6 +364,15 @@ pub struct MarketplaceConfig {
     /// (the other logs, headers, heads) from the RPC.
     #[arg(long, env = "CHAIN_LOGS_SOURCE", default_value = "rpc", value_parser = ["rpc", "shadow", "portal"])]
     pub chain_logs_source: String,
+
+    /// Opaque deployment and source policy label for temporary RPC measurements.
+    /// Includes LAND and Shop. Leave both observation labels empty to disable collection.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_SCOPE", default_value = "")]
+    pub chain_rpc_observe_scope: String,
+
+    /// Unique opaque label for this index process during a measurement.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_REPLICA", default_value = "")]
+    pub chain_rpc_observe_replica: String,
 
     /// In portal mode, how long one window's coverage read and portal pages
     /// (limiter waits included) may take before it is read from the RPC
@@ -535,27 +570,21 @@ pub struct EconomyConfig {
 
     #[arg(long, env = "BROKER_RECONCILE_INTERVAL_MS", default_value_t = 60_000)]
     pub broker_reconcile_interval_ms: u64,
-
-    /// The Chainlink MANA/USD aggregator; unset is the Polygon mainnet one.
-    #[arg(long, env = "MANA_USD_AGGREGATOR_ADDRESS")]
-    pub mana_usd_aggregator_address: Option<String>,
-
-    #[arg(long, env = "USD_PEGGED_ORACLE_MAX_AGE_SECS", default_value_t = 60)]
-    pub usd_pegged_oracle_max_age_secs: u64,
-
-    #[arg(long, env = "USD_PEGGED_SLIPPAGE_BPS", default_value_t = 100)]
-    pub usd_pegged_slippage_bps: u64,
 }
 
-/// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
+/// Shop covers Credits (Stripe, maintenance and authorization signing), the
 /// shop-server fold and the CreditUsed index.
 #[derive(Args, Clone)]
 pub struct ShopConfig {
-    // credits (the old catalyrst-credits): the operator bearer, Stripe,
-    // hCaptcha, the maintenance tick and the on-chain authorize signer.
     /// The credits operator bearer (or `_FILE`); unset refuses the admin routes.
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
+
+    /// Accept wallet flags only through the audited admin API. Enable on every
+    /// serving replica after all producers have stopped sending PostgreSQL
+    /// notifications. Any remaining writer with this disabled can take the lease.
+    #[arg(long, env = "CREDITS_WALLET_FLAGS_API_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_wallet_flags_api_only: bool,
 
     /// Wallets whose signed requests may read the credits reports (the
     /// cross-wallet credits list and its grant reasons), comma-separated: the
@@ -580,17 +609,6 @@ pub struct ShopConfig {
     /// refused either way.
     #[arg(long, env = "CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_admin_writes_require_bound_body: bool,
-
-    /// The hCaptcha secret (or `_FILE`); unset skips the token check.
-    #[arg(long, env = "CREDITS_CAPTCHA_SECRET", hide_env_values = true)]
-    pub credits_captcha_secret: Option<String>,
-
-    #[arg(
-        long,
-        env = "CREDITS_CAPTCHA_VERIFY_URL",
-        default_value = "https://hcaptcha.com/siteverify"
-    )]
-    pub credits_captcha_verify_url: String,
 
     /// Shop event dispatch. Shadow measures coverage without posting.
     #[arg(long, env = "SHOP_SLACK_MODE", default_value = "off", value_parser = ["off","shadow","live"])]
@@ -685,7 +703,7 @@ pub struct ShopConfig {
     #[arg(long, env = "CHECKOUT_FULFILLMENT_MODE", default_value = "primary")]
     pub checkout_fulfillment_mode: String,
 
-    /// The interval of the credits maintenance tick (authorization expiry, captcha cleanup) and
+    /// The interval of the credits maintenance tick (authorization and record expiry) and
     /// of the settlement job.
     #[arg(long, env = "CHECKOUT_WORKER_INTERVAL_SECS", default_value_t = 30)]
     pub checkout_worker_interval_secs: u64,
@@ -761,23 +779,32 @@ pub struct ShopConfig {
     pub credits_name_route_rate_tolerance_bps: u32,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
-    /// authorizations, the MANA top-up routes refuse, and the node refuses to start with a card
+    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them). The node refuses to start with a card
     /// rail, a mock card, a relay fallback, an uncapped relay or no revoker. The relay's writes
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
 
-    /// The trial's buyers, comma-separated addresses (or `_FILE`): the root signer of a request's
-    /// auth chain must be one of them. Empty or unset under CREDITS_TRIAL_MODE: no new credit is
-    /// authorized.
+    /// The trial's buyers, comma-separated addresses (or `_FILE`): unless CREDITS_TRIAL_ALL_BUYERS,
+    /// the root signer of a request's auth chain must be one of them. Empty or unset under
+    /// CREDITS_TRIAL_MODE without that switch: no new credit is authorized.
     #[arg(long, env = "CREDITS_TRIAL_BUYERS", hide_env_values = true)]
     pub credits_trial_buyers: Option<String>,
 
     /// Under CREDITS_TRIAL_MODE, the relay pays gas for every wallet's meta-transactions instead
-    /// of CREDITS_TRIAL_BUYERS' alone. New credits still go to those buyers only, and the relay
-    /// keeps its own capped signer and the per-address daily quota. Ignored outside a trial.
+    /// of CREDITS_TRIAL_BUYERS' alone. It opens no authorization: new credits still go to those
+    /// buyers only unless CREDITS_TRIAL_ALL_BUYERS, and the relay keeps its own capped signer and
+    /// the per-address daily quota. Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_RELAY_ALL_WALLETS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_relay_all_wallets: bool,
+
+    /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. Needs
+    /// CREDITS_TRIAL_RELAY_ALL_WALLETS=true, or the node refuses to start: the relay would refuse
+    /// the new buyers' purchases. The rest of the trial stays (no card rail, the revoker, the
+    /// capped relay). Ignored outside a trial.
+    #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_all_buyers: bool,
 
     /// The App Store app's bundle id; unset, the App Store purchase routes answer 503.
     #[arg(long, env = "APPLE_BUNDLE_ID")]
@@ -915,13 +942,9 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_USAGE_START_BLOCK")]
     pub credits_usage_start_block: Option<u64>,
 
-    /// MANA top-ups mined before this block are refused; unset, any block.
-    #[arg(long, env = "CREDITS_TOPUP_START_BLOCK")]
-    pub credits_topup_start_block: Option<u64>,
-
-    /// Blocks a MANA top-up transfer needs on top of it before it is credited.
-    #[arg(long, env = "CREDITS_TOPUP_MIN_CONFIRMATIONS", default_value_t = 64)]
-    pub credits_topup_min_confirmations: u64,
+    /// First block under exclusive custody of the Polygon CreditsManager.
+    #[arg(long, env = "CREDITS_MANAGER_HANDOVER_BLOCK")]
+    pub credits_manager_handover_block: Option<u64>,
 
     #[arg(long, env = "CREDITS_USAGE_INDEX_INTERVAL_SECS", default_value_t = 30)]
     pub credits_usage_index_interval_secs: u64,
@@ -1035,13 +1058,9 @@ mod tests {
             !c.shop.credits_trial_relay_all_wallets,
             "a trial relays for its buyers alone unless told otherwise"
         );
-        assert!(c.economy.mana_usd_aggregator_address.is_none());
-        assert_eq!(
-            (
-                c.economy.usd_pegged_oracle_max_age_secs,
-                c.economy.usd_pegged_slippage_bps
-            ),
-            (60, 100)
+        assert!(
+            !c.shop.credits_trial_all_buyers,
+            "a trial authorizes its buyers alone unless told otherwise"
         );
         assert!(
             !c.marketplace.marketplace_nft_index_enabled
@@ -1051,6 +1070,9 @@ mod tests {
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
         );
+        assert!(!c.marketplace.marketplace_index_idle_backoff);
+        assert!(!c.marketplace.marketplace_index_adaptive_windows);
+        assert!(!c.marketplace.marketplace_index_share_timestamps);
         assert!(
             c.marketplace.marketplace_committee_index_enabled,
             "the committee index is on unless turned off: the builder reads the curation committee from it alone"
@@ -1124,21 +1146,15 @@ mod tests {
         let c = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         assert!(
             c.shop.catalyrst_credits_admin_token.is_none()
-                && c.shop.credits_captcha_secret.is_none()
                 && c.shop.stripe_secret_key.is_none()
                 && c.shop.stripe_webhook_secret.is_none()
         );
         assert_eq!(
             (
-                c.shop.credits_captcha_verify_url.as_str(),
                 c.shop.stripe_api_base.as_str(),
                 c.shop.credits_currency.as_str()
             ),
-            (
-                "https://hcaptcha.com/siteverify",
-                "https://api.stripe.com",
-                "usd"
-            )
+            ("https://api.stripe.com", "usd")
         );
         // two defaults moved on purpose: 300 s staled the lane for part of every poll cycle;
         // "secondary" was the forbidden fulfilment (credits buying resale listings, SHOP.md)

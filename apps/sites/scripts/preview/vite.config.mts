@@ -20,7 +20,8 @@ function previewDataFile(): Plugin {
 
 // A worker has no node_modules and no disk: the optional native Postgres client is absent, and the docs reader gets docs-fs.mts.
 function workerModules(): Plugin {
-  const diskImport = 'import fs from "node:fs";';
+  // The bundler renames the binding (fs$1) when another module in the build takes the name.
+  const diskImport = /^import (fs(?:\$\d+)?) from "node:fs";$/gm;
   return {
     name: "worker-modules",
     enforce: "pre",
@@ -32,8 +33,8 @@ function workerModules(): Plugin {
     },
     transform(code, id) {
       if (!id.endsWith("/build/server/index.js")) return null;
-      if (code.split(diskImport).length !== 2) throw new Error("The Sites server no longer imports node:fs once: update docs-fs.mts");
-      return code.replace(diskImport, `import fs from ${JSON.stringify(DOCS_FS)};`);
+      if ([...code.matchAll(diskImport)].length !== 1) throw new Error("The Sites server no longer imports node:fs once: update docs-fs.mts");
+      return code.replace(diskImport, (_, name: string) => `import ${name} from ${JSON.stringify(DOCS_FS)};`);
     },
   };
 }

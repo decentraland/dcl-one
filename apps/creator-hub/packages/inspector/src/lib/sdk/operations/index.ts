@@ -11,6 +11,7 @@ import updateSelectedEntity, {
   getPreferredGizmo,
   setPreferredGizmo,
 } from './update-selected-entity';
+import updateSelectedEntities from './update-selected-entities';
 import setParent from './set-parent';
 import { reorder } from './reorder';
 import removeSelectedEntities from './remove-selected-entities';
@@ -43,6 +44,7 @@ export function createOperations(engine: IEngine) {
     resetComponent: resetComponent(engine),
     resetScript: resetScript(engine),
     updateSelectedEntity: updateSelectedEntity(engine),
+    updateSelectedEntities: updateSelectedEntities(engine),
     getPreferredGizmo: getPreferredGizmo(engine),
     setPreferredGizmo: setPreferredGizmo(engine),
     removeSelectedEntities: removeSelectedEntities(engine),

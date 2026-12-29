@@ -16,11 +16,13 @@ import {
   claimManaFollow,
   clearPendingManaOrder,
   holdsManaFollow,
-  isPendingManaOrderLive,
+  isPendingManaOrderKept,
   parsePendingManaOrder,
+  PENDING_KEEP_MS,
   PENDING_POLL_MS,
   pendingManaOrderKey,
   releaseManaFollow,
+  SLOW_POLL_MS,
   useBuyManaDialogOpen,
   usePendingManaOrder,
   type PendingManaOrder,
@@ -59,9 +61,10 @@ export type BuyManaPending = {
  * has two end dialogs. On the page, while any Buy MANA dialog is open, the notice neither starts showing a new order nor
  * reads it. Across tabs and windows, the notice reads only while it holds the browser's lease on the order
  * (`claimManaFollow`), which a dialog always takes.
- * - A record whose window had already passed when the notice first saw it is dropped quietly.
- * - A hidden tab reads nothing. Coming back, it reads once even past the window (the order has most likely ended by
- *   then): an end shows that end, anything else says it stopped checking.
+ * - Past its window an order is read less often, whether the page was open or not: an end shows that end, and a paid order
+ *   that is only slow stays on its way, so nobody pays twice. One nobody paid by then, and any after a day, is dropped
+ *   quietly.
+ * - A hidden tab reads nothing. Coming back, it reads at once (the order has most likely ended by then).
  * - Another tab ending the record returns the notice to its default with no dialog, and refreshes both networks'
  *   balances, since this tab can't tell how or where the order ended.
  * - ETH has no balance on the page to refresh: whoever needs it reads it again when `pending` or `dialog` goes away.
@@ -79,16 +82,13 @@ export function useBuyManaPending(
   if (held && held.account !== account) setHeld(null);
   const dialog = held && held.account === account ? held.dialog : null;
 
-  // Whether each order was still in its window when this notice first saw it. A record written by a dialog on this
-  // page always is; one found on load past its window is dropped without a word.
-  const [sight, setSight] = useState<{ orderId: string; live: boolean } | null>(null);
-  if (record && sight?.orderId !== record.orderId) {
-    setSight({ orderId: record.orderId, live: isPendingManaOrderLive(record, Date.now(), followMs) });
-  }
+  // Whether each order still said something when this notice first saw it: one kept for a day already doesn't.
+  const [sight, setSight] = useState<{ orderId: string; kept: boolean } | null>(null);
+  if (record && sight?.orderId !== record.orderId) setSight({ orderId: record.orderId, kept: isPendingManaOrderKept(record) });
   const seen = record && sight?.orderId === record.orderId ? sight : null;
-  const live = record && seen?.live ? record : null;
+  const live = record && seen?.kept ? record : null;
   useEffect(() => {
-    if (account && record && seen && !seen.live) clearPendingManaOrder(account, record.orderId, currency);
+    if (account && record && seen && !seen.kept) clearPendingManaOrder(account, record.orderId, currency);
   }, [account, record, seen, currency]);
 
   // The notice starts showing an order only while no Buy MANA dialog is open; once shown, it stays through View status.
@@ -102,16 +102,19 @@ export function useBuyManaPending(
   useEffect(() => {
     if (!account || !pending || dialogOpen || !visible) return;
     const order = pending;
+    const late = () => Date.now() >= order.startedAt + followMs;
     if (backoff.current?.orderId !== order.orderId) backoff.current = { orderId: order.orderId, state: { failures: 0, retryAt: 0, lastReadAt: 0 } };
     const stop = followTransakOrder({
       backoff: backoff.current.state,
       orderId: order.orderId,
-      until: order.startedAt + followMs,
+      until: order.startedAt + PENDING_KEEP_MS,
       pollMs,
+      slow: { after: order.startedAt + followMs, pollMs: SLOW_POLL_MS },
       mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * 2, { currency }),
       keep: (holdMs) => claimManaFollow(account, order.orderId, "notice", holdMs, { currency }),
       holds: () => holdsManaFollow(account, order.orderId, "notice", { currency }),
-      hint: () => order.hint,
+      // Nobody paid an order that still awaits it past its window: only a paid one is kept on its way.
+      hint: () => order.hint ?? (late() ? "closed" : null),
       onRead: (read, outcome) => {
         if (outcome === "pending") return;
         clearPendingManaOrder(account, order.orderId, currency);
@@ -123,6 +126,8 @@ export function useBuyManaPending(
       },
       onStop: () => {
         clearPendingManaOrder(account, order.orderId, currency);
+        // A day went by, or the node won't say any more of an old order: nothing left to tell.
+        if (late()) return;
         setHeld({ account, dialog: { ...order, end: { outcome: "untracked", read: {}, reason: null } } });
       },
     });
@@ -140,7 +145,7 @@ export function useBuyManaPending(
     const ended = (event: StorageEvent) => {
       if (event.key !== key) return;
       const before = parsePendingManaOrder(event.oldValue);
-      if (!before || !isPendingManaOrderLive(before, Date.now(), followMs)) return;
+      if (!before || !isPendingManaOrderKept(before)) return;
       const after = parsePendingManaOrder(event.newValue);
       if (after?.orderId === before.orderId) return;
       invalidateAfterManaDelivered(queryClient, account, "ethereum");
@@ -148,7 +153,7 @@ export function useBuyManaPending(
     };
     window.addEventListener("storage", ended);
     return () => window.removeEventListener("storage", ended);
-  }, [account, queryClient, followMs, currency]);
+  }, [account, queryClient, currency]);
 
   return {
     pending,

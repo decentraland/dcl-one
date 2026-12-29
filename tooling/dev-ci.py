@@ -9,7 +9,7 @@ source names; pushes to main always run them.
 
   python3 tooling/dev-ci.py plan                     in a pull_request run (compares the merge commit's parents)
   python3 tooling/dev-ci.py plan --base origin/main  locally (compares HEAD with its merge base)
-  python3 tooling/dev-ci.py --base SHA --head SHA   frontend unit selection (also reads BASE_SHA/GITHUB_SHA)
+  python3 tooling/dev-ci.py --base SHA --head SHA   frontend unit selection (CI verifies PR_HEAD_SHA against GITHUB_SHA)
 """
 import argparse
 import importlib.util
@@ -41,10 +41,13 @@ LINUX_ONLY = ('apps/sites/**', 'apps/bevy-explorer/src/play/**', 'apps/creator-h
 RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library/dcl-*/**', 'library/vendor/rusty_enet/**',
                'library/vendor/basisu/**',
                'schemas/**', 'library/protocol/**', 'library/catalyst-api/**',
+               # Keep the Shop client's missing-order contract covered even if the orders.rs comment changes.
+               'library/ui/apps/shop/credits/payments-stripe.ts',
                '.cargo/**', '**/rust-toolchain*', 'flake.nix', 'flake.lock', 'Makefile',
                'infra/dev/**', 'infra/packages/**',
-               # The worker's image, which the flake evaluates beside the packages, and what it imports.
-               'infra/containers/profile-images.nix', 'infra/containers/layered.nix',
+               # The workers' images, which the flake evaluates beside the packages, and what they import.
+               'infra/containers/profile-images.nix', 'infra/containers/wearable-validator.nix',
+               'infra/containers/layered.nix',
                'tooling/dev*', 'tooling/catalyst-test*', 'tooling/ci-local.py', 'tooling/ci_paths.py',
                'tooling/archipelago-fixtures.py', 'tooling/enet-provenance.py',
                'tooling/tests/test_catalyst_test_resources.py', 'tooling/tests/test_dev_regressions.py',
@@ -163,11 +166,22 @@ def plan(event, base, head):
 # Shared types, configuration, manifests, schemas and unknown crates keep full CI.
 BACKEND_CRATES = frozenset({
     'builder', 'camera-reel', 'chain-index', 'comms', 'content', 'db', 'explore',
-    'fed', 'jobs', 'land-authz', 'price', 'shop', 'social', 'storage', 'testing', 'worlds',
+    'fed', 'jobs', 'land-authz', 'price', 'social', 'storage', 'testing', 'worlds',
 })
 FRONTEND_ROOTS = ('apps/sites', 'apps/bevy-explorer/src/play', 'library')
 SOURCE_EXTENSIONS = ('ts', 'tsx', 'js', 'jsx', 'mts', 'mjs', 'cts', 'cjs', 'json')
 BACKEND_REFERENCE = re.compile(r'services/catalyst(?:/[A-Za-z0-9_.@+-]+)*')
+
+
+# These two local driver commands name the Cargo workspace as a working directory.
+# Neither reads Rust sources in web tests. Match only the exact use in each script
+# so other references in the same file still select the suites.
+# Keep the build stubbed in scene-world.test.mts. If web tests start calling
+# the real cargoBuildSceneCli, remove the scene-world exemption.
+DRIVER_WORKSPACES = {
+    'apps/sites/scripts/drive/cast.mts': '"cd services/catalyst && cargo build --bin catalyst"',
+    'apps/sites/scripts/drive/scene-world.mts': 'spawnSync("cargo", args, { cwd: path.join(ROOT, "services/catalyst"),',
+}
 
 
 def backend_source(path):
@@ -176,6 +190,10 @@ def backend_source(path):
         return False
     if parts[:2] != ('services', 'catalyst'):
         return False
+    # Only Shop market implementations are eligible. Keep full Web coverage for
+    # credits, MANA, the relay and any new Shop modules.
+    if parts[2:5] == ('shop', 'src', 'market'):
+        return len(parts) >= 6
     if len(parts) >= 4 and parts[2] in ('src', 'tests'):
         return True
     return (len(parts) >= 5 and parts[2] in BACKEND_CRATES
@@ -220,6 +238,9 @@ def frontend_backend_references(head):
         if (re.search(r'''services/?["'`]''', text)
                 and re.search(r'''["'`]catalyst(?:/|["'`])''', text)):
             raise ValueError('Computed frontend backend dependency')
+        workspace = DRIVER_WORKSPACES.get(blob.partition(':')[2])
+        if workspace:
+            text = text.replace(workspace, '', 1)
         for match in BACKEND_REFERENCE.finditer(text):
             path = match.group()
             tail = text[match.end():]
@@ -232,12 +253,22 @@ def frontend_backend_references(head):
     return references
 
 
-def web_plan(event, base, head):
+def web_plan(event, base, head, pr_head=None):
     if event != 'pull_request':
         return {'run-web-unit-tests': True, 'reason': 'Full frontend units outside pull requests'}
     try:
-        ensure_commit(base)
+        if pr_head is None:
+            ensure_commit(base)
         ensure_commit(head)
+        if pr_head is not None:
+            # The event base can predate main's tip in the tested merge. Use the
+            # same first parent as the Rust plan, after verifying the PR head.
+            parents = subprocess.check_output(
+                ['git', 'rev-list', '--parents', '-1', head], cwd=ROOT, text=True, timeout=60,
+            ).split()
+            if len(parents) != 3 or parents[2] != pr_head:
+                raise ValueError('Unverified pull request merge')
+            base = parents[1]
         # Compare the actual PR base to its tested merge tree. --no-renames
         # exposes both paths of a rename, including a removed frontend input.
         changed = subprocess.check_output(
@@ -310,10 +341,12 @@ def platform_main():
 
 def web_main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', default=os.environ.get('BASE_SHA', ''))
+    parser.add_argument('--base', default=os.environ.get('BASE_SHA', ''),
+                        help='Comparison base (defaults to BASE_SHA). Applies only when PR_HEAD_SHA is unset.')
     parser.add_argument('--head', default=os.environ.get('GITHUB_SHA', ''))
     args = parser.parse_args()
-    write_outputs(web_plan(os.environ.get('GITHUB_EVENT_NAME', ''), args.base, args.head))
+    write_outputs(web_plan(os.environ.get('GITHUB_EVENT_NAME', ''), args.base, args.head,
+                           os.environ.get('PR_HEAD_SHA')))
 
 
 def main():

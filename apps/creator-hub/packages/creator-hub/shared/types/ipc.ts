@@ -7,7 +7,7 @@ import type { DeployOptions, DeployServer } from '/shared/types/deploy';
 import type { SceneExportResult, SceneSource } from '/shared/types/scene-export';
 import type { EmptySceneDeploy, EmptySceneDraft } from '/shared/types/land-unpublish';
 
-import type { PreviewOptions, ReleaseNotes } from './settings';
+import type { PreviewStartOptions, ReleaseNotes } from './settings';
 import type { Config, EditorConfig } from './config';
 import type { Env } from './env';
 import type { OxcParseResult } from './oxc';
@@ -26,6 +26,7 @@ import type {
   OptimizeResult,
   OptimizeScanResult,
   OptimizeToolsInfo,
+  TextureResizeRequest,
 } from './optimizer';
 import type { RecordingResult, RecordingStartResult, RecordingToolsStatus } from './recording';
 
@@ -169,9 +170,14 @@ export type AiWindowState = { open: boolean };
 // NOT mirrored: the detached window subscribes to the main-process debugger directly.
 export const CONSOLE_MIRROR_STATE = 'console.mirrorState';
 export const CONSOLE_WINDOW_STATE = 'console.windowState';
+// What the scene played inside the editor logs (main window → main → detached). Main keeps the
+// current run's lines, so a window opened mid-run starts with them.
+export const CONSOLE_SCENE_LOGS = 'console.sceneLogs';
 
 export type ConsoleWindowState = { open: boolean };
 export type ConsoleMirrorState = { previewRunning: boolean };
+// `newRun`: the lines replace those of the last run.
+export type ConsoleSceneLogs = { logs: string[]; newRun: boolean };
 
 // AI sign-in without a pre-installed CLI (#1531). Users with a Claude/ChatGPT subscription
 // who never installed a CLI can sign in from the setup panel: main installs the official CLI
@@ -252,6 +258,7 @@ export interface Ipc {
   'optimizer.revert': (path: string) => Promise<{ restored: number }>;
   'optimizer.tools': () => Promise<OptimizeToolsInfo>;
   'optimizer.installTools': (path: string) => Promise<OptimizeToolsInfo>;
+  'optimizer.resizeTextures': (textures: TextureResizeRequest[]) => Promise<Uint8Array[]>;
   'recording.start': (
     projectPath: string,
     projectTitle: string,
@@ -301,7 +308,7 @@ export interface Ipc {
   'code.removeEditor': (path: string) => Promise<EditorConfig[]>;
 
   'cli.init': (path: string, repo: string) => Promise<void>;
-  'cli.start': (path: string, opts: PreviewOptions, mobile?: boolean) => Promise<string>;
+  'cli.start': (path: string, opts: PreviewStartOptions, mobile?: boolean) => Promise<string>;
   'cli.deploy': (opts: DeployOptions) => Promise<DeployServer>;
   'cli.killPreview': (path: string) => Promise<void>;
   'cli.getMobilePreview': (path: string) => Promise<{ url: string; qr: string } | null>;
@@ -383,6 +390,8 @@ export interface Ipc {
   'console.closeWindow': () => Promise<void>;
   'console.isWindowOpen': () => Promise<boolean>;
   'console.mirrorPush': (state: ConsoleMirrorState) => void;
+  'console.pushSceneLogs': (output: ConsoleSceneLogs) => void;
+  'console.getSceneLogs': () => Promise<string[]>;
   'mobileDebug.getSessions': () => Promise<MobileDebugSessionInfo[]>;
   'mobileDebug.subscribeEntries': () => Promise<void>;
   'mobileDebug.unsubscribeEntries': () => Promise<void>;

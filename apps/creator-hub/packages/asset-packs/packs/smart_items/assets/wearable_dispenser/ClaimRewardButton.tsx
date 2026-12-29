@@ -1,6 +1,8 @@
 /** @jsx ReactEcs.createElement */
 import type { Entity } from '@dcl/sdk/ecs';
 import {
+  Animator,
+  AudioSource,
   AvatarShape,
   EasingFunction,
   engine,
@@ -152,9 +154,16 @@ export class ClaimRewardButton {
         },
       },
       () => {
+        if (buttonEntity) this.playButtonFeedback(buttonEntity);
         void this.claim();
       },
     );
+  }
+
+  // Only the player who pressed the button sees and hears this: the item syncs nothing.
+  private playButtonFeedback(button: Entity) {
+    Animator.playSingleAnimation(button, 'Button');
+    AudioSource.playSound(button, `${this.src}/button-sound.mp3`);
   }
 
   update(_dt: number) {}
@@ -199,7 +208,7 @@ export class ClaimRewardButton {
   }
 
   /**
-   * @action Claim the reward
+   * Claim the reward
    */
   public async claim() {
     if (this.inTimeout) return;
@@ -954,7 +963,7 @@ export class ClaimRewardButton {
   }
 
   /**
-   * @action Hide the dispenser UI
+   * Hide the dispenser UI
    */
   public hideDispenserUi() {
     Tween.deleteFrom(this.uiEntity);
@@ -997,15 +1006,22 @@ export class ClaimRewardButton {
   private addButtonSystem() {
     if (this.buttonSystemAdded) return;
     this.buttonSystemAdded = true;
+    // The press that opened this pop-up still counts as triggered in this tick: don't close on it.
+    let openingPressOver = false;
     engine.addSystem(
       () => {
+        const pressed = inputSystem.isTriggered(InputAction.IA_PRIMARY, PointerEventType.PET_DOWN);
+        if (!openingPressOver) {
+          openingPressOver = !pressed;
+          return;
+        }
         if (
           this.activeUi !== UiType.SUCCESS &&
           this.activeUi !== UiType.CAMPAIGN_NOT_STARTED &&
           this.activeUi !== UiType.CAMPAIGN_ENDED
         )
           return;
-        if (inputSystem.isTriggered(InputAction.IA_PRIMARY, PointerEventType.PET_DOWN)) {
+        if (pressed) {
           this.hideDispenserUi();
           this.removeButtonSystem();
         }

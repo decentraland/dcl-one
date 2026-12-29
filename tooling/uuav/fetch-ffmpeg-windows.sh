@@ -34,7 +34,7 @@ if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
 fi
 echo "sha256:  $ACTUAL_SHA (matches the pin)"
 
-unzip -q "$WORK/ffmpeg.zip" -d "$WORK/unpacked"
+"$PYTHON" -m zipfile -e "$WORK/ffmpeg.zip" "$WORK/unpacked"
 SRC="$(find "$WORK/unpacked" -mindepth 1 -maxdepth 1 -type d)"
 
 rm -rf "$PREFIX"

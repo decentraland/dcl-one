@@ -2,7 +2,6 @@ use alloy_core::primitives::Address;
 use bevy::prelude::*;
 
 use common::{
-    dynamics::landed,
     movement_clip::ClipMotion,
     sets::PostUpdateSets,
     structs::{
@@ -20,7 +19,7 @@ use crate::{
     anim_announce::{Announcement, ClipAnnouncer},
     broadcast, broadcast_to,
     global_crdt::PulseCarriesSceneAnimation,
-    movement_animation::{wire_animation, JumpCount},
+    movement_animation::MovementAnimation,
     pulse::movement_pacing::{Change, MovementPacer, REST_SPEED},
     BroadcastTarget,
 };
@@ -84,7 +83,6 @@ struct LastAnim {
     last_seen_sounds: Vec<String>,
     // The playback the last send carried for the active clip: speed, transition, loop, idle.
     sent_playback: Option<(f32, f32, bool, bool)>,
-    jump_count: JumpCount,
 }
 
 /// What the local player's client has on one frame, for [`PositionSender::frame`].
@@ -131,6 +129,7 @@ pub struct PositionSender {
     last_point_at: PointAtSync,
     pacer: MovementPacer,
     last_anim: LastAnim,
+    movement_animation: MovementAnimation,
 }
 
 impl PositionSender {
@@ -182,17 +181,12 @@ impl PositionSender {
             last_anim.last_seen_sounds = current_sounds.to_vec();
         }
 
-        // the jump count updates every frame, before the send pacing, so that a jump clip shorter
-        // than the broadcast interval still counts
-        let grounded = landed(dynamics.ground_height);
         let motion = match played_anim {
             Some(anim) if anim.movement_scene => ClipMotion::of_clip(&anim.src),
             Some(anim) => ClipMotion::of_other_scene_clip(&anim.src),
             None => ClipMotion::of_move_kind(dynamics.move_kind),
         };
-        let jump_count = last_anim
-            .jump_count
-            .update(grounded, motion, dynamics.jump_time > 0.0);
+        let motion_changed = self.movement_animation.update(time, motion, dynamics);
 
         // An anim change (e.g. jump → idle on landing) must go out promptly: when the
         // player comes to rest, velocity/position stop changing, and without this
@@ -257,11 +251,12 @@ impl PositionSender {
             || (!over_pulse && last_anim.announcer.repeat_pending())
             || head_changed
             || point_at_changed;
-        // A new clip, or a velocity change no ordinary acceleration makes (a jump impulse, a
-        // landing, an abrupt start, stop or turn), goes out on the frame it happens; the rest
-        // waits for its slot. The flags a packet carries are computed for the frame that is sent,
-        // so they travel with the edge.
-        let change = Change::since_last_send(anim_changed, velocity_change, moved);
+        // A new clip or motion, or a velocity change no ordinary acceleration makes (a jump
+        // impulse, a landing, an abrupt start, stop or turn), goes out on the frame it happens;
+        // the rest waits for its slot. The flags a packet carries are computed for the frame that
+        // is sent, so they travel with the edge.
+        let change =
+            Change::since_last_send(anim_changed || motion_changed, velocity_change, moved);
         if !self.pacer.should_send(time, change) {
             return None;
         }
@@ -352,8 +347,6 @@ impl PositionSender {
             (None, standalone)
         };
 
-        let animation = wire_animation(dynamics.velocity, &speeds, grounded, motion, jump_count);
-
         let movement = rfc4::Movement {
             timestamp: time as f32,
             position_x: dcl_position.0[0],
@@ -369,8 +362,6 @@ impl PositionSender {
             velocity_x: sent_velocity.x,
             velocity_y: sent_velocity.y,
             velocity_z: -sent_velocity.z,
-            slide_blend_value: 0.0,
-            is_long_jump: false,
             is_emoting: dynamics.move_kind == MoveKind::Emote,
             // Interpolation hint other clients read; this sender never teleports through it.
             is_instant: false,
@@ -388,9 +379,10 @@ impl PositionSender {
             // Receive-side only (the Pulse decoder stamps it); never set on the send path, so it
             // stays out of the serialized packet.
             position_precision: None,
-            ..animation
+            ..self.movement_animation.wire(&speeds)
         };
 
+        self.movement_animation.record_send(time);
         self.last_position = (translation, rotation, sent_velocity);
         self.last_head_sync = head_sync;
         self.last_point_at = point_at;
@@ -599,6 +591,293 @@ pub(crate) mod tests {
         assert_eq!(animation.content_hash.as_deref(), Some("bafywalk"));
         assert_eq!(animation.sequence, Some(1));
         assert_eq!(animation.r#loop, Some(true));
+    }
+
+    /// the slide and the stun of the movement scene's clip leave in the movement itself, for the
+    /// players whose client draws no scene clip
+    #[test]
+    fn a_slide_and_a_stun_go_out_in_the_movement() {
+        for (clip, slide_blend, stunned) in [
+            ("Slide.glb", 1.0, false),
+            ("Hard_Landing_Enter.glb", 0.0, true),
+            ("Hard_Landing_Loop.glb", 0.0, true),
+            ("Idle.glb", 0.0, false),
+        ] {
+            let sent = sent_packets(
+                SceneDrivenAnimationRequest {
+                    src: format!("assets/animations/{clip}"),
+                    movement_scene: true,
+                    ..Default::default()
+                },
+                true,
+            );
+            let [rfc4::packet::Message::Movement(movement)] = sent.as_slice() else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(
+                (movement.slide_blend_value, movement.is_stunned),
+                (slide_blend, stunned),
+                "{clip}"
+            );
+            assert!(movement.scene_driven_animation.is_some(), "{clip}");
+        }
+    }
+
+    /// What a player sends whose frames, `fps` a second, are `frame`: the height above the ground,
+    /// the vertical speed and the movement scene's clip. `scene_hash` is the scene's: a local dev
+    /// server's clips are withheld. Each send with its frame.
+    fn sent_over(
+        fps: i32,
+        scene_hash: &str,
+        frame: impl Fn(i32) -> (f32, f32, &'static str),
+    ) -> Vec<(i32, rfc4::Movement)> {
+        let mut sender = PositionSender::default();
+        (-40..20)
+            .filter_map(|k| {
+                let (ground_height, speed, clip) = frame(k);
+                let request = SceneDrivenAnimationRequest {
+                    src: format!("assets/animations/{clip}.glb"),
+                    scene_hash: scene_hash.to_owned(),
+                    content_hash: clip.to_owned(),
+                    movement_scene: true,
+                    ..Default::default()
+                };
+                let dynamics = AvatarDynamicState {
+                    velocity: Vec3::Y * speed,
+                    ground_height,
+                    // the fall began with a jump
+                    jump_time: 1.0,
+                    ..Default::default()
+                };
+                let sent = sender.frame(
+                    PlayerFrame {
+                        time: 1.0 + f64::from(k + 40) / f64::from(fps),
+                        translation: Vec3::Y * ground_height,
+                        rotation: Quat::IDENTITY,
+                        dynamics: &dynamics,
+                        scene_anim: Some(&request),
+                        local_clip: None,
+                        head_sync: HeadSync::default(),
+                        point_at: PointAtSync::default(),
+                        speeds: LocomotionSpeeds::default(),
+                        ground_carry: Vec3::ZERO,
+                        over_pulse: true,
+                    },
+                    || None,
+                )?;
+                Some((k, sent.movement))
+            })
+            .collect()
+    }
+
+    /// What a player sends that falls in `fall`, touches the ground on frame 0 and then lands in
+    /// `landing`, which the scene plays two frames after the engine's touchdown.
+    fn sent_over_a_touchdown(
+        fall: &'static str,
+        landing: &'static str,
+        scene_hash: &str,
+    ) -> Vec<(i32, rfc4::Movement)> {
+        sent_over(60, scene_hash, |frame| {
+            let height = (12.0 / 60.0 * -frame as f32).max(0.0);
+            let speed = if frame < 0 { -12.0 } else { 0.0 };
+            (height, speed, if frame < 2 { fall } else { landing })
+        })
+    }
+
+    /// The frames of the landing and of the jump after it in `sent`.
+    fn landing_and_jump(sent: &[(i32, rfc4::Movement)]) -> (i32, i32) {
+        let landing = sent.iter().position(|(_, sent)| sent.is_grounded);
+        let landing = landing.expect("the landing goes out");
+        assert_eq!(sent[landing].1.jump_count, 0);
+        let (jump, jumping) = sent[landing..]
+            .iter()
+            .find(|(_, sent)| sent.jump_count > 0)
+            .expect("the jump goes out");
+        assert!(jumping.is_jumping && !jumping.is_grounded);
+        (sent[landing].0, *jump)
+    }
+
+    /// A press just before the landing jumps on it, with no landing clip in between. Receivers
+    /// start a jump when the count rises, and the server passes on one state in 50 ms: the
+    /// landing goes out before the jump, for that long and half as much again.
+    #[test]
+    fn a_jump_out_of_a_held_fall_goes_out_after_its_landing() {
+        for scene_hash in ["bafyscene", "b64-scene"] {
+            // at 30 the jump's first frame is off the ground
+            for fps in [60, 30] {
+                let sent = sent_over(fps, scene_hash, |frame| {
+                    let dt = 1.0 / fps as f32;
+                    match frame {
+                        ..0 => (-12.0 * dt * frame as f32, -12.0, "Long_Fall_Loop"),
+                        0 | 1 => (0.0, 0.0, "Long_Fall_Loop"),
+                        _ => (8.9 * dt * (frame - 1) as f32, 8.9, "Jump_Start"),
+                    }
+                });
+                let case = format!("{scene_hash} at {fps}");
+                assert!(sent.iter().any(|(k, sent)| *k < 0 && sent.jump_count == 1));
+                let (landing, jump) = landing_and_jump(&sent);
+                assert_eq!(landing, 2, "{case}");
+                let after = f64::from(jump - 2) / f64::from(fps);
+                assert!((0.0749..0.11).contains(&after), "{case}: {after}");
+            }
+        }
+    }
+
+    /// Abrupt changes of speed just before the touchdown spend the sends that may follow one
+    /// another at once. The landing and the jump then each wait for a new one, in that order.
+    #[test]
+    fn a_landing_and_its_jump_wait_for_a_spent_send_budget() {
+        let mut longest_wait = 0;
+        // the touchdown in every frame of a regular send's spacing
+        for touchdown in 0..6 {
+            let sent = sent_over(60, "bafyscene", |frame| match frame - touchdown {
+                before @ ..0 => {
+                    let slowed = before >= -4 && before % 2 == 0;
+                    let speed = if slowed { -5.0 } else { -12.0 };
+                    (0.2 * -before as f32, speed, "Long_Fall_Loop")
+                }
+                0 | 1 => (0.0, 0.0, "Long_Fall_Loop"),
+                after => (8.9 / 60.0 * (after - 1) as f32, 8.9, "Jump_Start"),
+            });
+            let (landing, jump) = landing_and_jump(&sent);
+            let due = touchdown + 2;
+            assert!(jump - landing >= 5, "{due}: {landing}, {jump}");
+            // 0.2 s
+            assert!(jump - due <= 12, "{due}: {landing}, {jump}");
+            longest_wait = longest_wait.max(landing - due);
+        }
+        assert!(longest_wait > 0, "the budget was never spent");
+    }
+
+    /// An air jump off a steep face, and a glider that opens over an edge, end the held fall in
+    /// the air: neither has landed.
+    #[test]
+    fn a_held_fall_that_goes_on_in_the_air_sends_no_landing() {
+        let air_jump = sent_over(60, "bafyscene", |frame| match frame {
+            ..2 => (0.17, -5.0, "Slide"),
+            _ => (
+                0.17 + 8.9 / 60.0 * (frame - 1) as f32,
+                8.9,
+                "DoubleJump_Base",
+            ),
+        });
+        let jumped = air_jump.iter().find(|(frame, _)| *frame >= 2).unwrap();
+        assert_eq!((jumped.0, jumped.1.jump_count), (2, 2));
+        let glider = sent_over(60, "bafyscene", |frame| {
+            let height = if frame < 2 { 0.15 } else { 5.0 };
+            (height, -2.0, "Gliding_AvatarStartRig")
+        });
+        for (frame, sent) in air_jump.iter().chain(&glider) {
+            assert!(
+                !sent.is_grounded && sent.jump_count > 0,
+                "{frame}: {sent:?}"
+            );
+        }
+    }
+
+    /// A bump breaks the contact with a steep face for a few frames, and the slide goes on, near
+    /// the ground or a little above it: the landing begun in between is over, so no state is sent
+    /// on the ground and sliding.
+    #[test]
+    fn a_slide_taken_up_again_ends_the_landing() {
+        for (bump, height) in (1..6).flat_map(|bump| [(bump, 0.17), (bump, 0.25)]) {
+            let case = format!("{bump} frames, {height} m");
+            let sent = sent_over(60, "bafyscene", |frame| match frame {
+                ..0 => (0.17, -5.0, "Slide"),
+                _ if frame < bump => (0.17, -5.0, "Jump_Fall_Loop"),
+                _ => (height, -5.0, "Slide"),
+            });
+            let after: Vec<_> = sent.iter().filter(|(frame, _)| *frame >= bump).collect();
+            assert!(!after.is_empty(), "{case}");
+            for (frame, sliding) in after {
+                assert!(!sliding.is_grounded, "{case} at {frame}: {sliding:?}");
+            }
+        }
+    }
+
+    /// The ground under a face just too steep to stand on is near enough for the engine to call
+    /// the player landed all the way down it.
+    #[test]
+    fn a_fall_held_down_a_steep_face_is_sent_at_its_speed() {
+        let sent = sent_over(60, "bafyscene", |frame| {
+            (0.17, -5.0 - 0.1 * (frame + 40) as f32, "Long_Fall_Loop")
+        });
+        for (frame, falling) in &sent {
+            assert!(!falling.is_grounded, "{frame}");
+            assert_eq!(falling.is_long_fall, falling.velocity_y < -8.0, "{frame}");
+        }
+        assert!(sent.last().unwrap().1.is_long_fall);
+    }
+
+    /// A receiver ends the fall at the first state on the ground, and then no stun starts the hard
+    /// landing: the two leave in one state, as the landing's clip starts.
+    #[test]
+    fn a_hard_landing_goes_out_with_its_touchdown() {
+        for scene_hash in ["bafyscene", "b64-scene"] {
+            for fall in ["Long_Fall_Loop", "Slide", "Gliding_AvatarStartRig"] {
+                let sent = sent_over_a_touchdown(fall, "Hard_Landing_Enter", scene_hash);
+                let landed = sent.iter().position(|(_, sent)| sent.is_grounded);
+                let landed = landed.expect("the landing goes out");
+                let (frame, landing) = &sent[landed];
+                assert_eq!(
+                    (*frame, landing.is_stunned),
+                    (2, true),
+                    "{scene_hash} {fall}"
+                );
+                for (frame, falling) in &sent[..landed] {
+                    assert!(
+                        falling.is_long_fall && falling.is_falling && !falling.is_stunned,
+                        "{scene_hash} {fall} at {frame}: {falling:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_landing_without_a_stun_goes_out_as_its_clip_starts() {
+        for scene_hash in ["bafyscene", "b64-scene"] {
+            let sent = sent_over_a_touchdown("Long_Fall_Loop", "Idle_Jump_End", scene_hash);
+            let landed = sent.iter().find(|(_, sent)| sent.is_grounded).unwrap();
+            assert_eq!(landed.0, 2, "{scene_hash}");
+            assert!(sent.iter().all(|(_, sent)| !sent.is_stunned));
+        }
+    }
+
+    /// The end of a stun at rest changes nothing else a withheld clip's player sends.
+    #[test]
+    fn the_end_of_a_withheld_stun_goes_out_at_once() {
+        let mut sender = PositionSender::default();
+        let dynamics = AvatarDynamicState::default();
+        let mut sends = |time: f64, clip: &str| {
+            let request = SceneDrivenAnimationRequest {
+                src: format!("assets/animations/{clip}.glb"),
+                scene_hash: "b64-scene".to_owned(),
+                content_hash: clip.to_owned(),
+                movement_scene: true,
+                ..Default::default()
+            };
+            let frame = PlayerFrame {
+                time,
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                dynamics: &dynamics,
+                scene_anim: Some(&request),
+                local_clip: None,
+                head_sync: HeadSync::default(),
+                point_at: PointAtSync::default(),
+                speeds: LocomotionSpeeds::default(),
+                ground_carry: Vec3::ZERO,
+                over_pulse: true,
+            };
+            sender
+                .frame(frame, || None)
+                .map(|sent| sent.movement.is_stunned)
+        };
+        assert_eq!(sends(1.0, "Hard_Landing_Loop"), Some(true));
+        assert_eq!(sends(1.02, "Hard_Landing_Loop"), None);
+        assert_eq!(sends(1.04, "Hard_Landing_Exit"), Some(false));
+        assert_eq!(sends(1.06, "Hard_Landing_Exit"), None);
     }
 
     /// a local dev server's clip goes out on neither carrier, sounds and seek included, until the

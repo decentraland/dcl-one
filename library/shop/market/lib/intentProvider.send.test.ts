@@ -24,6 +24,7 @@ const purchase = (): EthereumPurchaseIntent => ({
   venue: { kind: "name", controller: CONTROLLER, name: "juanito" },
   approve: { token: MANA, spender: CONTROLLER, amount: NAME_PRICE_WEI, reset: false },
   fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+  clock: null,
 });
 
 function step(intent: EthereumPurchaseIntent, which: "approve" | "buy"): { method: string; params: unknown[] } {

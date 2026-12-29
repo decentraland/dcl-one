@@ -1,0 +1,1 @@
+Dfunction(L0){const L1=L0.uiText&&{uiText:{...L0.uiText,...F0(L0.uiText.font),...F1(L0.uiText.textAlign),...F2(L0.uiText.fontSize)}};return F3.createElement(`entity`,{...F4(L0),...L1})}

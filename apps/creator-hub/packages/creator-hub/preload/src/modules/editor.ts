@@ -14,7 +14,7 @@ import {
 import type { MobileDebugSessionInfo } from '/shared/types/ipc';
 
 import { invoke } from '../services/ipc';
-import type { PreviewOptions } from '/shared/types/settings';
+import type { PreviewStartOptions } from '/shared/types/settings';
 
 export type { MobileDebugSessionInfo };
 
@@ -153,7 +153,7 @@ export async function runScene({
   mobile,
 }: {
   path: string;
-  opts: PreviewOptions;
+  opts: PreviewStartOptions;
   mobile?: boolean;
 }) {
   const port = await invoke('cli.start', path, opts, mobile);

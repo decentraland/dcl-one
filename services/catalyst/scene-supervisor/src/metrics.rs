@@ -24,6 +24,12 @@ const ENGINE_CONNECTIONS: CounterFamily<0> = CounterFamily::new(
     Some(Unit::Count),
     &[],
 );
+const SANDBOX_REPORTS: CounterFamily<4> = CounterFamily::new(
+    "scene_supervisor_sandbox_reports_total",
+    "First scene host sandbox report per engine incarnation, by requested mode and reported controls.",
+    Some(Unit::Count),
+    &["mode", "landlock", "seccomp", "no_new_privs"],
+);
 const ENGINE_LINES_DROPPED: CounterFamily<1> = CounterFamily::new(
     "scene_supervisor_engine_lines_dropped_total",
     "Engine stdout lines dropped by reason.",
@@ -82,6 +88,7 @@ const STATS_REJECTED: CounterFamily<1> = CounterFamily::new(
 const FAMILIES: &[Descriptor] = &[
     MINT_RESPONSES.descriptor,
     ENGINE_CONNECTIONS.descriptor,
+    SANDBOX_REPORTS.descriptor,
     ENGINE_LINES_DROPPED.descriptor,
     COMMANDS_DROPPED.descriptor,
     ENGINE_LOGS_SUPPRESSED.descriptor,
@@ -99,6 +106,22 @@ pub fn mint_response(purpose: &'static str, outcome: &'static str) {
 
 pub fn engine_connected() {
     ENGINE_CONNECTIONS.handle([]).increment(1);
+}
+
+pub fn sandbox_report(
+    mode: &'static str,
+    landlock: &'static str,
+    seccomp: bool,
+    no_new_privs: bool,
+) {
+    SANDBOX_REPORTS
+        .handle([
+            mode,
+            landlock,
+            if seccomp { "true" } else { "false" },
+            if no_new_privs { "true" } else { "false" },
+        ])
+        .increment(1);
 }
 
 pub fn engine_line_dropped(reason: &'static str) {

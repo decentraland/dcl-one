@@ -178,8 +178,12 @@
   display: block;
   transform: translate(-0.54px, -0.54px);
 }
-.action:disabled {
+.action[aria-disabled='true'] {
   cursor: default;
+}
+/* The filled heart of a saved item, in the brand's ruby as the item panel's. */
+.favourite {
+  color: var(--brand);
 }
 
 .stepper {

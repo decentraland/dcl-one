@@ -10,7 +10,7 @@ import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { communityIdOf } from '@explorer-core/engine/communityChannel'
 import { track } from '@explorer-core/lib/analytics'
 import { autoTranslates, setAutoTranslate } from '@explorer-core/features/chat/translation'
-import { GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
+import { focusMenu, GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
 import { ContextMenu, type ContextMenuItem } from '../../design'
 import { releasePointerFocus, useMenuOpener, type PressedWith } from '../../lib/pressedWith'
 import { KebabDots } from './ChatIcons'
@@ -41,6 +41,10 @@ export const MENU_LAYER = 'data-chat-menu'
  *  menus open at once keep the chat active until both have closed. */
 export const SetChatMenuOpen = createContext<(open: boolean) => void>(() => {})
 
+/** Keeps the chat active after Cancel closed a menu the pointer opened, which leaves no focus in the chat:
+ *  one Cancel closes the menu only, and the chat stays as it was until the next Cancel, key or press outside. */
+export const HoldChat = createContext<() => void>(() => {})
+
 /** A menu anchored to the button that opens it, painted in its own layer (the chat panel clips
  *  what it paints). `anchor` places the menu from the button's rectangle and the HUD's scale; the
  *  open menu follows the button when the window or the HUD's scale changes. A press outside or
@@ -67,6 +71,7 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
   const button = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const reportOpen = useContext(SetChatMenuOpen)
+  const holdChat = useContext(HoldChat)
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   const dismissRef = useRef(onDismiss)
@@ -109,7 +114,7 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
   // keyboard focus moves into the menu when it opens
   useEffect(() => {
     if (!byKeyboard) return
-    menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+    focusMenu(menu.current)
   }, [byKeyboard])
   // Tab leaves the menu from its button, so the browser's Tab moves on from there
   useEffect(() => {
@@ -132,12 +137,16 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
       dismiss()
     }
     document.addEventListener('pointerdown', onDown, true)
-    const off = registerCancelLayer(close)
+    // a menu the keyboard opened gives the focus back to its button, which keeps the chat active itself
+    const off = registerCancelLayer(() => {
+      if (!byKeyboard) holdChat()
+      close()
+    })
     return () => {
       document.removeEventListener('pointerdown', onDown, true)
       off()
     }
-  }, [open, close, dismiss])
+  }, [open, close, dismiss, byKeyboard, holdChat])
   return { open, at, button, menu, toggle, close, openedWith: opener.openedWith, place }
 }
 
@@ -152,7 +161,7 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
   // keyboard focus moves into the menu when its page changes
   useEffect(() => {
     if (openedWith !== 'keyboard') return
-    menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
+    focusMenu(menu.current)
     // `menu` is a ref
   }, [openedWith, page])
   // the conversation's own setting; none means the default from the Chat settings tab applies
