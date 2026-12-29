@@ -57,6 +57,16 @@ def runner_jobs(path):
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_two_binary_limit_only_applies_to_hosted_linux_pr_backend_tests(self):
+        rust = jobs()['rust']
+        step = rust.split('      - name: Run backend tests with PostgreSQL and isolated NATS\n')[1].split('      - name:', 1)[0]
+        self.assertIn("CATALYST_TEST_JOBS: ${{ github.event_name == 'pull_request' && runner.os == 'Linux' "
+                      "&& runner.environment == 'github-hosted' && '2' || '' }}", step)
+        self.assertEqual(WORKFLOW.read_text().count('CATALYST_TEST_JOBS:'), 1)
+        launcher = (WORKFLOW.parents[2] / 'tooling/catalyst-test.sh').read_text()
+        self.assertIn('jobs="${CATALYST_TEST_JOBS:-$(( cores < 16 ? cores : 16 ))}"', launcher)
+        self.assertIn('run "$jobs" < "$logs/others"', launcher)
+
     def test_active_gates_reject_failed_or_cancelled_dependencies(self):
         # Run the gates' actual scripts with the results an active workflow can receive.
         for path, job, dependency in [(WORKFLOW, 'gate', 'smoke'), (CREATOR_HUB, 'result', 'lint'),
