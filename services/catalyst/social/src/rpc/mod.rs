@@ -93,9 +93,6 @@ use crate::rpc::drpc::server::{RpcServer, ServerEventsSender};
 use crate::rpc::profiles::Profiles;
 use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 
-/// What each socket keeps allocated to read into. The library's default is 128 KiB; a larger message still grows it.
-const READ_BUFFER_BYTES: usize = 16 * 1024;
-
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).

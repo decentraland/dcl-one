@@ -234,7 +234,7 @@ pub async fn ws_upgrade(
     // A first-frame handshake verifies after the upgrade, in the task it
     // spawns: it keeps the request's client source for the EIP-1654 budget.
     crate::shared::eip1654_budget::on_upgrade(
-        ws.read_buffer_size(super::READ_BUFFER_BYTES)
+        ws.read_buffer_size(crate::shared::rpc::ws::READ_BUFFER_BYTES)
             .max_message_size(state.settings.stream.max_payload_bytes),
         move |socket| async move {
             let mut socket = Socket::new(socket, "social_stream");
