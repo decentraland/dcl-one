@@ -240,7 +240,8 @@ jobs:
           mkdir -p .cache/images
           flags=()
           if [ "$REQUIRE_PRODUCTION" = 1 ]; then flags+=(--prepare-production .cache/images/play-producer.json); fi
-          # Reuse matching inputs immediately. For a new web build the producer can still be queued.
+          # A finished build of these inputs is taken at once, also behind a run still under way.
+          # Only a new web build is waited for: its producer can still be queued.
           wait=0
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then wait=4500; fi
           python3 tooling/fetch-play.py --wait "$wait" "${flags[@]}"
