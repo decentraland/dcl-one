@@ -41,6 +41,8 @@ LINUX_ONLY = ('apps/sites/**', 'apps/bevy-explorer/src/play/**', 'apps/creator-h
 RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library/dcl-*/**', 'library/vendor/rusty_enet/**',
                'library/vendor/basisu/**',
                'schemas/**', 'library/protocol/**', 'library/catalyst-api/**',
+               # Keep the Shop client's missing-order contract covered even if the orders.rs comment changes.
+               'library/ui/apps/shop/credits/payments-stripe.ts',
                '.cargo/**', '**/rust-toolchain*', 'flake.nix', 'flake.lock', 'Makefile',
                'infra/dev/**', 'infra/packages/**',
                # The workers' images, which the flake evaluates beside the packages, and what they import.

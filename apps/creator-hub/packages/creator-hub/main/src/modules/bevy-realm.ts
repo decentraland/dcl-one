@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 
@@ -69,7 +70,7 @@ type Realm = {
   child: Child;
   /** e.g. `http://localhost:8004` — fed to the inspector's `bevyRealm` config. */
   url: string;
-  /** e.g. `ws://localhost:8004/data-layer` — the inspector's `dataLayerRpcWsUrl`. */
+  /** e.g. `ws://127.0.0.1:8004/data-layer?token=…` — the inspector's `dataLayerRpcWsUrl`. */
   wsUrl?: string;
   port: number;
   /** It spawned the scene's Multiplayer Server (it left it to a preview otherwise). */
@@ -246,11 +247,19 @@ async function startInternal(path: string): Promise<RealmUrls> {
 
   const port = await getAvailablePort();
   const url = `http://localhost:${port}`;
+  // Only the editor on this machine uses the realm: it listens on the loopback address, and
+  // its data layer asks for a token made for this run, which the inspector gets in its URL.
+  // An sdk-commands that does not know DATA_LAYER_TOKEN ignores both it and the query.
+  const dataLayerToken = randomBytes(16).toString('hex');
   const wsUrl = optionsByPath.get(path)?.editorSaves
     ? undefined
-    : `ws://localhost:${port}/data-layer`;
+    : `ws://127.0.0.1:${port}/data-layer?token=${dataLayerToken}`;
   const spawnsServer = await spawnsMultiplayerServer(path);
-  const env = await getEnv(path);
+  const env = {
+    ...(await getEnv(path)),
+    HTTP_SERVER_HOST: '127.0.0.1',
+    DATA_LAYER_TOKEN: dataLayerToken,
+  };
   if ((deliberateStops.get(path) ?? 0) !== stopsBefore) throw new StartCancelled();
   watchDependencies(path);
   // A preview that already runs its own server keeps it; a second one would lose the room.
