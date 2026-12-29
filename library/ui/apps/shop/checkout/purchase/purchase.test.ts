@@ -1962,9 +1962,9 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
   const signed = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
 
   it.each([
-    ["no read answers", (read: number) => (read <= 5 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+    ["no read answers", (read: number) => (read <= 5 ? "unread" : 0n), "refused", "We couldn't check your MANA authorization, so nothing was bought. Try again in a moment."],
     ["it reads enough, then short", (read: number) => (read === 1 ? PRICE : 0n), "rejected", "MANA spending was not approved, so nothing was bought."],
-    ["it reads enough, then no read answers", (read: number) => (read === 1 ? PRICE : read <= 9 ? "unread" : 0n), "refused", "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+    ["it reads enough, then no read answers", (read: number) => (read === 1 ? PRICE : read <= 9 ? "unread" : 0n), "refused", "We couldn't check your MANA authorization, so nothing was bought. Try again in a moment."],
   ] as const)("signs nothing without that step when %s: nothing is bought, and the next try asks", async (_when, answer, kind, message) => {
     const h = await group(answer);
     expect(await h.run()).toMatchObject({ status: "failed", failure: { kind, message } });
@@ -2030,9 +2030,9 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
   });
 
   it.each([
-    ["it still reads short", (): bigint | "unread" => 0n, "The approval hasn't taken effect yet, so nothing was bought."],
-    ["it read short once and no read answers since", (read: number): bigint | "unread" => (read <= 2 ? 0n : "unread"), "The approval hasn't taken effect yet, so nothing was bought."],
-    ["no read answers", (read: number): bigint | "unread" => (read === 1 ? 0n : "unread"), "We couldn't check your MANA allowance, so the purchase wasn't submitted."],
+    ["it still reads short", (): bigint | "unread" => 0n, "Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment."],
+    ["it read short once and no read answers since", (read: number): bigint | "unread" => (read <= 2 ? 0n : "unread"), "Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment."],
+    ["no read answers", (read: number): bigint | "unread" => (read === 1 ? 0n : "unread"), "We couldn't check your MANA authorization, so nothing was bought. Try again in a moment."],
   ] as const)("buys nothing and approves nothing when %s 15 seconds after the step", async (_when, answer, message) => {
     const h = await group(answer);
     h.requestApproval.mockImplementation(async ({ inEffect }) => {
@@ -2047,7 +2047,7 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
 
   it.each([
     ["goes on with the next read when one hangs", (read: number): bigint | "hangs" => (read === 1 ? 0n : read === 2 ? "hangs" : PRICE), 5_000, { status: "confirmed" }],
-    ["stops when every read hangs", (read: number): bigint | "hangs" => (read === 1 ? 0n : "hangs"), 20_000, { status: "failed", failure: { kind: "refused", message: "We couldn't check your MANA allowance, so the purchase wasn't submitted." } }],
+    ["stops when every read hangs", (read: number): bigint | "hangs" => (read === 1 ? 0n : "hangs"), 20_000, { status: "failed", failure: { kind: "refused", message: "We couldn't check your MANA authorization, so nothing was bought. Try again in a moment." } }],
   ] as const)("%s after the step", async (_what, answer, withinMs, result) => {
     const h = await group(answer);
     vi.useFakeTimers();
@@ -2061,7 +2061,7 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
 
   it("buys nothing and approves nothing when it was turned off once the step saw it", async () => {
     const h = await group((read) => (read === 2 ? PRICE : 0n));
-    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: "The approval hasn't taken effect yet, so nothing was bought." } });
+    expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "refused", message: "Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment." } });
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
     expect([h.wallet.requests, h.relay.posts]).toEqual([[], []]);
   });
@@ -2185,7 +2185,7 @@ describe("a group on a chain the relay doesn't run: a Polygon line on an Amoy de
     // The step says yes, and the allowance stays short.
     const requestApproval = vi.fn(async () => true);
     const result = await runGroup({ ...h.deps, requestApproval }, h.group, h.resolved);
-    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: "The approval hasn't taken effect yet, so nothing was bought." } });
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: "Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment." } });
     expect(requestApproval).toHaveBeenCalledOnce();
     expect(h.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toHaveLength(0);
     expect(h.relay.posts).toHaveLength(0);
@@ -2205,7 +2205,7 @@ describe("a group on a chain the relay doesn't run: a Polygon line on an Amoy de
       return true;
     });
     const result = await runGroup({ ...h.deps, ctx: { ...h.deps.ctx, reader }, requestApproval }, h.group, h.resolved);
-    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: "We couldn't check your MANA allowance, so the purchase wasn't submitted." } });
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused", message: "We couldn't check your MANA authorization, so nothing was bought. Try again in a moment." } });
     expect(requestApproval).toHaveBeenCalledOnce();
     expect(h.wallet.requests.filter((r) => r.method === "eth_sendTransaction")).toHaveLength(0);
     expect(h.relay.posts).toHaveLength(0);
