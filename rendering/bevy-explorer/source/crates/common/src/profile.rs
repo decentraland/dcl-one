@@ -117,6 +117,7 @@ pub struct AvatarWireFormat {
     pub hair: Option<AvatarColor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skin: Option<AvatarColor>,
+    #[serde(default)]
     pub wearables: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force_render: Option<Vec<String>>,
@@ -381,6 +382,21 @@ mod tests {
         .unwrap();
         let versions: Vec<i64> = batch.avatars.iter().map(|p| p.version).collect();
         assert_eq!(versions, [0, 3]);
+
+        // An avatar may list no wearables: it wears none.
+        let batch: LambdaProfiles = serde_json::from_str(
+            r#"{"avatars": [
+                {"ethAddress": "0x1", "avatar": {}},
+                {"ethAddress": "0x2", "avatar": {"wearables": ["urn:a"]}}
+            ]}"#,
+        )
+        .unwrap();
+        let wearables: Vec<usize> = batch
+            .avatars
+            .iter()
+            .map(|p| p.avatar.wearables.len())
+            .collect();
+        assert_eq!(wearables, [0, 1]);
 
         // The scene IPC still round-trips the version.
         let profile = SerializedProfile {
