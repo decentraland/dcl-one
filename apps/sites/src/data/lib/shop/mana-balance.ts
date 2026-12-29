@@ -40,7 +40,7 @@ async function readSince(mined: bigint, address: string, chainId: number, reader
       return await readManaBalanceWei(address, chainId, { call: (on, to, data) => reader.callAt(on, to, data, block, signal) });
     } catch (e) {
       const pause = CATCH_UP_PAUSES_MS[tries];
-      if (signal.aborted || pause === undefined) throw e;
+      if (pause === undefined) throw e;
       await defaultSleep(pause, signal);
     }
   }
