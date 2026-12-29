@@ -1,4 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import { ItemThumb } from '@dcl/one-ui'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { ITEM_NAME_MAX_LENGTH, isValidItemName } from '@/data/lib/creators/itemFactory'
@@ -21,16 +22,21 @@ import {
 } from '../../Icons'
 import { Tooltip } from '../../Tooltip'
 import { BodyShapeIcon, CategoryIcon, PlayModeIcon } from '../../ItemIcons'
-import { ItemFileThumbnail } from '../../ItemThumbnail'
+import { ItemFileImage } from '../../ItemThumbnail'
 import { RarityPill } from '../../RarityPill'
 import { ItemSaleStatus } from '../ItemSaleStatus'
 import { ItemSyncPill } from '../ItemSyncPill'
 import { SaleTag } from '../SaleTag'
 import { cx } from '@/data/lib/creators/cx'
+import { isRarity } from '@/data/lib/creators/rarities'
 import styles from './ItemListRow.module.css'
 import shared from '../../../styles/shared.module.css'
 
-const EMPTY = '—'
+const EMPTY = (
+  <span className={styles.empty}>
+    -
+  </span>
+)
 
 type Props = {
   item: Item
@@ -215,7 +221,9 @@ export function ItemListRow({
   }
 
   const thumbnail = (
-    <ItemFileThumbnail item={item} hash={thumbnailHash} rarity={item.rarity} />
+    <ItemThumb size={60} rarity={isRarity(item.rarity) ? item.rarity : undefined}>
+      <ItemFileImage className={styles.thumbImage} item={item} hash={thumbnailHash} loading="lazy" />
+    </ItemThumb>
   )
 
   const validationChip = flagged && validationCopy && (

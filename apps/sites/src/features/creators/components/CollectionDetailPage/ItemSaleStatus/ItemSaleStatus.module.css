@@ -1,56 +1,32 @@
-.putOnSale {
-  height: 40px;
-  min-width: 125px;
-  padding: 6px 16px;
-  gap: 6px;
-  line-height: 1;
-  letter-spacing: 0;
-
-  & > svg {
-    flex-shrink: 0;
-    width: 20px;
-    height: 20px;
-  }
-}
-
 .pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 6px 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid;
-  background: var(--dcl-neutrals-shadow);
-  color: var(--dcl-neutrals-snow);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  text-transform: uppercase;
-  white-space: nowrap;
+  --outlined-tag-color: var(--dcl-text-primary);
+  --outlined-tag-border: var(--dcl-transparencies-white-20);
+  --outlined-tag-background: var(--dcl-transparencies-black-60);
 
-  &[data-status="on_sale"] {
-    border-color: var(--dcl-system-green);
-  }
   &[data-status="sold_out"] {
-    border-color: var(--dcl-neutrals-snow);
     opacity: 0.7;
   }
 
-  & > svg {
+  & svg {
     flex-shrink: 0;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
   }
 }
 
+.empty {
+  font-weight: 400;
+  color: var(--dcl-text-secondary);
+}
+
 .pillLink {
+  display: inline-flex;
+  border-radius: var(--dcl-radius-full);
   text-decoration: none;
   cursor: pointer;
-  transition: background 0.15s ease;
 
-  &:hover {
-    background: #2a2a3a;
+  &:hover .pill {
+    --outlined-tag-background: var(--dcl-neutrals-black);
   }
 }
 
@@ -61,19 +37,19 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 
   & > svg {
     position: absolute;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     opacity: 0;
     transition: opacity 0.15s ease;
   }
 
-  a:hover > &,
-  a:focus-visible > & {
+  a:hover &,
+  a:focus-visible & {
     & > span {
       opacity: 0;
     }
@@ -84,8 +60,8 @@
 }
 
 .dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--dcl-system-green);
 }

@@ -15,7 +15,7 @@ export function ItemFileThumbnail({ item, hash, ...props }: StoredFile & Omit<Co
 }
 
 /** A bare image of an item's stored file, read signed while the node keeps it private; nothing until it loads. */
-export function ItemFileImage({ item, hash, className }: StoredFile & { className?: string }) {
+export function ItemFileImage({ item, hash, className, loading }: StoredFile & { className?: string; loading?: 'lazy' | 'eager' }) {
   const src = useItemFileSrc(item, hash)
-  return src ? <img className={className} src={src} alt="" /> : null
+  return src ? <img className={className} src={src} alt="" loading={loading} /> : null
 }

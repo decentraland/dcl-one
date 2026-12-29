@@ -1,9 +1,9 @@
 /* Shared by the header and the rows so they stay aligned. */
 .columns {
-  grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(130px, 1fr) 88px;
+  grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(152px, 1fr) 88px;
 
   &[data-no-actions] {
-    grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(130px, 1fr);
+    grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(152px, 1fr);
   }
 }
 
