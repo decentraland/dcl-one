@@ -14,6 +14,7 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy_primitives::{Address, Bytes, U256};
 use alloy_sol_types::{SolCall, SolValue};
@@ -293,18 +294,26 @@ fn answer_call(to: &str, data: &str) -> String {
 }
 
 async fn serve_rpc() -> String {
+    serve_rpc_unless(Default::default()).await
+}
+
+/// [`serve_rpc`], answering 429 while `down`.
+async fn serve_rpc_unless(down: Arc<AtomicBool>) -> String {
     use axum::routing::post;
     serve(Router::new().route(
         "/",
-        post(|axum::Json(body): axum::Json<Value>| async move {
+        post(move |axum::Json(body): axum::Json<Value>| async move {
+            if down.load(Ordering::Relaxed) {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
             let one = |req: &Value| -> Value {
                 let p = &req["params"][0];
                 json!({ "jsonrpc": "2.0", "id": req["id"], "result": answer_call(p["to"].as_str().unwrap_or(""), p["data"].as_str().unwrap_or("0x00000000")) })
             };
-            axum::Json(match &body {
+            Ok(axum::Json(match &body {
                 Value::Array(reqs) => Value::Array(reqs.iter().map(one).collect()),
                 req => one(req),
-            })
+            }))
         }),
     ))
     .await
@@ -623,6 +632,47 @@ async fn seed_indexes(pool: &PgPool) {
 }
 
 #[tokio::test]
+async fn third_party_collection_errors_distinguish_unresolved_and_wrong_type_before_paging() {
+    let state = super::tests::support::state_without_db();
+    for id in [
+        "not-a-urn",
+        "urn:decentraland:matic:collections-thirdparty:",
+        "urn:decentraland:ethereum:collections-thirdparty:tp:collection",
+        "urn:decentraland:polygon:collections-thirdparty:tp",
+        "urn:decentraland:matic:collections-thirdparty:%E0%A4",
+        "urn:decentraland:unknown:collections-v2:0xabc",
+        "urn:decentraland:matic:collections-v2:bad",
+    ] {
+        let path = format!(
+            "/lambdas/users/{OWNER}/third-party-wearables/{}?pageSize=-1",
+            urlencoding::encode(id)
+        );
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":format!("Invalid collection id: {id} not a valid URN")})
+        );
+    }
+    for id in [
+        "urn:decentraland:off-chain:base-avatars:eyes_00",
+        "urn:decentraland:entity:bafyprofile",
+        "urn:decentraland:ethereum:collections-v1:0xabc",
+        "urn:decentraland:matic:collections-v2:0xabc:1:2",
+        "urn:decentraland:ethereum:LAND:1,2",
+    ] {
+        let path = format!("/lambdas/users/{OWNER}/third-party-wearables/{id}?pageSize=-1");
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":"Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN"}),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     let Some(db) = ScratchDb::create().await else {
         return;
@@ -923,6 +973,19 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     for (filter, total) in [
         (format!("thirdPartyCollectionId={tp_collection}"), 1),
         (
+            "thirdPartyCollectionId=urn:decentraland:ethereum:collections-thirdparty:tp".into(),
+            0,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:MUMBAI:collections-thirdparty:tp:c1".into(),
+            1,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:ma%2574ic:collections-thirdparty:t%2570"
+                .into(),
+            1,
+        ),
+        (
             format!(
                 "thirdPartyCollectionId={tp_collection}&thirdPartyCollectionId=urn:decentraland:amoy:collections-thirdparty:tp"
             ),
@@ -1072,7 +1135,10 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     assert_eq!(body["totalAmount"], 1);
     assert_eq!(body["elements"][0]["urn"], TP_URN);
     assert!(body["elements"][0]["definition"].is_object(), "{body}");
+    let (status, decoded) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:ma%2574ic:collections-thirdparty:t%2570:c1")).await;
+    assert_eq!(status, StatusCode::OK, "{decoded}");
     let (_, body) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:matic:collections-thirdparty:tp")).await;
+    assert_eq!(decoded, body);
     assert_eq!(body["totalAmount"], 1, "{body}");
     for uri in [
         format!("/lambdas/users/{OWNER}/third-party-wearables?pageSize=5000"),
@@ -1351,9 +1417,11 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["avatars"][0]["avatar"]["wearables"],
         json!([
             "urn:decentraland:off-chain:base-avatars:eyes_00",
-            format!("{hat}:11")
+            format!("{hat}:11"),
+            linked(2),
+            linked(3)
         ]),
-        "the profile omits third-party wearables when the ownership check fails: {body}"
+        "a failed check keeps the linked wearables its item maps: {body}"
     );
 
     let (status, body) = get(&state, &format!("/lambdas/users/{OWNER}/lands")).await;
@@ -1435,6 +1503,180 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     let (_, body) = get(&state, "/lambdas/contracts/denylisted-names").await;
     assert_eq!(body, json!(["badname"]));
 
+    db.drop().await;
+}
+
+/// A failed read of the base wearables is an error of the backpack and of the
+/// catalogue, and is not kept: the next request lists them again.
+#[tokio::test]
+async fn a_failed_base_wearables_read_is_an_error_the_next_request_recovers_from() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "basewearables-failed",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let metadata = json!({ "id": eyes, "name": "Eyes", "data": { "category": "eyes", "representations": [] } });
+    deploy(&db.pool, "bafyeyes", "wearable", eyes, metadata, &[]).await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let backpack = format!("/explorer/{OWNER}/wearables?collectionType=base-wearable");
+    let catalogue = "/lambdas/collections/wearables?collectionType=base-wearable";
+    let rename = async |sql: &'static str| sqlx::query(sql).execute(&db.pool).await.unwrap();
+
+    rename("ALTER TABLE content.active_pointers RENAME TO active_pointers_away").await;
+    assert_eq!(
+        get(&state, &backpack).await,
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") })
+        )
+    );
+    assert_eq!(
+        get(&state, catalogue).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    rename("ALTER TABLE content.active_pointers_away RENAME TO active_pointers").await;
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!((status, &body["totalAmount"]), (StatusCode::OK, &json!(1)));
+    assert_eq!(body["elements"][0]["urn"], eyes);
+    let (status, body) = get(&state, catalogue).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["wearables"][0]["id"], eyes);
+    db.drop().await;
+}
+
+/// A provider's items that could not be read, on the first page or on a later
+/// one, are an error of the routes that list them, and the backpack leaves that
+/// provider out. The failure is remembered briefly, never as "no items".
+#[tokio::test]
+async fn a_failed_read_of_a_providers_items_is_not_kept_as_no_items() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_third_party_registry(&db.pool).await;
+    let rpc = serve_rpc().await;
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings {
+            polygon_rpc_url: Some(rpc.clone()),
+            market: MarketSettings {
+                trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("137={rpc}"))),
+                indexes: super::chain_walk::IndexSettings {
+                    third_party_registry_enabled: true,
+                    ..super::chain_walk::IndexSettings::default()
+                },
+                ..MarketSettings::default()
+            },
+            ..Settings::for_tests()
+        },
+    ));
+    state
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    // One item past the first page, whose metadata can be made unreadable.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+             entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+         SELECT '{OWNER}', 'v3', 'wearable', 'bafymore' || n, '{{\"v\":{{}}}}', to_timestamp(1700000000), \
+             ARRAY['{TP_PROVIDER}:c1:more-' || lpad(n::text, 4, '0')], timezone('UTC', now()), '[]' \
+         FROM generate_series(1, 1000) n; \
+         INSERT INTO content.active_pointers (pointer, entity_id, entity_type) \
+         SELECT entity_pointers[1], entity_id, entity_type FROM content.deployments WHERE entity_id LIKE 'bafymore%'"
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let of_owner = format!("/lambdas/users/{OWNER}/third-party-wearables");
+    let linked = format!("/explorer/{OWNER}/wearables?collectionType=third-party");
+    let backpack = format!("{linked}&collectionType=base-wearable");
+    let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
+    let urns = |body: &Value| -> Vec<String> {
+        let elements = body["elements"].as_array().unwrap();
+        elements
+            .iter()
+            .map(|e| e["urn"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let failed = (
+        StatusCode::BAD_GATEWAY,
+        json!({ "error": super::third_party::FETCHER_ERROR, "message": format!("Cannot fetch elements for {OWNER}") }),
+    );
+    let cut = super::nft_reads::timed_out().into_body();
+    let cut = axum::body::to_bytes(cut, usize::MAX).await.unwrap();
+    let cut = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::from_slice(&cut).unwrap(),
+    );
+    let (status, body) = get(&state, &backpack).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let whole = urns(&body);
+    assert!(whole.len() > 1 && whole.iter().any(|urn| urn == TP_URN));
+
+    run(
+        "CREATE FUNCTION content.cut() RETURNS boolean LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'cut' USING ERRCODE = '57014'; END $$",
+    )
+    .await;
+    for (page, unread, fail, repair) in [
+        (
+            "first",
+            &failed,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away",
+            "ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "first, cut by the time bound",
+            &cut,
+            "ALTER TABLE content.active_pointers RENAME TO active_pointers_away; \
+             CREATE VIEW content.active_pointers AS SELECT * FROM content.active_pointers_away WHERE content.cut()",
+            "DROP VIEW content.active_pointers; \
+             ALTER TABLE content.active_pointers_away RENAME TO active_pointers",
+        ),
+        (
+            "later",
+            &failed,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":1e999}' WHERE entity_id = 'bafymore1000'"#,
+            r#"UPDATE content.deployments SET entity_metadata = '{"v":{}}' WHERE entity_id = 'bafymore1000'"#,
+        ),
+    ] {
+        state.third_party.forget_items();
+        state.explorer_cache.clear();
+        run(fail).await;
+        assert_eq!(get(&state, &of_owner).await, *unread, "{page}");
+        let (status, body) = get(&state, &linked).await;
+        assert_eq!((status, urns(&body)), (StatusCode::OK, vec![]), "{page}");
+        if page == "later" {
+            let (status, body) = get(&state, &backpack).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let others: Vec<_> = whole.iter().filter(|urn| *urn != TP_URN).cloned().collect();
+            assert_eq!(urns(&body), others);
+        }
+
+        run(repair).await;
+        assert_eq!(
+            get(&state, &of_owner).await,
+            *unread,
+            "{page}: a burst does not repeat the read"
+        );
+        state.third_party.forget_failures();
+        state.explorer_cache.clear();
+        for route in [&of_owner, &linked] {
+            let (status, body) = get(&state, route).await;
+            assert_eq!(status, StatusCode::OK, "{page}: {body}");
+            assert_eq!(urns(&body), [TP_URN], "{page}");
+        }
+    }
     db.drop().await;
 }
 
@@ -1818,6 +2060,90 @@ async fn filtered_emote_links_resume_in_urn_order_while_ethereum_rebuilds() {
     db.drop().await;
 }
 
+/// A client that follows `next` reaches every item, also past items no
+/// deployed entity describes.
+#[tokio::test]
+async fn catalogue_pages_continue_past_items_without_a_definition() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    let collection = format!("urn:decentraland:matic:collections-v2:{COFFEE}");
+    for (item, like) in [("0", "1"), ("10", "2"), ("11", "2")] {
+        sqlx::query(
+            "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, \
+             available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
+             SELECT network, contract_address, $1::numeric, chain_id, item_type, $2, creator, rarity, total_supply, max_supply, \
+             available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at FROM shop.items WHERE urn=$3",
+        )
+        .bind(item)
+        .bind(format!("{collection}:{item}"))
+        .bind(format!("{collection}:{like}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        Settings::for_tests(),
+    ));
+    let base = "urn:decentraland:off-chain:base-avatars";
+    let both = format!("collectionId={base}&collectionId={collection}");
+    for (kind, query, expected) in [
+        (
+            "wearables",
+            format!("collectionId={collection}&limit=1"),
+            vec![format!("{collection}:1")],
+        ),
+        (
+            "wearables",
+            format!("{both}&limit=2"),
+            vec![
+                format!("{base}:BaseFemale"),
+                format!("{base}:eyes_00"),
+                format!("{collection}:1"),
+            ],
+        ),
+        (
+            "wearables",
+            format!("{both}&limit=3"),
+            vec![
+                format!("{base}:BaseFemale"),
+                format!("{base}:eyes_00"),
+                format!("{collection}:1"),
+            ],
+        ),
+        (
+            "emotes",
+            format!("collectionId={collection}&limit=1"),
+            vec![format!("{collection}:2")],
+        ),
+        (
+            "emotes",
+            format!("collectionId={collection}&limit=2"),
+            vec![format!("{collection}:2")],
+        ),
+    ] {
+        let mut uri = format!("/lambdas/collections/{kind}?{query}");
+        let mut ids = Vec::new();
+        for page in 0.. {
+            assert!(page < 8, "{uri}: the pages do not end");
+            let (status, body) = get(&state, &uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            let items = body[kind].as_array().unwrap();
+            ids.extend(items.iter().map(|i| i["id"].as_str().unwrap().to_owned()));
+            let Some(next) = body["pagination"]["next"].as_str() else {
+                break;
+            };
+            uri = format!("/lambdas/collections/{kind}{next}");
+        }
+        assert_eq!(ids, expected, "{kind}?{query}");
+    }
+    drop(state);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publication() {
     use super::catalogue::owning;
@@ -1888,7 +2214,12 @@ async fn filtered_catalogue_pages_resume_across_a_reader_restart_and_first_publi
         third["wearables"][0]["id"],
         format!("urn:decentraland:matic:collections-v2:{COFFEE}:1")
     );
-    assert!(third["pagination"].get("next").is_none());
+    // The item behind it has no definition: its page is empty, and the last.
+    let last_uri = format!("{path}{}", third["pagination"]["next"].as_str().unwrap());
+    let (code, last) = get(&restarted, &last_uri).await;
+    assert_eq!(code, StatusCode::OK, "{last}");
+    assert_eq!(last["wearables"], json!([]));
+    assert!(last["pagination"].get("next").is_none());
     let (code, dance) = get(&restarted, emotes).await;
     assert_eq!(code, StatusCode::OK, "{dance}");
     assert_eq!(
@@ -2901,6 +3232,150 @@ async fn a_claimed_name_follows_the_ethereum_publication() {
     db.drop().await;
 }
 
+/// While the RPC of a linked wearable's network fails, every profile route
+/// answers it as deployed and keeps no copy of that answer, so the next
+/// request checks again. What a check did answer still holds: an item whose
+/// own network says it is not held, one its collection does not map and one
+/// without its NFT are left out, and so is one spelled in a way its deployment
+/// was not checked for. The other profiles of a batch are cached.
+#[tokio::test]
+async fn a_failed_check_leaves_the_linked_wearables_as_deployed() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let eyes = "urn:decentraland:off-chain:base-avatars:eyes_00";
+    let linked = |network: &str, token: u32| format!("{TP_URN}:{network}:{TP_CONTRACT}:{token}");
+    let set_metadata = async |entity: &str, metadata: Value| {
+        sqlx::query("UPDATE content.deployments SET entity_metadata = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(json!({ "v": metadata }))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    };
+    let range = json!([{ "type": "range", "from": "1", "to": "3" }]);
+    set_metadata(
+        "bafytphat",
+        json!({ "id": TP_URN, "mappings": { "matic": { TP_CONTRACT: range }, "mainnet": { TP_CONTRACT: range } } }),
+    )
+    .await;
+    set_metadata(
+        "bafyprofile",
+        json!({ "avatars": [{ "name": "alice", "avatar": { "wearables": [
+            linked("matic", 2), eyes, linked("matic", 3), TP_URN, hat, linked("matic", 9),
+            linked("mainnet", 3), linked("mainnet", 2), linked("Matic", 3),
+        ], "emotes": [] } }] }),
+    )
+    .await;
+    let other = "0xaaaa000000000000000000000000000000000004";
+    let plain =
+        json!({ "avatars": [{ "name": "bob", "avatar": { "wearables": [eyes], "emotes": [] } }] });
+    deploy(&db.pool, "bafyother", "profile", other, plain, &[]).await;
+
+    // Polygon's endpoint, which can be down; Ethereum's always answers.
+    let down = Arc::new(AtomicBool::new(false));
+    let polygon = serve_rpc_unless(down.clone()).await;
+    let mut settings = walking.settings.clone();
+    settings.polygon_rpc_url = Some(polygon);
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    ));
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+
+    let checked = json!([
+        eyes,
+        format!("{hat}:10"),
+        linked("mainnet", 2),
+        linked("matic", 2)
+    ]);
+    let unchecked = json!([
+        eyes,
+        format!("{hat}:10"),
+        linked("mainnet", 2),
+        linked("matic", 2),
+        linked("matic", 3)
+    ]);
+    let many: Vec<String> = (0..60).map(|n| format!("0x{n:040x}")).collect();
+    let many: Vec<&str> = [OWNER, other]
+        .into_iter()
+        .chain(many.iter().map(String::as_str))
+        .collect();
+    let read = async |route: &str| -> Value {
+        let request = match route {
+            "POST" | "POST many" | "POST since" => Request::post("/lambdas/profiles"),
+            "registry" => Request::post("/profiles"),
+            path => Request::get(format!("{path}{OWNER}")),
+        };
+        let request = match route {
+            "POST since" => request.header("if-modified-since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            _ => request,
+        };
+        let ids = match route {
+            "POST many" => json!({ "ids": many }),
+            _ => json!({ "ids": [OWNER, other] }),
+        };
+        let app = match route {
+            "registry" => super::profiles::registry::router(state.clone()),
+            _ => router(state.clone()),
+        };
+        let request = request.body(Body::from(ids.to_string())).unwrap();
+        let resp = app.oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{route}");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        let profiles = body.as_array().cloned().unwrap_or_else(|| vec![body]);
+        let of_owner = |p: &&Value| p["avatars"][0]["ethAddress"] == OWNER;
+        let profile = profiles.iter().find(of_owner);
+        let profile = profile.unwrap_or_else(|| panic!("{route}: no profile: {profiles:?}"));
+        profile["avatars"][0]["avatar"]["wearables"].clone()
+    };
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let mut failed = 0;
+    for route in [
+        "POST",
+        "POST many",
+        "POST since",
+        "/lambdas/profiles/",
+        "/lambdas/profile/",
+        "registry",
+    ] {
+        state.profile_cache.clear();
+        down.store(true, Ordering::Relaxed);
+        for asked in ["first", "again"] {
+            assert_eq!(read(route).await, unchecked, "{route}, {asked}, unchecked");
+            failed += 1;
+        }
+        // The other profile and the pointers without one, never this one.
+        let kept = match route {
+            "POST many" => 61,
+            "POST" | "POST since" => 1,
+            _ => 0,
+        };
+        assert_eq!(state.profile_cache.len(), kept, "{route}");
+        down.store(false, Ordering::Relaxed);
+        assert_eq!(read(route).await, checked, "{route}, checked");
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.starts_with("profiles_lookup_failures_total{")
+                    && line.contains("route=\"profiles\"")
+                    && line.contains("layer=\"linked_items\"")
+                    && line.ends_with(&format!(" {failed}"))),
+            "{route}: {failed} failed checks: {rendered}"
+        );
+    }
+    db.drop().await;
+}
+
 /// Every ownership route against each state of the nft index: switched off
 /// (profiles and outfits as deployed, the rest the envelope), walked but
 /// incomplete (everything fails closed: a direct profile read 503s and a
@@ -3227,6 +3702,13 @@ async fn ownership_memos_follow_the_index_publication() {
             assert!(holds_hat(&body), "{uri}: {body}");
         }
     }
+    // Each memo counts what it keeps against its bound.
+    let held = [
+        state.profile_cache.bytes(),
+        state.by_owner_cache.bytes(),
+        state.explorer_cache.bytes(),
+    ];
+    assert!(held.iter().all(|bytes| *bytes > 500), "{held:?}");
 
     // A rewind withdraws the Polygon publication: no warm answer is served.
     set_nft_cursor(&db.pool, "matic", None).await;
@@ -3269,6 +3751,115 @@ async fn ownership_memos_follow_the_index_publication() {
         assert!(
             !holds_hat(&body),
             "{uri}: an old-branch answer came back: {body}"
+        );
+    }
+    db.drop().await;
+}
+
+/// One backpack entry answers every page and form of its query. It shares the
+/// base wearables with the others, so a wallet with nothing else holds less
+/// than one of them, and so does what is not an address.
+#[tokio::test]
+async fn a_backpack_entry_answers_every_page_and_form_of_its_query() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    for network in ["ethereum", "matic"] {
+        set_nft_cursor(&db.pool, network, Some(0)).await;
+    }
+    let representation =
+        json!({ "bodyShapes": ["BaseMale"], "mainFile": "m.glb", "contents": ["m.glb"] });
+    let entity = |id: &str, urn: &str, name: &str, category: &str| {
+        json!({ "id": id, "version": "v3", "type": "wearable", "timestamp": 1_700_000_000_000i64,
+            "pointers": [urn.to_lowercase()],
+            "content": [{ "file": "image.png", "hash": "bafyimg" }, { "file": "m.glb", "hash": "bafyglb" },
+                { "file": "thumbnail.png", "hash": "bafythumb" }],
+            "metadata": { "id": urn, "name": name, "thumbnail": "thumbnail.png", "image": "image.png",
+                "data": { "category": category, "representations": [representation] } } })
+    };
+    let base = |id: &str, part: &str, name: &str, category: &str| {
+        let urn = format!("urn:decentraland:off-chain:base-avatars:{part}");
+        json!({ "type": "base-wearable", "urn": urn, "name": name, "category": category, "amount": 1,
+            "individualData": [{ "id": urn }], "entity": entity(id, &urn, name, category) })
+    };
+    let female = base("bafyfemale", "BaseFemale", "Female", "body_shape");
+    let eyes = base("bafyeyes", "eyes_00", "Eyes", "eyes");
+    let copy =
+        json!({ "id": format!("{hat}:10"), "tokenId": "10", "transferredAt": "5", "price": "5" });
+    let owned = json!({ "type": "on-chain", "urn": hat, "name": "Hat", "category": "hat", "rarity": "epic",
+        "itemType": "wearable_v2", "amount": 1, "individualData": [copy],
+        "entity": entity("bafyhat", &hat, "Hat", "hat") });
+    let trimmed = |full: &Value| {
+        json!({ "id": full["entity"]["id"], "thumbnail": "bafythumb", "individualData": full["individualData"],
+            "metadata": { "id": full["urn"], "name": full["name"], "isSmart": false,
+                "data": { "category": full["category"], "representations": [{ "bodyShapes": ["BaseMale"] }] } } })
+    };
+    let state = &walking;
+    let backpack = async |address: &str, query: &str| {
+        let (status, body) = get(state, &format!("/explorer/{address}/wearables?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        body
+    };
+    for (query, elements, page, size) in [
+        ("", json!([owned, female, eyes]), 1, 100),
+        ("pageSize=1&pageNum=2", json!([female]), 2, 1),
+        ("pageSize=2&pageNum=3", json!([]), 3, 2),
+        (
+            "trimmed=true&pageSize=1",
+            json!([{ "entity": trimmed(&owned) }]),
+            1,
+            1,
+        ),
+        (
+            "trimmed=1&includeAmount=1&pageSize=2&pageNum=2",
+            json!([{ "entity": trimmed(&eyes), "amount": 1 }]),
+            2,
+            2,
+        ),
+    ] {
+        let want =
+            json!({ "elements": elements, "totalAmount": 3, "pageNum": page, "pageSize": size });
+        assert_eq!(backpack(OWNER, query).await, want, "{query}");
+    }
+    // Every order is read from that entry too.
+    for (query, elements) in [
+        ("orderBy=rarity&direction=ASC", [&eyes, &female, &owned]),
+        ("orderBy=name", [&eyes, &female, &owned]),
+        ("orderBy=name&direction=DESC", [&owned, &female, &eyes]),
+        ("orderBy=date", [&owned, &female, &eyes]),
+        ("orderBy=date&direction=ASC", [&female, &eyes, &owned]),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["elements"], json!(elements), "{query}");
+    }
+    assert_eq!(state.explorer_cache.len(), 1);
+
+    // Each filter has its own entry, also one that is empty or holds a comma.
+    for (query, total) in [
+        ("category=", 0),
+        ("category=eyes&category=hat", 2),
+        ("category=eyes,hat", 0),
+        ("", 3),
+    ] {
+        let body = backpack(OWNER, query).await;
+        assert_eq!(body["totalAmount"], json!(total), "{query}");
+    }
+
+    let only_base =
+        json!({ "elements": [female, eyes], "totalAmount": 2, "pageNum": 1, "pageSize": 100 });
+    for address in [
+        "0xbbbb000000000000000000000000000000000009",
+        "not-an-address",
+    ] {
+        let before = state.explorer_cache.bytes();
+        assert_eq!(backpack(address, "").await, only_base);
+        let held = state.explorer_cache.bytes() - before;
+        assert!(
+            held > 0 && held < crate::shared::cache::json_bytes(&eyes),
+            "{address}: {held}"
         );
     }
     db.drop().await;

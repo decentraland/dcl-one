@@ -12,7 +12,7 @@ import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { Tabs } from '../../components/Tabs/Tabs'
 import { TabsBar } from '../../components/TabsBar/TabsBar'
-import { GeneralRightArrow } from '../../foundations/icons/general'
+import { GeneralRightArrow, GeneralSale } from '../../foundations/icons/general'
 import { GeneralUser } from '../../foundations/icon-additions'
 import { ShopOffer, ShopSale } from '../../foundations/icons/shop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -346,7 +346,7 @@ export function ShopActivityListings({
     network: ShopActivityNetwork
     onNavigate?(href: string): void
   }) {
-  // Figma's phone Buy is a label alone; the desktop one leads with the sale glyph.
+  // Figma's phone Buy is a label alone; the desktop one leads with the price tag (`general/sale`).
   const phone = useMediaQuery(PHONE)
   return (
     <Panel
@@ -428,7 +428,7 @@ export function ShopActivityListings({
                 size="sm"
                 className={styles.buy}
                 href={r.href}
-                startIcon={phone ? undefined : <ShopSale size={16} aria-hidden="true" />}
+                startIcon={phone ? undefined : <GeneralSale size={16} aria-hidden="true" />}
                 data-testid="activity-buy"
                 onClick={follow(r.href, onNavigate)}
               >
@@ -523,7 +523,10 @@ export function ShopActivityOwners({
   )
 }
 
-/** Offers: bidder, price and expiry; with none open, Figma's empty state with a link to make one (`bidHref`). */
+/**
+ * Offers: bidder, price and expiry; with none open, Figma's empty state. Either way a link to make one (`bidHref`), or, for
+ * the token's owner, to the page where the open ones are accepted (`reviewHref`). With neither, they are only read.
+ */
 export function ShopActivityOffers({
   rows,
   loaded,
@@ -535,6 +538,7 @@ export function ShopActivityOffers({
   onPage,
   network,
   bidHref,
+  reviewHref,
   Link,
   accountHref,
   profiles,
@@ -547,10 +551,12 @@ export function ShopActivityOffers({
     sort: ShopOfferSort
     onSort(sort: ShopOfferSort): void
     network: ShopActivityNetwork
-    bidHref: string
+    bidHref?: string
+    reviewHref?: string
     onNavigate?(href: string): void
   }) {
   const offersLoading = !loaded && !failed && rows.length === 0
+  const actionHref = reviewHref ?? bidHref
   return (
     <Panel
       label={pdpText('activity.offers')}
@@ -579,8 +585,9 @@ export function ShopActivityOffers({
             icon={<ShopOffer size={48} aria-hidden="true" />}
             iconWash
             title={pdpText('activity.noOffers')}
-            subtitle={pdpText('activity.noOffersLine')}
+            subtitle={bidHref ? pdpText('activity.noOffersLine') : undefined}
             actions={
+              bidHref ? (
               <Button
                 variant="text"
                 size="lg"
@@ -590,6 +597,7 @@ export function ShopActivityOffers({
               >
                 {pdpText('activity.makeOffer')}
               </Button>
+              ) : undefined
             }
           />
         ) : null
@@ -597,7 +605,21 @@ export function ShopActivityOffers({
       notice={failed && rows.length > 0 ? <ActivityFailed onRetry={failed.onRetry} /> : null}
       footer={
         total ? (
-          <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+          <>
+            <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+            {actionHref ? (
+            <Button
+              variant="text"
+              size="lg"
+              className={styles.offerAction}
+              href={actionHref}
+              data-testid={reviewHref ? 'activity-review-offers' : 'activity-make-offer'}
+              onClick={follow(actionHref, onNavigate)}
+            >
+              {pdpText(reviewHref ? 'activity.reviewOffers' : 'activity.makeOffer')}
+            </Button>
+            ) : null}
+          </>
         ) : null
       }
     >
@@ -625,7 +647,7 @@ const TABS: ShopActivityTab[] = ['listings', 'owners', 'offers']
 /**
  * Figma pdp-activity: the Listings, Owners and Offers tabs over the open tab's panel (`children`). `id` names the block
  * for a page that scrolls to it; the tabs and the panel take ids of their own, unique to each block. `tabs` narrows the
- * tabs drawn (a visitor who can't trade sees Owners alone).
+ * tabs drawn: one alone (a visitor who can't trade sees Owners) is no choice, so it is the block's title, as Latest Sales'.
  */
 export function ShopItemActivity({
   id,
@@ -643,34 +665,42 @@ export function ShopItemActivity({
   const base = useId()
   const tabId = (t: ShopActivityTab) => `${base}-tab-${t}`
   const panelId = `${base}-panel`
+  const alone = tabs.length === 1
   return (
     <section
       className={styles.activity}
       id={id}
       data-testid="item-activity"
       data-tab={tab}
-      aria-label={pdpText('activity.label')}
+      aria-label={alone ? undefined : pdpText('activity.label')}
+      aria-labelledby={alone ? tabId(tab) : undefined}
     >
       <div className={styles.topBar}>
-        <TabsBar label={pdpText('activity.label')} variant="plain">
-          {tabs.map((each) => (
-            <Tabs
-              key={each}
-              variant="plain"
-              label={pdpText(`activity.${each}`)}
-              id={tabId(each)}
-              aria-controls={panelId}
-              selected={tab === each}
-              onClick={() => onTab(each)}
-            />
-          ))}
-        </TabsBar>
+        {alone ? (
+          <h2 id={tabId(tab)} className={styles.title}>
+            {pdpText(`activity.${tab}`)}
+          </h2>
+        ) : (
+          <TabsBar label={pdpText('activity.label')} variant="plain">
+            {tabs.map((each) => (
+              <Tabs
+                key={each}
+                variant="plain"
+                label={pdpText(`activity.${each}`)}
+                id={tabId(each)}
+                aria-controls={panelId}
+                selected={tab === each}
+                onClick={() => onTab(each)}
+              />
+            ))}
+          </TabsBar>
+        )}
       </div>
       <div
         className={styles.panel}
-        role="tabpanel"
+        role={alone ? undefined : 'tabpanel'}
         id={panelId}
-        aria-labelledby={tabId(tab)}
+        aria-labelledby={alone ? undefined : tabId(tab)}
       >
         {children}
       </div>
@@ -719,6 +749,7 @@ function HistoryTable({
           network={r.network}
           size={phone ? 'md' : 'sm'}
           markSize={phone ? undefined : 'lg'}
+          short
           namesNetwork
         />
         {r.per ? <span className={styles.per}>{r.per}</span> : null}
@@ -792,7 +823,7 @@ export function ShopLatestSales({
       data-testid="latest-sales"
       aria-labelledby={titleId}
     >
-      <h2 id={titleId} className={styles.salesTitle}>
+      <h2 id={titleId} className={styles.title}>
         {t('history.latestSales')}
       </h2>
       {empty ?? (

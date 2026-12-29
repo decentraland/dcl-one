@@ -11,10 +11,28 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CommonError,
     rpc_protocol::{RpcMessageTypes, StreamMessage, parse::build_message_identifier},
     transport::{Transport, TransportError},
 };
+
+pub(super) fn stream_ack(
+    port_id: u32,
+    message_number: u32,
+    sequence_id: u32,
+    closed: bool,
+) -> StreamMessage {
+    StreamMessage {
+        port_id,
+        sequence_id,
+        message_identifier: build_message_identifier(
+            RpcMessageTypes::StreamAck as u32,
+            message_number,
+        ),
+        ack: !closed,
+        closed,
+        payload: vec![],
+    }
+}
 
 pub struct StreamProtocol<T: Transport + ?Sized> {
     port_id: u32,
@@ -55,17 +73,7 @@ impl<T: Transport + ?Sized + 'static> StreamProtocol<T> {
                     Some(msg) => {
                         self.last_received_sequence_id += 1;
                         self.was_open = true;
-                        let stream_message = StreamMessage {
-                            port_id: self.port_id,
-                            sequence_id: self.last_received_sequence_id,
-                            message_identifier: build_message_identifier(
-                                RpcMessageTypes::StreamAck as u32,
-                                self.message_number,
-                            ),
-                            payload: vec![],
-                            closed: false,
-                            ack: true,
-                        };
+                        let stream_message = stream_ack(self.port_id, self.message_number, self.last_received_sequence_id, false);
 
                         if let Err(err) = self.transport
                             .send(stream_message.encode_to_vec())
@@ -115,18 +123,12 @@ impl<T: Transport + ?Sized + 'static> StreamProtocol<T> {
     }
 
     pub(crate) async fn acknowledge_open(&self) -> Result<(), TransportError> {
-        let stream_message = StreamMessage {
-            port_id: self.port_id,
-            sequence_id: self.last_received_sequence_id,
-            message_identifier: build_message_identifier(
-                RpcMessageTypes::StreamAck as u32,
-                self.message_number,
-            ),
-            payload: vec![],
-            closed: false,
-            ack: true,
-        };
-
+        let stream_message = stream_ack(
+            self.port_id,
+            self.message_number,
+            self.last_received_sequence_id,
+            false,
+        );
         self.transport.send(stream_message.encode_to_vec()).await
     }
 
@@ -135,26 +137,8 @@ impl<T: Transport + ?Sized + 'static> StreamProtocol<T> {
         self.process_cancellation_token.cancel();
     }
 
-    /// The returned listener is meant to be registered in
-    /// [`super::messages_handlers::ServerMessagesHandler`] or
-    /// [`super::messages_handlers::ClientMessagesHandler`], and the callback is what
-    /// unregisters it once processing finishes.
-    pub(crate) async fn start_processing<
-        F: Future + Send,
-        Callback: FnOnce() -> F + Send + 'static,
-    >(
-        &self,
-        callback: Callback,
-    ) -> Result<UnboundedSender<(RpcMessageTypes, u32, StreamMessage)>, CommonError> {
-        if self.acknowledge_open().await.is_err() {
-            return Err(CommonError::TransportError);
-        }
-        Ok(self.listen(callback))
-    }
-
-    /// [`start_processing`](Self::start_processing) without the acknowledgement: the
-    /// remote sends its first message on the acknowledgement, so the listener has to
-    /// be registered before [`acknowledge_open`](Self::acknowledge_open).
+    /// Register the returned listener before acknowledging the open. The peer can
+    /// send its first message as soon as it receives that acknowledgement.
     pub(crate) fn listen<F: Future + Send, Callback: FnOnce() -> F + Send + 'static>(
         &self,
         callback: Callback,
@@ -234,17 +218,24 @@ enum Sender<M> {
 }
 pub struct Generator<M> {
     receiver: Receiver<M>,
-    policy: Option<(usize, std::time::Duration, usize)>,
+    capacity: Option<usize>,
+    delivery: Option<(std::time::Duration, usize)>,
 }
 
 impl<M: Send + Sync + 'static> Generator<M> {
     pub fn create() -> (Self, GeneratorYielder<M>) {
-        Self::with_policy(None)
+        Self::with_policy(None, None)
+    }
+
+    /// Keep one unread item per hop. A procedure can echo its input as an
+    /// ordinary stream, so input staging carries no guarded delivery policy.
+    pub(super) fn client_input() -> (Self, GeneratorYielder<M>) {
+        Self::with_policy(Some(1), None)
     }
 
     /// Bounded staging at every mapping hop, plus a total transport send/ACK deadline.
     pub fn bounded(capacity: usize, deadline: std::time::Duration) -> (Self, GeneratorYielder<M>) {
-        Self::with_policy(Some((capacity.max(1), deadline, MAX_GUARDED_MESSAGE_BYTES)))
+        Self::bounded_with_frame_limit(capacity, deadline, MAX_GUARDED_MESSAGE_BYTES)
     }
     /// Opt-in frame bound for callers whose source permits large individual
     /// updates. Transport byte admission still bounds concurrent queued bytes.
@@ -253,12 +244,16 @@ impl<M: Send + Sync + 'static> Generator<M> {
         deadline: std::time::Duration,
         max_frame_bytes: usize,
     ) -> (Self, GeneratorYielder<M>) {
-        Self::with_policy(Some((capacity.max(1), deadline, max_frame_bytes.max(256))))
+        Self::with_policy(
+            Some(capacity.max(1)),
+            Some((deadline, max_frame_bytes.max(256))),
+        )
     }
     fn with_policy(
-        policy: Option<(usize, std::time::Duration, usize)>,
+        capacity: Option<usize>,
+        delivery: Option<(std::time::Duration, usize)>,
     ) -> (Self, GeneratorYielder<M>) {
-        let (receiver, sender) = if let Some((capacity, _, _)) = policy {
+        let (receiver, sender) = if let Some(capacity) = capacity {
             let (tx, rx) = tokio::sync::mpsc::channel(capacity);
             (Receiver::Bounded(rx), Sender::Bounded(tx))
         } else {
@@ -266,16 +261,20 @@ impl<M: Send + Sync + 'static> Generator<M> {
             (Receiver::Unbounded(rx), Sender::Unbounded(tx))
         };
         (
-            Self { receiver, policy },
+            Self {
+                receiver,
+                capacity,
+                delivery,
+            },
             GeneratorYielder {
                 sender,
-                deadline: policy.map(|(_, deadline, _)| deadline),
-                max_frame_bytes: policy.map_or(MAX_GUARDED_MESSAGE_BYTES, |(_, _, limit)| limit),
+                deadline: delivery.map(|(deadline, _)| deadline),
+                max_frame_bytes: delivery.map_or(MAX_GUARDED_MESSAGE_BYTES, |(_, limit)| limit),
             },
         )
     }
     pub(crate) fn delivery_deadline(&self) -> Option<std::time::Duration> {
-        self.policy.map(|(_, deadline, _)| deadline)
+        self.delivery.map(|(deadline, _)| deadline)
     }
 
     /// Mapping preserves boundedness and the original item's final delivery fence.
@@ -286,7 +285,8 @@ impl<M: Send + Sync + 'static> Generator<M> {
         mut old_generator: Generator<M>,
         transformer: F,
     ) -> Generator<O> {
-        let (generator, yielder) = Generator::with_policy(old_generator.policy);
+        let (generator, yielder) =
+            Generator::with_policy(old_generator.capacity, old_generator.delivery);
         crate::task::spawn(async move {
             loop {
                 let item = tokio::select! { _ = yielder.closed() => break, item = old_generator.next_item() => item };
@@ -368,13 +368,15 @@ impl<M> GeneratorYielder<M> {
         match &self.sender {
             Sender::Unbounded(tx) => tx.send(item).map_err(|_| GeneratorError::UnableToInsert),
             Sender::Bounded(tx) => {
-                let deadline = item
-                    .delivery
-                    .as_ref()
-                    .map(|d| d.expires_at)
-                    .unwrap_or_else(|| {
-                        tokio::time::Instant::now() + self.deadline.expect("bounded policy")
-                    });
+                let Some(deadline) = item.delivery.as_ref().map(|d| d.expires_at).or_else(|| {
+                    self.deadline
+                        .map(|limit| tokio::time::Instant::now() + limit)
+                }) else {
+                    return tx
+                        .send(item)
+                        .await
+                        .map_err(|_| GeneratorError::UnableToInsert);
+                };
                 let send = tx.send(item);
                 match tokio::time::timeout_at(deadline, send).await {
                     Ok(Ok(())) => Ok(()),

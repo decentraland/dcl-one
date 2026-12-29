@@ -26,7 +26,9 @@ engine artifact; extract the engine and `dcl_deno_ipc` sidecar together. To buil
 [the headless build instructions](../../../rendering/bevy-explorer/source/docs/headless-sdk-preview.md#testing-it-locally).
 Use the same operating system and build profile for both revisions. The engine must expose
 `/world_state`, `/pulse_state`, `/move_player_to`, `/player_position`, `/movement_profile` and
-`/foreign_movement` with the remote playback timeline.
+`/foreign_movement` with `timeline.lead_ms` and `timeline.drawn_secs`. Against a build that does not
+report `timeline.drawn_secs` the scenarios stop before sampling and say so; to measure such a
+revision, add the field to its `movement_report`.
 
 ## 2. Start a private Pulse stack
 
@@ -96,7 +98,9 @@ done
 
 The runner starts two real headless Explorer clients at 60 Hz with independent wallets and profiles.
 Both share the API front, while their Pulse sockets have separate fault links. The observer stays
-near the middle of a 24 m shuttle path. The sender moves eight four-second legs at 6 m/s. The
+near the middle of a 24 m shuttle path. The sender moves eight four-second legs at 6 m/s. The whole
+path must lie within 30 m of the observer, Pulse's default nearest tier, by the positions each
+client reports for itself; keep `PULSE_AOI_TIER0_RADIUS` at its default. The
 clean profile adds no delay; the jitter profiles draw uniform sender uplink delays of 80–120 or
 120–180 ms without reordering. All profiles use a clean downlink and zero configured loss.
 
@@ -108,17 +112,26 @@ Each repeat provides a `replication` note in `results[].notes[]`. Within the not
   A 0.1-second change uses two 0.05-second velocity spans; the sender's own change is subtracted
   from the observer's change after fitting one constant path lag.
 - `movement.position_error_cm`, `movement.lag_ms`, sender speed, sample counts and actual sample
-  frequencies: context for the jitter results. The measurement excludes direction-change intervals
-  and frame gaps above 25 ms. Each sampled stream must reach 50 Hz and at least half the expected steady frames must be usable; the median measured sender speed must be within 10% of 6 m/s.
+  frequencies: context for the jitter results. A low velocity change counts only with a low
+  position error: an avatar that lags unevenly can still move smoothly. The measurement excludes
+  direction-change intervals and frame gaps above 25 ms. Each sampled stream must reach 50 Hz and
+  at least half the expected steady frames must be usable; the median measured sender speed must be
+  within 10% of 6 m/s. On every leg the observer's avatar must cover the sender's displacement, and
+  the newest state's server time must advance with the run, both to within 25%: a frozen avatar has
+  no velocity change and would otherwise score as smooth.
 - `wire.moving.sender.uplink.kbit_s`: moving sender's measured IP-layer upload.
   `wire.moving.observer.downlink.kbit_s` is the observing client's download.
   `wire.moving.total_kbit_s` sums both directions for both clients.
   `wire.idle` gives the corresponding five-second idle measurement. `pulse_fronts` names both relay addresses, and `pulse_flows` confirms each link handled exactly one client flow.
 - `trace` names the saved `replication-trace.json` containing both sampled paths, timing and leg
-  boundaries. The sample clock uses console acceptance time.
-  A command can read the transform a frame later even when the sample passes the gap check.
-  Compare `sender_velocity_change_m_s` across runs. Repeat runs with unusually high sender
-  jitter before attributing observer jitter to the network. The `console_trace` file contains redacted raw timed console responses and is retained before metric validation.
+  boundaries. The observer's samples carry the time of the frame that drew them
+  (`timeline.drawn_secs`), moved onto the run's clock by one constant, so neither when a command
+  reached the engine nor the order the engine answered in adds jitter to them. The sender's
+  samples use console acceptance time, which can be a frame off. That noise shows in
+  `sender_velocity_change_m_s` and is part of the residual: compare it across runs, and repeat runs
+  with unusually high sender jitter before attributing the residual to the network. The
+  `console_trace` file contains redacted raw timed console responses and is retained before metric
+  validation.
 
 Compare these percentiles only across runs of this runner. Explorer's replication tools use
 the observer's playback time for each frame. This runner fits one lag to the whole trace, so
@@ -161,6 +174,8 @@ for profile in ("clean", "100ms-jitter", "150ms-jitter"):
               "n=", len(rows),
               "P50/P95/P99 m/s=", *(round(metric("movement", "velocity_change_m_s", p), 3)
                                    for p in ("p50", "p95", "p99")),
+              "position error P50/P95/P99 cm=", *(round(metric("movement", "position_error_cm", p), 1)
+                                                  for p in ("p50", "p95", "p99")),
               "lag ms=", metric("movement", "lag_ms"),
               "sender up kbit/s=", round(metric("wire", "moving", "sender", "uplink", "kbit_s"), 3),
               "observer down kbit/s=", round(metric("wire", "moving", "observer", "downlink", "kbit_s"), 3),

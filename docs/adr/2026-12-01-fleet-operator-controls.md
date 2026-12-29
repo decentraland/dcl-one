@@ -22,6 +22,19 @@ SQL transactions with local lock, statement and idle-transaction timeouts as wel
 as client deadlines. If COMMIT begins but its result is unavailable, the response
 reports an unknown outcome and the durable status endpoint to consult before retrying.
 
+The console's read-only and accepting-users switches, the `/challenge` text and
+the EVM relay's method allowlist follow the same rule: one stored row each, the
+edit and its audit record in one transaction, and 503 with nothing changed when
+it could not be stored. They keep their exemption from the operator data-write
+switch and now survive a restart. Every serve, including API-only replicas,
+follows them within 11 seconds while it can read the database. Read-only fails
+safe: a replica that cannot read the row keeps the last value it read, one that
+never read it follows `READ_ONLY`, and the console cannot lift `READ_ONLY`. The
+relay's upstream URLs stay in the memory of one process because they can carry a
+gateway key, and the answer says so. The operator's `disconnect` ends the
+wallet's sockets here and asks the other replicas over the social event bus,
+which delivers at most once; the answer counts only local sockets.
+
 Sync reads current intent before admitting each new pointer-changes fetch and
 snapshot pass. A successful read authorizes that work; previously admitted work
 may finish, including the remaining queued downloads of an admitted snapshot

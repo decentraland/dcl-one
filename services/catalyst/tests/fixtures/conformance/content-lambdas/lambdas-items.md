@@ -209,7 +209,7 @@ Upstream merges duplicates by URN, last one winning (fetch-third-party-wearables
 | Param | Upstream (third-party-wearables-handler.ts:76-128) | dcl-one (third_party.rs:1272-1304) | Verdict |
 |---|---|---|---|
 | `:address` | Not validated. | Not validated (LI-16). | MATCH |
-| `:collectionId` | Cut to the first 5 `:` parts, then parsed with `@dcl/urn-resolver` (which validates the network segment). Unparseable gives 400 `Invalid collection id: <collectionId> not a valid URN`. Parseable but not `blockchain-collection-third-party-name` gives 400 `Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN` (lines 85-97). | Uses the provider prefix and validates the registry network (`matic`, `amoy`, `mumbai`). Any failure gives 400 `Invalid collection id: <collectionId> not a valid URN` (`third_party.rs` `collection_provider`). | DIVERGENT: the second message is never produced (P2) |
+| `:collectionId` | Cut to the first 5 `:` parts, then parsed with `@dcl/urn-resolver` (which validates the network segment). Unparseable gives 400 `Invalid collection id: <collectionId> not a valid URN`. Parseable but not `blockchain-collection-third-party-name` gives 400 `Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN` (lines 85-97). | Resolves the five-part prefix before pagination and returns the corresponding 400 for an unresolved identifier or a resolved URN of another type (`third_party.rs` `resolve_provider`). | MATCH (LI-30) |
 | `pageSize` | Default 100, max `Number.MAX_VALUE`. | No maximum. | MATCH (LI-11) |
 | `pageNum` | Pass-through. | Pass-through. | MATCH |
 | `includeDefinitions` | Presence. | Presence. | MATCH |
@@ -265,7 +265,7 @@ Data dependency: dcl-one reads the published Polygon registry index. Upstream re
 | `rarity` | First value, lowercased, validated against `SORTED_RARITIES`: 400 `Invalid rarity requested: '<rarity>'.` Items without a rarity (base, third-party) are excluded (items-commons.ts:16-24). | Same message and rule (lambdas_explorer.rs:108-111, 426-430; services/catalyst/shop/src/market/definitions.rs:19-25). | MATCH |
 | `orderBy`/`direction` | `createCombinedSorting`: default `rarity` (DESC). An invalid value gives 400 `Invalid sorting requested: '<sort> <DIR>'. Valid options are '[rarity, name, date] [ASC, DESC]'.` (sorting.ts:148-167). | Same default and message (definitions.rs:31-43; lambdas_explorer.rs:112-119). | MATCH |
 | `collectionType` | `getAll`, default all three. Any value outside the set gives 400 `Invalid collection type. Valid types are: base-wearable, on-chain, third-party.` (lines 23, 177-195). | Same (lambdas_explorer.rs:80-89). | MATCH |
-| `thirdPartyCollectionId` | `getAll`, deduplicated as strings. When present, the third-party leg holds only those providers' wearables (5-part cut; invalid ids dropped; a name no approved provider has is a 502 `Third Party not found: <name>`). Two distinct values naming one provider list its wearables twice. No count limit (lines 106-143, 180-182). No count limit, but each provider is listed once however many values name it (lambdas_explorer.rs `third_party_provider_names`), so the value list cannot multiply the answer. The cache key holds the provider names, not the raw values. The URN check validates the registry network before extracting the provider name. | DIVERGENT: a provider named by two distinct values is listed once (LI-2) |
+| `thirdPartyCollectionId` | `getAll`, deduplicated as strings. When present, the third-party leg holds only those providers' wearables (5-part cut; invalid ids dropped; a name no approved provider has is a 502 `Third Party not found: <name>`). Two distinct values naming one provider list its wearables twice. No count limit (lines 106-143, 180-182). No count limit, but each provider is listed once however many values name it (lambdas_explorer.rs `third_party_providers`), so the value list cannot multiply the answer. The cache key holds the provider names, not the raw values. The URN check validates the registry network before extracting the provider name. | DIVERGENT: a provider named by two distinct values is listed once (LI-2) |
 | `trimmed` | `true` or `1` (lines 183-184). | Same (lambdas_explorer.rs:120, 135). | MATCH |
 | `isSmartWearable` | `true` or `1`: the on-chain leg asks `itemType=smartWearable` (only `smart_wearable_v1`), and **base and third-party are skipped** (lines 75-79, 145-157, 185-186). | Same: the owned copies are kept by their item type (the `shop.items` mirror's), and the base and third-party legs are skipped (lambdas_explorer.rs:137, 148-158, 734-756). | MATCH |
 | `network` | `ETHEREUM` or `MATIC` (exact case; anything else is ignored). The on-chain leg is limited to that network's item types (`wearable_v1` for ETHEREUM; `wearable_v2`+`smart_wearable_v1` for MATIC), and base and third-party are skipped (lines 187-189; marketplace-api-fetcher.ts:282-297; graph-pagination.ts:35-56). | Same values, item types and skipped legs (lambdas_explorer.rs:121-125, 148-158, 734-756). An owned copy whose item type neither source knows is dropped by either filter. | MATCH |
@@ -499,15 +499,11 @@ Data dependency: the `shop.items` mirror (or the collections subgraphs) and emot
 - dcl-one: the same rule on the owned copies' item type, read from the `shop.items` mirror, with both params in the cache key (services/catalyst/shop/src/market/lambdas_explorer.rs:121-125, 148-158, 677-686, 734-756).
 - Severity: none (closed).
 
-**LI-2 (P2). `/explorer/:address/wearables`: `thirdPartyCollectionId` network segment.**
+**LI-2. `/explorer/:address/wearables` provider networks.**
 
-- Status: open, only the network-segment check. The count limit matches; the deduplication differs by decision.
-- Upstream (explorer-handler.ts:106-143, 180-182): the values are deduplicated as strings, cut to 5 parts and kept when they parse as a `blockchain-collection-third-party-name` URN; only those providers' wearables form the third-party leg, and an unknown name is a 502 `Third Party not found: <name>`. Two distinct values naming one provider list its wearables twice. There is no count limit.
-- dcl-one (`third_party_provider_names` and `fetch_third_party_items` in services/catalyst/shop/src/market/lambdas_explorer.rs): no count limit, and each provider is listed once, however many values name it. With no cap, lamb2's per-value listing lets one unauthenticated request with K values that all name one provider build K copies of its wearables, and varying the suffixes defeats the cache.
-  - Kept by decision: each provider once. Its only visible effect is that a provider named by two distinct values (`…:P` and `…:P:c1`) is listed once instead of twice.
-  - The URN is checked structurally (`is_third_party_name_urn`), without validating the network segment.
-- Left: the network segment is validated by `@dcl/urn-resolver`, which is not vendored in the pinned tree; its accepted networks need a capture or the package source.
-- Severity: P2.
+- Status: MATCH for networks. The pinned lamb2 lockfile selects `@dcl/urn-resolver` 3.6.1. Only `matic`, `amoy` and `mumbai` have a third-party registry. Network matching ignores case after decoding.
+- The Explorer handler resolves the first five parts of each filter. An omitted filter selects all providers. A supplied filter with no valid names selects none. An unknown provider on a supported network still returns 502.
+- Intentional difference from `explorer-handler.ts:106-143`: the response includes each decoded provider once, in first-seen order. Otherwise an uncapped list of distinct suffixes could multiply the response. The lookup and cache key use the same resolved names.
 
 **LI-3 (no work). Explorer `trimmed=true` answers the trimmed object.**
 
@@ -710,12 +706,10 @@ Data dependency: the `shop.items` mirror (or the collections subgraphs) and emot
 - dcl-one: `parse_query` in services/catalyst/shop/src/market/lambdas_explorer.rs, the same order.
 - Severity: none (closed).
 
-**LI-30 (P2). `/users/:address/third-party-wearables/:collectionId` URN errors.**
+**LI-30. `/users/:address/third-party-wearables/:collectionId` URN errors.**
 
-- Status: open, needs the resolver.
-- Expected: a parseable non-third-party-name URN gets `Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN`. The network segment is validated as `@dcl/urn-resolver` does (decentraland/lamb2:src/controllers/handlers/third-party-wearables-handler.ts:88-97).
-- Left: which URNs `parseUrn` accepts, and which networks, lives in `@dcl/urn-resolver`, which the pinned tree does not vendor. Needs the package source or captures before the second message can be told apart from the first.
-- Change: services/catalyst/shop/src/market/third_party.rs `user_third_party_collection_wearables`; `is_third_party_name_urn` in services/catalyst/shop/src/market/user_items.rs.
+- Status: MATCH. Both filters use Content's URN resolver on the first five parts. As in `third-party-wearables-handler.ts:85-97`, malformed or unresolved identifiers return the invalid-URN message with the full collection id. A resolved URN of another type returns the type-specific message. Both checks precede pagination and provider lookup.
+- Covered by `third_party_collection_errors_distinguish_unresolved_and_wrong_type_before_paging` and `third_party_filters_resolve_registry_networks_and_deduplicate_decoded_names`.
 
 **LI-31 (no work). Explorer `category` is the source item's.**
 

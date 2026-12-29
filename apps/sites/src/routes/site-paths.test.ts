@@ -21,6 +21,10 @@ beforeAll(async () => {
 const served = (path: string) => matchRoutes(routes, path)?.at(-1)?.route.id ?? null;
 
 describe("Sites paths", () => {
+  it.each(["robots.txt", "sitemap.xml"])("should serve /shop/%s before the Shop catch-all", (file) => {
+    expect(served(`/shop/${file}`)).toBe(`routes/shop_.${file.replace(".", "[.]")}.ts`);
+  });
+
   describe("when scanning files alongside event authoring routes", () => {
     it.each(["submit", "create", "new", "new-hangout"])("should serve the creation alias /events/%s", (alias) => {
       expect(served(`/events/${alias}`)).toBe(`routes/events_.${alias}.tsx`);

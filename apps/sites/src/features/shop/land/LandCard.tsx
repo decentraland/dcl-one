@@ -36,7 +36,8 @@ export function cardManaAmount(n: number): string {
   return COMPACT.format(n);
 }
 
-export default function LandCard(props: { result: NftResult; position?: number }) {
+/** `owned`: the account's own LAND, in My items. */
+export default function LandCard(props: { result: NftResult; position?: number; owned?: boolean }) {
   return (
     <EnsureQueryClient>
       <ResultCard {...props} />
@@ -44,7 +45,7 @@ export default function LandCard(props: { result: NftResult; position?: number }
   );
 }
 
-function ResultCard({ result, position }: { result: NftResult; position?: number }) {
+function ResultCard({ result, position, owned }: { result: NftResult; position?: number; owned?: boolean }) {
   const { nft, order } = result;
   const parcels = useMemo(() => landParcels(result), [result]);
   const aerial = useLandAerial(parcels);
@@ -56,5 +57,5 @@ function ResultCard({ result, position }: { result: NftResult; position?: number
   return <ShopLandCard name={nft.name} href={landHref(result)} linkLabel={`${nft.name}, ${landBadge(result)}`} linkComponent={ChromeLink}
     image={nft.image ? nodeMapImage(nft.image) : undefined} position={position} network={network}
     sale={onSale ? cardManaText(onSale.price) : undefined} rent={rental ? cardManaText(maxPriceOfPeriods(rental)) : undefined} location={location}
-    kind={d.kind === "estate" ? "estate" : "parcel"} aerial={aerial} />;
+    kind={d.kind === "estate" ? "estate" : "parcel"} aerial={aerial} owned={owned} />;
 }

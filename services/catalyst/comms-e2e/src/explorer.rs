@@ -247,6 +247,13 @@ impl Explorer {
             // before changing the child's working directory so HOME and XDG still name it.
             let profile = std::path::absolute(work_dir.join(name))?;
             std::fs::create_dir_all(&profile)?;
+            if cfg!(windows) {
+                // Windows finds the data folders under USERPROFILE only where they exist, and the
+                // explorer cannot start without them.
+                for folder in ["Local", "Roaming"] {
+                    std::fs::create_dir_all(profile.join("AppData").join(folder))?;
+                }
+            }
             for variable in [
                 "HOME",
                 "USERPROFILE",
@@ -449,8 +456,9 @@ impl Explorer {
 
     /// Samples a read-only console command continuously. Commands are issued as fast as the
     /// console accepts them, with a concurrent reader so collecting results does not halve the
-    /// sampling cadence. The bounded queue limits outstanding calls. Acceptance times approximate
-    /// the engine's frame times, and are independent of the response-polling latency.
+    /// sampling cadence. The bounded queue limits outstanding calls. Acceptance times are
+    /// independent of the response-polling latency, and within a frame or two of the engine's
+    /// frame times: a reply that carries its frame's own time is placed by that instead.
     pub(crate) async fn trace(
         &self,
         line: &str,

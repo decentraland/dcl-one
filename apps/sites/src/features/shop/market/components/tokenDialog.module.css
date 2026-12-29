@@ -142,9 +142,7 @@
 
 .feeValue {
   display: flex;
-  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0 var(--dcl-space-8);
   color: var(--dcl-text-primary);
   text-align: end;
 }

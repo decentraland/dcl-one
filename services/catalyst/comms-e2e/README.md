@@ -305,10 +305,10 @@ they use and the shape of each answer:
 | `/world_state` | JSON: `inWorld`, `address`, `realmName`, `position` (`[x, y, z]`), `outOfWorld`, `arrivals` |
 | `/pulse_state` | JSON: `state` (`authenticated`, `connecting`, `waiting`, `terminal disconnect`, …), `resyncs`, traffic per second, and `uplink`: `stalled`, `held` (teleport, emote, input), `unacknowledgedReliable`, `probes` |
 | `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `scene`, `private_chat`, `pulse`) and a `state` (`connected`, `connecting`, `not_connected`, `identity_conflict`, …) |
-| `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players` |
+| `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players`, and `withoutSceneSlot`, the players no scene sees because every scene slot is taken |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
 | `/connected_players`, `/get_user_data` | Text |
-| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age` and `timeline.far_tier` |
+| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read `count`, `wallet`, rendered `position` in Bevy coordinates (negate Z for world coordinates), `timestamp`, `age`, `timeline.lead_ms` (null until the subject plays) and `timeline.drawn_secs`, the engine's real time of the frame that drew `position` |
 | `/player_position` | Sender world coordinates as `(x, y, z)` text |
 
 A player in the headless explorer cannot play an emote from the console, so the emote limits are

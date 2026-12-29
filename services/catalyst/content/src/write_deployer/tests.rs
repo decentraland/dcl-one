@@ -709,6 +709,51 @@ async fn a_pointer_one_process_deployed_is_limited_in_another() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A client's retry reaches another process while its first copy, which holds
+/// the pointers, is about to be stored: it answers what that copy stores.
+#[tokio::test]
+async fn a_copy_refused_by_another_process_answers_what_that_process_stores() {
+    let Some(pool) = test_pool(6).await else {
+        return;
+    };
+    let (storage, tmp) = temp_storage("other-copy").await;
+    let process = || {
+        let mut deployer = WriteDeployer::with_partial_validation_for_tests(
+            pool.clone(),
+            storage.clone(),
+            Some(Arc::new(NoEip1654)),
+        );
+        deployer.rate_limiter.store_deadline = Duration::from_secs(30);
+        deployer
+    };
+    let (first, second) = (process(), process());
+    let pointers = Scope::new().pointers(&["9,11"]);
+    let (bytes, id, chain) = signed_scene(&pointers, chrono::Utc::now().timestamp_millis()).await;
+    let held = first
+        .rate_limiter
+        .reserve(&pool, "scene", &pointers, false)
+        .await
+        .unwrap();
+    // The first copy's write, past the hold it already has.
+    let writer = process();
+    writer
+        .rate_limiter
+        .shared
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let write = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        writer
+            .deploy_entity(vec![bytes.clone()], &id, chain.clone(), "LOCAL")
+            .await
+            .unwrap()
+    };
+    let retry = second.deploy_entity(vec![bytes.clone()], &id, chain.clone(), "LOCAL");
+    let (stored, answered) = tokio::join!(write, retry);
+    assert_eq!(answered.expect("the retry answers the stored copy"), stored);
+    drop(held);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A released reservation frees its pointers for the other processes, and the unchanged
 /// profile window is shared apart from the type's.
 #[tokio::test]
@@ -719,7 +764,7 @@ async fn a_release_and_the_unchanged_window_reach_the_other_process() {
     let process = || {
         let mut rl = DeployRateLimiter::with_reference_defaults();
         rl.store_deadline = Duration::from_secs(30);
-        rl.configure(&[("profile", Duration::from_millis(200), 500)]);
+        rl.configure(&[("profile", Duration::from_secs(600), 500)]);
         rl
     };
     let (first, second) = (process(), process());
@@ -737,19 +782,24 @@ async fn a_release_and_the_unchanged_window_reach_the_other_process() {
         Some("ttl")
     );
     held.release(&pool);
-    tokio::time::sleep(Duration::from_millis(250)).await;
     let scope = deploy_scope("profile");
-    let stored: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM ops.rate_limit_buckets \
-         WHERE scope = $1 AND key = $2 AND full_at > timezone('UTC', clock_timestamp())",
-    )
-    .bind(&scope)
-    .bind(&profile[0])
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(stored, 0, "the release deleted the shared row");
+    let deleted = crate::shared::test_wait::until(async || {
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.rate_limit_buckets WHERE scope = $1 AND key = $2",
+        )
+        .bind(&scope)
+        .bind(&profile[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        stored == 0
+    });
+    assert!(deleted.await, "the release deletes the shared row");
 
+    // From here on the type's window passes, and only the unchanged one holds.
+    for limiter in [&first, &second] {
+        limiter.configure(&[("profile", Duration::from_millis(200), 500)]);
+    }
     drop(
         first
             .reserve(&pool, "profile", &profile, true)

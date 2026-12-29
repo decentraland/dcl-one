@@ -3,6 +3,8 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
@@ -18,7 +20,7 @@ import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
@@ -132,8 +134,8 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-/** `valueClassName`: styles the figure alone, such as a price that wraps. */
-export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. `tip={false}`: a total of both networks, whose mark names neither. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals, tip }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number; tip?: boolean }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
@@ -141,6 +143,7 @@ export function ManaAmount({ wei, network = "polygon", className, valueClassName
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
+      tip={tip}
     />
   );
 }
@@ -159,15 +162,17 @@ const SOURCE_TEXT: Record<string, string> = {
 /** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
+  // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
+  const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
     <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
       {outage ? (
         <p>
-          We can't load {what.toLowerCase()} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
+          We can't load {named} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
           Nothing is missing from your account; try again later.
         </p>
       ) : (
-        <p>We could not load {what.toLowerCase()}.</p>
+        <p>We couldn't load {named}.</p>
       )}
       {onRetry ? (
         <Button size="sm" variant="secondary" onClick={onRetry}>
@@ -207,6 +212,11 @@ export type WriteState = { kind: "idle" } | { kind: "working"; label: string } |
 
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
+  if (error instanceof MetaTransactionError && !error.notSent) {
+    return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
+  }
+  const limit = relayLimitText(error);
+  if (limit) return limit;
   if (declined(error)) return "You declined in your wallet. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
@@ -214,7 +224,11 @@ export function writeFailureText(error: unknown): string {
   return (error as Error)?.message || "Something went wrong.";
 }
 
+/** What an email account reads when its sign-in changed under a write: it has no wallet to switch. */
+export const SIGN_IN_CHANGED = "Your sign-in changed before this was sent, so it wasn't. Try again.";
+
 export function WriteStatus({ state }: { state: WriteState }) {
+  const inApp = useSignsInApp();
   if (state.kind === "idle") return null;
   if (state.kind === "working")
     return (
@@ -230,7 +244,7 @@ export function WriteStatus({ state }: { state: WriteState }) {
     );
   return (
     <p className="mk-write mk-write--failed" role="alert">
-      {writeFailureText(state.error)}
+      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
     </p>
   );
 }

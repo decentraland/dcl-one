@@ -6,7 +6,7 @@
 // and returned enough of it (suggestedHiddenReason); every card carries its reason as its note, and a row with no
 // reason to give (trending) is left out.
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
@@ -42,7 +42,8 @@ function onIdle(run: () => void): () => void {
 /**
  * `show` keeps the answer's first rows, as a read of that size returns them. `nextCartItem` is what this page's Add
  * to cart puts in the cart: once this read settles, the answer with it in the cart is read on idle, so the rail does
- * not reload behind the cart drawer.
+ * not reload behind the cart drawer. While the answer to another cart or other exclusions is read, `result` is the last one
+ * the same visitor had, without what is excluded now.
  */
 export function useSuggestedForYou(first: number, { exclude, show, nextCartItem }: { exclude?: string[]; show?: number; nextCartItem?: SeedItem | null } = {}) {
   const enabled = useRemoteFlag(REMOTE_FLAG.suggestedForYou);
@@ -56,10 +57,13 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
   const keyFor = (s: string[]) => ["suggested", account ?? "-", seedsKey(s), first, excludeKey];
   const fetchFor = (s: string[]) => (signal: AbortSignal) => fetchSuggestedItems({ address: account ?? undefined, seeds: s, exclude, first }, shopReads(signal));
   const key = enabled && hasSignal ? keyFor(seeds) : null;
-  const query = useShopQuery(key, fetchFor(seeds), { staleMs: STALE_MS });
+  const query = useShopQuery(key, fetchFor(seeds), { staleMs: STALE_MS, keepPrevious: true });
+  const answered = useRef(account);
+  if (query.data !== undefined && !query.isPlaceholder) answered.current = account;
+  const answer = query.isPlaceholder && answered.current !== account ? undefined : query.data;
 
   const nextSeeds = useMemo(() => (nextCartItem ? buildSuggestionSeeds({ cart: [...cart, nextCartItem], recentlyViewed }) : null), [cart, nextCartItem, recentlyViewed]);
-  const settled = !key || query.data !== undefined || !!query.error;
+  const settled = !query.isLoading;
   const nextKey = enabled && settled && nextSeeds && seedsKey(nextSeeds) !== seedsKey(seeds) ? keyFor(nextSeeds) : null;
   const nextId = nextKey ? keyOf(nextKey) : null;
   useEffect(() => {
@@ -73,18 +77,20 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
   // suggestions route reads no listing type, so the rows are narrowed here.
   const marketplace = useMarketplace("mana");
   const result = useMemo(() => {
-    if (!query.data) return undefined;
+    if (!answer) return undefined;
     // Only the rows the rail can explain: the pages that show their own row in its place count these, too.
-    const explained = explainedRows(query.data.data);
+    const excluded = new Set(excludeKey.split(","));
+    const explained = explainedRows(answer.data).filter((s) => !excluded.has(`${s.contractAddress.toLowerCase()}-${s.itemId}`));
     const rows = show === undefined ? explained : explained.slice(0, show);
-    return { ...query.data, data: marketplace ? rows : rows.filter((s) => !isResale(s)) };
-  }, [query.data, marketplace, show]);
+    return { ...answer, data: marketplace ? rows : rows.filter((s) => !isResale(s)) };
+  }, [answer, excludeKey, marketplace, show]);
   return { result, isLoading: query.isLoading, isError: !!query.error, enabled, hasSignal };
 }
 
 export default function SuggestedForYouRow({ exclude, title, first = RAIL_SIZE, show }: { exclude?: string[]; title?: string; first?: number; show?: number }) {
   const { result, isLoading, isError, enabled, hasSignal } = useSuggestedForYou(first, { exclude, show });
   const items = useMemo(() => result?.data ?? [], [result]);
+  const skeletons = isLoading && items.length === 0;
 
   const hidden = suggestedHiddenReason({ enabled, hasSignal, isLoading, isError, personalized: result?.personalized, rowCount: items.length });
   if (hidden !== null) return null;
@@ -94,10 +100,10 @@ export default function SuggestedForYouRow({ exclude, title, first = RAIL_SIZE, 
     <Rail
       title={title ?? t("overview.suggested.title")}
       items={items}
-      loading={isLoading}
+      loading={skeletons}
       notes
       source="suggested"
-      testId={isLoading ? "suggested-row-skeleton" : "suggested-row"}
+      testId={skeletons ? "suggested-row-skeleton" : "suggested-row"}
       renderItem={(item, i) => {
         const s = item as SuggestedItem;
         const category = reasonCategory(s.reason.kind);

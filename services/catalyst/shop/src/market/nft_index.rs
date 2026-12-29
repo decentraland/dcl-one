@@ -1795,14 +1795,8 @@ pub(crate) mod tests {
         index: u64,
     ) -> RpcLog {
         RpcLog {
-            address: address.to_string(),
-            topics,
-            data: format!("0x{}", hex::encode(data)),
-            block_number: format!("0x{block:x}"),
-            log_index: format!("0x{index:x}"),
-            block_timestamp: Some(format!("0x{:x}", 1_600_000_000 + block)),
-            block_hash: None,
             transaction_hash: None,
+            ..crate::market::index_tests::log_at(address, topics, data, block, index)
         }
     }
 

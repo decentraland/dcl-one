@@ -1,12 +1,14 @@
 //! `POST /prices/quote`: the Credits price of up to 60 items and 60 raw wei
-//! amounts, the item quotes memoised 60 s per `(collection, item)` (a miss
-//! that fails at any step prices to `null`), the misses and the amounts
-//! repriced in one batched statement.
+//! amounts, the item quotes memoised 60 s per `(collection, item)` (an item
+//! without a price is `null`), the misses and the amounts repriced in one
+//! batched statement. A batch that could not be read is a 503 for the whole
+//! request and is not memoised.
 
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::credits::SharedState;
@@ -197,8 +199,9 @@ pub async fn quote(
     if !misses.is_empty() || !valid_amounts.is_empty() {
         let mana_usd = state.pricing.fetch_mana_usd().await?;
         let amount_weis: Vec<String> = valid_amounts.iter().map(|(_, wei)| wei.clone()).collect();
-        let (fresh, priced_amounts) =
-            quote_misses(&state, &refs, &misses, &amount_weis, &mana_usd).await;
+        let (fresh, priced_amounts) = quote_misses(&state, &refs, &misses, &amount_weis, &mana_usd)
+            .await
+            .map_err(unpriced)?;
         for (&i, credits) in misses.iter().zip(fresh) {
             let (collection, item_id) = &refs[i];
             state.quote_cache.put(collection, item_id, credits.clone());
@@ -224,26 +227,22 @@ pub async fn quote(
 
 /// Prices the cache misses with one catalogue batch and one order-book read,
 /// and the credit conversion of the misses AND the raw `amount_weis` folded
-/// into one batched query. A miss that fails at any step prices to `None`;
-/// the second vector answers `amount_weis` element-wise.
+/// into one batched query. A miss without a price of its own is `None`; a
+/// batch that could not be read is the error, so it is never kept as "no
+/// price". The second vector answers `amount_weis` element-wise.
 async fn quote_misses(
     state: &SharedState,
     refs: &[(String, String)],
     misses: &[usize],
     amount_weis: &[String],
     mana_usd: &str,
-) -> (Vec<Option<String>>, Vec<Option<String>>) {
-    let none = || (vec![None; misses.len()], vec![None; amount_weis.len()]);
+) -> Result<(Vec<Option<String>>, Vec<Option<String>>), ApiError> {
     let pairs: Vec<(String, String)> = misses.iter().map(|&i| refs[i].clone()).collect();
     let mode = state.settings.checkout_fulfillment_mode.as_str();
-    let bases = match state
+    let bases = state
         .pricing
         .fetch_charge_bases_batch(&pairs, mode, QUOTE_ORDER_SCAN_MAX_PAGES, None)
-        .await
-    {
-        Ok(bases) => bases,
-        Err(_) => return none(),
-    };
+        .await?;
 
     let mut weis: Vec<String> = bases
         .iter()
@@ -251,14 +250,11 @@ async fn quote_misses(
         .map(|b| b.basis_wei.clone())
         .collect();
     weis.extend_from_slice(amount_weis);
-    let mut priced = match state
+    let mut priced = state
         .pricing
         .compute_credit_prices_batch(&state.credits.pool, &weis, mana_usd)
-        .await
-    {
-        Ok(p) if p.len() == weis.len() => p.into_iter(),
-        _ => return none(),
-    };
+        .await?
+        .into_iter();
     let mut items = Vec::with_capacity(bases.len());
     for basis in bases {
         let Ok(basis) = basis else {
@@ -280,7 +276,17 @@ async fn quote_misses(
         items.push(offered.then_some(credits));
     }
     let amounts = priced.map(Some).collect();
-    (items, amounts)
+    Ok((items, amounts))
+}
+
+/// A failed batch as the answer: 503, as for a missing MANA price, keeping the
+/// source a refusal names.
+fn unpriced(error: ApiError) -> ApiError {
+    tracing::error!(%error, "the credit prices of a batch could not be read");
+    if error.status() == StatusCode::SERVICE_UNAVAILABLE {
+        return error;
+    }
+    ApiError::service_unavailable("the credit prices could not be read; try again")
 }
 
 #[cfg(test)]

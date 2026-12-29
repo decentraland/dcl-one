@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import {
   DEFAULT_STALE_MS,
+  failShopQuery,
   forgetShopQuery,
   joinShopQuery,
   keyOf,
@@ -28,6 +29,8 @@ export type QueryResult<T> = {
   isLoading: boolean
   isPlaceholder: boolean
   isFetching: boolean
+  /** `data` couldn't be read again the last time that was tried, here or on an earlier visit, and hasn't been since. */
+  isOutdated: boolean
   refetch(): void
 }
 
@@ -75,6 +78,7 @@ export function useShopQuery<T>(
         if (live) setState({ id, error: null, fetching: false })
       },
       (error) => {
+        failShopQuery(id, flight.signal)
         if (live && (error as { name?: string } | null)?.name !== 'AbortError')
           setState({ id, error, fetching: false })
       }
@@ -103,6 +107,7 @@ export function useShopQuery<T>(
     isLoading,
     isPlaceholder,
     isFetching: sameKey ? state.fetching : !!id,
+    isOutdated: entry?.outdated === true,
     refetch
   }
 }
@@ -115,6 +120,7 @@ export type InfiniteResult<T, M> = {
   meta: M | undefined
   isLoading: boolean
   isPlaceholder: boolean
+  isOutdated: boolean
   error: unknown
   hasNextPage: boolean
   isFetchingNextPage: boolean
@@ -214,6 +220,7 @@ export function useInfiniteShopQuery<T, M = undefined>(
     meta: first.isPlaceholder ? undefined : first.data?.meta,
     isLoading: first.isLoading && !first.isPlaceholder,
     isPlaceholder: first.isPlaceholder,
+    isOutdated: first.isOutdated,
     error: first.error,
     hasNextPage,
     isFetchingNextPage: loading,

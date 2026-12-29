@@ -25,6 +25,8 @@
     /* the cursor images are 64px drawn at 32, as the Unity renderer shows them: 2x density */
     canvas { cursor: image-set(url('ui/cursor_rotate.png') 2x) 16 16, grab; }
     body.panning canvas { cursor: image-set(url('ui/cursor_pan.png') 2x) 16 16, move; }
+    /* the zoom locked: a vertical swipe scrolls the page around the frame (preview.js) */
+    body.page-scroll canvas { touch-action: pan-y; }
     body.loading canvas { visibility: hidden; }
     .ui { position: fixed; inset: calc(20px * var(--s)); pointer-events: none; font: 700 calc(14px * var(--s)) 'Inter UI', system-ui, sans-serif; }
     body.loading .ui, body.hide-controls .ui { display: none; }
