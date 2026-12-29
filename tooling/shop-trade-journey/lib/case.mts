@@ -45,7 +45,7 @@ export const asItem = (r: ItemRow): Item => ({ contract: r.contractAddress.toLow
 export const fromStore = (r: ItemRow) => r.priceCurrency === "MANA" && !r.tradeId && r.available > 0;
 
 /** What follows a purchase of one item, whichever way it was paid. */
-export const owned = (c: Context, x: Person, token: () => Token): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()]) });
+export const owned = (c: Context, x: Person, token: () => Token, shelf?: string): Step => ({ name: `${x.name} sees it in My items`, part: "then", actor: x.name, run: (s) => inMyItems(c, s, x, [token()], shelf) });
 
 export const errorSaid = async (x: Person, s: StepTools): Promise<string> => {
   await appears(x.page, s, x.page.getByTestId("buy-error"));

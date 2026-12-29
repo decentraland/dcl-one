@@ -7,7 +7,7 @@ import { appears, buyButton, catalogue, followPurchase, itemUrl, payButton, resa
 import { cardsPaused, ITEM_BY_CARD } from "./cases-card.mts";
 import { WITH_BOTH, WITH_CREDITS } from "./cases-credits.mts";
 import { noGas } from "./given.mts";
-import { buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { EMOTES, buyOne, CREATOR_NOTICE, lower, PAGE_MS, purchase, topBar, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { buysNew, letsSpendMana, payment, STORE, whenRelayIsDown } from "./stops.mts";
 import { fakeRelay, OFFERS, realRelay, restage, stage, type Relayed } from "./stage.mts";
 
@@ -37,7 +37,7 @@ const FIRST = (c: Context, relayOnly = false, starts = () => {}, x = c.b): Step[
 };
 
 /** A buys with the permission already given: one signature, or whatever `run` puts in its way. */
-const AGAIN = (c: Context, item: () => Item, price = c.price): Step[] => {
+const AGAIN = (c: Context, item: () => Item, shelf?: string): Step[] => {
   let token!: Token;
   const bar = topBar(c, c.a);
   return [
@@ -45,7 +45,7 @@ const AGAIN = (c: Context, item: () => Item, price = c.price): Step[] => {
     {
       name: "A buys a new item with MANA, with no permission asked", part: "when",
       actor: "A",
-      stops: (asked) => buysNew(c.a.address, [{ item: item(), price }])(asked),
+      stops: (asked) => buysNew(c.a.address, [{ item: item(), price: c.price }])(asked),
       async run(s) {
         const bought = await buyOne(c, s, "mana", bar.during, c.a, item());
         token = bought.token;
@@ -54,7 +54,7 @@ const AGAIN = (c: Context, item: () => Item, price = c.price): Step[] => {
       },
     },
     bar.step,
-    owned(c, c.a, () => token),
+    owned(c, c.a, () => token, shelf),
   ];
 };
 
@@ -298,7 +298,7 @@ const WITH_MANA = variants("UC-01", "Buy a new item with MANA", [
             return `“${row.name}” costs ${c.price} MANA`;
           },
         },
-        ...AGAIN(c, () => item),
+        ...AGAIN(c, () => item, EMOTES),
       ];
     },
   },
