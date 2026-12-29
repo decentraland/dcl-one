@@ -161,6 +161,8 @@ pub struct Authoritative {
     kind: AssetKind,
     sale: SaleKind,
     bundle: bool,
+    /// Whether the relay takes the call that pays the line's MANA ([`present`]).
+    relayed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,12 +373,28 @@ impl Authoritative {
         };
         Ok(Self {
             session: facts.session,
+            relayed: !matches!(
+                facts.offer,
+                Offer::LegacyOrder { .. } | Offer::Rental { .. }
+            ),
             offer: facts.offer,
             asset,
             kind,
             sale,
             bundle,
         })
+    }
+
+    /// The line under the relay's minimum (`MIN_SALE_VALUE_IN_WEI`): a price that settles for less
+    /// MANA is the buyer's own transaction to pay. `rate` is the one the line is quoted at; without
+    /// one its MANA has no quote to pay either.
+    pub fn with_relay_minimum(mut self, minimum: ManaWei, rate: Option<&ManaUsdRate>) -> Self {
+        self.relayed &= !mana_quote(&self, rate).is_ok_and(|amount| amount < minimum);
+        self
+    }
+
+    pub fn relayed(&self) -> bool {
+        self.relayed
     }
 
     pub fn session(&self) -> Session {
@@ -513,7 +531,8 @@ fn restrictions(kind: AssetKind, sale: SaleKind, chain_id: ChainId, bundle: bool
 /// `relayed`: whether the line's MANA settles through a call an in-app signer's relayed
 /// meta-transaction makes (a trade's `accept`, a store's `buy`). The clients send a legacy
 /// `executeOrder` or a rental from the buyer's own wallet, not through the relay, so only a
-/// web3 wallet pays its MANA, and with gas wherever it settles.
+/// web3 wallet pays its MANA, and with gas wherever it settles. So does a price below the relay's
+/// minimum ([`Authoritative::with_relay_minimum`]).
 fn present(
     restricted: Vec<Reason>,
     session: Session,
@@ -521,10 +540,12 @@ fn present(
     relayed: bool,
 ) -> Eligibility {
     use PaymentMethod::{Credits, Mana};
+    // who can pay the MANA: a web3 wallet anywhere, a web2 account on a gasless (Polygon)
+    // settlement through the relay
+    let pays = session.has_wallet() || (relayed && session.pays_mana_on(mana_chain));
     if restricted.is_empty() {
-        // MANA second wherever the session can pay it ([`Session::pays_mana_on`]):
-        // a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
-        let (allowed, reasons) = if session.pays_mana_on(mana_chain) {
+        // MANA second wherever the session can pay it
+        let (allowed, reasons) = if pays {
             (
                 vec![Credits, Mana],
                 vec![Reason::CreditsFirst, Reason::ManaSecond],
@@ -535,7 +556,8 @@ fn present(
                 vec![Reason::CreditsFirst, Reason::SignInForCredits],
             )
         } else {
-            // a web2 account where MANA needs gas its in-app signer lacks
+            // a web2 account where MANA needs gas its in-app signer lacks, or that the relay
+            // doesn't take
             (vec![Credits], vec![Reason::CreditsFirst])
         };
         return Eligibility {
@@ -545,10 +567,7 @@ fn present(
             guidance: None,
         };
     }
-    // a MANA-only line asks for a wallet only where the session can't pay MANA: a web3 wallet pays
-    // anywhere, a web2 account on a gasless (Polygon) settlement through the relay, as above, when
-    // the line settles through a relayed call
-    let pays = session.has_wallet() || (relayed && session.pays_mana_on(mana_chain));
+    // a MANA-only line asks for a wallet only where the session can't pay MANA
     let account = match session {
         Session::Web2 { account } => Some(account),
         Session::Web3 { .. } | Session::SignedOut => None,
@@ -591,12 +610,11 @@ pub fn eligibility(line: &Authoritative) -> Eligibility {
     let mana_chain = line
         .venue(PaymentMethod::Mana)
         .map_or(line.asset.chain_id, |venue| venue.chain_id);
-    let relayed = !matches!(line.offer, Offer::LegacyOrder { .. } | Offer::Rental { .. });
     present(
         restrictions(line.kind, line.sale, line.asset.chain_id, line.bundle),
         line.session,
         mana_chain,
-        relayed,
+        line.relayed,
     )
 }
 
@@ -1519,10 +1537,14 @@ mod tests {
                                 assert_eq!(got.default, Some(Credits), "{case}");
                                 assert_eq!(got.guidance, None, "{case}");
                                 // written out rather than read from `pays_mana_on`: a web3 wallet
-                                // anywhere, a web2 account only on Polygon, signed out nowhere
+                                // anywhere, a web2 account only on Polygon through the relay,
+                                // signed out nowhere
                                 let want = match (session, chain_id) {
                                     (Session::Web3 { .. }, _) => vec![Credits, Mana],
-                                    (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::POLYGON) if relayed => {
+                                        vec![Credits, Mana]
+                                    }
+                                    (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits],
                                     (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
                                     (Session::SignedOut, _) => vec![Credits],
                                     (_, chain) => {

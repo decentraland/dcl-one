@@ -101,6 +101,42 @@ describe('Alert', () => {
     })
   })
 
+  describe('when it has buttons', () => {
+    it('should put them after the message, in their order and inside the alert', () => {
+      render(
+        <Alert
+          tone="warning"
+          title="Sign-in changed"
+          actions={
+            <>
+              <button type="button">Back to cart</button>
+              <button type="button">Try again</button>
+            </>
+          }
+        >
+          Go back to your cart to check it.
+        </Alert>
+      )
+      const alert = screen.getByRole('status')
+      const message = screen.getByText('Go back to your cart to check it.')
+      const buttons = screen.getAllByRole('button')
+      expect(buttons.map((button) => button.textContent)).toEqual(['Back to cart', 'Try again'])
+      for (const button of buttons) {
+        expect(alert).toContainElement(button)
+        expect(message).not.toContainElement(button)
+        expect(message.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      }
+      expect(alert).not.toHaveAttribute('data-control')
+      expect(alert.querySelector('[aria-hidden="true"]')?.nextElementSibling).toContainElement(message)
+    })
+
+    it('should take either its buttons or a control, never both', () => {
+      // @ts-expect-error -- the two are separate places for a button
+      render(<Alert control={<button type="button">Buy ETH</button>} actions={<button type="button">Try again</button>}>Text</Alert>)
+      expect(screen.getByText('Text')).toBeInTheDocument()
+    })
+  })
+
   describe('when its role is given apart from its tone', () => {
     it('should interrupt as an alert in the warning colour', () => {
       render(

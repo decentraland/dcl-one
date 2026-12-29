@@ -37,6 +37,7 @@ use super::catalog::{
 use super::catalogue::{self, Access, CatalogueRead, Purpose};
 use super::chain_walk::ChainNet;
 use super::mirrors::Mirror;
+use super::moderation::{Position, shown, store_mints_sql};
 use super::nft_index::Catalogue;
 use super::readers::{self, Ttl, cached, int_of};
 use super::shop::{MAX_USD_WEI, SHOP_SORT_VALUES, ShopSortBy};
@@ -526,7 +527,8 @@ fn price_credits_expr(rate_p: &str) -> String {
         "CASE WHEN items.available > 0 AND ut.id IS NOT NULL AND {v3} THEN \
             CASE WHEN ut.received_asset_type = {usd} THEN ut.amount_received \
                  ELSE ut.amount_received * {rate_p}::numeric END \
-         WHEN items.available > 0 AND items.search_is_store_minter = true THEN items.price * {rate_p}::numeric END",
+         WHEN items.available > 0 AND {store_mints} = true THEN items.price * {rate_p}::numeric END",
+        store_mints = store_mints_sql("items"),
         v3 = v3_minter_expr(),
         usd = ASSET_TYPE_USD_PEGGED_MANA,
     );
@@ -866,8 +868,9 @@ fn build_item_winners_offers_query(
     let stored = format!(
         "SELECT t.network, t.contract_address_sent, t.item_id, t.trade_id AS id, t.received_asset_type, \
                 t.amount_received, t.created_at, ra.beneficiary, t.expires_at, t.trade_contract \
-         FROM shop.item_offer t JOIN shop.trade_assets ra ON ra.id = t.received_asset_id \
+         FROM {offers} t JOIN shop.trade_assets ra ON ra.id = t.received_asset_id \
          WHERE t.acquisition = 'trade' AND t.type = 'public_item_order' AND {served}",
+        offers = shown(Position::ItemOffer),
         served = super::shop::stored_trade_served_sql(&now_p, &since_p),
     );
     // The live keys' item orders, as `build_item_winners_query` reads them
@@ -1222,6 +1225,7 @@ pub(crate) fn build_items_query_over(
             (source, offers)
         }
     };
+    let store_mints = store_mints_sql("items");
     let mut wheres: Vec<String> = vec![served.sql("items")];
     if catalog.is_some() {
         wheres.push("items.search_is_collection_approved = true".to_string());
@@ -1259,7 +1263,7 @@ pub(crate) fn build_items_query_over(
     // items query), not a no-op: COALESCE keeps an item whose predicate is NULL.
     if let Some(on_sale) = f.is_on_sale {
         let predicate = format!(
-            "(((ut.id IS NOT NULL AND {}) OR items.search_is_store_minter = true) AND items.available > 0)",
+            "(((ut.id IS NOT NULL AND {}) OR {store_mints} = true) AND items.available > 0)",
             v3_minter_expr()
         );
         wheres.push(if on_sale {
@@ -1360,11 +1364,11 @@ pub(crate) fn build_items_query_over(
     );
     if let Some(mn) = &f.min_price {
         let p = b.bind_string(mn.clone());
-        wheres.push(format!("((items.search_is_store_minter = true AND items.price >= {p}::numeric) OR ({} AND {offer_mana} >= {p}::numeric))", v3_minter_expr()));
+        wheres.push(format!("(({store_mints} = true AND items.price >= {p}::numeric) OR ({} AND {offer_mana} >= {p}::numeric))", v3_minter_expr()));
     }
     if let Some(mx) = &f.max_price {
         let p = b.bind_string(mx.clone());
-        wheres.push(format!("((items.search_is_store_minter = true AND items.price <= {p}::numeric) OR ({} AND {offer_mana} <= {p}::numeric))", v3_minter_expr()));
+        wheres.push(format!("(({store_mints} = true AND items.price <= {p}::numeric) OR ({} AND {offer_mana} <= {p}::numeric))", v3_minter_expr()));
     }
     if f.emote_has_sound {
         wheres.push("items.emote_has_sound = true".to_string());
@@ -1423,7 +1427,7 @@ pub(crate) fn build_items_query_over(
     // The price `row_to_item` answers; what nothing sells goes last.
     let cheapest = format!(
         "ORDER BY CASE WHEN items.available > 0 THEN CASE WHEN ut.id IS NOT NULL AND {} THEN {offer_mana} \
-         WHEN items.search_is_store_minter THEN items.price END END ASC NULLS LAST, items.contract_address ASC, items.item_id ASC",
+         WHEN {store_mints} THEN items.price END END ASC NULLS LAST, items.contract_address ASC, items.item_id ASC",
         v3_minter_expr()
     );
     let order_by = match (catalog, credits_expr.as_deref()) {
@@ -1547,7 +1551,7 @@ pub(crate) fn build_items_query_over(
     b.push(&format!(
         " SELECT items.contract_address, items.item_id::text AS item_id, items.image, items.rarity, \
                  items.price::text AS price, items.available::text AS available, items.creator, items.beneficiary, items.created_at, items.updated_at, \
-                 items.reviewed_at, items.sold_at, items.urn, items.network, items.chain_id::int8 AS chain_id, items.search_is_store_minter, COALESCE({v3}, false) AS v3_minter, \
+                 items.reviewed_at, items.sold_at, items.urn, items.network, items.chain_id::int8 AS chain_id, {store_mints} AS search_is_store_minter, COALESCE({v3}, false) AS v3_minter, \
                  ut.id::text AS trade_id, items.name, items.body_shapes, items.category, items.item_type, items.emote_loop, items.emote_has_sound, \
                  items.emote_has_geometry, items.emote_outcome_type, items.description, \
                  COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) AS first_listed_at, \

@@ -4,7 +4,7 @@ import { useRef } from 'react'
 import type { EventData } from '@explorer-core/engine/protocol'
 import { dayLabel } from './eventFormat'
 import type { QueryStatus } from './eventsStore'
-import { CalendarEventCard, type EventCardContext } from './SharedEventCard'
+import { CalendarEventCard, eventKey, type EventCardContext } from './SharedEventCard'
 import styles from './EventsByDay.module.css'
 import { Button, EmptyState, EventCardSkeleton, GeneralCalendar, GeneralLeftArrow, ScrollThumb } from '@dcl/one-ui'
 
@@ -65,7 +65,7 @@ export function EventsByDay({
           ) : (
             <div className={styles.grid}>
               {events.map((event) => (
-                <CalendarEventCard key={event.id} event={event} size="big" context={context} />
+                <CalendarEventCard key={eventKey(event)} event={event} size="big" context={context} />
               ))}
             </div>
           )}

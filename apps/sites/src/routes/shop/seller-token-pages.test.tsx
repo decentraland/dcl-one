@@ -648,9 +648,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     const list = ["my-assets", wallet.address, "wearables"];
     const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
-    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    m.client.setQueryData(list, { items: [shown], total: 1 });
     const others = [myLandKey(wallet.address, "owned"), ["owned-token", BOOK.collection, "105312"], ["secondary-sale-state", "x"]];
-    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { pages: [], pageParams: [] } : {});
+    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { results: [], total: 0 } : {});
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -660,7 +660,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     };
     await sell("3");
     // My items stops showing the old price, which is no longer on sale.
-    await waitFor(() => expect(m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale).toBe(false));
+    await waitFor(() => expect(m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale).toBe(false));
     // Another listing of it may be up, or the new one after all: each is read again.
     expect([list, ...others].map((queryKey) => m.client.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true, true]);
     expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was removed. Check My items for any other listings of Neon Jacket.");
@@ -675,8 +675,8 @@ describe("List a token for sale: a resale, MANA only", () => {
     const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     const list = ["my-assets", wallet.address, "wearables"];
     const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
-    const onSale = () => m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale;
-    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    const onSale = () => m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale;
+    m.client.setQueryData(list, { items: [shown], total: 1 });
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -688,7 +688,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await waitFor(() => expect(onSale()).toBe(false));
     fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
     // The list is read again meanwhile, with a listing on sale.
-    m.client.setQueryData(list, { pages: [{ items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 }], pageParams: [0] });
+    m.client.setQueryData(list, { items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 });
     await sell("3");
     await waitFor(() => expect(asked).toBe(3));
     expect(await dialog().findByRole("alert")).toHaveTextContent("The earlier listing was removed.");
@@ -1267,6 +1267,32 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(posted).toHaveLength(1);
     });
 
+    it("says why, and that the current listing wasn't taken down, when the relay limits a new price's authorization", async () => {
+      const wallet = fakeWallet();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+      relayOk = false;
+      refusal = () => new Response(JSON.stringify({ ok: false, code: "rate_limited", not_sent: true }), { status: 429 });
+      await sell("3");
+      await authorize();
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. Too many fee-free requests. Try again later. Its current listing wasn't taken down.");
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("says so too when the wallet can't pay the fee to take the current listing down", async () => {
+      const wallet = fakeWallet();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+      await sell("3");
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      relayOk = false;
+      await signIt();
+      const fee = await screen.findByTestId("shop-sell-pays");
+      wallet.failNext("eth_sendTransaction", new Error("insufficient funds for gas * price + value"));
+      fireEvent.click(within(fee).getByRole("button", { name: /^Pay the fee/ }));
+      expect((await dialog().findByRole("alert")).textContent).toBe(`We couldn't change its price. You don't have enough POL for the network fee. Its current listing wasn't taken down. ${STAYS}`);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("says that the current listing stays when the network rejects the authorization of a new price", async () => {
       const wallet = fakeWallet();
       mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
@@ -1804,7 +1830,7 @@ describe("Remove from sale", () => {
     wallet.signed.length = 0;
     answersAsAnother(wallet);
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} Neon Jacket is still for sale.`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(ANOTHER_ACCOUNT);
     expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
   });
@@ -2333,7 +2359,7 @@ describe("Remove from sale", () => {
     });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Neon Jacket is still for sale.");
+    expect((await dialog().findByRole("alert")).textContent).toBe("The listing wasn't removed. Try again in a moment.");
     expect(screen.queryByTestId("shop-gasless-failed")).toBeNull();
     expect(dialog().getByRole("button", { name: "Try again" })).toBeEnabled();
     expect([relayed.length, wallet.signed.length]).toEqual([0, 1]);
@@ -2345,7 +2371,7 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The listing wasn't removed. You cancelled the request in your wallet.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     await remove();
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();
