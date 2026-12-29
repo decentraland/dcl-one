@@ -152,7 +152,7 @@ it('should say that nothing more was sent, and not that nothing was charged, onc
     />
   )
   expect(screen.getByRole('status')).toHaveTextContent(
-    'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none of them does, you can accept this offer once another transaction from your account goes through.'
+    "You've already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none does, you can accept this offer once another transaction from your account goes through."
   )
   expect(screen.getByRole('status')).not.toHaveTextContent(/Nothing was charged|nothing was sent/)
 })

@@ -406,7 +406,7 @@ const TRIES_LEFT =
 const ACCEPT_TRIES = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing was sent. Nothing was charged. If none of them does, you can accept this offer once another transaction from your account goes through.'
 
 /** The same after a step of this acceptance was turned down: that step cost its fee, and nothing went after it. */
-const ACCEPT_TRIES_AFTER = 'You already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none of them does, you can accept this offer once another transaction from your account goes through.'
+const ACCEPT_TRIES_AFTER = "You've already tried to sell or transfer this item several times, and one of those tries may still go through, so nothing more was sent. If none does, you can accept this offer once another transaction from your account goes through."
 
 /** Why it stopped. `charged`: a step before it went through, or reached Ethereum, and cost its fee (the steps list says which). */
 function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose): string {
