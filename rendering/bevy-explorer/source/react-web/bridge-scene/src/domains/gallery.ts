@@ -1,6 +1,7 @@
 // Gallery (camera reel): the local player's in-world photos + per-photo metadata.
 //   from: camera-reel-service via BevyApi.kernelFetch (signed) —
 //     GET    /api/users/:address/images?limit&offset&compact=true   one page of the grid + storage
+//     GET    /api/users/:address                                    the storage alone
 //     GET    /api/images/:id/metadata                               one photo's place + people
 //   the people's official marks from the engine (BevyApi.getOfficialWallets), their wearables from
 //   the catalyst (resolveWearables)
@@ -8,7 +9,7 @@
 //     DELETE /api/images/:id                                        remove a photo (own only)
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
-import { serviceBase, signed } from '../http'
+import { HttpError, serviceBase, signed } from '../http'
 import { resolveWearables } from './wearables'
 import type { GalleryPhoto, GalleryPhotoMeta } from '@explorer-core/engine/protocol'
 import type { Ctx } from '../bridge'
@@ -18,7 +19,8 @@ async function base(): Promise<string> {
 }
 
 type CompactImage = { id: string; url?: string; thumbnailUrl?: string; isPublic?: boolean; dateTime?: string }
-type CompactResponse = { images?: CompactImage[]; currentImages?: number; maxImages?: number }
+type StorageCounts = { currentImages?: number; maxImages?: number }
+type CompactResponse = StorageCounts & { images?: CompactImage[] }
 
 type ImageMetadata = {
   userName?: string
@@ -122,7 +124,11 @@ export function registerGallery(ctx: Ctx): void {
 
   ctx.on('deleteGalleryPhoto', async (msg) => {
     try {
-      const r = await signed<{ currentImages?: number; maxImages?: number }>(`${await base()}/images/${encodeURIComponent(msg.id)}`, 'DELETE')
+      const r = await signed<StorageCounts>(`${await base()}/images/${encodeURIComponent(msg.id)}`, 'DELETE').catch(async (e: unknown) => {
+        // a photo the service no longer has is deleted already; the storage is read, as an earlier count may have left it out
+        if (e instanceof HttpError && e.status === 404) return await signed<StorageCounts>(`${await base()}/users/${getPlayer()?.userId ?? ''}`)
+        throw e
+      })
       ctx.send({ kind: 'galleryWrite', requestId: msg.requestId, ok: true, current: r?.currentImages, max: r?.maxImages })
     } catch (e) {
       console.error('[gallery] delete failed', e)

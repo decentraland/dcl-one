@@ -63,6 +63,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The buyer's wallet holds enough MANA on Ethereum for what the test sells, until the test ends. */
+function manaOnEthereum(account: string) {
+  const chain = createFakeChain();
+  chain.manaBalances.set(`1:${account}`, 10n ** 24n);
+  setShopChainReader(chain);
+  onTestFinished(() => setShopChainReader(null));
+}
+
 function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; overrides?: CatalogAnswers; offers?: OfferScenario; itemId?: string; host?: ReturnType<typeof fixtureHost>; remoteFlags?: Record<string, boolean> | null; search?: string; state?: unknown } = {}) {
   return render(
     <ShopHarness
@@ -1740,6 +1748,7 @@ describe("the token route (one existing copy)", () => {
 
     it("says so in a purchase opened before the report was read, and buys nothing", async () => {
       const wallet = fakeWallet({ chainId: 1 });
+      manaOnEthereum(wallet.address);
       const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
       let release = (): void => undefined;
       const held = new Promise<void>((r) => (release = r));
@@ -2092,6 +2101,7 @@ describe("a LAND legacy order, bought from its token page", () => {
 
   it("web3: approves the legacy marketplace for the order's exact MANA, then executes the order; never the cart", async () => {
     const wallet = fakeWallet({ chainId: 1 });
+    manaOnEthereum(wallet.address);
     const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     try {
       const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL_ROW], total: 1 });
@@ -2128,6 +2138,7 @@ describe("a LAND legacy order, bought from its token page", () => {
 
   it("web3: an order dialog left open while the token's resales read lands with a trade asks for review again, and its Buy stays off", async () => {
     const wallet = fakeWallet({ chainId: 1 });
+    manaOnEthereum(wallet.address);
     const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     let releaseResales = (): void => undefined;
     const resalesHeld = new Promise<void>((r) => (releaseResales = r));
@@ -2182,6 +2193,7 @@ describe("a LAND legacy order, bought from its token page", () => {
     /** The token's page with the purchase open on its trade. `sells` is the token that trade gives; `later` answers once released. */
     const openPurchase = async ({ sells = TOKEN_ID, later = {} }: { sells?: string; later?: CatalogAnswers } = {}) => {
       const wallet = fakeWallet({ chainId: 1 });
+      manaOnEthereum(wallet.address);
       onTestFinished(fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } }));
       let release = (): void => undefined;
       const held = new Promise<void>((r) => (release = r));
@@ -2239,6 +2251,7 @@ describe("a LAND legacy order, bought from its token page", () => {
 
   it("web3: a bought order keeps its success up, and the page reads the token again only once it closes", async () => {
     const wallet = fakeWallet({ chainId: 1 });
+    manaOnEthereum(wallet.address);
     const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
     let tokenReads = 0;
     try {

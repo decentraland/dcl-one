@@ -30,6 +30,7 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
+import { PAYS_ALONE } from '@shop/model/payment'
 import { Button, GeneralDecentralandColor, GeneralPolygonMana, GeneralPolygonManaColor, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
@@ -930,6 +931,12 @@ function MethodStep({
         </p>
       )}
       <PaymentOptions credits={credits} mana={mana} split={split} ticked={ticked} onPick={(m) => setTicked((t) => tick(t, m, split != null))} />
+      {/* Why BUY is off with one option ticked that doesn't pay alone, where the two together do. */}
+      {split && picked && method == null && (
+        <p className={styles.message} role="status">
+          {picked === 'credits' ? PAYS_ALONE.credits : PAYS_ALONE.mana}
+        </p>
+      )}
       {count > 1 && <OrderSummary count={count} credits={method === 'mana' ? null : credits.price} mana={method === 'mana' ? mana.price : null} />}
     </ShopModal>
   )
