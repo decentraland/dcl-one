@@ -2,12 +2,13 @@
 //! frame within the deadline, then admission by the permission core, then
 //! (for an unhosted scene that opts in) the load, then the `Init` frame (the
 //! entity range and the state snapshot) and the CRDT relay until either side
-//! closes or the client is removed.
+//! closes or the host closes the client. A socket a newer one of its address
+//! replaced closes with [`REPLACED`]; every other host close carries no code.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -20,8 +21,53 @@ use crate::shared::identity::{Address, AuthorityNotEstablished};
 
 use super::auth::{candidate_paths, verify_auth_frame};
 use super::protocol::{MessageType, decode_message, encode_init_message, encode_message};
-use super::scene::{Scene, SceneIdentity};
+use super::scene::{Client, Scene, SceneIdentity};
 use super::{SceneHostState, SceneKey, SharedState, loader};
+
+/// The close a socket gets when a newer one of its address took its place
+/// ([`MAX_CONNECTIONS_PER_ADDRESS`](super::scene::MAX_CONNECTIONS_PER_ADDRESS)).
+/// A client that reconnects by itself should not after this close: the
+/// socket that replaced it is its own address's.
+pub const REPLACED: (u16, &str) = (3005, "Replaced by a newer connection");
+
+/// How long a closed connection's close frame may take to be written.
+const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Removes the connection when its socket's task ends, however it ends:
+/// nothing else frees a closed connection's index.
+struct Joined {
+    scene: Arc<Scene>,
+    client: Arc<Client>,
+}
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.scene
+            .remove_connection(self.client.index, self.client.id);
+    }
+}
+
+/// What the relay loop woke for.
+enum Event {
+    Queued(Option<Vec<u8>>),
+    Incoming(Option<Result<Message, axum::Error>>),
+}
+
+/// Writes `message` unless the host closes the connection first (`None`).
+async fn send_unless_closed<S>(
+    sink: &mut S,
+    client: &Client,
+    message: Message,
+) -> Option<Result<(), S::Error>>
+where
+    S: futures::Sink<Message> + Unpin,
+{
+    tokio::select! {
+        biased;
+        _ = client.cancel.cancelled() => None,
+        sent = sink.send(message) => Some(sent),
+    }
+}
 
 /// What a socket joins: a hosted scene, or one loaded once the client is admitted.
 enum Target {
@@ -360,6 +406,8 @@ async fn handle_socket(
             return;
         }
     };
+    let joined = Joined { scene, client };
+    let (scene, client) = (&joined.scene, &joined.client);
     let index = client.index;
     let meter = init.outbound_meter.clone();
 
@@ -376,60 +424,90 @@ async fn handle_socket(
         init.size,
         init.reserved_local_entities,
     );
-    if sink.send(Message::Binary(init_frame.into())).await.is_err() {
-        scene.remove_connection(index, client.id);
+    // `None` (closed by the host before its first frame) goes on to the loop,
+    // which closes it.
+    if let Some(Err(_)) =
+        send_unless_closed(&mut sink, client, Message::Binary(init_frame.into())).await
+    {
         return;
     }
     tracing::info!(scene = %scene.name, index, address = %authed.signer, grant = ?admission.grant, "ws authenticated");
 
-    loop {
-        tokio::select! {
-            _ = client.cancel.cancelled() => {
-                tracing::debug!(scene = %scene.name, index, "ws closed by the host");
-                let _ = sink.close().await;
-                // A no-op after a host removal; after the runtime stopped, this
-                // removal is what frees the index.
-                scene.remove_connection(index, client.id);
-                return;
-            }
-
-            queued = rx.recv() => {
-                let Some(frame) = queued else { break };
+    // A host close is seen before anything else, and no write outlives it:
+    // once the token fires this task handles no further frame.
+    let host_closed = loop {
+        let event = tokio::select! {
+            biased;
+            _ = client.cancel.cancelled() => break true,
+            event = async {
+                tokio::select! {
+                    queued = rx.recv() => Event::Queued(queued),
+                    incoming = stream.next() => Event::Incoming(incoming),
+                }
+            } => event,
+        };
+        let reply = match event {
+            Event::Queued(None) => break false,
+            Event::Queued(Some(frame)) => {
                 let len = frame.len();
-                let sent = sink.send(Message::Binary(frame.into())).await;
+                let sent =
+                    send_unless_closed(&mut sink, client, Message::Binary(frame.into())).await;
                 if let Some(meter) = &meter {
-                    let _ = meter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(len)));
+                    let _ = meter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                        Some(n.saturating_sub(len))
+                    });
                 }
-                if sent.is_err() {
-                    break;
-                }
+                sent
             }
-
-            incoming = stream.next() => {
-                let Some(Ok(msg)) = incoming else { break };
-                match msg {
-                    Message::Binary(bytes) => {
-                        if let Some((MessageType::Crdt, body)) = decode_message(&bytes) {
-                            if body.is_empty() { continue; }
-                            let Ok(outbound) = scene.runtime.on_client_crdt(index, body) else {
-                                tracing::info!(scene = %scene.name, index, "client over its inbound byte budget; closing");
-                                break;
-                            };
-                            for out in outbound {
-                                let frame = encode_message(MessageType::Crdt, &out);
-                                scene.broadcast(&frame, index);
-                            }
-                        }
+            Event::Incoming(Some(Ok(Message::Binary(bytes)))) => {
+                if let Some((MessageType::Crdt, body)) = decode_message(&bytes) {
+                    if body.is_empty() {
+                        continue;
                     }
-                    Message::Ping(p) => { let _ = sink.send(Message::Pong(p)).await; }
-                    Message::Close(_) => break,
-                    _ => {}
+                    let Ok(outbound) = scene.runtime.on_client_crdt(index, body) else {
+                        tracing::info!(scene = %scene.name, index, "client over its inbound byte budget; closing");
+                        break false;
+                    };
+                    for out in outbound {
+                        let frame = encode_message(MessageType::Crdt, &out);
+                        scene.broadcast(&frame, index);
+                    }
                 }
+                continue;
             }
+            Event::Incoming(Some(Ok(Message::Ping(p)))) => {
+                // A failed pong is left to the next read or write.
+                send_unless_closed(&mut sink, client, Message::Pong(p))
+                    .await
+                    .map(|_| Ok(()))
+            }
+            Event::Incoming(Some(Ok(Message::Close(_))) | Some(Err(_)) | None) => break false,
+            Event::Incoming(Some(Ok(_))) => continue,
+        };
+        match reply {
+            None => break true,
+            Some(Err(_)) => break false,
+            Some(Ok(())) => {}
         }
-    }
+    };
 
-    // A kicked connection's index may already belong to someone else.
-    scene.remove_connection(index, client.id);
-    tracing::debug!(scene = %scene.name, index, "ws closed");
+    let replaced = client.replaced.load(Ordering::SeqCst);
+    tracing::debug!(scene = %scene.name, index, host_closed, replaced, "ws closed");
+    // The socket is read no more: only now may its index go to someone else.
+    drop(joined);
+    if host_closed {
+        let close = async {
+            if replaced {
+                let (code, reason) = REPLACED;
+                let frame = CloseFrame {
+                    code,
+                    reason: reason.into(),
+                };
+                sink.send(Message::Close(Some(frame))).await
+            } else {
+                sink.close().await
+            }
+        };
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, close).await;
+    }
 }
