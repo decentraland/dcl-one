@@ -236,7 +236,7 @@ describe("the settings page (authorizations)", () => {
     await act(async () => decline());
     expect(await screen.findByRole("alert")).toHaveTextContent("You declined it in your wallet. It's still on.");
     expect(screen.queryByText(/^Turned off/)).toBeNull();
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).not.toHaveAttribute("aria-disabled");
   });
 
   it.each([
@@ -323,7 +323,7 @@ describe("the settings page (authorizations)", () => {
 
   it("lists the first Polygon marketplace's permission over a collection", async () => {
     renderSettings({}, (demo) => approve(demo, 137, BOOK.collection, orderMarketplaces(137)[1]!));
-    expect(await turnOff(/Original Decentraland Marketplace \(first version\) on Polygon/)).toBeEnabled();
+    expect(await turnOff(/Original Decentraland Marketplace \(first version\) on Polygon/)).not.toHaveAttribute("aria-disabled");
     expect(rows()[0]).toContain("when a listing on the first version of the original Marketplace sells it.");
   });
 
@@ -353,10 +353,10 @@ describe("the settings page (authorizations)", () => {
       const demo = await pending();
       const hash = [...demo.chain.transactions.keys()].at(-1)!;
       expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(hash));
-      expect(await turnOff(BUTTON)).toBeDisabled();
+      expect(await turnOff(BUTTON)).toHaveAttribute("aria-disabled", "true");
       again(demo);
       expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
-      expect(await turnOff(BUTTON)).toBeDisabled();
+      expect(await turnOff(BUTTON)).toHaveAttribute("aria-disabled", "true");
       allow(demo, 1, BIDS, 0n);
       demo.chain.receipts.set(hash, "success");
       again(demo);
@@ -372,7 +372,7 @@ describe("the settings page (authorizations)", () => {
       const demo = await pending();
       end(demo);
       again(demo);
-      await waitFor(async () => expect(await turnOff(BUTTON)).toBeEnabled());
+      await waitFor(async () => expect(await turnOff(BUTTON)).not.toHaveAttribute("aria-disabled"));
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
@@ -403,7 +403,7 @@ describe("the settings page (authorizations)", () => {
       vi.setSystemTime(Date.now() + 3_600_000);
       await waitFor(() => expect(screen.getByRole("link", { name: /^View transaction/ })).toHaveAttribute("href", expect.stringContaining(later)));
       expect(sentPermission(BOOK.buyer, id)?.hash).toBe(later);
-      expect(await turnOff(BUTTON)).toBeDisabled();
+      expect(await turnOff(BUTTON)).toHaveAttribute("aria-disabled", "true");
       expect(demo.wallet.sent).toHaveLength(1);
     });
 
@@ -434,7 +434,7 @@ describe("the settings page (authorizations)", () => {
       const demo = await pressed(then);
       expect(await screen.findByRole("alert")).toHaveTextContent(said);
       expect(demo.wallet.sent).toHaveLength(0);
-      expect((await turnOff(BUTTON)).hasAttribute("disabled")).toBe(said === UNKNOWN);
+      expect((await turnOff(BUTTON)).hasAttribute("aria-disabled")).toBe(said === UNKNOWN);
     });
 
     // The site's wallet reads its account and network again before each request: twice for a transaction, once for a signature.
@@ -470,7 +470,7 @@ describe("the settings page (authorizations)", () => {
         expect(reads).toBe(last);
         expect([demo.wallet.sent, demo.relay.posts, demo.wallet.requests.filter(({ method }) => /sign|send/i.test(method))]).toEqual([[], [], []]);
         expect(sentPermission(BOOK.buyer, `mana:${chain}:${spender.toLowerCase()}`)?.hash).toBe(said === UNKNOWN ? LATER : undefined);
-        expect((await turnOff(/^Turn off/)).hasAttribute("disabled")).toBe(said === UNKNOWN);
+        expect((await turnOff(/^Turn off/)).hasAttribute("aria-disabled")).toBe(said === UNKNOWN);
       });
     });
 
@@ -528,7 +528,7 @@ describe("the settings page (authorizations)", () => {
       await waitFor(() => expect(demo.wallet.sent).toHaveLength(1));
       demo.chain.receipts.set([...demo.chain.transactions.keys()].at(-1)!, "success");
       expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
-      expect(await turnOff(BUTTON)).toBeDisabled();
+      expect(await turnOff(BUTTON)).toHaveAttribute("aria-disabled", "true");
     });
   });
 
@@ -603,7 +603,7 @@ describe("the settings page (authorizations)", () => {
       return screen.getByRole("link", { name: /^View transaction/ });
     }, { timeout: 8000 });
     expect(link).toBeInTheDocument();
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeDisabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByText(/still on/)).toBeNull();
     expect(demo.wallet.sent).toHaveLength(0);
   });
@@ -691,7 +691,7 @@ describe("the settings page (authorizations)", () => {
     expect(screen.queryByText(NOTHING)).toBeNull();
     down = false;
     await press(screen.getByRole("button", { name: "Try again" }));
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByText(/We couldn't check/)).toBeNull();
   });
 
@@ -723,7 +723,7 @@ describe("the settings page (authorizations)", () => {
 
   it("doesn't say one may be missing when the one it can't read again is listed", async () => {
     await failing("the permission", true);
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByText(/We couldn't check/)).toBeNull();
   });
 
@@ -769,7 +769,7 @@ describe("the settings page (authorizations)", () => {
     expect(await screen.findByText(OFFLINE)).toHaveAttribute("role", "status");
     expect(screen.queryByText(NOTHING)).toBeNull();
     act(() => onlineManager.setOnline(true));
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).not.toHaveAttribute("aria-disabled");
     await waitFor(() => expect(screen.queryByText(OFFLINE)).toBeNull());
     expect(screen.queryByText("Checking your permissions…")).toBeNull();
   });
@@ -782,7 +782,7 @@ describe("the settings page (authorizations)", () => {
     onlineManager.setOnline(false);
     await press(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("That didn't go through. Try again.");
-    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute("aria-disabled");
     await act(async () => onlineManager.setOnline(true));
     await act(async () => new Promise((done) => setTimeout(done, 100)));
     expect([demo.relay.posts, demo.wallet.sent]).toEqual([[], []]);
@@ -855,7 +855,7 @@ describe("the settings page (authorizations)", () => {
     expect(screen.queryByText("Nothing is on for your MANA or the items you have.")).toBeNull();
     down = false;
     await press(screen.getByRole("button", { name: "Try again" }));
-    expect(await turnOff(/Marketplace V3 on Polygon/i)).toBeEnabled();
+    expect(await turnOff(/Marketplace V3 on Polygon/i)).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByText(/We couldn't check/)).toBeNull();
   });
 });
