@@ -398,9 +398,9 @@ pub async fn edit_post(
         Err(r) => return r,
     };
     let mut tx = try_resp!(map_db(state.pool.begin().await));
-    let member: Option<String> = try_resp!(map_db(
-        sqlx::query_scalar(
-            "SELECT m.role FROM social.communities c JOIN social.community_members m ON m.community_id = c.id \
+    let member: Option<(String, bool)> = try_resp!(map_db(
+        sqlx::query_as(
+            "SELECT m.role, c.suspended FROM social.communities c JOIN social.community_members m ON m.community_id = c.id \
          WHERE c.id = $1 AND c.active = TRUE AND m.member_address = $2 FOR SHARE OF c, m"
         )
         .bind(uuid)
@@ -408,12 +408,18 @@ pub async fn edit_post(
         .fetch_optional(&mut *tx)
         .await
     ));
-    if member.is_none() {
-        return err_json(
-            StatusCode::UNAUTHORIZED,
-            "Current publishing membership is required to edit a post",
-        );
-    }
+    let member = match member {
+        Some((_, true)) => {
+            return CommError::not_found(format!("Community not found: {uuid}")).into_response();
+        }
+        Some((role, false)) => Some(role),
+        None => {
+            return err_json(
+                StatusCode::UNAUTHORIZED,
+                "Current publishing membership is required to edit a post",
+            );
+        }
+    };
     let banned: bool = try_resp!(map_db(
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM social.community_bans WHERE community_id = $1 AND banned_address = $2 AND active = TRUE)")
             .bind(uuid)
