@@ -7,7 +7,7 @@
 //       Metaverse Holdings Ltd. Supersedes v2 ui3/src/marketplace/pages/MkActivityPage.tsx and sites
 //       marketplace.activity.tsx.
 import { Alert, Button, EmptyState, ShopCreditsAmount, ShopManaAmount, Tabs, TabsBar } from "@dcl/one-ui";
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams, useHref, useLinkClickHandler } from "react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -204,7 +204,8 @@ function useContinueOrder(list: string | null): ContinueOrder {
   const qc = useQueryClient();
   const presses = useReviewAttempts();
   const [continuing, setContinuing] = useState<Continuing | null>(null);
-  useEffect(() => {
+  // As the page commits, so no answer lands between another account's page and the end of this one's wait.
+  useLayoutEffect(() => {
     const stop = () => {
       presses.end();
       setContinuing(null);
