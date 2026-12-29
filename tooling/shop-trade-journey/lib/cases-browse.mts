@@ -251,46 +251,68 @@ const ABOUT = variants("UC-36", "The pages about someone", [
 
 const heart = (x: Person) => main(x).getByRole("button", { name: /Saved by [\d,]+ (?:person|people)|[\d,]+ (?:person|people) saved this/ }).first();
 const isSaved = (x: Person) => heart(x).getAttribute("aria-pressed").then((on) => on === "true");
-const saves = (c: Context, on: boolean, got: (r: ItemRow) => void = () => {}): Step => does("A saves an item on its page", "when", async () => {
+/** Waits until the heart has nothing under way: it shows a press as done before the site has it. */
+const settled = (x: Person, s: StepTools) => s.wait("the site to have what the heart shows", async () => {
+  const is = await heart(x).evaluate((b) => (b.closest("[data-failed]") ? "failed" : b.closest("[data-busy]") ? "busy" : "ready"));
+  if (is === "failed") throw new Error("the page says that its favorites failed");
+  return is === "ready" ? true : undefined;
+}, PAGE_MS);
+/** Opens an item's page, and waits until its heart is right: until the account's favorites are in it shows as not saved, and a
+ * press could take one out. Signed out they are in the browser, and nothing is asked. */
+async function opensSaved(c: Context, row: ItemRow, s: StepTools, signedIn: boolean): Promise<void> {
+  const asked = signedIn && c.a.page.waitForResponse((r) => r.request().method() === "GET" && /\/v1\/lists\/[^/]+\/picks$/.test(new URL(r.url()).pathname) && r.ok(), { timeout: PAGE_MS });
+  // Handled below; a page that fails first would leave it unheard.
+  if (asked) asked.catch(() => {});
+  await c.a.page.goto(itemUrl(c.sites, asItem(row)));
+  await heart(c.a).waitFor({ timeout: PAGE_MS });
+  await asked;
+  await settled(c.a, s);
+}
+const saves = (c: Context, signedIn: boolean, got: (r: ItemRow) => void): Step => does("A saves an item on its page", "when", async (s) => {
   const rows = (await catalogue(c.sites, LISTED)).filter(fromStore);
   for (const row of rows.slice(0, 5)) {
-    await c.a.page.goto(itemUrl(c.sites, asItem(row)));
-    await heart(c.a).waitFor({ timeout: PAGE_MS });
-    // It shows as not saved until the account's favorites are in.
-    await c.a.page.waitForTimeout(1500);
-    if ((await isSaved(c.a)) === on) continue;
+    await opensSaved(c, row, s, signedIn);
+    if (await isSaved(c.a)) continue;
     got(row);
     await heart(c.a).click();
     await main(c.a).locator('button[aria-pressed="true"]').filter({ has: c.a.page.getByTestId("fav-count") }).or(heart(c.a).and(c.a.page.locator('[aria-pressed="true"]'))).first().waitFor({ timeout: PAGE_MS });
+    await settled(c.a, s);
     return `“${row.name}”`;
   }
   throw new Error("every item it looked at was saved already");
 });
 /** The count beside the title, which the page only shows once it has read them all. */
-const countOf = (x: Person, what: "item" | "list") => main(x).getByText(new RegExp(`^\\d[\\d,]* ${what}s?$`)).first().waitFor({ timeout: PAGE_MS });
-const inFavorites = (c: Context, row: () => ItemRow): Step => does("It is among A's favorites", "then", async () => {
+const listsRead = (x: Person) => main(x).getByText(/^\d[\d,]* lists?$/).first().waitFor({ timeout: PAGE_MS });
+/** The card's link to that item, and not to one whose number only begins like it. */
+const linkTo = (r: ItemRow) => `a[href$="/shop/item/${key(r)}"], a[href*="/shop/item/${key(r)}?"]`;
+const inFavorites = (c: Context, row: () => ItemRow, seen: () => void = () => {}): Step => does("It is among A's favorites", "then", async () => {
   await opens(c.a, c, "my-favorites");
-  await main(c.a).locator(`a[href*="/shop/item/${key(row())}"]`).first().waitFor({ timeout: PAGE_MS });
+  await main(c.a).locator(linkTo(row())).first().waitFor({ timeout: PAGE_MS });
+  seen();
 });
 const FAVORITES = variants("UC-37", "Favorites", [
   {
     v: "a", title: "save an item, and take it out", roles: looks,
     steps(c) {
       let row!: ItemRow;
+      let seen = false;
       return [
         saves(c, true, (r) => (row = r)),
-        inFavorites(c, () => row),
-        does("A takes it out, and it is gone from the list", "then", async (s) => {
+        inFavorites(c, () => row, () => (seen = true)),
+        does("A takes it out, and it isn't saved any more", "then", async (s) => {
           if (!row) return "Nothing was saved";
-          await c.a.page.goto(itemUrl(c.sites, asItem(row)));
-          await heart(c.a).waitFor({ timeout: PAGE_MS });
-          await s.wait("the item to show as saved", async () => ((await isSaved(c.a)) ? true : undefined), PAGE_MS);
+          await opensSaved(c, row, s, true);
+          if (!(await isSaved(c.a))) {
+            if (seen) throw new Error("it is among A's favorites, and its own page shows it as not saved");
+            return "Nothing was saved";
+          }
           await heart(c.a).click();
           await s.wait("the item to show as not saved", async () => ((await isSaved(c.a)) ? undefined : true), PAGE_MS);
-          await opens(c.a, c, "my-favorites");
-          await countOf(c.a, "item");
-          if (await c.a.page.getByTestId("grid").locator(`a[href*="/shop/item/${key(row)}"]`).count()) throw new Error("it is still there");
-        }, { always: true }),
+          await settled(c.a, s);
+          // Read again from the site: the list's page can also have it among its suggestions.
+          await opensSaved(c, row, s, true);
+          if (await isSaved(c.a)) throw new Error("it is still saved");
+        }, { always: true, onFailure: "goes on" }),
       ];
     },
   },
@@ -298,7 +320,7 @@ const FAVORITES = variants("UC-37", "Favorites", [
     v: "b", title: "signed out", ...anyone,
     steps(c) {
       let row!: ItemRow;
-      return [saves(c, true, (r) => (row = r)), inFavorites(c, () => row)];
+      return [saves(c, false, (r) => (row = r)), inFavorites(c, () => row)];
     },
   },
   {
@@ -310,7 +332,7 @@ const FAVORITES = variants("UC-37", "Favorites", [
         await c.a.page.getByRole("tab", { name: "My lists" }).click();
         await c.a.page.getByRole("tabpanel", { name: "My lists" }).waitFor({ timeout: PAGE_MS });
       };
-      let made = false;
+      let [made, seen] = [false, false];
       return [
         does("A makes a list", "when", async (s) => {
           await lists();
@@ -323,11 +345,14 @@ const FAVORITES = variants("UC-37", "Favorites", [
           await dialog.waitFor({ state: "hidden", timeout: PAGE_MS });
           await lists();
           await main(c.a).getByText(name).first().waitFor({ timeout: PAGE_MS });
+          seen = true;
           return `“${name}”`;
         }),
         does("A deletes it, and it is gone", "then", async (s) => {
           if (!made) return "There was no list";
           await lists();
+          await listsRead(c.a);
+          if (!seen && !(await main(c.a).getByText(name).count())) return "There was no list";
           await main(c.a).getByRole("link", { name: new RegExp(name) }).first().click();
           await main(c.a).getByRole("button", { name: "Delete list" }).click();
           const dialog = c.a.page.getByTestId("shop-delete-list");
@@ -335,9 +360,9 @@ const FAVORITES = variants("UC-37", "Favorites", [
           await dialog.getByRole("button", { name: /^Delete/ }).click();
           await dialog.waitFor({ state: "hidden", timeout: PAGE_MS });
           await lists();
-          await countOf(c.a, "list");
+          await listsRead(c.a);
           if (await main(c.a).getByText(name).count()) throw new Error("it is still there");
-        }, { always: true }),
+        }, { always: true, onFailure: "goes on" }),
       ];
     },
   },
@@ -402,18 +427,24 @@ const LANDS = variants("UC-39", "Find a LAND", [
   },
   {
     v: "b", title: "by its coordinates", ...anyone,
-    steps: (c) => [does("A types the coordinates of one, and gets it", "then", async () => {
+    steps: (c) => [does("A types the coordinates of one, and gets it", "then", async (s) => {
       const [row] = (await shopApi<{ data?: (NftRow & { nft: { data?: { parcel?: { x: string; y: string } } } })[] }>(c.sites, "nfts?category=parcel&isOnSale=true&first=1"))?.data ?? [];
       const at = row?.nft.data?.parcel;
       if (!at) throw new Error("the site has no parcel on sale today");
       await landList(c);
       await landCards(c.a);
+      const all = await count(c.a);
       const box = c.a.page.getByRole("searchbox", { name: "Search LAND" });
       await box.fill(`${at.x},${at.y}`);
       await box.press("Enter");
       await c.a.page.waitForURL(/search|q=/, { timeout: PAGE_MS });
-      await c.a.page.getByTestId("land-card").locator(`a[href*="${row.nft.tokenId}"]`).first().waitFor({ timeout: PAGE_MS });
-      return `${at.x},${at.y}, among ${await count(c.a)} found`;
+      const found = c.a.page.getByTestId("land-card").locator(`a[href*="${row.nft.tokenId}"]`).first();
+      // It may have been on the page before the search, so the list has to get shorter too.
+      const left = await s.wait("the list to have it, and fewer than before", async () => {
+        const now = await count(c.a);
+        return (now < all || all === 1) && (await found.isVisible()) ? now : undefined;
+      }, PAGE_MS);
+      return all === 1 ? `${at.x},${at.y}, the only one on sale: this can't tell that the rest go away` : `${at.x},${at.y}, among ${left} found of ${all}`;
     })],
   },
   {
@@ -443,6 +474,7 @@ const LANDS = variants("UC-39", "Find a LAND", [
   },
 ]);
 
+const partOf = (name: string) => name.slice(0, Math.max(2, Math.ceil(name.length / 2))).toLowerCase();
 const NAMES = variants("UC-40", "Find a used NAME", [{
   v: "a", title: "on sale, by price and by its letters", ...anyone,
   steps(c) {
@@ -452,7 +484,7 @@ const NAMES = variants("UC-40", "Find a used NAME", [{
       await c.a.page.waitForTimeout(1500);
       return (await all.evaluateAll((l) => l.map((a) => a.getAttribute("aria-label") ?? (a as HTMLElement).innerText))).map((t) => ({ name: t.split(",")[0]!.trim(), price: Number(/([\d,.]+) MANA/.exec(t)?.[1]?.replaceAll(",", "")) }));
     };
-    let one = "";
+    let [one, takesAway] = ["", false];
     return [
       does("A opens the NAMEs on resale, the cheapest first", "when", async () => {
         await opens(c.a, c, "names?section=resale");
@@ -463,17 +495,20 @@ const NAMES = variants("UC-40", "Find a used NAME", [{
         if ((await count(c.a)) !== total) throw new Error(`the page says ${await count(c.a)}, and the site has ${total}`);
         const at = names.findIndex((n, i) => i > 0 && !(n.price >= names[i - 1]!.price));
         if (at > 0) throw new Error(`${names[at]!.name} at ${names[at]!.price} MANA comes after one at ${names[at - 1]!.price}`);
-        one = names.at(-1)!.name.replace(/\.dcl\.eth$/, "");
+        // One whose part some other lacks, or the search would have nothing to take away.
+        const bare = names.map((n) => n.name.replace(/\.dcl\.eth$/, ""));
+        const told = bare.findLast((n) => bare.some((m) => !m.toLowerCase().includes(partOf(n))));
+        [one, takesAway] = [told ?? bare.at(-1)!, told !== undefined];
         return names.map((n) => `${n.name} at ${n.price} MANA`).join(", ");
       }),
       does("A types part of one, and gets it, with no NAME that doesn't have that part", "then", async (s) => {
         const box = c.a.page.getByRole("searchbox", { name: "Search NAMEs" });
-        const part = one.slice(0, Math.max(2, Math.ceil(one.length / 2))).toLowerCase();
+        const part = partOf(one);
         await box.fill(part);
         await box.press("Enter");
         return s.wait("the list to have it, and only NAMEs with that part", async () => {
           const names = (await shown()).map((n) => n.name.replace(/\.dcl\.eth$/, ""));
-          return names.includes(one) && names.every((n) => n.toLowerCase().includes(part)) ? `“${part}” brings ${names.join(", ")}` : undefined;
+          return names.includes(one) && names.every((n) => n.toLowerCase().includes(part)) ? `“${part}” brings ${names.join(", ")}${takesAway ? "" : ", as every NAME has that part: this can't tell that the rest go away"}` : undefined;
         }, PAGE_MS);
       }),
     ];

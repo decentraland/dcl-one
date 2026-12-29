@@ -513,11 +513,15 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
         {
           name: "B is back on the same LAND, and can make it", part: "then",
           actor: "B",
-          async run() {
+          async run(s) {
             await c.b.page.waitForURL((url) => url.pathname.includes(land.tokenId), { timeout: PAGE_MS });
             const amount = c.b.page.getByLabel("Offer amount");
-            await amount.or(offerButton(c.b)).first().waitFor({ timeout: PAGE_MS });
-            return (await amount.isVisible()) ? "The offer opens by itself" : "The offer waits for another press on Make an offer";
+            // The button is always there: whether it works is what tells.
+            return s.wait("the offer to open, or its button to work", async () => {
+              if (await amount.isVisible()) return "The offer opens by itself";
+              const offer = offerButton(c.b);
+              return (await offer.isVisible()) && (await offer.getAttribute("aria-disabled")) !== "true" ? "The offer waits for another press on Make an offer" : undefined;
+            }, PAGE_MS);
           },
         },
       ];

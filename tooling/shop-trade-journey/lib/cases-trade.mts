@@ -1401,7 +1401,8 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
         stops: (asked) => stopsMana(SEPOLIA.marketplace, SEPOLIA)(asked),
         async run(s) {
           await c.a.page.goto(`${c.sites}/shop/settings`);
-          const row = c.a.page.getByTestId("authorization").filter({ has: c.a.page.locator(`a[href*="${SEPOLIA.marketplace.toLowerCase()}" i]`) }).first();
+          // The permission to move its LANDs links to the same contract.
+          const row = c.a.page.getByTestId("authorization").filter({ has: c.a.page.locator(`a[href*="${SEPOLIA.marketplace.toLowerCase()}" i]`) }).filter({ has: c.a.page.getByRole("button", { name: /^Turn off .*MANA/ }) }).first();
           await row.waitFor({ timeout: PAGE_MS });
           await s.shot("the permissions that are on");
           await row.getByRole("button", { name: /^Turn off / }).click();
@@ -1414,8 +1415,9 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
       {
         name: "It is off on chain", part: "then",
         actor: "Chain",
-        async run() {
-          if (await c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.a.address, SEPOLIA.marketplace] })) throw new Error("it is still on");
+        async run(s) {
+          // A node behind the receipt still gives what it was.
+          await s.wait("the permission to be off", async () => ((await c.chain.readContract({ address: SEPOLIA.mana, abi: erc20Abi, functionName: "allowance", args: [c.a.address, SEPOLIA.marketplace] })) ? undefined : true), CHAIN_MS);
         },
       },
     ],

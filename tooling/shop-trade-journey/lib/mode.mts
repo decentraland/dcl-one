@@ -89,10 +89,11 @@ export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: numbe
 
 /** The relay pays for most of what the Shop sends: with less than this, a run could stop halfway. */
 export const LEAST_RELAY_POL = 0.1;
+export const relayShort = (left: number | null | undefined): string | null =>
+  (typeof left === "number" && left < LEAST_RELAY_POL ? `the relay has ${left.toFixed(3)} POL left, and under ${LEAST_RELAY_POL} a run could stop halfway` : null);
 /** Why a batch that spends gas starts no other run there, or null. `relay`: what the relay's account holds, where the site names
  * it and the run needs it. */
 export function whyStop(spent: number, limit: number, relay: bigint | null, coin: Place["coin"] = "POL"): string | null {
   if (spent > limit) return `the batch already spent ${coins(spent, { coin })} on gas, over its limit of ${limit}`;
-  const left = relay === null ? null : Number(formatEther(relay));
-  return left !== null && left < LEAST_RELAY_POL ? `the relay has ${left.toFixed(3)} POL left, and under ${LEAST_RELAY_POL} a run could stop halfway` : null;
+  return relayShort(relay === null ? null : Number(formatEther(relay)));
 }

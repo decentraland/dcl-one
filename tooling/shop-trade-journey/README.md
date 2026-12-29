@@ -188,7 +188,8 @@ and at most, which is the limit's with every call taking the most gas that it ha
 refuse. Then it adds them up for each payer against what they hold, and says who would run short first and what would cover
 it, how many calls the relay takes from each wallet, and where a limit would stop the batch. It also says which of the
 selection wouldn't run, and why. All of it goes to `<date>-<time>-plan/plan.json` too. It doesn't cover the journeys: with
-`all` or their names, it says which ones it leaves out.
+`all` or their names, it says which ones it leaves out. Nor does it count buying an Estate, and it says so when that one is
+selected.
 
 `lib/plan.mts` has what each use case sends, and a test fails when one with something to send isn't there. The gas of each
 kind of call comes from receipts of earlier runs, or is an estimate (`measured` in the file says which).

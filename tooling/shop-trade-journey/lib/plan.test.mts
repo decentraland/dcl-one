@@ -8,7 +8,7 @@ import { whyStop } from "./mode.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { costBy, planOf, relayCalls, SENDS, shortOf, type Price, type Start, type Wallet } from "./plan.mts";
 
-const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, allows: {}, ...more });
+const wallet = (more: Partial<Wallet> = {}): Wallet => ({ gas: 0.15, mana: 20, tokens: 3, ended: 1, allows: {}, ...more });
 const both = (a: Partial<Wallet> = {}, b: Partial<Wallet> = {}): Start => ({ Amoy: { A: wallet(a), B: wallet(b) }, Sepolia: { A: wallet(a), B: wallet(b) } });
 const TARGET = { Amoy: { gas: parseEther("0.15"), mana: parseEther("3") }, Sepolia: { gas: parseEther("0.05"), mana: parseEther("3") } };
 const casesOf = (ids: string) => ids.split(" ").map((id) => CASES.find((s) => s.id === id)!);
@@ -20,7 +20,7 @@ const sent = (ids: string, start?: Start) => plan(ids, start).flatMap((e) => e.s
 describe("the plan", () => {
   it("knows what each use case with something to send does, and no other", () => {
     assert.deepEqual(Object.keys(SENDS).sort(), CASES.filter((s) => s.sends).map((s) => s.id).sort());
-    for (const id of Object.keys(SENDS)) assert.ok(plan(id)[0]!.sends.length || plan(id)[0]!.cant, id);
+    for (const id of Object.keys(SENDS)) assert.ok(plan(id)[0]!.sends.length || plan(id)[0]!.notCounted, id);
   });
   it("sets a permission only when it isn't so, and puts it back at the end", () => {
     assert.deepEqual(sent("UC-01c UC-01d"), ["UC-01c setup: A, allow MANA", "UC-01c use case: A, relayed: buy new", "UC-01d use case: A, buy new", "end, Amoy cleanup: A, disallow"]);
@@ -83,6 +83,19 @@ describe("the plan", () => {
     assert.match(entry!.cant!, /A needs a token, and neither wallet has one/);
     assert.deepEqual(entry!.sends, []);
   });
+  it("touches no permission when there is no token to use it with", () => {
+    const none = both({ tokens: 0 }, { tokens: 0 });
+    for (const id of ["UC-11a", "UC-12a", "UC-13a", "UC-26a"]) assert.deepEqual([sent(id, none), !!plan(id, none)[0]!.cant], [[], true], id);
+    // The one that the other wallet gives comes before the permission too.
+    assert.deepEqual(sent("UC-13b", both({ tokens: 0 })).slice(0, 2), ["UC-13b setup: B, transfer", "UC-13b setup: A, allow items"]);
+  });
+  it("claims a rented LAND back once, and rents out again only one that is left", () => {
+    const cant = (ended: number) => plan("UC-30a UC-30b", both({ ended })).slice(0, 2).map((e) => !!e.cant);
+    assert.deepEqual([cant(0), cant(1), cant(2)], [[true, true], [false, true], [false, false]]);
+    assert.deepEqual(sent("UC-30a UC-30b"), ["UC-30a use case: A, claim"]);
+    // The one that was claimed can be used again.
+    assert.deepEqual(sent("UC-30a UC-31a", both({ tokens: 0 }, { tokens: 0 })), ["UC-30a use case: A, claim", "UC-31a use case: A, transfer a LAND"]);
+  });
   it("counts an emote of another collection as nothing to sell later", () =>
     assert.deepEqual(sent("UC-01l UC-20a", both({ tokens: 0, allows: { store: true } })).at(-2), "UC-20a setup: B, transfer"));
   it("turns off a permission before a smaller one, on Sepolia", () => {
@@ -144,6 +157,21 @@ describe("what a plan says", () => {
     const times = (n: number) => tell(Array.from({ length: n }, () => casesOf("UC-20a")).flat(), both(), AMOY, read).block;
     assert.deepEqual([times(RELAY_CALLS_A_DAY), times(RELAY_CALLS_A_DAY + 1)].map((b) => [b.relayCalls!.A, b.relayStops!.A]), [[30, null], [31, "UC-20a"]]);
   });
+  it("starts nothing on Amoy with too little in the relay, even if it pays for none of these", () => {
+    const wont = (gas: number | null, gwei = 80) => tell(casesOf("UC-16b UC-20d"), both({}, { allows: { market: true } }), AMOY, { ...read, gwei, holds: { "the relay": gas === null ? null : { gas, mana: 0, keeps: 0.1 } } }).block;
+    assert.deepEqual([wont(0.05).payers["the relay"], wont(0.05).short.now], [undefined, []]);
+    assert.match(wont(0.05).wontStart!, /the relay has 0\.050 POL left/);
+    assert.deepEqual([wont(0.1).wontStart, wont(null).wontStart], [null, null]);
+    assert.match(wont(0.05, 110).wontStart!, /over the limit of 90 gwei/);
+  });
+  it("says what it doesn't count, in its case and in the total", () => {
+    const at = { Sepolia: { maxGas: 5, maxBatchGas: 5 } } as Parameters<typeof forecastText>[1]["at"];
+    const told = tell(casesOf("UC-25b UC-31a"), both(), SEPOLIA, { ...read, gwei: 1, holds: {} });
+    const words = forecastText({ at: "", site: "", entries: told.entries, blocks: [told.block], skipped: [] }, { at });
+    assert.match(words, /NOT COUNTED: B buys an Estate/);
+    assert.match(words, /In all, without UC-25b, with gas at/);
+    assert.doesNotMatch(words, /would stop there/);
+  });
   it("names who runs short at today's price only when it would start at it", () => {
     const at = { Amoy: { maxGas: 5, maxBatchGas: 5 } } as Parameters<typeof forecastText>[1]["at"];
     // Enough for 90 gwei and not for 110, with what the relay must keep.
@@ -157,7 +185,9 @@ describe("what a plan says", () => {
 });
 
 it("a plan goes by each testnet's own limit", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [] }));
+  // One rental that is over, and one that isn't.
+  const results = [1, 30].map((rentedDays) => ({ tokenId: "7", rentedDays, startedAt: Date.now() - 2 * 86_400_000 }));
+  t.mock.method(globalThis, "fetch", async (url: string | URL) => Response.json({ data: String(url).includes("rentals-listings") ? { results } : [] }));
   t.after(() => capAmoy(MAX_GWEI));
   capAmoy(130);
   const chain = (id: number) => ({ chain: { id }, getBalance: async () => 0n, readContract: async () => 0n, getBlock: async () => ({ baseFeePerGas: 0n }), estimateMaxPriorityFeePerGas: async () => 0n }) as never;
@@ -165,4 +195,5 @@ it("a plan goes by each testnet's own limit", async (t) => {
   const [who, contract] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
   const asked: Asked = { origin: "https://testnet.example.com", item: { contract, itemId: "0" } as Asked["item"], wallets: { A: who, B: who, "the treasury": who, "the relay": null }, at: { Amoy: at(80002, TARGET.Amoy), Sepolia: at(11155111, TARGET.Sepolia) } };
   assert.deepEqual([(await readNow(asked, AMOY)).read.maxGwei, (await readNow(asked, SEPOLIA)).read.maxGwei], [130, 10]);
+  assert.deepEqual([(await readNow(asked, SEPOLIA)).start.Sepolia.A.ended, (await readNow(asked, AMOY)).start.Amoy.A.ended], [1, 0]);
 });
