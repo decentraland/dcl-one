@@ -169,18 +169,25 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
   });
 
   /** As soon as it is sent, so a reload or another tab finds it. `sentQuery` lets it go once the chain says how it ended. */
-  function keep(hash: string) {
-    keepSentPermission(account, permission.id, hash);
+  function keep(hash: string, fromWallet = false) {
+    keepSentPermission(account, permission.id, hash, fromWallet);
     qc.setQueryData(sentQuery.queryKey, hash);
   }
 
   const readNow = async () => (await readPermissionNow(qc, permission, account, services.reader))?.on ?? null;
 
-  /** Whether another permission that shares its turn has one on its way: a page that was reloaded lost the turn it held. */
-  async function anotherOnItsWay(): Promise<boolean> {
+  /** What is on its way for `one`, asked again. A row that goes cancels the check it began, which this one may have joined. */
+  const checkSent = (one: Permission) => qc.fetchQuery(permissionSentQuery(one, account, services.reader)).catch(() => sentPermission(account, one.id)?.hash ?? null);
+
+  /**
+   * Whether another permission that shares its turn has one on its way: a page that was reloaded lost the turn it held. One
+   * the wallet sent itself takes no place in the relay's order. It looks no further once `connected` ends.
+   */
+  async function anotherOnItsWay(connected: () => boolean): Promise<boolean> {
     for (const other of all) {
-      if (other.id === permission.id || turnOf(account, other) !== turn || !sentPermission(account, other.id)) continue;
-      if (await qc.fetchQuery(permissionSentQuery(other, account, services.reader))) return true;
+      if (other.id === permission.id || turnOf(account, other) !== turn) continue;
+      const sent = sentPermission(account, other.id);
+      if (sent && !sent.fromWallet && connected() && (await checkSent(other))) return true;
     }
     return false;
   }
@@ -272,7 +279,7 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
               })
               .finally(() => setAsking(false));
             signed ||= signs;
-            if (sends) keep(answer as string);
+            if (sends) keep(answer as string, true);
             return answer;
           },
         },
@@ -320,35 +327,42 @@ function PermissionRow({ permission, account, control, named, heading, twin, sam
 
   async function turnOff() {
     const stop = () => setError({ text: sent.current ? UNKNOWN : NOT_SENT });
-    // The check below would wait for the connection, and the wallet open by itself when it is back.
     if (!onlineManager.isOnline()) return stop();
+    // Whether it stayed up since the press. A check that waits for it goes on when it is back, and the wallet would open by itself.
+    let connected = true;
+    const unsubscribe = onlineManager.subscribe((online) => {
+      connected &&= online;
+    });
     // Begun with the press, so a page that goes while it looks sends nothing.
     const review = attempts.begin();
     const pressedAt = Date.now();
     pressed.current = true;
     setBusy(true);
     setError(null);
-    await inTurn(services.locks, turn, async (waited) => {
-      // It may have gone during the wait too.
-      if (!onlineManager.isOnline()) return stop();
-      // Another tab may have sent it since this one looked.
-      if (!review.live() || (await qc.fetchQuery(sentQuery))) return;
-      // Its signature would take the same place in the relay's order, where only one of the two can run.
-      if (await anotherOnItsWay()) return sent.current ? stop() : setError({ text: ANOTHER_ON_ITS_WAY, tone: "warning" });
-      // Another tab may have turned it off too, and be done by now: nothing is signed on what the page read before the press.
-      const on = await readNow();
-      if (on === false) return;
-      // Or handed it to its wallet during the wait, which didn't say whether it was sent.
-      const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
-      sent.current ||= unknown;
-      if (on === null || unknown || !onlineManager.isOnline()) stop();
-      else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
-      // One that ended is let go, once the permission was read after it.
-      await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
-    });
-    // Read as off, its row is about to go. Otherwise the focus stays where the user takes it.
-    pressed.current = qc.getQueryData(query.queryKey)?.on === false;
-    setBusy(false);
+    try {
+      await inTurn(services.locks, turn, async (waited) => {
+        if (!connected) return stop();
+        // Another tab may have sent it since this one looked.
+        if (!review.live() || (await checkSent(permission))) return;
+        // Its signature would take the same place in the relay's order, where only one of the two can run.
+        if ((await anotherOnItsWay(() => connected)) && connected) return sent.current ? stop() : setError({ text: ANOTHER_ON_ITS_WAY, tone: "warning" });
+        // Another tab may have turned it off too, and be done by now: nothing is signed on what the page read before the press.
+        const on = await readNow();
+        if (on === false) return;
+        // Or handed it to its wallet during the wait, which didn't say whether it was sent.
+        const unknown = waited && unknownSendSince(account, permission.id, pressedAt);
+        sent.current ||= unknown;
+        if (on === null || unknown || !connected) stop();
+        else await (control === "relay" ? turnOffByRelay(review) : turnOffByWallet(review));
+        // One that ended is let go, once the permission was read after it.
+        await qc.invalidateQueries({ queryKey: sentQuery.queryKey });
+      });
+    } finally {
+      unsubscribe();
+      // Read as off, its row is about to go. Otherwise the focus stays where the user takes it.
+      pressed.current = qc.getQueryData(query.queryKey)?.on === false;
+      setBusy(false);
+    }
   }
 
   const txUrl = onItsWay ? explorerTxUrl(permission.chainId, onItsWay) : null;
