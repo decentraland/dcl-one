@@ -915,7 +915,8 @@ const MAY_STILL_RUN = "It failed once, but it may also have gone out in another 
 async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evidence: ManaEvidence, reverted = false): Promise<GroupResult> {
   const { ctx, store } = deps;
   const { keyId, txHash } = progress;
-  const unknown: GroupResult = { status: "pending", txHash, ...(reverted ? { wait: MAY_STILL_RUN } : {}) };
+  const note = reverted ? MAY_STILL_RUN : undefined;
+  const unknown: GroupResult = { status: "pending", txHash, ...(note ? { wait: note } : {}) };
   const p = signedPayment(progress, ctx.buyer);
   if (!p) return unknown;
   const failed = ({ message }: GroupFailure): GroupResult => {
@@ -951,7 +952,8 @@ async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evi
       if (ended) return ended;
       if (!kept) return unknown;
       if ("failure" in sent) return failed(sent.failure);
-      if (!("txHash" in sent)) return sent.wait === undefined ? unknown : { ...unknown, wait: sent.wait };
+      // The relay was asked: the result names a wait, even none, so the page drops the one it showed.
+      if (!("txHash" in sent)) return { status: "pending", txHash, wait: sent.wait ?? note };
       dispatchSafe(store, keyId, { type: "hash", txHash: sent.txHash });
       if (progressOf(store, keyId)?.status === "submitted") dispatchSafe(store, keyId, { type: "observed" });
     }
