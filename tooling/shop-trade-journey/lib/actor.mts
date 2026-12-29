@@ -4,7 +4,8 @@ import type { Browser, BrowserContext, Page, Request as PageRequest } from "play
 import type { Hex } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { guarded } from "./browser.mts";
-import type { StepTools } from "./evidence.mts";
+import { givesCode, signsByEmail, type EmailAccount, type Mail } from "./email.mts";
+import { untraced, type StepTools } from "./evidence.mts";
 import { maskAddresses } from "./report.mts";
 import { answer, PAGE_PROVIDER, testnetWallet, type TestnetWallet } from "./wallet.mts";
 
@@ -18,9 +19,9 @@ export function relayFull(actors: Pick<Actor, "name" | "relay">[]): string | nul
   }
   return null;
 }
-/** `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
+/** `mail`: it signs in by email, with no wallet. `filmedFrom`: when its page opened, which is where its video starts. `cut`: what its page tried to send that a wallet
  * that holds never signed, and that was cut off. `relayed`: what became of each call that its page gave the relay. */
-export type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number };
+export type Actor = { name: string; wallet: TestnetWallet; context: BrowserContext; page: Page; relay: RelayAnswer[]; relayed: Promise<Relayed>[]; cut: string[]; filmedFrom: number; mail?: Mail };
 /** The transaction that the relay sent for a call, "none" when it said that it sent nothing, or null when nobody can tell. */
 type Relayed = Hex | "none" | null;
 
@@ -59,24 +60,28 @@ const SENDS = /\/(transactions|trades|rentals-listings|coupons|pack-orders|credi
 
 export const VIEWPORT = { width: 1440, height: 900 };
 
+/** `mail`: with one, it signs in by email, as `account` once that is known; `signedIn`: its window already is. */
 export async function openActor(
   browser: Browser,
-  opts: { name: string; key: Hex; chainId?: number; allowedTo: string[] | Record<number, string[]>; sites: string; initScript?: string; videoDir?: string; holds: boolean },
+  opts: { name: string; key?: Hex; mail?: Mail; account?: EmailAccount; signedIn?: boolean; chainId?: number; allowedTo: string[] | Record<number, string[]>; sites: string; initScript?: string; videoDir?: string; holds: boolean },
 ): Promise<Actor> {
-  const { name, sites } = opts;
-  const wallet = testnetWallet({ key: opts.key, chainId: opts.chainId ?? polygonAmoy.id, allowedTo: opts.allowedTo, holds: opts.holds });
+  const { name, sites, mail, account } = opts;
+  const wallet = testnetWallet({ ...(mail ? (account ? { address: account.address } : {}) : { key: opts.key! }), chainId: opts.chainId ?? polygonAmoy.id, allowedTo: opts.allowedTo, holds: opts.holds });
   // No __SHOP_CHAIN__ override: the Shop settles on whatever the site was built for, and the wallet refuses Polygon, so
   // a site not wired for Amoy fails at its first signature.
-  const context = await browser.newContext({ viewport: VIEWPORT, ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: VIEWPORT } } : {}) });
+  const context = await browser.newContext({ viewport: VIEWPORT, ...(account && opts.signedIn ? { storageState: account.storage } : {}), ...(opts.videoDir ? { recordVideo: { dir: opts.videoDir, size: VIEWPORT } } : {}) });
   context.setDefaultNavigationTimeout(90_000);
-  // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
-  await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
-    const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
-    if (origin !== new URL(sites).origin) return answer(wallet, req, origin);
-    return answer(wallet, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
-  });
-  await context.addInitScript(PAGE_PROVIDER);
   const cut: string[] = [];
+  if (mail) await signsByEmail(context, wallet, cut);
+  else {
+    // Only the Shop's own top-level page may reach the wallet: no iframe, no other origin.
+    await context.exposeBinding("__e2eWallet", (source, req: { method: string; params?: unknown[] }) => {
+      const origin = URL.parse(source.frame.url())?.origin ?? "a page with no address";
+      if (origin !== new URL(sites).origin) return answer(wallet, req, origin);
+      return answer(wallet, req, source.frame === source.page.mainFrame() ? undefined : `a frame of ${origin}`);
+    });
+    await context.addInitScript(PAGE_PROVIDER);
+  }
   // With nothing signed there is nothing to send: this is the second lock, for a page that would try.
   if (opts.holds) {
     await context.route((url) => SENDS.test(url.pathname), guarded((route) => {
@@ -87,6 +92,8 @@ export async function openActor(
   }
   if (opts.initScript) await context.addInitScript(opts.initScript);
   const page = await context.newPage();
+  // Its trace would hold the code, and what keeps it signed in.
+  if (mail) untraced.add(page);
   const filmedFrom = Date.now();
   wallet.onChainChanged = (id) => void page.evaluate((hex) => (window as never as { __e2eWalletEmit: (e: string, v: string) => void }).__e2eWalletEmit("chainChanged", hex), `0x${id.toString(16)}`).catch(() => {});
   page.on("pageerror", (e) => console.log(`  [${name}] page error: ${maskAddresses(e.message)}`));
@@ -113,7 +120,7 @@ export async function openActor(
     };
     response.json().then(add, () => add(null));
   });
-  return { name, wallet, context, page, relay, relayed, cut, filmedFrom };
+  return { name, wallet, context, page, relay, relayed, cut, filmedFrom, ...(mail ? { mail } : {}) };
 }
 
 /** The person moves their wallet to another network, and the wallet tells the page. */
@@ -148,16 +155,18 @@ export async function passLogin(a: Actor, see: Pick<StepTools, "shot" | "screen"
   await a.page.getByTestId("login-page").waitFor({ timeout: 60_000 });
   await a.page.waitForLoadState("networkidle", { timeout: idleMs }).catch(() => {});
   const metamask = a.page.locator('[data-testid="primary-metamask-button"], [data-testid="more-metamask-button"]');
-  const offered = await metamask.first().isVisible();
-  await see.shot(offered ? "the sign-in page, with the wallet to choose" : "the sign-in page");
-  if (!offered) {
-    await a.page.getByTestId("show-more-button").click();
-    await metamask.first().waitFor({ timeout: 10_000 });
-    await see.shot("the wallets to choose from");
+  if (!a.mail) {
+    const offered = await metamask.first().isVisible();
+    await see.shot(offered ? "the sign-in page, with the wallet to choose" : "the sign-in page");
+    if (!offered) {
+      await a.page.getByTestId("show-more-button").click();
+      await metamask.first().waitFor({ timeout: 10_000 });
+      await see.shot("the wallets to choose from");
+    }
   }
   a.wallet.signsIn = true;
   try {
-    await metamask.first().click();
+    await (a.mail ? givesCode(a.page, a.mail, see) : metamask.first().click());
     // Back on the Shop, or on the first sign-in's profile page. The profile is optional and asks to accept terms, so it is
     // left alone: the session is already signed in.
     const back = (url: URL) => url.pathname.startsWith("/shop") || url.pathname.startsWith("/auth/quick-setup");

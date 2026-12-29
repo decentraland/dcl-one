@@ -5,19 +5,21 @@ import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
 import { creditsOf, mockCardProblem, readCreditsProblem } from "./credits.mts";
-import type { Asks, OnFailure, Stops, StepTools } from "./evidence.mts";
+import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
-import { inbox, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
+import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
 import { placeOf, type Place } from "./places.mts";
 import { duration, type Part, type UseCase } from "./report.mts";
 import { readsAfter, watchRpc } from "./rpc.mts";
-import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, listToken, makeOffer, offersOn, ownerAction, payCartWithMana, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Token } from "./shop.mts";
+import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCartWithMana, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Token } from "./shop.mts";
 import { signedPost } from "./signed.mts";
 import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
 
 export const CHAIN_MS = 2 * 60_000;
 export const INDEXED_MS = 5 * 60_000;
 export const PAGE_MS = 60_000;
+/** The site shows who owns a LAND or an Estate once 12 more blocks have come, and reads them every two minutes: up to four and a half in all. */
+const LAND_MS = 8 * 60_000;
 /** A notification of a sale waits for the chain's index; one of an offer comes at once. */
 const NOTICE_MS = 5 * 60_000;
 const STRAY_MS = 30_000;
@@ -56,6 +58,8 @@ export type Scenario = {
   signedOut?: ("a" | "b")[];
   /** The testnet it runs on; Amoy, unless it says so. */
   on?: Place;
+  /** A is an account that signs in by email, with no wallet: its window starts signed in, unless it is `signedOut`. */
+  email?: true;
   /** A is an account made for the run, with nothing in it. */
   newcomer?: boolean;
   /** What it waits for. Its steps go as far as they can without it. */
@@ -84,6 +88,22 @@ export type Scenario = {
 };
 
 export const lower = (x: string) => x.toLowerCase();
+const isLand = ({ contract }: Token) => [SEPOLIA_LAND, SEPOLIA_ESTATES].some((a) => a === lower(contract));
+
+/** The Shop showing `x` as the token's owner. Until the site has read the chain up to where a LAND changed hands, the Shop has nothing to
+ * be wrong about: the run waits for it, and then ends blocked. */
+export async function shownAsOwner(c: Context, s: StepTools, token: Token, x: Person): Promise<void> {
+  const shown = async () => ((await tokenRecord(c.sites, token))?.owner === lower(x.address) ? true : undefined);
+  const what = `the Shop to show ${x.name} as the owner`;
+  if (!isLand(token)) return void (await s.wait(what, shown, INDEXED_MS));
+  const block = Number(await c.chain.getBlockNumber());
+  let read: number | undefined;
+  await s.wait(`the site to read who owns each LAND up to block ${block}`, async () => (await shown()) ?? ((read = await landReadTo(c.sites)) !== undefined && read >= block ? true : undefined), LAND_MS).catch((e) => {
+    if (e instanceof Held) throw e;
+    throw new Waiting(`After ${duration(LAND_MS)}, the site had read who owns each LAND up to ${read === undefined ? "no block that it says" : `block ${read}`}, and ${x.name} got this one by block ${block}`);
+  });
+  await s.wait(what, shown, PAGE_MS);
+}
 const mana = (wei: bigint) => `${formatEther(wei)} MANA`;
 
 /** The `count` units that the purchase `buy` makes mints to A, and what it took out of A's MANA. */
@@ -214,12 +234,10 @@ export const ownedAfter = (c: Context, token: () => Token, { from, to } = sides(
     name: `The Shop shows ${to.name} as its owner, with nothing on sale`, part: "then",
     actor: "A and B",
     async run(s) {
-      await s.wait(`the Shop to show ${to.name} as the owner`, async () => {
-        const now = await tokenRecord(c.sites, token());
-        return now?.owner === lower(to.address) && now.order === null ? true : undefined;
-      }, INDEXED_MS);
+      await s.wait("the Shop to stop offering it", async () => ((await tokenRecord(c.sites, token()))?.order === null ? true : undefined), isLand(token()) ? LAND_MS : INDEXED_MS);
+      await shownAsOwner(c, s, token(), to);
       await Promise.all([c.a, c.b].map((x) => x.page.goto(tokenUrl(c.sites, token()))));
-      const land = [SEPOLIA_LAND, SEPOLIA_ESTATES].some((a) => a === lower(token().contract));
+      const land = isLand(token());
       await Promise.all([to.page.getByTestId(land ? "land-manage" : "owner-resell").waitFor({ timeout: PAGE_MS }), land ? landNotForSale(from) : notForSale(from)]);
     },
   },
@@ -242,7 +260,7 @@ export async function landNotForSale(x: Person): Promise<void> {
 }
 
 /** The shelf of My items for what isn't an item's copy. */
-const shelfOf = ({ contract }: Token) => ([SEPOLIA_LAND, SEPOLIA_ESTATES].some((a) => a === lower(contract)) ? "?section=land" : lower(contract) === SEPOLIA_NAMES ? "?section=names" : "");
+const shelfOf = (t: Token) => (isLand(t) ? "?section=land" : lower(t.contract) === SEPOLIA_NAMES ? "?section=names" : "");
 export async function inMyItems(c: Context, s: StepTools, x: Person, tokens: Token[]): Promise<void> {
   const tiles = tokens.map((t) => x.page.locator(`a[href$="/token/${t.contract}/${t.tokenId}"], a[href*="/token/${t.contract}/${t.tokenId}?"]`).first());
   await s.wait(`${tokens.length === 1 ? "the token" : "every token"} among ${x.name}'s items`, async () => {
@@ -269,12 +287,12 @@ export async function opensBell(c: Context, x: Person, s: StepTools): Promise<(N
 }
 
 /** The notification `x` gets: from the site's API, with how long it took, and then in the bell's panel. */
-export const notified = (c: Context, x: Person, what: string, expected: () => Expected): Step => ({
+export const notified = (c: Context, x: Person, what: string, expected: () => Expected, ms = NOTICE_MS): Step => ({
   name: `${x.name} is notified: ${what}`, part: "then",
   actor: x.name,
   onFailure: "goes on",
   async run(s) {
-    const notice = await s.wait("the notification", async () => newNotice(await inbox(x.key, c.sites).catch(() => []), c.known, expected()), NOTICE_MS);
+    const notice = await s.wait("the notification", async () => newNotice(await inbox(x.key, c.sites).catch(() => []), c.known, expected()), ms);
     c.known.add(notice.id);
     const place = (await opensBell(c, x, s)).findIndex((n) => n.id === notice.id);
     if (place < 0) throw new Error("the page's own list doesn't have the notification");
@@ -291,6 +309,9 @@ export const notified = (c: Context, x: Person, what: string, expected: () => Ex
 export const sold = (token: () => Token) => (): Expected => ({ type: "item_sold", about: (n) => linksTo(n, token()) });
 
 export const accepted = (token: () => Token) => (): Expected => ({ type: "bid_accepted", about: (n) => linksTo(n, token()) });
+
+/** On Ethereum the site also tells whoever gets a LAND or an Estate, however it came, once it has read that it did. */
+export const landReceived = (c: Context, x: Person, land: () => Token): Step => notified(c, x, "it received the land", () => landArrived(land(), SEPOLIA_ESTATES), LAND_MS);
 
 /** After every scenario: neither A nor B was told of anything the scenario didn't expect. */
 export const nothingElse = (c: Context): Step => ({

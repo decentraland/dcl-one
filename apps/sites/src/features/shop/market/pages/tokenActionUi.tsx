@@ -5,7 +5,6 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { rarityMedia } from "@shop/discovery/lib/rarity";
-import { isPolygon } from "@shop/model/chain";
 import { formatDate } from "../components/kit";
 import "./tokenactions.css";
 
@@ -16,10 +15,6 @@ export function TokenActionRoot({ children, rarity }: { children: ReactNode; rar
       {children}
     </div>
   );
-}
-
-export function manaNetwork(chainId: number): "polygon" | "ethereum" {
-  return isPolygon(chainId) ? "polygon" : "ethereum";
 }
 
 const UNITS: [number, string][] = [

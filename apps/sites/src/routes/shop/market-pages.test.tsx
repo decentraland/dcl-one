@@ -329,6 +329,17 @@ describe("My items", () => {
       return { ...m, asked, account, skips: () => asked().map((query) => query.get("skip")), address: () => m.router.state.location.search };
     };
 
+    /** Presses Try again and waits for the page to say that it is being read, with no error; what it returns lets the answer in. */
+    const readAgain = async (state: State) => {
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("status", { name: "Loading your wearables…" });
+      expect(screen.queryByText("We couldn't load your wearables.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      return answer;
+    };
+
     it("opens the page picked, on its own and in the address; Back opens the one before at once", async () => {
       const m = open("/shop/my-items", { count: 110 });
       expect(await screen.findByText("wearable 0")).toBeInTheDocument();
@@ -463,7 +474,8 @@ describe("My items", () => {
       expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
       expect(m.address()).toBe("?page=2");
       state.down = false;
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      const answer = await readAgain(state);
+      answer();
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
     });
 
@@ -706,7 +718,9 @@ describe("My items", () => {
         expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
         expect(screen.queryByText("Nothing matches these filters")).toBeNull();
         Object.assign(state, { count: 3, down: false, gone: ["0"] });
-        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        const answer = await readAgain(state);
+        expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+        answer();
         expect(await screen.findByText("wearable 2")).toBeInTheDocument();
       });
     });

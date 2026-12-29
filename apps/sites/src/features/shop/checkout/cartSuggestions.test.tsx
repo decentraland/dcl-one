@@ -90,6 +90,34 @@ describe("the row under the cart", () => {
     expect(reads("related")).toHaveLength(1);
   });
 
+  const personal = [1, 2, 3, 4].map((n) => ({ ...row(String(400 + n), `Personal ${n}`), reason: { kind: "seed_similar" } }));
+  const PERSONAL = { data: personal, personalized: true, algorithm: "fixture" };
+
+  it("keeps the rest of the personal row in place too, down to fewer than it would start with", async () => {
+    let suggest: () => unknown = () => PERSONAL;
+    const { demo, reads } = mount([HAT], { "/v3/catalog/suggested": () => suggest() });
+    await screen.findByText("Personal 1");
+    const rail = screen.getByRole("region", { name: "Goes with your cart" });
+    const shown = () => [1, 2, 3, 4, 5].filter((n) => within(rail).queryByText(`Personal ${n}`));
+    let answer!: (body: unknown) => void;
+    suggest = () => new Promise((r) => (answer = r));
+    act(() => void demo.cart.add(cartInputFor(toCatalogItem(personal[0]!))!));
+    await waitFor(() => expect(reads("suggested")).toHaveLength(2));
+    expect(rail).toBeInTheDocument();
+    expect(shown()).toEqual([2, 3, 4]);
+    expect(within(rail).queryByTestId("skeleton-card")).toBeNull();
+    const next = { ...row("405", "Personal 5"), reason: { kind: "seed_similar" } };
+    await act(async () => answer({ ...PERSONAL, data: [...personal.slice(1), next] }));
+    await waitFor(() => expect(shown()).toEqual([2, 3, 4, 5]));
+    expect(rail).toBeInTheDocument();
+    expect([...reads("related"), ...reads("unified")]).toEqual([]);
+  });
+
+  it("shows items on sale when the items like the last one can't be read", async () => {
+    mount([HAT], { "/v3/catalog/related": () => Promise.reject(new Error("offline")), "/v3/catalog/unified": () => ({ data: ON_SALE, total: 2 }) });
+    expect(await screen.findByText("Catalogue One")).toBeVisible();
+  });
+
   it("keeps the row's place while it is read", async () => {
     let answer!: (body: unknown) => void;
     mount([HAT], { "/v3/catalog/related": () => new Promise((r) => (answer = r)) });
@@ -102,7 +130,7 @@ describe("the row under the cart", () => {
 
   it.each<[string, CatalogAnswers]>([
     ["there is nothing to show", {}],
-    ["it can't be read", { "/v3/catalog/related": () => Promise.reject(new Error("offline")) }],
+    ["it can't be read", { "/v3/catalog/related": () => Promise.reject(new Error("offline")), "/v3/catalog/unified": () => Promise.reject(new Error("offline")) }],
     ["all of it is in the cart already", { "/v3/catalog/related": () => ({ data: [row(ITEM.toString(), "Rainbow Hat")] }) }],
   ])("is left out, its room included, when %s", async (_, answers) => {
     const { reads } = mount([HAT], answers);
@@ -111,8 +139,7 @@ describe("the row under the cart", () => {
   });
 
   it("shows what goes with the cart, and reads nothing else, when the server has enough to say", async () => {
-    const personal = [1, 2, 3, 4].map((n) => ({ ...row(String(400 + n), `Personal ${n}`), reason: { kind: "seed_similar" } }));
-    const { reads } = mount([HAT], { "/v3/catalog/suggested": () => ({ data: personal, personalized: true, algorithm: "fixture" }) });
+    const { reads } = mount([HAT], { "/v3/catalog/suggested": () => PERSONAL });
     expect(await screen.findByText("Personal 1")).toBeVisible();
     await settled();
     expect(screen.getByRole("region", { name: "Goes with your cart" })).toBeVisible();
