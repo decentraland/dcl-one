@@ -2312,6 +2312,64 @@ describe("a relayed MANA group's approval", () => {
       expect(h.requestApproval).toHaveBeenCalledTimes(1);
       expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
     });
+
+    /** A chain where the read at latest says `latest` and the one as of a block `since`, each request taking `ms` (null: it never answers). */
+    async function slowly({ latest, since, ms }: { latest: bigint; since: bigint; ms: { block: number | null; latest: number } }) {
+      const h = await group(() => latest, session);
+      const after = <T>(wait: number | null, answer: () => T | Promise<T>) => new Promise<T>((resolve) => (wait === null ? undefined : setTimeout(() => resolve(answer()), wait)));
+      sinceBlocks(h, () => 1n, () => since);
+      const { call, callAt } = h.deps.ctx.reader;
+      const isAllowance = (data: string) => data.startsWith("0xdd62ed3e");
+      h.deps.ctx.reader = {
+        ...h.deps.ctx.reader,
+        blockNumber: () => after(ms.block, () => 1n),
+        callAt: (...args) => after(ms.block, () => callAt!(...args)),
+        call: (...args) => (isAllowance(args[2]) ? after(ms.latest, () => call(...args)) : call(...args)),
+      };
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      h.deps.ctx.wait = { sleep: (wait) => new Promise<void>((resolve) => setTimeout(resolve, wait)) };
+      let ended: unknown = null;
+      void h.run().then((r) => (ended = r));
+      return { ...h, ended: () => ended };
+    }
+
+    it.each([
+      ["never answers", null, 0],
+      ["takes 2.5 seconds, as each request does", 2_500, 2_500],
+    ])("reads it at latest in the same try when the node's newest block %s", async (_when, block, latest) => {
+      const h = await slowly({ latest: PRICE, since: PRICE, ms: { block, latest } });
+      // The plan's read and the sale's own, each within one try of 4 seconds.
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(h.ended()).toMatchObject({ status: "confirmed" });
+      expect(h.requestApproval).not.toHaveBeenCalled();
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+    });
+
+    it("waits for what its block says when the read at latest answers first, from a node behind the approval", async () => {
+      const h = await slowly({ latest: 0n, since: PRICE, ms: { block: 1_200, latest: 1_200 } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.ended()).toMatchObject({ status: "confirmed" });
+      expect(h.requestApproval).not.toHaveBeenCalled();
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+    });
+
+    it("asks for it when it isn't there at latest and the node's newest block never answers", async () => {
+      const h = await slowly({ latest: 0n, since: 0n, ms: { block: null, latest: 0 } });
+      h.requestApproval.mockImplementation(async () => false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.requestApproval).toHaveBeenCalledTimes(1);
+      expect(h.ended()).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." } });
+      expect(h.relay.posts).toEqual([]);
+    });
+
+    it("still takes what its block says when that answers before the read at latest beside it", async () => {
+      const h = await slowly({ latest: 0n, since: PRICE, ms: { block: 700, latest: 1_000 } });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(h.ended()).toMatchObject({ status: "confirmed" });
+      expect(h.requestApproval).not.toHaveBeenCalled();
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+    });
   });
 
   it("reads it no more once the purchase isn't its caller's", async () => {

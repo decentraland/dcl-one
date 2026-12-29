@@ -124,12 +124,12 @@ Uses esbuild with `platform: 'browser'`, `format: 'cjs'`, `target: 'es2020'`, an
 | `--multi-instance` | Allow multiple Explorer instances |
 
 **Dev server internals:**
-- HTTP server on `0.0.0.0:{port}` (fallback port: 2044)
+- HTTP server on `0.0.0.0:{port}` (fallback port: 2044); with `--data-layer` and no `--mobile`, on `127.0.0.1:{port}`. `HTTP_SERVER_HOST` overrides both
 - WebSocket on `/` for scene update messages (protobuf `WsSceneMessage`)
 - File watcher: `chokidar` with 800ms debounce, respects `.dclignore`
   - GLTF/GLB changes → `updateModel` message (in-place model swap in Explorer)
   - All other changes → `updateScene` message (full scene reload)
-- Optional WebSocket on `/data-layer` for RPC data layer access
+- Optional WebSocket on `/data-layer` for RPC data layer access: file paths stay inside the project folder; a page must be served from this machine or be listed in `DATA_LAYER_ALLOWED_ORIGINS`; `DATA_LAYER_TOKEN` (made and printed when the server answers other machines) is asked as `?token=`
 - QR deeplink for mobile: `decentraland://open?preview={lan-ip:port}&position={x,y}`
 
 **Explorer deeplink format (desktop):**

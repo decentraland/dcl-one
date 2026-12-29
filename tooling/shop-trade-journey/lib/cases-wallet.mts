@@ -1,6 +1,7 @@
 // The catalogue's area about an account whose wallet can't sign: it is locked, on another account, or not in this browser.
 // A wallet that says it locked, or that it moved to another account, ends the session. Without that, the owner still sees what
-// it can do with its token, and is told what is missing. The wallet is asked for no signature and no transaction in any of them.
+// it can do with its token, and is told what is missing. The wallet is asked for no signature and no transaction in any of them,
+// other than the sign-in that the site starts by itself for the other account.
 import type { Locator, Page } from "playwright-core";
 import { lockWallet, passLogin, switchAccount } from "./actor.mts";
 import { mustSay, variants, type Variant } from "./case.mts";
@@ -130,6 +131,8 @@ const elsewhere = (v: string, title: string, action: Action): Variant => ({
     let token!: Token;
     const signInOpens = async (s: StepTools) => {
       await c.a.page.waitForURL(/\/auth\/login/, { timeout: PAGE_MS });
+      // The page's address says that it is for another account of the wallet.
+      if (new URL(c.a.page.url()).searchParams.get("walletSwitch") !== "1") throw new Error("the sign-in page opens as for anyone who is signed out");
       await c.a.page.getByTestId("login-page").waitFor({ timeout: PAGE_MS });
       await s.shot("the sign-in page");
       await c.a.page.waitForTimeout(LEAVES_MS);
@@ -145,6 +148,8 @@ const elsewhere = (v: string, title: string, action: Action): Variant => ({
           await finds(c, action, token);
           await s.shot("the page, before switching the account");
           await switchAccount(c.a, c.b.address);
+          // Nothing asks to sign in with it there, so a request to would be one too many.
+          if (action.signedInOnly) delete c.a.wallet.signsIn;
         },
       },
       ...(action.signedInOnly ? [outAt(c, action, () => token)] : [
@@ -164,6 +169,8 @@ const elsewhere = (v: string, title: string, action: Action): Variant => ({
   },
 });
 
+const NEEDS_WALLET = /needs a web3 wallet in this browser\./;
+const CONNECTS = /^Connect a wallet$/;
 const withoutWallet = (c: Context): Step => ({
   name: "A comes back to a browser that no longer has the wallet, and is still signed in", part: "given",
   actor: "A",
@@ -186,7 +193,7 @@ const gone = (v: string, title: string, role: string, action: Action, what: stri
         actor: "A",
         async run(s) {
           await (await finds(c, action, token)).click();
-          return toldBy(c, s, action, new RegExp(`${what} needs a web3 wallet in this browser\\.`), /^Connect a wallet$/);
+          return toldBy(c, s, action, new RegExp(`${what} ${NEEDS_WALLET.source}`), CONNECTS);
         },
       },
       {
@@ -194,7 +201,7 @@ const gone = (v: string, title: string, role: string, action: Action, what: stri
         actor: "A",
         async run(s) {
           const { page } = c.a;
-          await page.getByTestId(`${action.on}-blocked`).getByRole("button", { name: /^Connect a wallet$/ }).click();
+          await page.getByTestId(`${action.on}-blocked`).getByRole("button", { name: CONNECTS }).click();
           await page.waitForURL(/\/auth\/login/, { timeout: PAGE_MS });
           await page.getByTestId("login-page").waitFor({ timeout: PAGE_MS });
           await s.shot("the sign-in page");
@@ -279,18 +286,15 @@ export const CANNOT_SIGN: readonly Scenario[] = variants("UC-45", "The wallet ca
           },
         },
         ...[
-          { name: "The sale's own page opens the sale", at: "sell", on: "shop-sell" },
-          { name: "The removal's own page opens the removal", at: "cancel", on: "shop-remove" },
-        ].map(({ name, at, on }): Step => ({
+          { name: "The sale's own page says that it needs a wallet in this browser", at: "sell", action: EDITS },
+          { name: "The removal's own page says that it needs a wallet in this browser", at: "cancel", action: REMOVES },
+        ].map(({ name, at, action }): Step => ({
           name, part: "then",
           actor: "A",
           onFailure: "goes on",
-          async run() {
-            const { page } = c.a;
-            await page.goto(`${tokenUrl(c.sites, token)}/${at}`);
-            await page.getByTestId(on).or(page.getByTestId(`${on}-blocked`)).first().waitFor({ timeout: 30_000 }).catch(() => {
-              throw new Error(new URL(page.url()).pathname.endsWith(`/${at}`) ? "the page opens nothing" : "the page goes somewhere else");
-            });
+          async run(s) {
+            await c.a.page.goto(`${tokenUrl(c.sites, token)}/${at}`);
+            return toldBy(c, s, action, NEEDS_WALLET, CONNECTS);
           },
         })),
         {

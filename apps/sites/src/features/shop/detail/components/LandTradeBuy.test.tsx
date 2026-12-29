@@ -39,6 +39,9 @@ vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn()
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
 vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
+// ETH/USD as the fee row shows it: none unless a test sets it (no feed is read).
+const ethUsd = vi.hoisted(() => ({ rate: null as { rate: bigint; decimals: number } | null }));
+vi.mock("../../market/ethereum/usd", async (original) => ({ ...(await original<typeof import("../../market/ethereum/usd")>()), useEthUsd: () => ethUsd.rate }));
 beforeEach(() => {
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
@@ -888,6 +891,15 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(readEthereumFee).toHaveBeenCalledWith(expect.objectContaining({ kind: "trade", trade: expect.objectContaining({ id: "trade-1", chainId: 1 }), manaQuote: null }), BOOK.buyer.toLowerCase(), 1, expect.any(Function));
   });
 
+  it("shows that fee in USD too once ETH/USD is known", async () => {
+    ethUsd.rate = { rate: 340_012_345_678n, decimals: 8 };
+    onTestFinished(() => void (ethUsd.rate = null));
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 14n));
+    const dialog = openOnEthereum();
+    await within(dialog).findByTestId("wallet-fee-short");
+    expect(dialog).toHaveTextContent("About 0.002 ETH (≈ $6.81) · you have 0.0001");
+  });
+
   it("lets Buy go once the ETH covers that fee, below the most a node could take", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
     const dialog = openOnEthereum();
@@ -896,6 +908,15 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(dialog).toHaveTextContent("Paid with MANA from your wallet on Ethereum. Your wallet also pays the network fee.");
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
+  });
+
+  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
   });
 
   it.each([

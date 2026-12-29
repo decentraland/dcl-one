@@ -30,7 +30,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
 
 Before contributing, ensure you have:
 
-- **Node.js** 22.x or higher
+- **Node.js** 24.x or higher
 - **pnpm**, at the version `package.json` pins (`corepack enable` provides it)
 - **Git** installed and configured
 - **Docker** (optional, for asset-packs development)
@@ -357,7 +357,7 @@ Use the **Bug Report** issue template and include:
 - **Environment**:
   \`\`\`
   - OS: macOS 14.0
-  - Node: 22.1.0
+  - Node: 24.1.0
   - Package: creator-hub
   - Version: 1.2.3
   \`\`\`
