@@ -120,7 +120,7 @@ function cancelFailure(error: unknown, bid: Bid, web3: boolean, switches: boolea
   if (error instanceof WalletAccountChangedError) return { kind: "error", retry: true, headline: COULD_NOT_CANCEL, message: switches ? WALLET_ON_ANOTHER_ACCOUNT : NOT_THE_BIDDER_TEXT };
   const failed = (message: string): Phase => ({ kind: "error", retry: true, message });
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "Cancelling with no network fee isn't available right now.");
-  if (declined(error)) return failed("You cancelled the request in your wallet.");
+  if (declined(error)) return failed("The request was cancelled.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);
   // What a contract rejects is most often an offer already taken or cancelled: paying for another try would lose the fee.
   if (isTxReverted(error)) return over(COULD_NOT_CANCEL, "The network rejected it. Your offer may have been accepted or cancelled already.");

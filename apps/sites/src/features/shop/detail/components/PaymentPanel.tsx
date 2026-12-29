@@ -4,12 +4,12 @@
 import { useEffect, useId, useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Alert, Button, CurrencyTips, Radio, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
+import { Alert, Button, CurrencyTips, Radio, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { pdpText } from "@shop/detail/lib/copy";
 import { shortAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
-import { creditsCeil, formatMana, type ManaWei, type UsdCents } from "@shop/model/money";
+import { creditsCeil, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Eligibility, PaymentMethod, Session } from "@shop/model/settlement";
 import { optionStateText, outageText } from "@shop/payment/copy";
@@ -33,6 +33,8 @@ export type WalletView = {
   account: string | null;
   walletAccount: string | null;
   accountMismatch: boolean;
+  /** `ShopWalletState.signInUnknown`: it signs in again, and is told nothing of the wallet here. */
+  signInUnknown?: boolean;
   onSignIn?(): void;
   onConnectWallet?(): void;
   onSwitchAccount?(): void;
@@ -64,7 +66,6 @@ export type PaymentPanelProps = {
    * (MANA only). "Sold out" over the resale price, and View all resellers under the buttons.
    */
   resale?: { soldOut: boolean; onViewAll(): void } | null;
-  setupUrl?: string;
   onRetry(): void;
   onBuy(method: PaymentMethod, offer: PurchaseOffer): void;
   /** Left out for a resale: a single copy, which can sell while it waits in a cart, is only bought from its page. */
@@ -75,8 +76,7 @@ export type PaymentPanelProps = {
    */
   onBuyNow?(): void;
   /**
-   * An email account pays this MANA on Ethereum from its own address: Buy opens that purchase instead of what it takes to
-   * buy with a wallet. `underWay`: one is on its way, and Buy shows it.
+   * An email account pays this MANA on Ethereum from its own address: Buy opens that purchase. `underWay`: one is on its way, and Buy shows it.
    */
   onEthereum?: { open(): void; underWay: boolean } | null;
 };
@@ -118,8 +118,6 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   // server render, a test) the buttons count as in view and the bar stays hidden.
   const [ctas, ctasRef] = useState<HTMLDivElement | null>(null);
   const [manaTipAnchor, setManaTipAnchor] = useState<HTMLSpanElement | null>(null);
-  // "What do I need to buy this?" (ShopBuyGuideDialog), for a session that can't pay this MANA itself.
-  const [guideOpen, setGuideOpen] = useState(false);
   const [ctasOut, setCtasOut] = useState(false);
   useEffect(() => {
     if (!ctas || typeof IntersectionObserver === "undefined") return;
@@ -184,8 +182,6 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   }
 
   const current = rows.find((r) => r.method === selected) ?? rows[0]!;
-  const manaQuote = presentation?.options.find((o) => o.method === "mana")?.quote;
-  const requiredMana = manaQuote?.method === "mana" ? manaQuote.amount : (listing?.mana ?? null);
   // A resale's Buy opens its own dialog, which says what the account holds: too little MANA doesn't turn it off, as too few
   // Credits don't.
   const short = current.state.kind === "insufficientMana" && offer?.sale === "secondary";
@@ -198,8 +194,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const resale = props.resale ?? null;
   const manaHint = pdpText("itemDetail.resaleManaHint", { network: chainLabel(chainId) });
   const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : t("itemDetail.addToCart");
-  // An email account (web2) can't pay this MANA from its session (an Ethereum line, or Polygon without the relay): the
-  // panel stays as ever, and Buy, like "What do I need to buy this?", opens what it takes instead of a dead button.
+  // An email account (web2) can't pay this MANA from its session: on Ethereum it buys from its own address where the page
+  // offers it (`onEthereum`), and where it has no way to pay, the page shows no price at all (ItemDetail).
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
   // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
@@ -235,14 +231,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           {onEthereum.underWay ? pdpText("itemDetail.viewPurchase") : buyLabel}
         </Button>
       );
-    if (needsWallet)
-      return (
-        <Button variant="primary" size="lg" className={className} onClick={() => setGuideOpen(true)} data-testid={id("buy-guide")}>
-          {buyLabel}
-        </Button>
-      );
     if (current.state.kind === "topUpRequired" && !cardClosed) return <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} bar={bar} />;
-    if (current.state.kind === "walletRequired" && wallet.onConnectWallet)
+    if (current.state.kind === "walletRequired" && !needsWallet && wallet.onConnectWallet)
       return (
         <Button variant="primary" size="lg" className={className} onClick={wallet.onConnectWallet} data-testid={id("connect")}>
           {t("itemDetail.connectWallet")}
@@ -367,9 +357,15 @@ export default function PaymentPanel(props: PaymentPanelProps) {
               tone="warning"
               role="alert"
               data-testid="account-mismatch"
-              actions={wallet.onSwitchAccount ? <Button variant="secondary" size="sm" onClick={wallet.onSwitchAccount}>{t("itemDetail.switchAccount")}</Button> : undefined}
+              actions={
+                wallet.signInUnknown ? (
+                  wallet.onSignIn ? <Button variant="secondary" size="sm" onClick={wallet.onSignIn}>Sign in</Button> : undefined
+                ) : wallet.onSwitchAccount ? (
+                  <Button variant="secondary" size="sm" onClick={wallet.onSwitchAccount}>{t("itemDetail.switchAccount")}</Button>
+                ) : undefined
+              }
             >
-              {t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
+              {wallet.signInUnknown ? t("itemDetail.signInAgain") : t("itemDetail.accountMismatch", { wallet: shortAddress(wallet.walletAccount ?? ""), account: shortAddress(wallet.account ?? "") })}
             </Alert>
           ) : null}
         </>
@@ -393,26 +389,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             <span className="shop-pay__cartlabel">{cartLabel}</span>
           </Button>
         ) : null}
-        {needsWallet && !onEthereum ? (
-          <Button variant="text" size="lg" className="shop-pay__resellers" onClick={() => setGuideOpen(true)} data-testid="what-you-need">
-            {pdpText("itemDetail.whatYouNeed")}
-          </Button>
-        ) : null}
         {resale ? (
           <Button variant="text" size="lg" className="shop-pay__resellers" onClick={resale.onViewAll} data-testid="view-resellers">
             {pdpText("itemDetail.viewAllResellers")}
           </Button>
         ) : null}
       </div>
-      {guideOpen ? (
-        <ShopBuyGuideDialog
-          network={network}
-          price={requiredMana !== null ? formatMana(requiredMana, { group: true }) : null}
-          onClose={() => setGuideOpen(false)}
-          onUseWallet={wallet.onSwitchAccount}
-          setupUrl={props.setupUrl}
-        />
-      ) : null}
       {/* Figma pdp-buy-bar, on a phone only: the price, Buy now and the cart, pinned to the bottom of the screen while the
           buttons above are out of view. Hidden, it is out of the page and its reading order. */}
       <div className="shop-pay__bar" hidden={!ctasOut} data-testid="buy-bar">

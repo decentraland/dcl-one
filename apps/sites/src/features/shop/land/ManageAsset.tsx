@@ -113,6 +113,7 @@ export default function ManageAsset(props: ManageAssetProps) {
   const reported = useReportedToken(asset.data?.nft ?? null);
   const now = (props.now ?? Date.now)();
   const canTransact = !!wallet.provider && !!wallet.signer;
+  const byEmailAccount = wallet.session.kind === "web2";
   // A dialog goes with its wallet, and doesn't come back by itself: a new one wouldn't know what that one sent.
   useEffect(() => {
     if (!canTransact) setDialog(null);
@@ -289,13 +290,17 @@ export default function ManageAsset(props: ManageAssetProps) {
             </Button>
           }
         >
-          Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If you cancelled it in your wallet, reload the page to try again.
+          Your {waiting.kind === "claim" ? "claim" : "listing's removal"} was sent, and this page doesn&apos;t show it yet. If it was cancelled, reload the page to try again.
         </Alert>
       ) : null}
 
       {tradesHere ? null : sendsHere ? (
         <Alert tone="info" role="note">
-          You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account. Listing it for rent or for sale needs a web3 wallet.
+          You can claim your {assetWord.toLowerCase()} back and remove its rental listing from this account.
+        </Alert>
+      ) : byEmailAccount ? (
+        <Alert tone="info" role="note">
+          Managing this {assetWord.toLowerCase()} isn&apos;t available from this account right now.
         </Alert>
       ) : !canTransact ? (
         <Alert
@@ -364,7 +369,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             {d.kind === "estate" || d.kind === "parcel" ? <p className="shop-land-page__sub">{d.description || "No description"}</p> : null}
           </section>
 
-          {reported && !order ? null : (
+          {(reported || (byEmailAccount && !tradesHere)) && !order ? null : (
             <section className="shop-land-box" aria-labelledby="shop-land-sell">
               <div className="shop-land-box__head">
                 <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
@@ -372,8 +377,8 @@ export default function ManageAsset(props: ManageAssetProps) {
                   <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
                     Remove listing
                   </Button>
-                ) : locked || (sendsHere && !tradesHere) ? (
-                  <Button size="sm" disabled title={locked ? `Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.` : "Listing it for sale needs a web3 wallet."}>
+                ) : byEmailAccount && !tradesHere ? null : locked ? (
+                  <Button size="sm" disabled title={`Locked until the rent has finished and the ${assetWord.toLowerCase()} has been claimed back.`}>
                     {order ? "Edit listing" : "List for sale"}
                   </Button>
                 ) : (

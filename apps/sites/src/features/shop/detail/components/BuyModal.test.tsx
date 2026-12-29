@@ -1345,7 +1345,7 @@ describe("Buy now's dialog", () => {
       await waitFor(() => expect(confirm).toBeEnabled());
       await act(async () => fireEvent.click(confirm));
       const pending = await within(screen.getByTestId("buy-modal")).findByTestId("buy-modal-pending", undefined, { timeout: 5000 });
-      expect(pending).toHaveTextContent("You cancelled the request in your wallet. Nothing was charged.");
+      expect(pending).toHaveTextContent("The request was cancelled. Nothing was charged.");
       expect(pending).not.toHaveTextContent("Your purchase is still being confirmed");
       expect(screen.getByTestId("buy-modal-check-notice")).toHaveTextContent("This browser couldn't update its record of this purchase. Check again in a moment.");
     } finally {
@@ -1491,7 +1491,7 @@ describe("Buy now's dialog", () => {
     const confirm = within(await within(dialog).findByTestId("payment-method-step")).getByRole("button", { name: "Buy" });
     await waitFor(() => expect(confirm).toBeEnabled());
     await act(async () => fireEvent.click(confirm));
-    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent("You cancelled the request in your wallet. Nothing was charged.");
+    expect(await within(dialog).findByTestId("buy-error", undefined, { timeout: 5000 })).toHaveTextContent("The request was cancelled. Nothing was charged.");
     // The credit it held is released.
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));

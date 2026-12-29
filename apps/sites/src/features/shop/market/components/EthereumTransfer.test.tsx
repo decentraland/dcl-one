@@ -153,7 +153,7 @@ describe("an email account's transfer on Ethereum", () => {
     it("should ask for no wallet, and review the transfer to that address from the account's own", async () => {
       const { contract } = open();
       const review = await toReview(TO.toUpperCase().replace("0X", "0x"));
-      expect(screen.queryByText(/needs a web3 wallet/)).toBeNull();
+      expect(screen.queryByText(/isn't available from this account/)).toBeNull();
       expect(lastPurchase()).toMatchObject({ kind: "transfer", contractAddress: contract, tokenId: "66", to: TO, item: { name: "pepin.dcl.eth", kind: "NAME" } });
       expect(within(review).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);
     });
@@ -166,16 +166,16 @@ describe("an email account's transfer on Ethereum", () => {
       expect(lastPurchase() ?? null).toBeNull();
     });
 
-    it("should keep the wallet's way for a collection on Ethereum that the signing guard doesn't send", async () => {
+    it("should say that it isn't available for a collection on Ethereum that the signing guard doesn't send", async () => {
       open({ category: "wearable", chainId: 1 });
-      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(await screen.findByText(/isn't available from this account/)).toBeInTheDocument();
       expect(screen.queryByPlaceholderText("0x...")).toBeNull();
     });
 
-    it("should keep the wallet's way when the capability is off", async () => {
+    it("should say that it isn't available when the capability is off", async () => {
       hook.capable = false;
       open();
-      expect(await screen.findByText(/needs a web3 wallet/)).toBeInTheDocument();
+      expect(await screen.findByText(/isn't available from this account/)).toBeInTheDocument();
     });
 
     it("should hold a try whose fee moved before anything went once the token is on sale, as it holds the review", async () => {

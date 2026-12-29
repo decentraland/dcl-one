@@ -1119,10 +1119,11 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(tone(/cannot be shown right now/)).toBe("warning");
   });
 
-  it("tells a web2 owner that LAND transactions need a web3 wallet and disables them", async () => {
+  it("tells a web2 owner that managing LAND isn't available to it, with nothing of a wallet, and disables it", async () => {
     renderManage("web2", parcelResult());
-    expect(await screen.findByRole("note")).toHaveTextContent("need a web3 wallet");
-    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "warning");
+    expect(await screen.findByRole("note")).toHaveTextContent("Managing this parcel isn't available from this account right now.");
+    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
+    expect(within(screen.getByRole("note")).queryByRole("button")).toBeNull();
     expect(screen.getByRole("button", { name: "List for rent" })).toBeDisabled();
   });
 

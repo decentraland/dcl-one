@@ -154,6 +154,8 @@ function plainClick(event: MouseEvent<HTMLElement>): boolean {
 export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, creditsAdded, onAddedSeen, timing }: NameBuyModalProps) {
   const client = givenClient ?? shopClient();
   const wallet = useLandWallet();
+  // One nobody knows how it signed in may be an email account: it signs in again, and reads nothing of a wallet.
+  const noSigner = (connect: string) => (wallet.signInUnknown ? new NoSignerError("signIn", "Sign in again to continue.") : new NoSignerError("connect", connect));
   const navigate = useNavigate();
   const ethChain = landChainId();
   const polygonChain = creditsChainFor(ethChain);
@@ -428,7 +430,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     setStage("preparing");
     try {
       if (rail === "mana") {
-        if (!wallet.provider || !wallet.signer) throw new NoSignerError("connect", "Connect your wallet to register with MANA.");
+        if (!wallet.provider || !wallet.signer) throw noSigner("Connect your wallet to register with MANA.");
         const out = await registerNameWithEthereumMana({
           name,
           review,
@@ -466,7 +468,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         if (!provider || !submit) {
           throw managed
             ? new NoSignerError("signIn", "Your sign-in can't confirm purchases right now. Sign in again to continue.")
-            : new NoSignerError("connect", "This purchase needs a wallet to confirm it. Connect your wallet and try again.");
+            : noSigner("This purchase needs a wallet to confirm it. Connect your wallet and try again.");
         }
         const quoted = creditsQuote?.method === "credits" ? creditsQuote.quoted : null;
         if (quoted === null) throw new Error("The Credits price is unavailable right now.");
@@ -523,7 +525,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 : e instanceof InsufficientManaError
                   ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
                   : (e as { code?: number } | null)?.code === 4001
-                    ? "You declined the request in your wallet. Nothing was charged."
+                    ? "The request was declined. Nothing was charged."
                     : creditsShort
                       ? "Your Credits balance does not cover this NAME. Top up to continue."
                       : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
@@ -831,7 +833,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 : stage === "clearing"
                 ? CLEARING_FIRST
                 : stage === "awaiting-confirmation"
-                ? "Confirm in your wallet to continue."
+                ? withMana || wallet.session.kind === "web3"
+                  ? "Confirm in your wallet to continue."
+                  : "Confirming your purchase…"
                 : stage === "approving"
                   ? "Approving MANA…"
                   : stage === "registering"

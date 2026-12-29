@@ -116,6 +116,11 @@ export type ShopWalletState = WalletChain & {
   account: string | null;
   walletAccount: string | null;
   accountMismatch: boolean;
+  /**
+   * Nobody recorded here how this account signed in, and it is only guessed to be a wallet's because the browser has one: it
+   * may be an email account, with no wallet at all. Told to sign in again, which records it, and never about the wallet here.
+   */
+  signInUnknown: boolean;
   resolving: boolean;
   revision: string;
 };
@@ -126,6 +131,7 @@ const SIGNED_OUT_STATE: ShopWalletState = {
   account: null,
   walletAccount: null,
   accountMismatch: false,
+  signInUnknown: false,
   resolving: false,
   chainId: null,
   pendingChainId: null,
@@ -162,6 +168,7 @@ export function ShopWalletProvider({
   }, [cart, account, session.kind]);
 
   const accountMismatch = !!walletAccount && !!account && walletAccount !== account;
+  const signInUnknown = session.kind === "web3" && host.web3Usable === false && !host.signerAway?.();
   const resolving = !!host.resolving;
   const value = useMemo<ShopWalletState>(
     () => ({
@@ -171,10 +178,11 @@ export function ShopWalletProvider({
       account,
       walletAccount,
       accountMismatch,
+      signInUnknown,
       resolving,
       revision: `${session.kind}:${account ?? "-"}:${walletAccount ?? "-"}:${chain.chainId ?? "-"}`,
     }),
-    [chain, host, session, account, walletAccount, accountMismatch, resolving],
+    [chain, host, session, account, walletAccount, accountMismatch, signInUnknown, resolving],
   );
   return createElement(ShopWalletContext.Provider, { value }, children);
 }

@@ -112,7 +112,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
   if (throttle) return { kind: "error", message: throttle };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
-  if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
+  if (declined(error)) return { kind: "error", message: "The request was cancelled. Nothing was sent." };
   if (noFundsForFee(error)) return { kind: "error", message: `You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee. Nothing was sent.` };
   return { kind: "error", message: friendlyError(error, "Nothing was sent. Try again in a moment.") };
 }

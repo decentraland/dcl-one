@@ -12,7 +12,7 @@ import { Alert, Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralLeftArrow
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
-import { isPolygon, type ChainId } from "@shop/model/chain";
+import { isEthereum, isPolygon, type ChainId } from "@shop/model/chain";
 import { OfferEntry } from "../market/components/OfferEntry";
 import { UntilPressed } from "../market/ReportedGate";
 import { useEmailTrading, useTradesAfterSignIn, useTradesOnEthereum } from "../market/emailTrading";
@@ -21,6 +21,7 @@ import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/
 import { offerQuote, offerSettlementKey, type CartListingRef } from "@shop/model/purchase";
 import type { CartAddInput } from "@shop/cart/store";
 import type { PaymentMethod } from "@shop/model/settlement";
+import { presentPayment } from "@shop/payment/present";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { shopPath } from "@shop/route-pages";
 import FavoriteButton from "../market/components/FavoriteButton";
@@ -383,7 +384,9 @@ export default function ItemDetail() {
   const sendsNow = useEthereumByEmail();
   const sendsLater = useEthereumAfterSignIn();
   const byEmail = sendsNow || sendsLater;
-  const marketplaceAccess = useMarketplaceAccess("resales", { sendsOnEthereum });
+  const soldOnEthereum = onPage?.chainId != null && isEthereum(onPage.chainId);
+  // The MANA an email account holds is on Polygon: it opens nothing of a token or an item on Ethereum.
+  const marketplaceAccess = useMarketplaceAccess(soldOnEthereum && !sendsOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
@@ -553,8 +556,6 @@ export default function ItemDetail() {
     [current.tradeId, current.acquisition, legacyOrder],
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
-  // An Ethereum resale stays on sale for whoever sees resales: an email account that can't pay it there is shown the
-  // price, and Buy says what it takes (PaymentPanel's buy guide).
   const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified && !reported;
   const queries: OfferQuery[] = useMemo(
     () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
@@ -753,6 +754,14 @@ export default function ItemDetail() {
     onRead: invalidateShopQueries,
     onMyItems: () => navigate(myItemsRouteFor([current.category])),
   });
+  // An email account isn't shown a price it has no way to pay: what is sold on Ethereum while it can't send there, and, on
+  // Polygon, what only the buyer's own transaction settles (an older listing, or a price under the relay's minimum).
+  const notFromHere =
+    session.kind === "web2" &&
+    !onEthereum.offered &&
+    (offer
+      ? presentPayment(offer, session, { report: () => {} }).options[0]?.state.kind === "walletRequired"
+      : isTokenRoute && marketplacePublic && soldOnEthereum && !sendsOnEthereum && !!current.onSale);
   // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
   // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
   // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
@@ -990,11 +999,13 @@ export default function ItemDetail() {
   // Only an item, and so its copies, has one.
   const hasRarity = !isTokenRoute || isCopy;
   const notForSaleHint = (
-    isCopy
-      ? ["itemDetail.copyNotForSale"]
-      : isEthereumItem
-        ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
-        : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
+    notFromHere
+      ? ["itemDetail.notFromThisAccount"]
+      : isCopy
+        ? ["itemDetail.copyNotForSale"]
+        : isEthereumItem
+          ? ["itemDetail.noNewCopies", ...(offersResale && !onlyOwnResales ? ["itemDetail.fromOwners"] : [])]
+          : ["activity.noListingsLine", ...(notifies ? ["itemDetail.notifyHint"] : [])]
   )
     .map((key) => pdpText(key))
     .join(" ");
@@ -1286,7 +1297,7 @@ export default function ItemDetail() {
                     </Button>
                   ) : null}
                 </section>
-              ) : awaitingIdentity || (forSale && !outOfStock) ? (
+              ) : awaitingIdentity || (forSale && !outOfStock && !notFromHere) ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">
                     <p role="status" data-testid="purchase-refused">
@@ -1304,6 +1315,7 @@ export default function ItemDetail() {
                     account: wallet.account,
                     walletAccount: wallet.walletAccount,
                     accountMismatch: wallet.accountMismatch,
+                    signInUnknown: wallet.signInUnknown,
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
                     onSwitchAccount: wallet.host?.onSwitchAccount,
@@ -1317,7 +1329,6 @@ export default function ItemDetail() {
                   stock={resaleOffer ? null : stock}
                   sale={sale}
                   resale={resaleOffer}
-                  setupUrl={services.walletSetupUrl}
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onEthereum={onEthereum.offered ? onEthereum : null}

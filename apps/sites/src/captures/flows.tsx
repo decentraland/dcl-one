@@ -381,7 +381,7 @@ export const FLOWS: BuyFlow[] = [
     steps: [
       TOKEN_OPEN,
       { id: "review", title: "Buy opens the order's review", act: BUY_NOW, shows: ["Buy Item", "Nacho Hat"], within: DIALOG },
-      { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["You cancelled the request in your wallet. Nothing was bought."], within: DIALOG },
+      { id: "declined", title: "Buy, and the wallet says no: nothing was bought", act: { click: { role: "button", name: { pattern: "^buy$", flags: "i" }, within: DIALOG } }, shows: ["The request was cancelled. Nothing was bought."], within: DIALOG },
     ],
   },
   {

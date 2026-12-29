@@ -45,8 +45,11 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   in dollars (USD-pegged MANA), which only a creator's item order may be. A web2 account may pay such a line too
   where it settles on Polygon through the relay (a wearable or emote resale's trade, a bundle), as above. Where it
   settles on Ethereum (LAND, NAMEs), or on Polygon outside the relay (a legacy order, a rental, a price under the
-  relay's minimum), it is asked for a web3 wallet, except for a token on sale on Ethereum, on its own page behind
-  `dapps-shop-ethereum-by-email`, as above. A resale is bought from its own page: the web cart takes none, and one saved
+  relay's minimum), the page shows it as not for sale to that account, except for a token on sale on Ethereum, on its own
+  page behind `dapps-shop-ethereum-by-email`, as above. An email account has no wallet to connect or switch to: no text,
+  tooltip, disabled button or error it is shown names one. What it can't do isn't offered to it, or says that it isn't
+  available from this account (`apps/sites/test/unit/email-account-copy.ts` reads what every Sites test shows one). So is an
+  account nobody recorded how it signed in (`ShopWalletState.signInUnknown`): it is told to sign in again. A resale is bought from its own page: the web cart takes none, and one saved
   before waits there unpriced until removed or bought on its page. No contract sells an item new on Ethereum: its page
   says it is not for sale, no card or outfit adds it to the cart, and one saved before waits there like a resale. The
   in-world Shop sells neither.

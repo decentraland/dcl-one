@@ -693,12 +693,14 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   );
 }
 
-/** Why Buy waits, and the way back when it is the wallet: sign in with the wallet's account, or connect it again. */
+/** Why Buy waits, and the way back when it is what signs: sign in again, with the wallet's account, or connect the wallet. */
 function HeldText({ block, wallet, web3 }: { block: Blocker; wallet: ReturnType<typeof useCheckout>["wallet"]; web3: boolean }) {
   const how = HELD[block.kind] ?? {};
   const host = wallet.host;
   const action =
-    how.action === "signInWithWallet" && host?.onSwitchAccount
+    how.action && wallet.signInUnknown && host?.onSignIn
+      ? { label: TEXT.signIn, run: () => host.onSignIn?.() }
+      : how.action === "signInWithWallet" && host?.onSwitchAccount
       ? { label: TEXT.switchAccount, run: host.onSwitchAccount }
       : how.action === "connectWallet" && web3 && host?.onConnectWallet
         ? { label: TEXT.connectWallet, run: host.onConnectWallet }

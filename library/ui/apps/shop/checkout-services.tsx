@@ -30,7 +30,6 @@ export type ShopServices = {
   /** Signs the credits balance stream; without one the balance polls while credits are held. */
   signer?: ShopSigner | null;
   /** A page on setting up a web3 wallet, for the MANA guidance. */
-  walletSetupUrl?: string;
   /** The browser's Web Locks (the page's by default): one tab at a time runs a credits + MANA sale of an item. */
   locks?: LockManager | null;
   /** How long a read of the chain's finalized time (what proves a credit expired) may take; FINALIZED_TIME_MS unless set. */
@@ -64,7 +63,6 @@ function defaults(partial: Partial<ShopServices>, getClient: () => ShopClient, g
         window.location.assign(url);
       }),
     signer: partial.signer ?? null,
-    walletSetupUrl: partial.walletSetupUrl ?? "https://decentraland.org/help/wallets/",
     locks: partial.locks !== undefined ? partial.locks : pageLocks(),
     finalizedTimeMs: partial.finalizedTimeMs,
     listingReadMs: partial.listingReadMs,

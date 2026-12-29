@@ -93,7 +93,7 @@ describe("TransferDialog", () => {
     const { wallet } = await ready();
     wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await confirm();
-    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Nothing was sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The request was cancelled. Nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(within(await screen.findByTestId("shop-transfer-confirm")).getByTestId("shop-transfer-address").textContent!.toLowerCase()).toBe(TO);

@@ -97,7 +97,7 @@ export type Block = { title?: string; text: ReactNode; /** It only says how some
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
-  const { signsIn, action } = useNoSigner(managed);
+  const { byEmail, signsIn, action } = useNoSigner(managed);
   const away = useSignerAway();
   const { host } = wallet;
   if (!wallet.account)
@@ -109,9 +109,9 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
         </DialogButton>
       ) : undefined,
     };
-  if (!provider)
+  if (!provider || (wallet.signInUnknown && wallet.accountMismatch))
     return {
-      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
+      text: signsIn ? <>Sign in again to continue.</> : byEmail ? <>{what} isn&apos;t available from this account.</> : <>{what} needs a web3 wallet{away === "web3" ? " in this browser" : ""}.</>,
       action: action ? (
         <DialogButton variant="primary" onClick={action.run}>
           {action.label}

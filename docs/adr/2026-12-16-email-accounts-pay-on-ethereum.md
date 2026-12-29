@@ -14,7 +14,12 @@ The page of one token on Ethereum offers it, and only there: its purchase when
 it is on sale, an offer on it, and its transfer when the account holds it. So
 does the rent page of a LAND or an Estate listed for rent, for its rent (below).
 What an owner does with a token there is under its own headings below. The
-cart and the in-world Shop keep asking for a web3 wallet.
+cart and the in-world Shop don't sell it one.
+
+What such an account can't do there isn't offered to it: a sale it can't pay
+shows as not for sale, with no price, and says that it can't be bought from
+that account. It has no wallet to connect or to switch to, so nothing it is
+shown names one.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -203,7 +208,8 @@ token's offers page.
   highest tip, and the review says that the earlier one can still go through. A
   transfer offers more than a lost acceptance too.
 - An offer with conditions of its own, one signed by a contract wallet and one
-  of the older kind still need a web3 wallet.
+  of the older kind still need a web3 wallet, so an email account isn't offered
+  to accept them.
 
 ### Listing for sale
 
