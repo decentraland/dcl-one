@@ -9515,16 +9515,22 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
   - The personal shortlist holds up to three times the requested count of
     eligible listings for the diversity pass. The weighted query scores at
     most 270 seeds (200 held, 20 saved, 30 equipped, 20 requested) with 50
-    neighbours each. It returns the score order once, including each result's
-    strongest seed. A sold-out item, a missing key or a listing rejected by
-    the item core takes no shortlist slot.
-  - The first lookup checks three times the page size (36 for a page of 12).
-    If needed, consecutive lookups check 128 keys, then 512, then up to 1,024
-    at a time. At most 16 lookups cover all 13,500 possible edges. They use
-    the same catalogue snapshot, clock and conversion rate. Each key is read
-    once per personal pass. The last batch can overfill the shortlist, so
-    the reader takes the qualifying keys in score order before applying the
-    diversity rules. A failed batch fails the read.
+    neighbours each. It keeps the strongest seed with each result.
+  - The first query limits its output to three times the page size (36 for
+    a page of 12). When the eligible items fill the page, the diversity pass
+    uses just those matches. If the page is short and the limit could have
+    hidden more neighbours, a second score query excludes the checked keys
+    by network and returns a bounded tail in order. Only eligible
+    items count toward the expanded shortlist.
+  - One personal pass checks at most 676 keys in three lookups. The second
+    checks up to 128 and the third up to 512 within that total. The reader
+    starts no further listing lookup 250 ms after it begins widening.
+    A statement already running keeps its normal timeout. All lookups use
+    the same catalogue snapshot, clock and conversion rate. Each key gets
+    one listing check per pass. The reader takes qualifying keys in score
+    order before applying the diversity rules. A failed batch fails the
+    read. A budget stop keeps the matches found so far and can leave
+    lower-scored available items out.
   - A full personal page skips the sales floor. With fewer than four personal
     rows only the floor can answer. When that floor needs a remote sales
     signal, the reader releases the snapshot before that call and rebuilds

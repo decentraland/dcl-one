@@ -12731,8 +12731,40 @@ async fn suggested_shortlists_the_best_available_neighbours_before_diversity() {
             .await
             .unwrap();
     }
+    // A four-row page shortlists twelve qualifying keys. A different
+    // subcategory just outside that shortlist would win the second slot
+    // for variety if the last batch reached the re-ranker whole.
+    seed_item_row(&pool, &c, "51", CREATOR).await;
+    sqlx::query(
+        "UPDATE shop.items SET price = CASE WHEN item_id > 36 THEN 1000000000000000000 ELSE 0 END, \
+          category = CASE WHEN item_id = 51 THEN 'eyewear' ELSE 'hat' END, \
+          search_is_collection_approved = true, search_is_store_minter = true",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, \
+            neighbor_contract_address, neighbor_item_id, sim, support, rank) \
+         VALUES ('matic', $1, 39, 'matic', $1, 51, 0.1, 5, 1)",
+    )
+    .bind(&c)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let short = uri.replace("first=12", "first=4");
+    let (status, body) = get(market_router(state.clone()), &short).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["itemId"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["37", "40", "41", "42"]);
+
     // With only three eligible neighbours the personal floor still applies.
-    sqlx::query("UPDATE shop.items SET price = 0 WHERE item_id > 3")
+    sqlx::query("UPDATE shop.items SET price = CASE WHEN item_id BETWEEN 1 AND 3 THEN 1000000000000000000 ELSE 0 END")
         .execute(&pool)
         .await
         .unwrap();
