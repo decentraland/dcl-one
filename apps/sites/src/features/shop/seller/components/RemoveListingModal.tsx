@@ -4,12 +4,13 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Taking a token off sale, in the purchase modal over the token's page (token/:contractAddress/:tokenId/cancel). A trade on
 // Polygon is cancelled through the relay, with no fee; when the relay sends nothing, the owner may send it and pay the fee.
+// An on-chain order there is an email account's to cancel through the relay too, and a web3 wallet's to send.
 // An email account's listing on Ethereum is taken down from its own address: RemoveEthereumListing's.
 
 import { cancellationAttempt, type CancellationAttempt, CancellationBusy, endedCancellation, matchesCancellation } from "../../market/store/cancellationAttempts";
-import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, inProgress, RemovalCheckFailed, removeOnce, useRemovalBlock } from "./listingCancellation";
+import { cancellationFailure, cancellationTarget, checkRemoval, inactiveListing, inProgress, OtherOrderRemovedError, RemovalCheckFailed, removeOnce, removeOrderOnce, useRemovalBlock } from "./listingCancellation";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { GeneralVerified } from "@dcl/one-ui";
+import { Alert, GeneralVerified, ShopManaLine } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -18,6 +19,7 @@ import { useNavigate } from "react-router";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { isMyLand } from "@shop/land/my-land";
 import { marketplaceForTrade } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
@@ -48,14 +50,14 @@ import { BlockedBody, CancelRejectedText, DialogHint, TokenAsset, TokenDialog, T
 import { emailTradingStopped, inAppFailureText, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { callRejected, MetaTransactionError } from "../../market/lib/metaTx";
-import { cancelTrade, onChainTrade, TradeNotFoundError, tradePrice, type CancelMode } from "../../market/lib/trades";
+import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
 import type { EthereumPurchaseEnv } from "../../market/ethereum/useEthereumPurchase";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
+import { declined, isTxPending, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
 import { type ListingRef, type RecoveryOrder, type SellerOrder, fetchOwnListings, listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder, verifyOwnTrade } from "../../market/purchase/ownListing";
-import { ListingNotShownError, matchListing, sameSignedListing } from "../lib/emailResale";
+import { ListingNotShownError, matchListing, matchOrder, preparedPrice, samePreparedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
@@ -99,6 +101,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
       <TokenNameText token={token} /> is still for sale.
     </>
   );
+  if (error instanceof OtherOrderRemovedError) return { kind: "error", retry: false, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one. Check My items to see if it&apos;s still for sale.</> };
   if (error instanceof RemovalCheckFailed) return { kind: "error", retry: true, message: stillOnSale };
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, relayed: error.relayed };
@@ -106,13 +109,12 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly: boolean, 
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", retry: true, message: relaysOnly || replacement ? <>{throttle} {stillOnSale}</> : throttle };
-  // The relay's word that it would fail on chain reads as the network's own.
-  if ((relaysOnly || replacement) && callRejected(error)) return rejectedRemoval(token);
+  // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee. The
+  // relay's word that it would fail on chain reads as the network's own.
+  if (callRejected(error)) return rejectedRemoval(token);
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof MetaTransactionError) return { kind: "pays", replacement };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
-  // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
-  if (isTxReverted(error)) return rejectedRemoval(token);
   if (error instanceof ListingGoneError || error instanceof TradeNotFoundError) return { kind: "error", retry: false, message: "This listing is already gone." };
   if (noFundsForFee(error)) return { kind: "error", retry: true, message: <>You don&apos;t have enough {gasTokenSymbol(token.chainId)} for the network fee. {stillOnSale}</> };
   return { kind: "error", retry: true, message: <>{(relaysOnly ? inAppFailureText : friendlyError)(error, "Try again in a moment.")} {stillOnSale}</> };
@@ -169,14 +171,11 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     (!!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice))) ||
     (book.isSuccess && !orders.some((row) => recovery ? sameOrder(row, recovery) : sameListing(orderRef(row), initial)));
   const attempts = useReviewAttempts(moved || changed);
-  const relayed = listing?.kind === "trade" && isPolygon(token.chainId);
+  // An email account takes everything down through the relay, with no fee.
+  const relayed = !!listing && isPolygon(token.chainId) && (listing.kind === "trade" || relaysOnly);
   const signer = useRemoveBlock(token, changed, !relaysOnly && ((!!listing && !relayed) || progress.kind === "pays"), !!recovery, managed, emailTradingStopped(relaysOnly, trading, token));
-  // An email account takes down only a signed listing on Polygon, which the relay cancels with no fee.
-  const emailBlock: Block | null = relaysOnly && listing && !relayed ? {
-    text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</>,
-  } : null;
   // An email account's in-app wallet asks nobody, so the listing is read and matched to its list before the press: what the
-  // account confirms is that one signed listing.
+  // account confirms is that one listing.
   const prepares = managed && relayed && !!selected && book.isSuccess;
   const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account);
   const preparing = prepares && (prepared.kind === "off" || prepared.kind === "reading");
@@ -184,7 +183,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const shown = !multiple && !recovery ? token.listing?.price : undefined;
   const otherPrice = prepares && !!shown && parseManaWei(selected.price) !== (shown.kind === "mana" ? shown.wei : shown.usdWei);
   // What an email account confirms is the price as signed, which says whether it is in MANA or in dollars.
-  const signed = prepares && prepared.kind === "ready" ? tradePrice(prepared.listing.trade) : null;
+  const signed = prepares && prepared.kind === "ready" ? preparedPrice(prepared.listing) : null;
   const unmatched = prepares && (prepared.kind === "changed" || prepared.kind === "unread" || otherPrice);
   const signedPrice = !signed || unmatched || changed ? null : signed.kind === "mana" ? <ManaAmount wei={signed.wei} network={manaNetworkOf(token.chainId)} /> : usdPrice(signed.usdWei);
   // The token's own price doesn't say its currency: an email account sees it only for an on-chain listing, always in MANA.
@@ -217,7 +216,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   // The next press then needs a new review, not a payment for the old attempt.
   if (phase.kind === "pays" && phase.replacement && !held) setPhase({ kind: "review" });
   // The refreshed list can lose the order before its receipt arrives.
-  const block = (choice || sentTrade) && changed && held?.removed ? held : signer ?? emailBlock ?? hold ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
+  const block = (choice || sentTrade) && changed && held?.removed ? held : signer ?? hold ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
     text: "We couldn't verify your active listings.",
     action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
   } : null);
@@ -270,9 +269,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         if (reviewed && resale && account) {
           // Read again only to confirm it is still the listing reviewed: that one, as prepared, is what is cancelled.
           const read = order ? await matchListing(trade, order, token, account) : null;
-          const venue = marketplaceForTrade({ contract: reviewed.listing.trade.contract, chainId: reviewed.listing.trade.chainId });
-          if (!read || !venue || !sameSignedListing(read, reviewed.listing)) throw new ListingNotShownError();
           const cancelled = reviewed.listing.trade;
+          const venue = cancelled && marketplaceForTrade({ contract: cancelled.contract, chainId: cancelled.chainId });
+          if (!read || !venue || !samePreparedListing(read, reviewed.listing)) throw new ListingNotShownError();
           const signer = account.toLowerCase();
           const cancellation = forResale(confirmIntent({ kind: "tradeCancel", account: signer, chainId: token.chainId as ChainId, venue: venue.address, trade: onChainTrade(cancelled, signer) as unknown as OnChainTrade }), resale);
           const confirmed = review;
@@ -283,7 +282,17 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         markListingCancelled(qc, listing.id);
       } else {
         if (!order) throw new ListingGoneError();
-        txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
+        if (reviewed && resale && account) {
+          // Its book is read again: the call takes down whichever order it holds for the token.
+          const read = await matchOrder(order, token, account);
+          if (!read || !samePreparedListing(read, reviewed.listing)) throw new ListingNotShownError();
+          const cancellation = forResale(confirmIntent({ kind: "orderCancel", account: account.toLowerCase(), chainId: token.chainId as ChainId, venue: read.reviewed.venue, contract: token.contractAddress.toLowerCase(), tokenId: BigInt(token.tokenId) }), resale);
+          const confirmed = review;
+          txHash = await removeOrderOnce(target, intentProvider(provider, cancellation, () => confirmed.live()), { order, review: confirmed, wait }, retry, answered);
+        } else {
+          txHash = await removeOnce(target, (onSubmitted) => guardStep(provider, (to) => cancelLegacyOrder({ onSubmitted, provider: to.provider, review, order, wait }), answered), retry);
+        }
+        markListingCancelled(qc, listing.id);
       }
 
       // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.
@@ -293,6 +302,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
       }
       void qc.invalidateQueries({ queryKey: ["my-assets", account] });
+      void qc.invalidateQueries({ predicate: isMyLand });
       void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });
       void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
       if (order) {
@@ -304,7 +314,8 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       }
     } catch (error) {
       // Another try starts from the token as it is now.
-      if (callRejected(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (callRejected(error) || error instanceof OtherOrderRemovedError) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (error instanceof OtherOrderRemovedError) void qc.invalidateQueries({ queryKey: ["my-assets", account] });
       // The web Shop stopped letting this account take listings down, and the in-app wallet signed nothing for it: that is
       // what it says. A cancellation that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
@@ -373,7 +384,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       if (phase.kind === "inactive" || recovered) setPhase({ kind: "review" });
     }} />
   ) : null;
-  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd">{USD_PRICE_TEXT}</DialogHint> : null;
+  const inDollars = signed?.kind === "usdPegged" ? <DialogHint testId="shop-remove-in-usd"><ShopManaLine network={manaNetworkOf(token.chainId)}>{USD_PRICE_TEXT}</ShopManaLine></DialogHint> : null;
   // A signed Polygon listing can use the relay even if another choice needs a network switch.
   const canReselect = (phase.kind === "review" || phase.kind === "inactive") && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked: Block | null = recovered
@@ -403,7 +414,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
             <>
               {choices}
               {inDollars}
-              <DialogNote>Only the selected listing will be removed. Other listings will stay active.</DialogNote>
+              <Alert tone="info" role="note">Only the selected listing will be removed. Other listings will stay active.</Alert>
             </>
           ) : (
             <>
@@ -495,7 +506,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline={phase.repeated ? "We couldn't confirm the removal." : "The listing wasn't removed."} message={phase.message} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline={phase.repeated ? "We couldn't confirm the removal." : "The listing wasn't removed."} message={phase.message} closeLabel={phase.retry ? undefined : "Close"} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody testId="shop-remove-done" text={

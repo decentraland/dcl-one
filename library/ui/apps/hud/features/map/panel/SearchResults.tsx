@@ -4,6 +4,7 @@ import { isWorldPlace, type MapSort } from '@explorer-core/features/map/mapApi'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { pagination, type NavmapSnapshot } from '@explorer-core/features/map/navmap'
 import { PANEL_ART } from '../mapArt'
+import { FailedList } from './FailedList'
 import styles from './MapPanel.module.css'
 import { MaskIcon } from '@dcl/one-ui'
 
@@ -56,7 +57,8 @@ export function SearchResults({
   onSort,
   onHover,
   onPick,
-  onPage
+  onPage,
+  onRetry
 }: {
   results: NavmapSnapshot['results']
   sort: MapSort
@@ -64,6 +66,7 @@ export function SearchResults({
   onHover: (place: DiscoverPlace, hovered: boolean) => void
   onPick: (place: DiscoverPlace) => void
   onPage: (delta: 1 | -1) => void
+  onRetry: () => void
 }): React.JSX.Element {
   const pages = pagination(results.total, results.page)
   // the list shows one row per base parcel; worlds all sit on 0,0, so they are told apart by id
@@ -97,6 +100,8 @@ export function SearchResults({
               <li key={i} className={styles.resultSkeleton} />
             ))}
           </ul>
+        ) : results.failed ? (
+          <FailedList what="results" onRetry={onRetry} />
         ) : rows.length === 0 ? (
           <div className={styles.noResults} role="status">
             <MaskIcon src={PANEL_ART.emptySearch} size={84} />

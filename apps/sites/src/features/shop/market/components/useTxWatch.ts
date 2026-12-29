@@ -2,7 +2,7 @@ import { useEffect, useReducer, useRef } from "react";
 
 import type { ChainId } from "@shop/model/chain";
 import { rpc } from "../lib/rpc";
-import { bounded, READ_TIMEOUT_MS } from "../lib/tx";
+import { bounded, READ_TIMEOUT_MS, type Receipt } from "../lib/tx";
 
 /** How a transaction ended, once the network says. `dropped`: it can't run any more and did nothing, as when the wallet cancelled it. */
 export type TxEnd = "confirmed" | "reverted" | "dropped";
@@ -12,9 +12,13 @@ export type TxLook = TxEnd | "waiting";
 const POLL_MS = 5_000;
 
 /** The receipt of a transaction, read from the Shop's own node for its chain: the wallet may be on another network by now. */
+export const readReceipt = (chainId: ChainId, hash: string): Promise<Receipt> => bounded(rpc<Receipt>(chainId, "eth_getTransactionReceipt", [hash]), READ_TIMEOUT_MS);
+
+/** What a receipt says of its transaction. */
+export const endOf = (receipt: Receipt): TxLook => (receipt?.status === "0x1" ? "confirmed" : receipt?.status === "0x0" ? "reverted" : "waiting");
+
 export async function lookAtReceipt(chainId: ChainId, hash: string): Promise<TxLook> {
-  const receipt = await bounded(rpc<{ status?: string } | null>(chainId, "eth_getTransactionReceipt", [hash]), READ_TIMEOUT_MS);
-  return receipt?.status === "0x1" ? "confirmed" : receipt?.status === "0x0" ? "reverted" : "waiting";
+  return endOf(await readReceipt(chainId, hash));
 }
 
 /**

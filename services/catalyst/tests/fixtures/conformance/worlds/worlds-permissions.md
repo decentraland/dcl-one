@@ -734,7 +734,7 @@ filter keeps it (`store::raw_records_exclude`), and no operator disable or quota
         matches (`NO_SECRET_MATCHES`, `mirror.rs`) and every secret is refused here, while the source
         admits the matching one;
       - an allow-list's communities are matched against this node's `social.community_members`
-        (`Policy::is_listed_community_member`, `policy.rs:914`), not the Decentraland social service, so a member there
+        (`Policy::community_grant`, `policy.rs`), not the Decentraland social service, so a member there
         who is not one here is refused;
       - which side wins: the mirror follows the source until the owner edits the access here, and from then
         on keeps the owner's setting and no longer follows the source;

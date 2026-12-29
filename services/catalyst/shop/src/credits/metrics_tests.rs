@@ -7,7 +7,7 @@ use chrono::NaiveDateTime;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::authorize::{LIVE_STATUSES, NewAuthorization};
+use super::authorize::{LIVE_STATUSES, NewGroup};
 use super::metrics::{self, Snapshot};
 use super::packs::PackRow;
 use super::receipts;
@@ -307,10 +307,10 @@ async fn the_receipt_job_counts_terminal_receipts() {
     db.drop().await;
 }
 
-/// Each pledge transition counts once: a reservation and an insert
-/// (`authorized`), a cancel (`retired`), and both expiry sweeps (the
-/// credits' own and the outbox tick's), which turn a retired pledge
-/// `released` and a live one `expired`.
+/// Each pledge transition counts once: a reservation (`authorized`), a
+/// cancel (`retired`), and both expiry sweeps (the credits' own and the
+/// outbox tick's), which turn a retired pledge `released` and a live one
+/// `expired`.
 #[tokio::test]
 async fn every_pledge_transition_is_counted() {
     let Some(db) = OwnDatabase::create("metrics_pledges").await else {
@@ -335,7 +335,7 @@ async fn every_pledge_transition_is_counted() {
     for id in &ids[1..] {
         state
             .credits
-            .insert_authorization(&new_pledge(id, &wallet, later))
+            .reserve_authorization(&new_pledge(id, &wallet, later), &unique("idem"))
             .await
             .unwrap();
     }
@@ -467,9 +467,8 @@ async fn a_use_after_its_hold_ended_is_recovered() {
     db.drop().await;
 }
 
-/// A use the wallet cannot cover (another live pledge holds the rest) is
-/// not settled and not counted; the snapshot reads it as unpaid, the
-/// double-spend gauge.
+/// A use the wallet cannot cover is not settled and not counted; the
+/// snapshot reads it as unpaid, the double-spend gauge.
 #[tokio::test]
 async fn an_uncovered_use_is_unpaid() {
     let Some(db) = OwnDatabase::create("metrics_unpaid").await else {
@@ -479,7 +478,7 @@ async fn an_uncovered_use_is_unpaid() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
     let wallet = scratch_wallet().address;
-    seed_wallet(&pool, &wallet, "0", "100").await;
+    seed_wallet(&pool, &wallet, "0", "50").await;
     let (uncovered, other) = (salt(), salt());
     let later = super::store::now() + chrono::Duration::minutes(10);
     authorization(&pool, &uncovered, &wallet, 600, "authorized", later).await;
@@ -499,22 +498,8 @@ async fn an_uncovered_use_is_unpaid() {
     db.drop().await;
 }
 
-fn new_pledge<'a>(
-    id: &'a str,
-    address: &'a str,
-    expires_at: NaiveDateTime,
-) -> NewAuthorization<'a> {
-    NewAuthorization {
-        id,
-        address,
-        usd_cents: 100,
-        amount_wei: "1",
-        trade_id: None,
-        contract_address: None,
-        item_id: None,
-        source: None,
-        expires_at,
-    }
+fn new_pledge<'a>(id: &'a str, address: &'a str, expires_at: NaiveDateTime) -> NewGroup<'a> {
+    super::fixtures::pledge(id, address, 100, expires_at)
 }
 
 fn state_credits(pool: &PgPool) -> super::store::Credits {

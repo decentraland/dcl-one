@@ -123,6 +123,11 @@ export function groupInFlight(group: Pick<GroupProgress, "status">): boolean {
 
 const sentOrBought = (g: GroupProgress): boolean => groupInFlight(g) || g.status === "confirmed";
 
+/** Whether the group is being paid or was: its buyer is authorizing it, it was sent, or it was bought. */
+export function groupUnderWay(group: GroupProgress): boolean {
+  return group.status === "authorizing" || sentOrBought(group);
+}
+
 /** Whether `a` (of checkout `of`) and `b` (of `other`) are one attempt at a group: a new checkout takes over the groups it keeps. */
 export function sameAttempt(a: GroupProgress, of: PurchaseState, b: GroupProgress, other: PurchaseState): boolean {
   if (a.keyId !== b.keyId) return false;

@@ -95,6 +95,24 @@ describe("the typed data an email account's in-app wallet signs", () => {
     expect(asked).toEqual([]);
   });
 
+  describe("when it takes a listing down from the first Polygon marketplace", () => {
+    const first = { name: "Decentraland Marketplace", version: "1", verifyingContract: "0x02080031b45a3c67d338dd4a2cc309d28756a160", salt: salt(137) };
+    const cancelOrder = encodeFunctionData({ abi: parseAbi(["function cancelOrder(address nftAddress, uint256 assetId)"]), args: [COLLECTION, 1n] });
+
+    it("signs that call there, and no other", async () => {
+      const { asked, rpc } = node();
+      const check = managedTypedDataCheck(rpc);
+      await expect(check(metaTx(first, SALTED, cancelOrder))).resolves.toBeUndefined();
+      const execute = encodeFunctionData({ abi: parseAbi(["function executeOrder(address nftAddress, uint256 assetId, uint256 price)"]), args: [COLLECTION, 1n, 1n] });
+      for (const call of [execute, MANA_PRICE, "0x"]) await expect(check(metaTx(first, SALTED, call))).rejects.toEqual(refused(/only for Decentraland's contracts/));
+      expect(asked).toEqual([]);
+    });
+
+    it("refuses that call on any other contract", async () => {
+      await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx({ ...first, verifyingContract: STRANGER }, SALTED, cancelOrder))).rejects.toEqual(refused(/only for Decentraland's contracts/));
+    });
+  });
+
   it("takes the chain from chainId as well as from the salt, as a number or a hex or decimal string", async () => {
     const check = managedTypedDataCheck(node().rpc);
     for (const chainId of [137, "0x89", "137"]) {

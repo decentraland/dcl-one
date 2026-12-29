@@ -525,7 +525,7 @@ export function ShopActivityOwners({
 
 /**
  * Offers: bidder, price and expiry; with none open, Figma's empty state. Either way a link to make one (`bidHref`), or, for
- * the token's owner, to the page where the open ones are accepted (`reviewHref`).
+ * the token's owner, to the page where the open ones are accepted (`reviewHref`). With neither, they are only read.
  */
 export function ShopActivityOffers({
   rows,
@@ -551,11 +551,12 @@ export function ShopActivityOffers({
     sort: ShopOfferSort
     onSort(sort: ShopOfferSort): void
     network: ShopActivityNetwork
-    bidHref: string
+    bidHref?: string
     reviewHref?: string
     onNavigate?(href: string): void
   }) {
   const offersLoading = !loaded && !failed && rows.length === 0
+  const actionHref = reviewHref ?? bidHref
   return (
     <Panel
       label={pdpText('activity.offers')}
@@ -584,8 +585,9 @@ export function ShopActivityOffers({
             icon={<ShopOffer size={48} aria-hidden="true" />}
             iconWash
             title={pdpText('activity.noOffers')}
-            subtitle={pdpText('activity.noOffersLine')}
+            subtitle={bidHref ? pdpText('activity.noOffersLine') : undefined}
             actions={
+              bidHref ? (
               <Button
                 variant="text"
                 size="lg"
@@ -595,6 +597,7 @@ export function ShopActivityOffers({
               >
                 {pdpText('activity.makeOffer')}
               </Button>
+              ) : undefined
             }
           />
         ) : null
@@ -604,16 +607,18 @@ export function ShopActivityOffers({
         total ? (
           <>
             <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />
+            {actionHref ? (
             <Button
               variant="text"
               size="lg"
               className={styles.offerAction}
-              href={reviewHref ?? bidHref}
+              href={actionHref}
               data-testid={reviewHref ? 'activity-review-offers' : 'activity-make-offer'}
-              onClick={follow(reviewHref ?? bidHref, onNavigate)}
+              onClick={follow(actionHref, onNavigate)}
             >
               {pdpText(reviewHref ? 'activity.reviewOffers' : 'activity.makeOffer')}
             </Button>
+            ) : null}
           </>
         ) : null
       }

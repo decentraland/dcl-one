@@ -716,6 +716,8 @@ async fn a_sweep_meeting_a_verdict_on_the_same_collection_waits_for_it_without_a
         advance(Duration::minutes(30) + Duration::milliseconds(1));
     }
     let request = requests(&node.pool, id).await[0].0;
+    // The publication's Slack notice also waits for a held collection.
+    node.state.notices.settled().await;
     let mut verdict_tx = node.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM builder.collections WHERE id = $1 FOR UPDATE")
         .bind(id)

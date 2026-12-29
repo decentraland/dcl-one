@@ -1324,6 +1324,16 @@
               }
             }
           },
+          "409": {
+            "description": "The place is a World scene that was replaced; the message names the scenes that stand on its parcels now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "503": {
             "description": "",
             "content": {
@@ -1401,6 +1411,16 @@
           },
           "404": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The place is a World scene that was replaced; the message names the scenes that stand on its parcels now",
             "content": {
               "application/json": {
                 "schema": {
@@ -1497,6 +1517,16 @@
               }
             }
           },
+          "409": {
+            "description": "The place is a World scene that was replaced; the message names the scenes that stand on its parcels now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "503": {
             "description": "",
             "content": {
@@ -1567,6 +1597,16 @@
           },
           "404": {
             "description": "Not found place \"<id>\"",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The place is a World scene that was replaced; the message names the scenes that stand on its parcels now",
             "content": {
               "application/json": {
                 "schema": {
@@ -1655,6 +1695,16 @@
           },
           "404": {
             "description": "Not found place \"<id>\"",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The place is a World scene that was replaced; the message names the scenes that stand on its parcels now",
             "content": {
               "application/json": {
                 "schema": {
@@ -2012,6 +2062,16 @@
           },
           "404": {
             "description": "Not found place \"<id>\"",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The place is a World scene that was replaced; the message names the scenes that stand on its parcels now",
             "content": {
               "application/json": {
                 "schema": {

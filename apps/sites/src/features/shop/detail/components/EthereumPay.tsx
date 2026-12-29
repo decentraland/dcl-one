@@ -7,7 +7,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ShopEthereumChecks, ShopEthereumNotice, ShopEthereumReview, ShopEthereumSend, type ShopEthereumItem, type ShopEthereumNoticeReason } from "@dcl/one-ui";
 import { rpcReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { removeSentToken } from "@shop/cart/sentToken";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
+import { useShopServices } from "../../checkout/services";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { readOpenOffers } from "../../market/purchase/offerAllowance";
 import { landCategoryOf } from "@shop/land/contracts";
@@ -50,6 +52,8 @@ export type EthereumPayProps = {
   listing: EthereumPayListing | null;
   /** The page has no listing any more. */
   gone?: boolean;
+  /** The token was reported as stolen. */
+  reported?: boolean;
   /** The node's MANA quote for this very trade, when its price is in USD. */
   manaQuote?: ManaWei | null;
   /** A purchase of this token this browser sent and hasn't seen end. It comes before any new one. */
@@ -96,6 +100,7 @@ export default function EthereumPay({ open, ...props }: EthereumPayProps) {
       {...session.props}
       open={open && !left}
       left={left}
+      reported={props.reported}
       nothingOnSale={props.listing === null || !!props.gone}
       changed={!!props.gone || listingKey(props.listing) !== listingKey(session.props.listing)}
       onClose={props.onClose}
@@ -155,8 +160,9 @@ function useOffersLeftShort(account: string | null, chainId: EthereumChainId, le
 }
 
 function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean; nothingOnSale: boolean }) {
-  const { open, changed, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
+  const { open, changed, reported = false, left, nothingOnSale, subject, item, token, listing, kept = null, onClose, onBought, onMyItems, env } = props;
   const qc = useQueryClient();
+  const { cart } = useShopServices();
   const capable = useEthereumByEmail();
   const { account } = useShopWallet();
   const listed = useListedPurchase(props);
@@ -170,7 +176,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
   else if (kept !== null && held === null) setHeld(kept);
   const purchase = held ?? ready ?? kept;
   // Another account never follows what this one opened, not even for the moment the dialog takes to close.
-  const view = useEthereumPurchase(left ? null : purchase, env);
+  const view = useEthereumPurchase(left ? null : purchase, env, { onBuySent: () => removeSentToken(cart, account, token) });
   // A step the network lost keeps nothing back: the token's new listing can be bought, and its purchase takes that nonce.
   if (held?.kind === "kept" && view.lost && listed.purchase !== null) setHeld(listed.purchase);
   const opened = useRef(false);
@@ -193,7 +199,7 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
     bought.current = true;
     invalidateAfterPurchase(qc, { contractAddress: token.contractAddress.toLowerCase(), tokenId: token.tokenId });
     onBought();
-  }, [complete, qc, token.contractAddress, token.tokenId, onBought]);
+  }, [complete, qc, token, onBought]);
 
   // The switch going off empties the hook: what this account sent stays on screen as last known. Another account, or
   // none, never sees it.
@@ -211,10 +217,17 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
       setReviewing(false);
       view.refresh();
     },
+    stopped: reported,
   });
   const wait = () => {
     if (!view.mustStayOpen) onClose();
   };
+  // Read again before each step is signed: a report the page gets meanwhile stops the steps left, whatever the sender's own read answers.
+  const reportedNow = useRef(reported);
+  useLayoutEffect(() => {
+    reportedNow.current = reported;
+  }, [reported]);
+  const unreported = () => !reportedNow.current;
   const canPutAway = view.dismiss !== null && !view.tryAgain && (nothingOnSale || listed.fault !== null);
   const [notPutAway, setNotPutAway] = useState(false);
   const putAway = () => {
@@ -244,7 +257,8 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         usd={view.usd}
         busy={view.busy}
         changed={changed}
-        onConfirmFee={view.confirmFee}
+        reported={reported}
+        onConfirmFee={() => void view.confirmFee(unreported)}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
@@ -273,15 +287,16 @@ function PaySession(props: EthereumPayProps & { changed: boolean; left: boolean;
         quoted={listing?.quoted}
         openOffers={openOffers}
         usd={view.usd}
-        blocked={changed ? "changed" : view.historyBlocked ? "history" : null}
+        blocked={reported ? "reported" : changed ? "changed" : view.historyBlocked ? "history" : null}
         busy={view.busy}
-        onConfirm={view.confirm}
+        onConfirm={() => void view.confirm(unreported)}
         onClose={wait}
       />
     );
   return (
     <ShopEthereumChecks
       subject={subject}
+      reported={reported}
       funds={purchase === null ? "checking" : view.funds}
       address={account ?? undefined}
       onBuyMana={funding.onBuyMana}

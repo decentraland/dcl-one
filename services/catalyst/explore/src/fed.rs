@@ -345,15 +345,34 @@ pub struct ChangesQuery {
 /// action type, a digest of every action (sha256 of the ordered digests,
 /// one per line) and the current fact counts.
 pub async fn places_snapshot(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(snapshot_view(&state.pool).await?))
+    // `snapshot_view` walks the whole log, so it runs again when the log grew
+    // or after `SNAPSHOT_MAX_AGE` (a row whose `seq` committed late).
+    let newest = latest_seq(&state.pool).await?;
+    let (_, snapshot) = state
+        .fed_snapshot
+        .get_or_fetch_if(
+            (),
+            |(seq, _)| *seq >= newest,
+            async || Ok::<_, ApiError>((newest, snapshot_view(&state.pool).await?)),
+        )
+        .await?;
+    Ok(Json(snapshot))
 }
 
-pub async fn snapshot_view(pool: &PgPool) -> Result<Value, ApiError> {
-    let latest_seq: i64 = sqlx::query_scalar(
+/// The last places snapshot, with the log's newest `seq` read before it was taken.
+pub type SnapshotCache = crate::shared::cache::TtlMap<(), (i64, Value)>;
+pub const SNAPSHOT_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn latest_seq(pool: &PgPool) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
         "SELECT COALESCE(max(seq), 0) FROM explore.signed_actions WHERE scope = 'places'",
     )
     .fetch_one(pool)
-    .await?;
+    .await
+}
+
+pub async fn snapshot_view(pool: &PgPool) -> Result<Value, ApiError> {
+    let latest_seq = latest_seq(pool).await?;
     let by_type: Vec<(String, i64)> =
         sqlx::query_as("SELECT action_type, count(*) FROM explore.signed_actions WHERE scope = 'places' GROUP BY action_type ORDER BY action_type").fetch_all(pool).await?;
     let action_count: i64 = by_type.iter().map(|(_, c)| c).sum();
@@ -626,6 +645,57 @@ mod tests {
 
     fn now() -> i64 {
         chrono::Utc::now().timestamp()
+    }
+
+    /// The log is walked once per position: while it stands, the answer is the
+    /// one computed; an action more computes it again.
+    #[tokio::test]
+    async fn the_snapshot_is_computed_again_when_the_log_grows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let log = async |hash: &str| {
+            sqlx::query(
+                "INSERT INTO explore.signed_actions (signature_hash, scope, signer, action_type, message_payload, signed_at, received_at)
+                 VALUES ($1, 'places', '0x01', 'favorite', '{}', 0, 0)",
+            )
+            .bind(hash)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO explore.user_favorites (\"user\", entity_id) VALUES ($1, 'p')",
+            )
+            .bind(hash)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        log("0xa").await;
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings::for_tests(),
+            None,
+        )));
+        let get = async || {
+            call(&app, "GET", "/federation/places/snapshot", None)
+                .await
+                .1
+        };
+        let first = get().await;
+        assert_eq!(first, snapshot_view(&pool).await.unwrap());
+        assert_eq!(first["action_count"], 1);
+        sqlx::query("UPDATE explore.signed_actions SET action_type = 'unfavorite'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(get().await, first, "the log stands where it was read");
+
+        log("0xb").await;
+        let grown = get().await;
+        assert_eq!(grown, snapshot_view(&pool).await.unwrap());
+        assert_eq!(grown["action_count"], 2);
+        assert_ne!(grown["log_hash"], first["log_hash"]);
     }
 
     /// Envelopes: a favorite and a vote logged once and applied, a replayed

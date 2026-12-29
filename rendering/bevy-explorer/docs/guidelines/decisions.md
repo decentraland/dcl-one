@@ -549,6 +549,96 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Spatial videos and audio streams fade between their own distances.** With `spatial` true, a
+  `VideoPlayer` or `AudioStream` plays at full volume to `spatialMinDistance` (0 m unset), falls
+  in a straight line to silence at `spatialMaxDistance` (60 m unset) and pans to its side of the
+  camera, as in unity-explorer; all three fields apply while it plays. A stereo sound is mixed to
+  one channel first, so that what only one side holds is heard wherever the player is. Without
+  `spatial` the sound is the same everywhere in the scene and keeps its two channels. Where the two
+  clients differ:
+  - Unsetting `spatial` turns it off. unity-explorer keeps a player spatial when that is the
+    only change.
+  - A spatial player on an entity without a Transform is heard from its place in the scene, the
+    scene's origin, as an AudioSource is. unity-explorer plays it the same everywhere.
+  - As every positioned sound here does, it rises on the side it is on, up to √2 when fully to that
+    side, and fades to the centre inside half a metre.
+  - Its listeners are those of an AudioSource: the user's camera and any scene's TextureCamera with
+    a volume, each on the entity's camera layers. So a spatial player whose layers leave out the
+    default one is silent to the user, and a camera beside it holds it at its full volume.
+  - On the web, panning needs the page's audio context, which plays a source loaded without CORS
+    as silence. A video, and an audio stream that is spatial when it is created, load with CORS
+    from the start. Don't load every stream with CORS: one whose server sends no CORS headers
+    would fall silent.
+    - A stream made spatial later is loaded again with CORS, from the same position. A paused or
+      ended one is loaded again when it next plays. The scene's audio events report that load.
+    - When the load with CORS fails, the stream plays without it, with its distance fade and no
+      panning (`panningRefused` in `/media_state`). That includes a server that sends CORS headers
+      only to a request with an `Origin` and says so in no `Vary`, when the browser answers from
+      its copy of the first load.
+    - CORS is tried again when the stream reopens after a failure.
+  - A LiveKit stream is never spatial, as in unity-explorer: a scene's screens share its track.
+- **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
+  scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
+  audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
+  two events of one entity in the same tick, which the engine keeps apart only by their values,
+  stay distinct and in order.
+- **A clip is `MS_PLAYING` once its play has started.** unity-explorer reports a clip as playing
+  from the moment it asks for the play. Here a play that was asked for and has not started reads
+  `MS_LOADING`, or stays `MS_READY` when a ready clip is played again: kira has made no instance
+  for it yet (the clip is still decoding, or there is no output device), or on the web the page
+  has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the page
+  does not report a sound's end, so the engine counts each play itself, from the start it sent
+  to the page and in real time, as the page plays it: a frame the engine was long over, and the
+  time its tab was hidden, count in full, where the engine's own time holds a frame to a quarter
+  of a second. A page whose audio is suspended still reads `MS_PLAYING`. The other states are as
+  in unity-explorer.
+- **A clip that ends tells its scene, and only a write that asks to play it plays it again.**
+  When a clip that does not loop plays to its end, the engine writes the scene's `AudioSource`
+  back with `playing` false, once, as unity-explorer does and as the Animator does for a clip
+  played once. To play the clip again, the scene asks for it:
+  - it sets `playing` after it has read the end;
+  - or it asks to seek: it sends the component again unchanged with a `currentTime`, as the
+    SDK's `playSound` does, or sends another `currentTime`;
+  - or it turns `loop` on: it asks the play to go on past its end, so a play that has just
+    ended, which the scene could not have read, starts again and loops;
+  - or it names another clip.
+
+  Any other write of the clip continues the play it found: a fade, a pitch change, `loop`
+  turned off. Such a write changes that play and never starts one, so once the clip has ended
+  it keeps its other changes and the clip stays ended. `loop` turned off lets the pass that is
+  playing run to its end, and the clip ends there: on the web the engine's clock for a looping
+  play stays within its pass, as kira's position does. This holds wherever the write lands
+  around the end:
+  - in the frame the engine sees the end, or the frame after: the clip is not played again, and
+    the end is written back over the write. A scene that writes its `AudioSource` every frame
+    is told the end like any other;
+  - after the write-back, from a tick that was running when the clip ended and so could not
+    read it: the engine tells such a write by the timestamp of its own write-back and settles
+    it before applying it, with the function the Animator's report uses
+    (`settle_stale_lww_write`). `playing` is cleared, unless the write asks to seek or turns
+    `loop` on, which is kept whole and plays. A write that names another clip is kept whole,
+    and a removal stays a removal.
+
+  The engine sends the scene the result of a settled write, so both hold the same
+  `AudioSource`. The two writes carry one timestamp, and without the result the scene would
+  keep whichever has the larger bytes: the ended clip's `playing` under a play that started, the
+  ended clip's url under a new clip that plays, or an `AudioSource` it had removed.
+
+  A write that sets `playing` again with nothing else changed and no `currentTime`, made in the
+  tick during which the clip ends, reads as the scene's own unchanged component: it does not
+  play the clip, and the scene reads `playing` false in its next tick. A scene that needs every
+  such request to sound sends a `currentTime`, as `playSound` does.
+
+  On the web one case of `loop` turned on is left. The engine tells a play that is still
+  running from its own clock, as it stood a frame earlier. A write that turns `loop` on in the
+  last frame or two of a clip can find that clock short of the end when the page has already
+  played the clip out, and so can one made in the first frame after a long one, such as the
+  frame that follows a hidden tab, when the clip ended in between. The play is then kept, the
+  page does not start a sound that ended again, and the clip reads `MS_PLAYING` in silence
+  until the scene stops it, seeks or names another clip.
+
+  `/set_component` writes at the timestamp the scene's store gives it, so it reads as a write
+  made after the end and plays the clip.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:
@@ -678,11 +768,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   empty. Its counter is the invites plus the requests received, and Requests Received's title
   counts the same totals. Unlike unity-explorer, opening the page reads only the counter (each
   read's total, one row asked for); the section is read in full when it opens, and again after
-  any answer or cancel and when an invite or request notification arrives while the page is open
+  any answer (a failed one too) or cancel and when an invite or request notification arrives while the page is open
   (the counter alone until the section has been opened). A section that cannot be read says so,
-  with RETRY. Only private communities are read for join requests, a
-  community's first 100 (the service's page cap); one whose read fails is left out, and the list
-  fails only when none could be read. A card the user is invited to offers Accept and Reject
+  with RETRY, except after a failed answer: the lists it cannot read then stay as they were. The counter
+  stays as it was when one of the reads it adds up fails. Only private communities are read for join requests, a
+  community's first 100 (the service's page cap); one whose read fails is left out (after a failed
+  answer it stays as it was), and the list fails only when none could be read. A card the user is invited to offers Accept and Reject
   (asked first) instead of Join in the grid, and ACCEPT INVITE and REJECT INVITE on the community
   card. The card's Members tab gives owners and moderators MEMBERS, BANNED (with UNBAN), JOIN
   REQUESTS (private communities, with its counter) and INVITED (with CANCEL). Invite to Community,
@@ -709,7 +800,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   moderator cannot delete another member's. Anyone who sees the list likes and unlikes, one
   request at a time for each announcement, and the count changes once the service answers. The
   author shows a verified mark or their #tag, and the official mark when the post comes marked
-  `isOfficial` by the social API. A post or a delete reads the first page again. Every failure is
+  `isOfficial` by the social API. A post or a delete reads the first page again. The same text sent again
+  after a failure keeps its `Idempotency-Key`, and this node's social API stores one post for it. The page
+  remembers only the last announcement that has not gone through, and only until the list's first page shows it.
+  After that, or once another text or community was sent in between, the same text gets a new key. Every failure is
   toasted with unity-explorer's four texts. A member who sees no announcements reads "No
   Announcements here yet!". A private community's announcements are not read for someone who
   isn't a member (the service refuses them); their tab stays empty. Differences: POST stays off
@@ -1559,6 +1653,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: the calendar never steps before today.** unity-explorer steps back by the days
   shown and locks the arrow only on today itself, so after the highlighted events come or go,
   or past midnight, it reaches earlier days. Here a step back stops at today.
+- **Events page: a repeating event is on each of its dates.** Upstream shows it under its next
+  date only, in the calendar and in the day view. Here each date has its card, as on the website,
+  and the detail opens on the date pressed. The reminder is the event's, so it shows on
+  every one. A day view of today also lists the events live since an earlier day, as its column.
+  The service sends ten dates of an event. The bridge scene works out the later ones of a daily or
+  weekly rule; an event with another rule keeps its ten. The read has only an end, and this node's
+  service answers it with at most 500 events, by their next start: with more before that end, the
+  ones that start last are missing.
 - **Events page: a recurrent date's offset keeps its minutes.** unity-explorer writes whole
   hours, `(UTC+5)` in a `+5:30` zone; here it reads `(UTC+5:30)`.
 - **Events page: a failed read shows an error with Retry.** unity-explorer shows a toast and

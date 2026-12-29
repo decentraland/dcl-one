@@ -8,6 +8,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Runs deliveries side by side, twice as many as the test pool has connections:
+/// an intake waits at most 3 s for one.
+async fn deliver_burst(deliveries: impl Iterator<Item = impl Future<Output = Response>>) {
+    use futures::StreamExt;
+    futures::stream::iter(deliveries)
+        .buffer_unordered(8)
+        .for_each(|_| async {})
+        .await;
+}
+
 fn resolved(room: &str) -> ResolvedRoom {
     let realm = RealmId::Shared("main".into());
     let scene = SceneId::parse("OriginalSceneHash").unwrap();
@@ -275,8 +285,8 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     deliver(state.clone(), &started, "secret").await.unwrap();
     assert_eq!(
         *scenes.calls.lock(),
-        [room, room],
-        "an unresolved deployment is not a successful initialization"
+        [room; 3],
+        "an unresolved deployment is not a successful initialization; the join guard reads the scene once"
     );
     deliver(
         state.clone(),
@@ -287,7 +297,7 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     .unwrap();
     assert_eq!(
         scenes.calls.lock().len(),
-        3,
+        4,
         "recreation cannot inherit the old room's cooldown"
     );
     state.webhooks.state.lock().metadata.values.clear();
@@ -298,7 +308,7 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     )
     .await
     .unwrap();
-    assert_eq!(scenes.calls.lock().len(), 4);
+    assert_eq!(scenes.calls.lock().len(), 6);
 }
 
 #[tokio::test]
@@ -319,7 +329,7 @@ async fn initial_metadata_concurrent_unresolved_room_events_keep_exact_identity(
             .unwrap()
         }
     });
-    futures::future::join_all(burst).await;
+    deliver_burst(burst).await;
     assert_eq!(
         *scenes.calls.lock(),
         vec![room; 128],
@@ -359,9 +369,10 @@ async fn initial_metadata_rejected_session_order_cannot_trigger_a_refresh() {
     deliver(state.clone(), &left, "secret").await.unwrap();
     let join = event("stale-join", "participant_joined", room, "RM_order");
     deliver(state.clone(), &join, "secret").await.unwrap();
-    assert!(
-        scenes.calls.lock().is_empty(),
-        "equal-second leave precedence must hold before metadata effects"
+    assert_eq!(
+        *scenes.calls.lock(),
+        [room],
+        "equal-second leave precedence must hold before metadata effects; the join guard reads the scene once"
     );
 }
 
@@ -788,7 +799,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 .unwrap()
             }
         });
-        futures::future::join_all(burst).await;
+        deliver_burst(burst).await;
         assert_eq!(
             api.requests.lock().len(),
             before,
@@ -813,7 +824,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         assert_eq!(
             state
                 .moderation
-                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None)
+                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None, None)
                 .await
                 .unwrap(),
             1
