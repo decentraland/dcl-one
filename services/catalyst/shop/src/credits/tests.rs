@@ -4483,6 +4483,49 @@ async fn processing_order(app: &Router, state: &SharedState, addr: &str, tag: &s
     session
 }
 
+/// A session charged another amount credits nothing. Once all of that charge went back, its order ends, and nothing credits it.
+#[tokio::test]
+async fn an_order_ends_once_a_charge_that_credited_nothing_went_back() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let w = scratch_wallet();
+    let settled = |session: &str, amount: i64| {
+        let (event, kind) = (unique("evt_gone_back"), "checkout.session.completed");
+        session_event(&event, kind, session, Some("paid"), amount, "usd")
+    };
+    let refund = |pi: &str, cents: i64| {
+        json!({ "id": unique("evt_gone_back"), "type": "charge.refunded", "data": { "object": {
+            "payment_intent": pi, "amount_refunded": cents, "refunded": cents == 400,
+        } } })
+        .to_string()
+    };
+    let (_, session) = session_order_fixture(&state, &w.address).await;
+    deliver(&app, &settled(&session, 400)).await;
+    let (status, _, pi) = session_order_row(&pool, &session).await;
+    let pi = pi.expect("the payment is recorded");
+    assert_eq!(status, "pending");
+
+    deliver(&app, &refund(&pi, 100)).await;
+    assert_eq!(session_order_row(&pool, &session).await.0, "pending");
+
+    deliver(&app, &refund(&pi, 400)).await;
+    let (status, reason, _) = session_order_row(&pool, &session).await;
+    assert_eq!(status, "failed");
+    assert_eq!(reason.as_deref(), Some("refunded before it was credited"));
+    let path = format!("/credits/users/{}/credit-orders", w.address);
+    let (_, out) = call(&app, &w, "get", &path, &[], None).await;
+    assert_eq!(out["orders"][0]["status"], "failed", "{out}");
+
+    deliver(&app, &settled(&session, 500)).await;
+    assert_eq!(session_order_row(&pool, &session).await.0, "failed");
+    assert_eq!(purchase_grants(&pool, &w.address).await, 0);
+
+    cleanup(&pool, &w.address).await;
+    delete_reversals(&pool, &[pi]).await;
+    delete_events(&pool, "evt_gone_back").await;
+}
+
 /// Only a Checkout order with no payment recorded is one the buyer can go back to.
 #[tokio::test]
 async fn the_credit_orders_tell_an_unpaid_checkout_from_a_payment_on_its_way() {

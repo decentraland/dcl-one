@@ -200,8 +200,8 @@ const RESUME_TEXT = {
   unavailable: "Couldn't reopen it right now.",
 };
 
-/** What the Continue pressed last is doing: opening the checkout, or why it couldn't. `over`: there is none to go back to. */
-type Continuing = { orderId: string; state: "busy" | { note: string; over: boolean } };
+/** What the Continue pressed last is doing: opening the checkout, or why it couldn't. */
+type Continuing = { orderId: string; state: "busy" | keyof typeof RESUME_TEXT };
 type ContinueOrder = { continuing: Continuing | null; onContinue: (orderId: string) => void };
 
 /**
@@ -244,9 +244,8 @@ function useContinueOrder(list: string | null): ContinueOrder {
     const r = await resumeCreditOrder(orderId, client);
     const opens = r.kind === "url" && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(r.url);
     const live = press.live();
-    const over = r.kind === "expired";
     // The order's status may have changed, whoever is still waiting for it.
-    if (live && over) owed.current = true;
+    if (live && r.kind === "expired") owed.current = true;
     else if (!opens) reread();
     if (!live) return;
     if (opens) {
@@ -256,7 +255,7 @@ function useContinueOrder(list: string | null): ContinueOrder {
       openExternal(r.url);
       return;
     }
-    setContinuing({ orderId, state: { note: r.kind === "url" ? RESUME_TEXT.unavailable : RESUME_TEXT[r.kind], over } });
+    setContinuing({ orderId, state: r.kind === "url" ? "unavailable" : r.kind });
   }
   return { continuing, onContinue: (orderId) => void resume(orderId) };
 }
@@ -267,7 +266,9 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
   // What Continue said holds until the order settles: from there its own status says it.
   const unsettled = order.status === "initiated" || order.status === "processing";
   const state = unsettled && continuing?.orderId === order.id ? continuing.state : null;
-  const said = state === "busy" ? null : state;
+  // On a payment on its way, only what says so: anything else was about the checkout before it.
+  const holds = order.status === "initiated" || state === "paid" || state === "processing";
+  const said = state === "busy" || !holds ? null : state;
   return (
     <Card
       date={order.createdAt}
@@ -279,7 +280,7 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
         </span>
       }
       action={
-        order.status === "initiated" && !said?.over ? (
+        order.status === "initiated" && said !== "expired" ? (
           <Button variant="secondary" size="sm" onClick={() => onContinue(order.id)} disabled={state === "busy"} data-testid="resume-order">
             {state === "busy" ? "Opening…" : "Continue"}
           </Button>
@@ -295,7 +296,7 @@ function CreditOrderCard({ order, continuing, onContinue }: { order: CreditOrder
     >
       {said ? (
         <p className="shop-activity__note" role="status">
-          {said.note}
+          {RESUME_TEXT[said]}
         </p>
       ) : null}
     </Card>

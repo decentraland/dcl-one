@@ -477,7 +477,7 @@ impl Credits {
     /// debit takes days), or was not what the order asks: the order records the session's payment intent,
     /// which marks it as awaiting that payment's outcome, and stays (or, if
     /// a sweep or cancel retired it meanwhile, is again) `pending`, shown as
-    /// `processing`. Nothing but the outcome moves it from there.
+    /// `processing`. Nothing but the outcome, or a full refund, moves it from there.
     pub(crate) async fn mark_order_processing_by_session_in_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         session_id: &str,
@@ -493,6 +493,26 @@ impl Credits {
         .bind(session_id)
         .bind(payment_intent)
         .bind(&SETTLEABLE_STATUSES[..])
+        .execute(&mut **tx)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// A Checkout order whose whole charge went back to the buyer before it
+    /// credited anything ends as `failed`, so nothing credits it later. Not
+    /// as `refunded`, which says that Credits were granted.
+    pub(crate) async fn end_uncredited_refund_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment_intent: &str,
+    ) -> Result<bool, ApiError> {
+        let res = sqlx::query(
+            "UPDATE credits.purchases \
+             SET status = 'failed', failure_reason = 'refunded before it was credited', \
+                 updated_at = timezone('UTC', now()) \
+             WHERE stripe_payment_intent = $1 AND status = 'pending' \
+               AND stripe_checkout_session IS NOT NULL",
+        )
+        .bind(payment_intent)
         .execute(&mut **tx)
         .await?;
         Ok(res.rows_affected() > 0)

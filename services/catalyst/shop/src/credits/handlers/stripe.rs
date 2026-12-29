@@ -551,6 +551,12 @@ async fn apply_partial_refund(
         .record_charge_refund_in_tx(tx, pi_id, cumulative_refunded_cents, event_id)
         .await?;
     log_reversal(&outcome, event_id, pi_id, "charge.refunded", facts);
+    if matches!(outcome, ReversalOutcome::NoPaidPurchase)
+        && object.get("refunded").and_then(|v| v.as_bool()) == Some(true)
+        && Credits::end_uncredited_refund_in_tx(tx, pi_id).await?
+    {
+        tracing::info!(event_id = %event_id, payment_intent = %pi_id, "the charge went back before it credited anything; its order ended as failed");
+    }
     facts.alert_queued |= alerts::record_reversal(tx, &outcome, event_id, pi_id, "refund").await?;
     Ok(())
 }
