@@ -49,6 +49,43 @@ export function cents(credits: number): number {
   return all;
 }
 
+/** What a balance went down by, in whole cents. A balance may have hundredths of a Credit, and only the difference is whole. */
+export function centsDown(had: number, left: number): number {
+  const by = (had - left) * CREDIT;
+  const all = Math.round(by);
+  if (!(Math.abs(all - by) < 1e-6)) throw new Error(`from “${had}” to “${left}” is no amount of Credits`);
+  return all;
+}
+
+/** What a wallet has in cents: `free` is what it can spend, without what is `held` for purchases that haven't ended. */
+export type Cents = { free: number; held: number };
+/** Reads both from what the site answers about a wallet's Credits. */
+export function centsIn(answer: unknown): Cents {
+  const usd = (answer as { usd?: { balanceCents?: unknown; held?: { cents?: unknown } | null } } | null)?.usd;
+  const [free, held] = [usd?.balanceCents, usd?.held ? usd.held.cents : 0];
+  if (!Number.isInteger(free) || !Number.isInteger(held)) throw new Error("the site doesn't say how many Credits are free and how many are on hold");
+  return { free: free as number, held: held as number };
+}
+export const centsOf = async (key: Hex, address: string, sites: string): Promise<Cents> => centsIn(await signedGet(key, `${sites}/shop-api/v1/users/${address.toLowerCase()}/credits`));
+/** Judges the Credits of a wallet that had none on hold, right after it signed a purchase: its price is on hold, or spent if
+ * the purchase `ended` that way already. */
+export function heldOrSpent(before: Cents, now: Cents, price: number, ended: boolean): string {
+  const down = before.free - now.free;
+  if (down !== cents(price) || now.held !== (ended ? 0 : down)) throw new Error(`with a price of ${price} Credits, ${down / CREDIT} can no longer be spent and ${now.held / CREDIT} are on hold, for a purchase that ${ended ? "ended" : "goes on"}`);
+  return ended ? `The ${price} Credits are already spent` : `${price} Credits are on hold`;
+}
+/** Whether nothing is on hold any more, and the wallet has all it had or all but the `price`. */
+export const released = (before: Cents, now: Cents, price: number, spent: boolean): boolean => now.held === 0 && before.free - now.free === (spent ? cents(price) : 0);
+
+export const SPLIT_OFF = "the switch that lets Credits and MANA pay for one item, which is off there";
+/** Why a site doesn't let Credits and MANA pay for one item, or null when it does. */
+export async function splitOff(sites: string): Promise<string | null> {
+  const res = await fetch(`${sites}/feature-flags/dapps.json`, { headers: { Referer: `${sites}/` }, signal: AbortSignal.timeout(20_000) });
+  const { flags } = res.ok ? ((await res.json()) as { flags?: Record<string, unknown> }) : {};
+  if (!flags) throw new Error(`the site's switches could not be read: it answered ${res.status}`);
+  return flags["dapps-shop-credits-mana-split"] === true ? null : SPLIT_OFF;
+}
+
 /** The Credits a wallet can spend. */
 export async function creditsOf(key: Hex, address: string, sites: string): Promise<number> {
   const { available } = await signedGet<{ available: unknown }>(key, `${sites}/credits/wallet/${address.toLowerCase()}/balance`);
@@ -89,7 +126,7 @@ export function settledOrBack(lines: CreditsPurchase[], item: { contract: string
   if (end.status !== "SETTLED" && end.status !== "EXPIRED") throw new Error(`the site says “${end.status}” of this purchase, which is no way to end`);
   const spent = end.status === "SETTLED";
   const says = `the site says ${end.status}, A got ${minted.length} of the item, and its Credits went from ${had} to ${left}, at a price of ${price}`;
-  if (minted.length !== (spent ? 1 : 0) || cents(had) - cents(left) !== (spent ? cents(price) : 0)) throw new Error(says);
+  if (minted.length !== (spent ? 1 : 0) || centsDown(had, left) !== (spent ? cents(price) : 0)) throw new Error(says);
   if (spent && minted[0]!.hash.toLowerCase() !== end.txHash?.toLowerCase()) throw new Error("the item came in another transaction than the one that the site says took the Credits");
   return spent ? `Spent: from ${had} to ${left}, and A has the item` : `Back: A has its ${left} Credits, and no item`;
 }

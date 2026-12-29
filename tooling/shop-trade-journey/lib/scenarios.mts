@@ -4,7 +4,7 @@ import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type 
 import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
-import { cents, creditsOf, creditsOff } from "./credits.mts";
+import { cents, centsDown, creditsOf, creditsOff } from "./credits.mts";
 import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
 import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
@@ -14,6 +14,7 @@ import { readsAfter, watchRpc } from "./rpc.mts";
 import { acceptOffer, appears, buyButton, buyItem, buyTokenWithMana, cancelOffer, fillCart, idleToken, itemsAt, itemUrl, landReadTo, listToken, makeOffer, offersOn, ownerAction, payCart, priceIn, priceOf, removeListing, tokenRecord, tokenUrl, turnOffPermissions, type Item, type Method, type Priced, type Token } from "./shop.mts";
 import { signedPost } from "./signed.mts";
 import { barAfter, barVerdict, inBar, watchBar } from "./topbar.mts";
+import { buysWithCredits } from "./stops.mts";
 
 export const CHAIN_MS = 2 * 60_000;
 export const INDEXED_MS = 5 * 60_000;
@@ -485,7 +486,7 @@ export const creditsDown = (c: Context, x: Person, had: () => number, price: () 
       const left = await creditsOf(x.key, x.address, c.sites).catch(() => had());
       return left < had() ? { left } : undefined;
     }, INDEXED_MS);
-    if (cents(had()) - cents(left) !== cents(price())) throw new Error(`${x.name}'s Credits went from ${had()} to ${left}, and the price was ${price()}`);
+    if (centsDown(had(), left) !== cents(price())) throw new Error(`${x.name}'s Credits went from ${had()} to ${left}, and the price was ${price()}`);
     return `From ${had()} to ${left}`;
   },
 });
@@ -499,18 +500,20 @@ const credits: Scenario = {
   pending: creditsOff,
   steps(c) {
     let had = NaN;
+    let price = NaN;
     let bought!: Awaited<ReturnType<typeof buyOne>>;
     return [
       hasCredits(c, c.a, (n) => (had = n)),
       {
         name: "A buys an item from its creator with Credits", part: "when",
         actor: "A",
+        asks: [(asked) => buysWithCredits(c.a.address, [{ item: c.item, price: c.price }], () => price)(asked)],
         async run(s) {
-          bought = await buyOne(c, s, "credits");
+          bought = await buyOne(c, s, "credits", undefined, undefined, undefined, (amount) => (price = priceIn(amount)));
           return bought.detail;
         },
       },
-      creditsDown(c, c.a, () => had, () => priceIn(bought.amount)),
+      creditsDown(c, c.a, () => had, () => price),
       { name: "A sees it in My items", part: "then", actor: "A", run: (s) => inMyItems(c, s, c.a, [bought.token]) },
     ];
   },

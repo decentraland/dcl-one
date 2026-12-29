@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { cents, creditsOf, creditsProblem, endOf, issued, settledOrBack, type CreditsPurchase } from "./credits.mts";
+import { cents, centsDown, centsIn, creditsOf, creditsProblem, endOf, heldOrSpent, issued, released, settledOrBack, splitOff, type CreditsPurchase } from "./credits.mts";
 
 const ready = { authorizeEnabled: true, ready: true, chainId: 80002, contract: AMOY_CREDITS_MANAGER };
 
@@ -30,6 +30,47 @@ describe("an amount of Credits", () => {
     const read = (says: unknown) => ((available = says), creditsOf(`0x${"11".repeat(32)}`, "0xAA", "https://testnet.example.com"));
     assert.deepEqual([await read("12.3"), await read("0")], [12.3, 0]);
     for (const says of ["", "—", null, "NaN", undefined]) await assert.rejects(read(says), /the site says that it has/);
+  });
+});
+
+describe("what a wallet's Credits went down by", () => {
+  it("is in whole cents, also between two balances with hundredths", () => {
+    assert.deepEqual([[100.05, 94.05], [20, 14], [7, 7], [14, 20]].map(([had, left]) => centsDown(had!, left!)), [60, 60, 0, -60]);
+    for (const [had, left] of [[20, 13.95], [NaN, 14], [20, NaN]]) assert.throws(() => centsDown(had!, left!), /no amount of Credits/);
+  });
+});
+
+describe("the Credits of a purchase that goes on", () => {
+  const before = { free: 1000, held: 0 };
+  it("are read as free and on hold, and a site that says neither is no zero", () => {
+    assert.deepEqual([centsIn({ usd: { balanceCents: 940, held: { cents: 60 } } }), centsIn({ usd: { balanceCents: 940, held: null } }), centsIn({ usd: { balanceCents: 940 } })], [{ free: 940, held: 60 }, { free: 940, held: 0 }, { free: 940, held: 0 }]);
+    for (const no of [null, {}, { usd: {} }, { usd: { balanceCents: "940" } }, { usd: { balanceCents: 940, held: {} } }]) assert.throws(() => centsIn(no), /doesn't say how many/);
+  });
+  it("are on hold, or already spent", () => {
+    assert.match(heldOrSpent(before, { free: 940, held: 60 }, 6, false), /^6 Credits are on hold/);
+    assert.match(heldOrSpent(before, { free: 940, held: 0 }, 6, true), /already spent/);
+    for (const now of [before, { free: 1000, held: 60 }, { free: 940, held: 30 }, { free: 930, held: 70 }]) assert.throws(() => heldOrSpent(before, now, 6, false), /with a price of 6 Credits/);
+  });
+  it("fail when the site shows no hold for a purchase that goes on, or keeps one that ended", () => {
+    assert.throws(() => heldOrSpent(before, { free: 940, held: 0 }, 6, false), /0 are on hold, for a purchase that goes on/);
+    assert.throws(() => heldOrSpent(before, { free: 940, held: 60 }, 6, true), /6 are on hold, for a purchase that ended/);
+  });
+  it("are free of the hold once it ended, spent or back", () => {
+    assert.deepEqual([released(before, { free: 940, held: 0 }, 6, true), released(before, before, 6, false)], [true, true]);
+    assert.deepEqual([released(before, { free: 940, held: 60 }, 6, true), released(before, { free: 940, held: 60 }, 6, false), released(before, { free: 940, held: 0 }, 6, false), released(before, before, 6, true)], [false, false, false, false]);
+  });
+});
+
+describe("the switch for Credits and MANA together", () => {
+  it("is on only when the site says so, and one that can't be read isn't off", async (t) => {
+    let answer: () => Response;
+    t.mock.method(globalThis, "fetch", async () => answer());
+    const read = (flags: unknown) => ((answer = () => Response.json({ flags })), splitOff("https://testnet.example.com"));
+    assert.equal(await read({ "dapps-shop-credits-mana-split": true }), null);
+    for (const flags of [{}, { "dapps-shop-credits-mana-split": false }]) assert.match((await read(flags)) ?? "", /which is off there/);
+    await assert.rejects(read(undefined), /could not be read/);
+    answer = () => new Response("", { status: 502 });
+    await assert.rejects(splitOff("https://testnet.example.com"), /answered 502/);
   });
 });
 

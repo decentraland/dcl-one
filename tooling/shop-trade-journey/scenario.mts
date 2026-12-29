@@ -168,7 +168,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     const signIns = people.filter((x) => !scenario.signedOut?.includes(x.name.toLowerCase() as "a")).map((x) => signsIn(o, x));
     const before = o.gas || scenario === PREFLIGHT ? [...signIns, ...setupSteps(o, scenario, a, b), ...permissionsAtStart(context, scenario.permissions)] : signIns;
     // The page asks for what a journey does as it goes.
-    const free = (steps: Step[]): Step[] => steps.map((s) => ({ ...s, asks: "any" }));
+    const free = (steps: Step[]): Step[] => steps.map((s) => ({ ...s, asks: s.asks ?? "any" }));
     const journey = isJourney(scenario);
     const tidy = !journey && o.gas && scenario !== PREFLIGHT ? tidies(context, people) : null;
     const after = scenario === PREFLIGHT || !o.gas ? [] : [nothingElse(context), ...(cleans ? free([permissionsOff(context, a), permissionsOff(context, b)]) : []), ...(tidy ? [tidy] : [])];
