@@ -5,9 +5,11 @@ import { createElement, type ReactNode } from "react";
 import { encodeAbiParameters, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { READ_TIMEOUT_MS } from "@web-core/bounded";
+import { noteMined, RpcError } from "@web-core/shop-rpc";
 
-import { useManaBalanceRead } from "./mana-balance";
+import { CATCH_UP_MS, CATCH_UP_PAUSES_MS, useManaBalanceRead } from "./mana-balance";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const OTHER = "0x00000000000000000000000000000000000000b2";
@@ -236,4 +238,121 @@ it("back online, leaves a balance it has just read, and reads only the account i
   await vi.waitFor(() => expect(balance()).toMatchObject({ status: "success", data: 7n }));
   expect(call).toHaveBeenCalledOnce();
   expect(call.mock.calls[0]![2]).toContain(OTHER.slice(2));
+});
+
+describe("once this page saw a transaction mined", () => {
+  const MINED = 100n;
+  const STALE_MS = 300_000;
+  const blockNumber = vi.fn<(chainId: number, signal?: AbortSignal) => Promise<bigint>>();
+  const callAt = vi.fn<(chainId: number, to: string, data: Hex, block: bigint, signal?: AbortSignal) => Promise<Hex>>();
+  /** What a node answers about a block it doesn't have yet. */
+  const noSuchBlock = () => Promise.reject(new RpcError("header not found", -32000));
+  const blocks = () => callAt.mock.calls.map((args) => args[3]);
+  /** The balance on `chainId`, in as many places as `shown` says. */
+  function page(chainId = 137) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reader = { call, callAt, blockNumber };
+    const show = () => renderHook(() => useManaBalanceRead(ACCOUNT, chainId, reader, STALE_MS), { wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children) }).result;
+    return { client, show, invalidate: () => act(async () => void client.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] })) };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    noteMined(137, MINED);
+    blockNumber.mockReset().mockResolvedValue(MINED - 1n);
+    callAt.mockReset().mockResolvedValue(mana(7n));
+  });
+  afterEach(() => void vi.useRealTimers());
+  /** `ms` go by, and what answered by then reaches the page. */
+  const pass = async (ms: number) => {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+    await act(() => vi.advanceTimersByTimeAsync(5));
+  };
+
+  it("asks a node still before its block again, and never takes that node's balance for the new one", async () => {
+    callAt.mockImplementationOnce(noSuchBlock).mockImplementationOnce(noSuchBlock);
+    const { show } = page();
+    const balance = show();
+    await pass(CATCH_UP_PAUSES_MS[0]!);
+    expect(balance.current).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+    await pass(CATCH_UP_PAUSES_MS[1]!);
+    expect(balance.current).toMatchObject({ status: "success", data: 7n });
+    expect(blocks()).toEqual([MINED, MINED, MINED]);
+    expect(call).not.toHaveBeenCalled();
+    show();
+    await pass(0);
+    expect(callAt).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads at the newest block when the chain has moved on", async () => {
+    blockNumber.mockResolvedValue(MINED + 5n);
+    page().show();
+    await pass(0);
+    expect(blocks()).toEqual([MINED + 5n]);
+  });
+
+  it("reads the next transaction's block once it is mined, and keeps the balance on screen meanwhile", async () => {
+    const { show, invalidate } = page();
+    const balance = show();
+    await pass(0);
+    noteMined(137, MINED + 1n);
+    noteMined(137, MINED);
+    callAt.mockReset().mockImplementationOnce(noSuchBlock).mockResolvedValue(mana(3n));
+    await invalidate();
+    await pass(0);
+    expect(balance.current).toMatchObject({ status: "success", fetchStatus: "fetching", data: 7n });
+    await pass(CATCH_UP_PAUSES_MS[0]!);
+    expect(balance.current).toMatchObject({ status: "success", fetchStatus: "idle", data: 3n });
+    expect(blocks()).toEqual([MINED + 1n, MINED + 1n]);
+  });
+
+  it.each<[string, () => Promise<never>]>([
+    ["no node gets there", noSuchBlock],
+    ["a node never answers", () => new Promise(() => {})],
+  ])("shows the latest balance with no error when %s, and reads it again the next time it shows, until one does", async (_, answer) => {
+    callAt.mockImplementation(answer);
+    const { show } = page();
+    const balance = show();
+    await pass(CATCH_UP_MS);
+    expect(balance.current).toMatchObject({ status: "success", fetchStatus: "idle", data: 5n, error: null });
+    expect(callAt.mock.calls.length).toBeLessThanOrEqual(CATCH_UP_PAUSES_MS.length + 1);
+    expect(callAt.mock.calls.at(-1)![4]!.aborted).toBe(true);
+    callAt.mockReset().mockResolvedValue(mana(7n));
+    show();
+    await pass(0);
+    expect(balance.current).toMatchObject({ status: "success", data: 7n });
+    show();
+    await pass(0);
+    expect(callAt).toHaveBeenCalledOnce();
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it("back online, reads again a balance that may be from before it", async () => {
+    callAt.mockImplementation(noSuchBlock);
+    const { show } = page();
+    const balance = show();
+    await pass(CATCH_UP_MS);
+    expect(balance.current.data).toBe(5n);
+    callAt.mockReset().mockResolvedValue(mana(7n));
+    await browserSays("online");
+    await pass(0);
+    expect(balance.current.data).toBe(7n);
+  });
+
+  it("asks nothing more once nobody shows the balance", async () => {
+    callAt.mockImplementation(noSuchBlock);
+    page().show();
+    await pass(0);
+    cleanup();
+    await pass(CATCH_UP_MS);
+    expect(callAt).toHaveBeenCalledOnce();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("reads the other chain's balance as before", async () => {
+    const balance = page(1).show();
+    await pass(0);
+    expect(balance.current.data).toBe(5n);
+    expect(callAt).not.toHaveBeenCalled();
+  });
 });
