@@ -2929,14 +2929,14 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
-    // The wire counts joined grants even though each distinct pick appears once.
+    // The total is the picks a viewer can page through, whatever the grants.
     grant(&pool, &shared, "view", &wallet_a).await;
     grant(&pool, &shared, "view", "*").await;
-    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+    for viewer in [Some(wallet_b.as_str()), None] {
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
             .await
             .unwrap();
-        assert_eq!((picks.len(), total), (2, expected));
+        assert_eq!((picks.len(), total), (2, 2));
         let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
             .await
             .unwrap();

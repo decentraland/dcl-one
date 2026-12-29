@@ -97,11 +97,11 @@ const PICK_AND_UNPICK_IN_BULK_SQL: &str = "WITH requested AS (
 /// count: own picks count every grant (once on a private list without grants),
 /// other picks count matching grants. Only visible picks enter the page.
 const PICKS_BY_LIST_SQL: &str = "WITH acl AS (
-       SELECT count(*) AS all_grants, count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
+       SELECT count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
        FROM shop.list_acl WHERE list_id = $1::uuid
      )
      SELECT p.item_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at,
-            (sum(CASE WHEN p.user_address = $2 THEN greatest(all_grants, 1) ELSE matching END) OVER ())::bigint AS picks_count
+            count(*) OVER () AS picks_count
      FROM shop.picks p CROSS JOIN acl WHERE p.list_id = $1::uuid AND (p.user_address = $2 OR matching > 0)
      ORDER BY created_at DESC, p.item_id, p.user_address LIMIT $4 OFFSET $5";
 
