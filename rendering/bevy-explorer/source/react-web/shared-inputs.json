@@ -20449,11 +20449,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopContractLink.module.css",
-      "sha256": "8ff93680be8d046f907a52eb73da2d009eeb64d1918a2a87c303c2fa7032cb56"
+      "sha256": "625db4a9fa638d8c725e78170f930e2409198c9dcf52183cfb9132e4540dd0dc"
     },
     {
       "path": "library/ui/apps/shop/ShopContractLink.tsx",
-      "sha256": "57567c9f7994c65221aebe23687e2f43186ca94ffb5fdef536470118583486d7"
+      "sha256": "8c9be5feca3a167fe43fc0c6f11d8541d1cec29a9ce65abf32290b41975ec425"
     },
     {
       "path": "library/ui/apps/shop/ShopCreditMark.tsx",
