@@ -173,6 +173,30 @@ describe("My items › LAND", () => {
     expect(first()).toHaveFocus();
   });
 
+  it("takes the keyboard from Try again to the first LAND of the page before, when the last one turns out to be empty", async () => {
+    let down = true;
+    const all = nfts(Array.from({ length: 48 }, (_, i) => parcelResult({ x: i, y: 1 })));
+    const m = sixty("/shop/my-items?section=land&page=2", { ...all, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+    retry.focus();
+    down = false;
+    fireEvent.click(retry, { detail: 0 });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    expect(m.router.state.location.search).toBe("?section=land");
+    expect(first()).toHaveFocus();
+  });
+
+  it("fills the page a LAND leaves with the next one of the list", async () => {
+    const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1 }));
+    const m = sixty("/shop/my-items?section=land", nfts(lands));
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    const [gone] = lands.splice(0, 1);
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: gone!.nft.tokenId }, { kind: "gone" }));
+    await waitFor(() => expect(m.skips()).toEqual(["0", "0"]));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(48));
+    expect(first()).toHaveAttribute("href", at(1));
+  });
+
   it("doesn't bring back a LAND transferred while its page was being read", async () => {
     const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1 }));
     const all = nfts(lands);

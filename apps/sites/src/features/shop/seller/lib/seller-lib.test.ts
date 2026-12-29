@@ -1095,16 +1095,61 @@ describe("capabilities and caches", () => {
     expect([qc.getQueryState(queryKey)!.status, queryFn.mock.calls.length]).toEqual(["error", 1]);
   });
 
-  it("leaves what it patched of a list as it is when the change stops a later read of it", async () => {
+  it("writes to a page it was reading again and reads it again once, and leaves the token as written", async () => {
     const qc = new QueryClient();
-    const queryKey = ["my-assets", BOOK.buyer, "wearable", "all", 0];
     const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
-    qc.setQueryData(queryKey, { items: [asset], total: 1 }, { updatedAt: 1 });
-    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => new Promise<unknown>(() => signal.addEventListener("abort", () => {})));
-    onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
-    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledOnce());
+    const [page, token] = [["my-assets", BOOK.buyer, "wearable", "all", 0], ["owned-token", BOOK.collection, "42", BOOK.buyer]];
+    qc.setQueryData(page, { items: [asset], total: 2 }, { updatedAt: 1 });
+    qc.setQueryData(token, asset, { updatedAt: 1 });
+    const queryFn = vi.fn(({ signal }: { queryKey: readonly unknown[]; signal: AbortSignal }) => new Promise<unknown>(() => signal.addEventListener("abort", () => {})));
+    for (const queryKey of [page, token]) onTestFinished(new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}));
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    queryFn.mockClear();
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, { kind: "gone" });
-    expect([qc.getQueryData(queryKey), qc.getQueryState(queryKey)!.fetchStatus, qc.getQueryState(queryKey)!.isInvalidated, queryFn.mock.calls.length]).toEqual([{ items: [], total: 0 }, "idle", true, 1]);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect([qc.getQueryData(page), qc.getQueryData(token)]).toEqual([{ items: [], total: 1 }, null]);
+    expect(queryFn.mock.calls.map(([{ queryKey }]) => queryKey)).toEqual([page]);
+  });
+
+  it.each<[string, { page: number; total: number; has?: boolean; again: boolean }]>([
+    ["the page it was on, with others after it", { page: 0, total: 97, again: true }],
+    ["a page after or before it, with others after that one", { page: 1, total: 97, has: false, again: true }],
+    ["the last page", { page: 1, total: 50, again: false }],
+    ["the last page when it is full", { page: 1, total: 96, again: false }],
+    ["the last page, which didn't have it", { page: 1, total: 50, has: false, again: false }],
+  ])("reads the page on screen again once a token is gone only when that moves another onto it: %s", (_, { page, total, has = true, again }) => {
+    const asset = (id: number): MyAsset => ({ id: `${id}`, contractAddress: BOOK.collection, tokenId: `${id}`, itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null });
+    const rows = Array.from({ length: Math.min(48, total - page * 48) }, (_, i) => i);
+    const lands = rows.map((x) => parcelResult({ x, y: 1 }));
+    const elsewhere = parcelResult({ x: 99, y: 99 });
+    for (const [queryKey, data, target] of [
+      [["my-assets", BOOK.buyer, "wearable", "all", page], { items: rows.map(asset), total }, { contractAddress: BOOK.collection, tokenId: has ? "0" : "99" }],
+      [[...myLandKey(BOOK.buyer, "owned"), page], { results: lands, total }, { contractAddress: elsewhere.nft.contractAddress, tokenId: (has ? lands[0]! : elsewhere).nft.tokenId }],
+    ] as const) {
+      const qc = new QueryClient();
+      const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
+      qc.setQueryData(queryKey, data);
+      onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
+      patchManageCaches(qc, { address: BOOK.buyer, ...target }, { kind: "gone" });
+      expect([queryKey[0], queryFn.mock.calls.length]).toEqual([queryKey[0], again ? 1 : 0]);
+      expect(qc.getQueryData(queryKey)).toMatchObject({ total: has ? total - 1 : total });
+    }
+  });
+
+  it.each<[string, ManagePatch, number]>([
+    ["not_for_sale", { kind: "listed", price: { kind: "mana", wei: 5n as never } }, 1],
+    ["all", { kind: "listed", price: { kind: "mana", wei: 5n as never } }, 0],
+    ["on_sale", { kind: "removed" }, 1],
+    ["all", { kind: "removed" }, 0],
+  ])("reads the page on screen of %s again after a change of a token's sale only when it leaves the list: %o", (status, patch, reads) => {
+    const qc = new QueryClient();
+    const queryKey = ["my-assets", BOOK.buyer, "wearable", status, 0];
+    const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
+    qc.setQueryData(queryKey, { items: [asset], total: 49 });
+    onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
+    patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, patch);
+    expect(queryFn).toHaveBeenCalledTimes(reads);
   });
 
   it.each<[string, ManagePatch]>([

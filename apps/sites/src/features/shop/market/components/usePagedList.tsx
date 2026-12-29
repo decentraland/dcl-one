@@ -12,17 +12,18 @@ const REACHABLE = 'a[href]:not([tabindex="-1"]), button:not([tabindex="-1"])';
 
 /**
  * "Try again" goes away while the page is read, and keyboard focus with it: whoever pressed it with the keyboard goes on to the
- * first card, or back to it when the page fails again. For the element that holds them all.
+ * first card, or back to it when the page fails again. When the page turns out to be `past` the last one, that is the first card
+ * of the one that opens in its place. For the element that holds them all.
  */
-function useFocusAfterRetry(failed: boolean, { isFetching: reading, dataUpdatedAt: read, errorUpdateCount: failures }: Pick<UseQueryResult, "isFetching" | "dataUpdatedAt" | "errorUpdateCount">) {
+function useFocusAfterRetry(failed: boolean, past: boolean, { isFetching: reading, dataUpdatedAt: read, errorUpdateCount: failures }: Pick<UseQueryResult, "isFetching" | "dataUpdatedAt" | "errorUpdateCount">) {
   const ref = useRef<HTMLDivElement>(null);
   const asked = useRef(false);
   useEffect(() => {
-    if (reading || !asked.current) return;
+    if (reading || past || !asked.current) return;
     asked.current = false;
     const at = document.activeElement;
     if (at === null || at === document.body) ref.current?.querySelector<HTMLElement>(REACHABLE)?.focus();
-  }, [reading, read, failures]);
+  }, [reading, past, read, failures]);
   return {
     ref,
     // A press of the keyboard, or of a screen reader, has no detail.
@@ -67,7 +68,7 @@ export function usePagedList<Page extends { total: number }>(queryKey: QueryKey,
     query,
     total,
     failed,
-    list: useFocusAfterRetry(failed, query),
+    list: useFocusAfterRetry(failed, past, query),
     current: query.isPlaceholderData || beyond ? undefined : query.data,
     skeletons: total === undefined || beyond ? undefined : Math.min(total - page * ITEMS_PAGE_SIZE, ITEMS_PAGE_SIZE),
     pager: past ? null : (

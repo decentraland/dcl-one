@@ -309,7 +309,7 @@ describe("My items", () => {
 
   describe("by pages, as the catalogue", () => {
     /** The account's `count` wearables and emotes, those left after a filter counted apart. */
-    type State = { count: number; down?: boolean; held?: Promise<void> };
+    type State = { count: number; down?: boolean; held?: Promise<void>; gone?: string[] };
     const many = (state: State): FakeRoute => ({
       method: "GET",
       path: /^\/v1\/nfts$/,
@@ -317,7 +317,8 @@ describe("My items", () => {
         await state.held;
         if (state.down) return { status: 500, body: { ok: false, message: "boom" } };
         const [skip, category] = [Number(url.searchParams.get("skip")), url.searchParams.get("category") as "wearable" | "emote"];
-        return { body: { data: Array.from({ length: Math.max(0, Math.min(48, state.count - skip)) }, (_, i) => nftRow({ tokenId: `${skip + i}`, name: `${category} ${skip + i}`, category })), total: state.count } };
+        const ids = Array.from({ length: state.count }, (_, i) => `${i}`).filter((id) => !state.gone?.includes(id));
+        return { body: { data: ids.slice(skip, skip + 48).map((tokenId) => nftRow({ tokenId, name: `${category} ${tokenId}`, category })), total: ids.length } };
       },
     });
     const pager = () => within(screen.getByRole("navigation", { name: /^(Wearables|Emotes) pages$/ }));
@@ -485,6 +486,35 @@ describe("My items", () => {
       else expect(within((await screen.findAllByTestId("shop-asset-tile"))[0]!).getAllByRole("link")[0]).toHaveFocus();
     });
 
+    it("takes the keyboard from Try again to the page before it, when the one read turns out to be no more", async () => {
+      const state: State = { count: 48, down: true };
+      const m = open("/shop/my-items?page=2", state);
+      const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 });
+      retry.focus();
+      state.down = false;
+      fireEvent.click(retry, { detail: 0 });
+      expect(await screen.findByText("wearable 0")).toBeInTheDocument();
+      expect(m.address()).toBe("");
+      expect(within(screen.getAllByTestId("shop-asset-tile")[0]!).getAllByRole("link")[0]).toHaveFocus();
+    });
+
+    it("moves no focus after a press of a card, which no read failed before", async () => {
+      const state: State = { count: 3 };
+      const m = open("/shop/my-items", state);
+      await screen.findByText("wearable 0");
+      const card = within(screen.getAllByTestId("shop-asset-tile")[1]!).getAllByRole("link")[0]!;
+      card.addEventListener("click", (event) => event.preventDefault());
+      fireEvent.click(card, { detail: 0 });
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"] }));
+      await waitFor(() => expect(m.skips()).toHaveLength(2));
+      state.gone = ["2"];
+      answer();
+      await waitFor(() => expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(2));
+      expect(document.body).toHaveFocus();
+    });
+
     it("moves no focus after a mouse's press of Try again, nor once it is elsewhere", async () => {
       const state: State = { count: 3, down: true };
       open("/shop/my-items", state);
@@ -579,6 +609,45 @@ describe("My items", () => {
       act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" }));
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
       expect([m.address(), m.skips().slice(asked)]).toEqual(["?page=2", ["48"]]);
+    });
+
+    it.each([
+      ["while the page is read again", true],
+      ["with nothing being read", false],
+    ])("fills the page an item leaves with the next one of the list: %s", async (_, reading) => {
+      const state: State = { count: 49 };
+      const m = open("/shop/my-items?status=not_for_sale", state);
+      await screen.findByText("wearable 0");
+      if (reading) {
+        state.held = new Promise(() => {});
+        act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"] }));
+        await waitFor(() => expect(m.skips()).toHaveLength(2));
+      }
+      const asked = m.skips().length;
+      state.held = undefined;
+      state.gone = ["0"];
+      act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" }));
+      expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+      expect(screen.queryByText("wearable 0")).toBeNull();
+      expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(48);
+      expect(screen.getByTestId("browse-count")).toHaveTextContent("48");
+      // Read once, and not page by page.
+      expect(m.skips().slice(asked)).toEqual(["0"]);
+    });
+
+    it("shows what the read that a change stops was bringing, on the page that has the item", async () => {
+      const state: State = { count: 48 };
+      const m = open("/shop/my-items", state);
+      await screen.findByText("wearable 0");
+      // One more item, which the page is about to know of.
+      state.count = 49;
+      state.held = new Promise(() => {});
+      act(() => void m.client.invalidateQueries({ queryKey: ["my-assets"] }));
+      await waitFor(() => expect(m.skips()).toHaveLength(2));
+      state.held = undefined;
+      act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" }));
+      expect(await screen.findByRole("button", { name: "2" })).toBeInTheDocument();
+      expect(m.skips()).toEqual(["0", "0", "0"]);
     });
 
     it("says that On Sale couldn't be read, and not that nothing is, when it fails after the only item is listed", async () => {
