@@ -4,7 +4,8 @@
 //  1. checks that the confirmation is still live (the account didn't sign out or change) and that the account's wallet here
 //     is still the one the purchase was confirmed with, on the same sign-in (`walletHeld`, with the switches): waiting
 //     for the lock can take a while;
-//  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock;
+//  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock,
+//     and that an offer to cancel carries the account's own signature for that marketplace;
 //  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
 //     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
 //     its way, from any confirmation, is refused; one the network never got may be replaced, only at its own nonce, so at
@@ -23,21 +24,23 @@
 //     is watched by hash and nonce.
 // Every refusal is a `SendRefusedError` with a typed reason, and a cause only on positive evidence; a confirmation that
 // ended is a `ReviewEndedError`. Records that can't be read or kept refuse the step: they are what keeps it sent once.
-import { keccak256, parseTransaction, recoverTransactionAddress, type Hex } from "viem";
+import { keccak256, parseTransaction, recoverTransactionAddress, recoverTypedDataAddress, type Hex } from "viem";
 
 import type { ShopEthereumRefusal } from "@dcl/one-ui";
 import type { ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { chainTime, checkSendIntent, handsRecord, stepCall, stepsOf, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
-import { ERC20_ABI } from "@shop/market/lib/contracts";
+import { deployedOffChainMarketplaces, ERC20_ABI } from "@shop/market/lib/contracts";
+import { signedTradeTypedData } from "@shop/market/lib/resaleIntent";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
 import { DeadlineError, withDeadline } from "./deadline";
+import { sellsReported, tokenReported } from "../lib/reported";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import { SignInEndedError, type SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, rivals, venueState, whyItFailed } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordRent, recordToken, rentFactsOf, rivals, venueState, whyItFailed } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -124,6 +127,19 @@ export async function signedExactly(raw: Hex, tx: { chainId: number; nonce: numb
   }
 }
 
+/** Whether the trade a cancel names carries `account`'s own signature for the marketplace the cancel goes to. */
+async function signedByAccount(venue: Extract<EthereumPurchaseIntent["venue"], { kind: "cancel" }>, account: string, chainId: EthereumChainId): Promise<boolean> {
+  const market = deployedOffChainMarketplaces(chainId).find((m) => m.address.toLowerCase() === venue.marketplace.toLowerCase());
+  if (!market) return false;
+  try {
+    const typed = signedTradeTypedData(venue.trade, market);
+    const signer = await recoverTypedDataAddress({ ...typed, signature: venue.trade.signature } as Parameters<typeof recoverTypedDataAddress>[0]);
+    return signer.toLowerCase() === account;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Sends `step` of the confirmed `intent` for `account`; answers its hash once it may be on its way. `live` is the
  * confirmation: false once the account signed out or changed.
@@ -150,6 +166,7 @@ export function createEthereumSender(deps: SenderDeps) {
         }
       };
       stillAllowed();
+      if (intent.venue.kind === "cancel" && !(await signedByAccount(intent.venue, self, chainId))) throw new SendRefusedError("intent");
 
       const purchase = intentPurchaseKey(intent);
       const attempt = attemptOf(intent);
@@ -168,7 +185,7 @@ export function createEthereumSender(deps: SenderDeps) {
       // A transfer is read before each of its steps (`transferHolds`).
       if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, block, deps.sleep);
       else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel" || intent.venue.kind === "action")) {
-        const state = await venueState(intent.venue, self, chainId, block, deps.sleep);
+        const state = await venueState(intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "over") throw new SendRefusedError("simulation");
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
@@ -178,12 +195,18 @@ export function createEthereumSender(deps: SenderDeps) {
         const allowance = await readable(() => onceBlockIsThere(() => callAt(chainId, block, { address: ethereumMana(chainId), abi: ERC20_ABI, functionName: "allowance", args: [self as Hex, tx.to as Hex] }), deps.sleep));
         if ((allowance as bigint) > intent.venue.manaCap) throw new SendRefusedError("intent");
       }
+      // The sale this step is for, not only the sale itself: a MANA approval would be paid for one that is then refused.
+      const sale = stepCall(intent, "buy");
+      // No call names the token an offer's approval, or a permission to sell or rent, is for: its venue does.
+      const named = intent.venue.kind === "offer" || intent.venue.kind === "action" ? intent.venue.token : undefined;
+      const reported = named ? await tokenReported({ chainId, contractAddress: named.contract, tokenId: named.tokenId.toString() }) : sale ? await sellsReported({ chainId, ...sale }) : false;
+      if (reported) throw new SendRefusedError("simulation", "reported");
       const call = { from: self, to: tx.to, data: tx.data };
       let estimate: bigint;
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep) : venueState(intent.venue, self, chainId, block, deps.sleep));
+        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase)) : venueState(intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase)));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -233,7 +256,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
       const same = all.find((r) => r.hash === hash);
-      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
+      const record: SendRecord = { purchase, ...recordToken(intent.venue), ...recordRent(intent), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
       const others = all.filter((r) => r !== same);
       try {
         deps.records.write(self, [...others, record]);
@@ -289,8 +312,15 @@ async function transferHolds(intent: EthereumPurchaseIntent, step: SendStep, acc
   if (gas > intent.fee.gas.buy) throw new SendRefusedError("fee");
 }
 
-/** Whether the intent's signed trade has run out by now, by the chain's clock: the one part of an intent that stops holding on its own. */
-const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && clock !== null && venue.trade.checks.expiration <= chainTime(clock, now);
+/**
+ * Whether the intent's signed trade or rental listing has run out by now, by the chain's clock: the one part of an intent
+ * that stops holding on its own. Both expirations are in seconds.
+ */
+const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => {
+  if (clock === null) return false;
+  const expiration = venue.kind === "trade" ? venue.trade.checks.expiration : venue.kind === "rent" ? venue.listing.expiration : null;
+  return expiration !== null && expiration <= chainTime(clock, now);
+};
 
 /** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
 async function readable<T>(read: () => Promise<T>): Promise<T> {

@@ -7,7 +7,8 @@
 //
 // `submitted` is entered the moment a transaction is handed to a wallet or the relay, before any hash
 // is known: from then on the group may have been broadcast, so it is only ever watched, never re-run. A MANA
-// group whose answer was lost may send again the very payment it signed (`payment`), and nothing else.
+// group whose answer was lost, or whose transaction has no receipt, may send again the very payment it signed (`payment`),
+// and nothing else.
 // A resume re-runs idle, failed and expired groups (and authorizing ones, releasing their credits
 // first), watches submitted and pending ones, and leaves confirmed ones alone.
 
@@ -16,7 +17,10 @@ import type { CartGroup } from "./partition";
 
 export type GroupEvent =
   | { type: "authorize" }
-  | { type: "authorized"; creditIds: string[] }
+  /** `expiresAt`: when the credit stops being spendable (unix seconds). */
+  | { type: "authorized"; creditIds: string[]; expiresAt?: number }
+  /** Its credit was first seen expired unspent, its expiry proven by the chain. */
+  | { type: "creditOver" }
   | { type: "submit" }
   /** The relayed payment about to be sent, or none: the wallet sends its own transaction instead. */
   | { type: "signed"; payment: SignedPayment | null }
@@ -57,7 +61,11 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
     case "expired":
       return group.status === "authorizing";
     case "signed":
-      return group.status === "submitted" && group.txHash === null;
+      // With a transaction to follow, only that same payment going out again.
+      if (group.txHash !== null) return groupInFlight(group) && !!event.payment && event.payment.data === group.payment?.data;
+      return group.status === "submitted";
+    case "creditOver":
+      return groupInFlight(group);
     case "hash":
       return group.status === "submitted" || group.status === "pending";
     case "observed":
@@ -72,14 +80,19 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
 /** Only told apart, not secret: `crypto` is a host global, which this library compiles without. */
 const newAttemptId = (): string => Math.random().toString(36).slice(2);
 
+/** When `group` changes now: always after its last change, even within one tick of the clock, so its newer copy can be told. */
+const changedAt = (group: GroupProgress, now: number): number => Math.max(now, group.updatedAt + 1);
+
 export function transition(group: GroupProgress, event: GroupEvent, now: number = Date.now()): GroupProgress {
   if (!canTransition(group, event)) throw new InvalidTransition(group.status, event.type);
-  const base = { ...group, updatedAt: now };
+  const base = { ...group, updatedAt: changedAt(group, now) };
   switch (event.type) {
     case "authorize":
-      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
+      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], creditExpiresAt: undefined, creditOverAt: undefined, attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
     case "authorized":
-      return { ...base, creditIds: [...event.creditIds] };
+      return { ...base, creditIds: [...event.creditIds], creditExpiresAt: event.expiresAt };
+    case "creditOver":
+      return { ...base, creditOverAt: now };
     case "submit":
       return { ...base, status: "submitted" };
     case "signed":
@@ -122,6 +135,16 @@ export function groupInFlight(group: Pick<GroupProgress, "status">): boolean {
 }
 
 const sentOrBought = (g: GroupProgress): boolean => groupInFlight(g) || g.status === "confirmed";
+
+/** Whether the group's purchase left the buyer for sure: handed off is not enough, the wallet may still decline until there is a hash. */
+export function groupSent(group: Pick<GroupProgress, "status" | "txHash">): boolean {
+  return group.status === "pending" || group.status === "confirmed" || (group.status === "submitted" && group.txHash !== null);
+}
+
+/** Whether the group is being paid or was: its buyer is authorizing it, it was sent, or it was bought. */
+export function groupUnderWay(group: GroupProgress): boolean {
+  return group.status === "authorizing" || sentOrBought(group);
+}
 
 /** Whether `a` (of checkout `of`) and `b` (of `other`) are one attempt at a group: a new checkout takes over the groups it keeps. */
 export function sameAttempt(a: GroupProgress, of: PurchaseState, b: GroupProgress, other: PurchaseState): boolean {
@@ -191,7 +214,7 @@ export function prepareResume(state: PurchaseState, now: number = Date.now()): P
   return {
     ...state,
     groups: state.groups.map((g) =>
-      g.status === "authorizing" ? { ...g, status: "idle" as const, creditIds: [], updatedAt: now } : g,
+      g.status === "authorizing" ? { ...g, status: "idle" as const, creditIds: [], updatedAt: changedAt(g, now) } : g,
     ),
   };
 }

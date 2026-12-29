@@ -67,8 +67,19 @@ describe("when the in-app signer classifies an email account's confirmed intent"
     });
   });
 
+  describe("and it takes a token's on-chain order down", () => {
+    it("should be a resale's cancellation step, whatever book it names", () => {
+      const cancel: SigningIntent = { kind: "orderCancel", account: ACCOUNT, chainId: CHAIN_ID, venue: OTHER, contract: COLLECTION.toUpperCase().replace("0X", "0x"), tokenId: 42n };
+      expect(intentClass(cancel)).toEqual({ kind: "resale", step: "cancel", chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n });
+    });
+  });
+
   describe("and it cancels a signed trade", () => {
-    it("should be an existing path for a bid: the chain's MANA for one token or one item", () => {
+    it("should be an existing path for a bid: the chain's MANA, or a stored bid's MANA priced in USD, for one token or one item", () => {
+      expect(intentClass(cancelOf(trade([leg(2n, MANA, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])))).toEqual({ kind: "existing" });
+      expect(intentClass(cancelOf(trade([leg(2n, MANA, PRICE)], [leg(4n, COLLECTION, 7n, ACCOUNT)])))).toEqual({ kind: "existing" });
+      expect(intentClass(cancelOf(trade([leg(2n, OTHER, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])))).toEqual({ kind: "existing" });
+      expect(() => intentClass(cancelOf(trade([leg(2n, OTHER, PRICE)], [leg(1n, MANA, PRICE)])))).toThrow(IntentMismatchError);
       expect(intentClass(cancelOf(trade([leg(1n, MANA, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])))).toEqual({ kind: "existing" });
       expect(intentClass(cancelOf(trade([leg(1n, MANA, PRICE)], [leg(4n, COLLECTION, 7n, ACCOUNT)])))).toEqual({ kind: "existing" });
     });
@@ -96,7 +107,6 @@ describe("when the in-app signer classifies an email account's confirmed intent"
       ["MANA for MANA", trade([leg(1n, MANA, PRICE)], [mana()])],
       ["another ERC20 for a token", trade([leg(1n, OTHER, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])],
       ["an item for a token", trade([item()], [leg(3n, OTHER, 2n, ACCOUNT)])],
-      ["MANA priced in USD for a token", trade([leg(2n, MANA, PRICE)], [leg(3n, COLLECTION, 42n, ACCOUNT)])],
     ])("should refuse a trade of no known shape: %s", (_, t) => {
       expect(() => intentClass(cancelOf(t))).toThrow(IntentMismatchError);
     });

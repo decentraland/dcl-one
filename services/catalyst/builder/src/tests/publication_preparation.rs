@@ -429,6 +429,77 @@ async fn a_recorded_file_without_its_bytes_keeps_the_collection_from_publishing(
     cleanup(&store, &[id], &[]).await;
 }
 
+/// Each item is told apart, a store that cannot answer is no missing file, and the file checks
+/// leave the pool's connection to others.
+#[tokio::test]
+async fn preparing_checks_the_stored_files_of_each_item_without_a_connection() {
+    let Some(store) = scratch_component().await else {
+        return;
+    };
+    let id = Uuid::new_v4();
+    super::support::save_collection(
+        &store,
+        OWNER,
+        json!({"id": id, "name": format!("Views {}", &id.simple().to_string()[..8])}),
+    )
+    .await
+    .unwrap();
+    let image = unique("shared image");
+    let models = [unique("first model"), unique("second model")];
+    for (name, model) in ["First", "Second"].iter().zip(&models) {
+        let mut item = json!({
+            "id": Uuid::new_v4(), "name": name, "type": "wearable", "collection_id": id,
+            "data": {"category": "hat", "representations": [{"mainFile": "model.glb", "contents": ["model.glb"],
+            "bodyShapes": ["urn:decentraland:off-chain:base-avatars:BaseMale"]}]},
+            "price": "0", "rarity": "rare", "thumbnail": "thumbnail.png"
+        });
+        let files = [("model.glb", model.as_slice()), ("thumbnail.png", &image)];
+        name_files(&store, OWNER, OTHER, &mut item, files, Uploader::Owner).await;
+    }
+    let publisher = granted::publisher(OWNER, id);
+
+    // The second tree lacks every file, so a check waits for them to appear.
+    let view = store.blobs.root().with_extension("view");
+    std::fs::create_dir_all(&view).unwrap();
+    let layout = store.blobs.layout().clone();
+    let layout = layout.with_read_views(vec![view], vec![], vec![]).unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*store.pool().connect_options()).clone())
+        .await
+        .unwrap();
+    let viewed = crate::items::ItemsComponent::new(
+        pool.clone(),
+        std::sync::Arc::new(crate::storage::Storage::from_layout(layout).await.unwrap()),
+    );
+    let mut idle = 0;
+    let refused = {
+        let mut preparing = std::pin::pin!(viewed.prepare_publication(&publisher));
+        loop {
+            tokio::select! {
+                done = &mut preparing => break done.unwrap_err(),
+                () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
+                    idle += usize::from(pool.num_idle() == 1);
+                }
+            }
+        }
+    };
+    assert_eq!(refused.status(), 503, "{refused}");
+    assert!(idle >= 5, "the connection was free {idle} times");
+
+    let lost =
+        crate::storage::resolve_file_path(store.blobs.root(), &dcl_auth::hash_bytes_v1(&models[1]))
+            .unwrap();
+    std::fs::remove_file(&lost).unwrap();
+    let refused = store.prepare_publication(&publisher).await.unwrap_err();
+    assert_eq!(refused.status(), 400);
+    assert!(refused.to_string().contains("Second"), "{refused}");
+    std::fs::create_dir(&lost).unwrap();
+    let failed = store.prepare_publication(&publisher).await.unwrap_err();
+    assert!(failed.status() >= 500, "{failed}");
+    cleanup(&store, &[id], &[]).await;
+}
+
 /// A publication reads back the item a save accepted: its bound on the
 /// contents and on the document is the save's own
 /// ([`crate::items::schema::MAX_CONTENTS`], [`crate::ITEM_BODY_LIMIT`]), so

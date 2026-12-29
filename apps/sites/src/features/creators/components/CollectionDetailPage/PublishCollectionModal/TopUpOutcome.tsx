@@ -1,7 +1,7 @@
 import { privateKey } from '@/data/lib/creators/queryKeys'
 import { useEffect, useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useTranslation } from '@/data/lib/creators/intl'
+import { useIntl, useTranslation } from '@/data/lib/creators/intl'
 import { useCreditsOrderOutcome } from '../../../hooks/useCreditsOrderOutcome'
 import { track } from '@/data/lib/creators/analytics'
 import { formatCredits } from '@/data/lib/creators/publishFee'
@@ -24,6 +24,7 @@ type Props = {
  */
 export function TopUpOutcome({ address, orderId, onDone }: Props) {
   const { t } = useTranslation()
+  const { locale } = useIntl()
   const queryClient = useQueryClient()
   const outcome = useCreditsOrderOutcome(address, orderId)
   const { status } = outcome
@@ -54,7 +55,7 @@ export function TopUpOutcome({ address, orderId, onDone }: Props) {
       <ConfirmModal
         title={t('publish_collection_modal.top_up.success_title')}
         description={t('publish_collection_modal.top_up.success_description', {
-          credits: formatCredits(creditsGranted ?? 0)
+          credits: formatCredits(creditsGranted ?? 0, locale)
         })}
         art={{ src: creditsArt }}
         celebrate

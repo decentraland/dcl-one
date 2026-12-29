@@ -3,8 +3,9 @@
 //! Three kinds of send share one [`TokenBucket`]. Ordinary movement goes out at most every
 //! [`REGULAR_SPACING_SECONDS`]; a player who stands still sends a keepalive every
 //! [`IDLE_KEEPALIVE_SECONDS`]; and an edge goes out on the frame it happens, inside the spacing, so
-//! other players see it at once. An edge is a change of scene-driven clip, or a change of velocity
-//! that no ordinary acceleration makes: a jump impulse, a landing, an abrupt start, stop or turn
+//! other players see it at once. An edge is a change of scene-driven clip, the start or end of a
+//! stun, the landing that ends a held fall, a rise of the jump count, or a change of velocity that
+//! no ordinary acceleration makes: a jump impulse, a landing, an abrupt start, stop or turn
 //! ([`EDGE_VELOCITY_CHANGE`]).
 //!
 //! A stop is sent again. Movement input is unreliable, so a lost stop would leave other players
@@ -69,17 +70,18 @@ pub enum Change {
     Idle,
     /// Position, rotation, velocity, head or pointing moved: the next regular slot sends.
     Moving,
-    /// A new clip, or a velocity change past [`EDGE_VELOCITY_CHANGE`]: sends at once, a token
-    /// allowing.
+    /// A new clip or motion, or a velocity change past [`EDGE_VELOCITY_CHANGE`]: sends at once, a
+    /// token allowing.
     Edge,
 }
 
 impl Change {
-    /// The kind of change since the last send. `velocity_change` is the length of the difference
-    /// between the velocity now and the velocity last sent, in m/s; `moved` is whether anything the
-    /// regular slot carries changed.
-    pub fn since_last_send(clip_changed: bool, velocity_change: f32, moved: bool) -> Self {
-        if clip_changed || velocity_change > EDGE_VELOCITY_CHANGE {
+    /// The kind of change since the last send. `motion_changed` is whether the clip changed, a stun
+    /// started or ended, a held fall landed or the jump count rose. `velocity_change` is the length
+    /// of the difference between the velocity now and the velocity last sent, in m/s; `moved` is
+    /// whether anything the regular slot carries changed.
+    pub fn since_last_send(motion_changed: bool, velocity_change: f32, moved: bool) -> Self {
+        if motion_changed || velocity_change > EDGE_VELOCITY_CHANGE {
             Change::Edge
         } else if moved {
             Change::Moving

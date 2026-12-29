@@ -93,7 +93,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::shared::routing::{get, post};
-use alloy_primitives::{Address, U256};
+use alloy_primitives::U256;
 use axum::Router;
 use chrono::NaiveDateTime;
 use sqlx::PgPool;
@@ -188,6 +188,10 @@ pub struct Settings {
     /// credits lane keeps its own copy of the buyers, and the trial's one capped route and the
     /// per-address quota stay. Ignored outside a trial.
     pub trial_relay_all_wallets: bool,
+    /// `CREDITS_TRIAL_ALL_BUYERS` (false): under `CREDITS_TRIAL_MODE`, new credits go to every
+    /// wallet, so the relay must accept every wallet too ([`Self::trial_relay_all_wallets`]).
+    /// The credits lane reads it from its own settings; here it is checked and logged only.
+    pub trial_all_buyers: bool,
     /// `OZ_RELAYER_URL`, `OZ_RELAYER_ID`, `OZ_RELAYER_API_KEY` (`_FILE`): the OZ Defender relayer, active with all three.
     pub oz_relayer_url: Option<String>,
     pub oz_relayer_id: Option<String>,
@@ -220,10 +224,6 @@ pub struct Settings {
     pub receipt_poll_interval: Duration,
     pub receipt_timeout: Duration,
     pub broker_reconcile_interval: Duration,
-    /// `MANA_USD_AGGREGATOR_ADDRESS`, `USD_PEGGED_ORACLE_MAX_AGE_SECS` (60), `USD_PEGGED_SLIPPAGE_BPS` (100).
-    pub mana_usd_aggregator: Address,
-    pub usd_pegged_oracle_max_age_secs: u64,
-    pub usd_pegged_slippage_bps: u64,
     /// `DATA_WRITES_ENABLED` (false): the write gate.
     pub data_writes_enabled: bool,
     /// `OPS_WRITES_ENABLED` (false): the relay's write gate under `CREDITS_TRIAL_MODE`
@@ -252,6 +252,7 @@ impl Settings {
             trial_mode: false,
             trial_buyers: None,
             trial_relay_all_wallets: false,
+            trial_all_buyers: false,
             oz_relayer_url: None,
             oz_relayer_id: None,
             oz_relayer_api_key: None,
@@ -271,9 +272,6 @@ impl Settings {
             receipt_poll_interval: Duration::from_millis(3_000),
             receipt_timeout: Duration::from_millis(180_000),
             broker_reconcile_interval: Duration::from_millis(60_000),
-            mana_usd_aggregator: oracle::MANA_USD_AGGREGATOR_POLYGON,
-            usd_pegged_oracle_max_age_secs: 60,
-            usd_pegged_slippage_bps: 100,
             data_writes_enabled: false,
             ops_writes_enabled: false,
         }
@@ -285,7 +283,6 @@ impl Settings {
             receipt_timeout: Duration::from_millis(500),
             oz_max_status_checks: 3,
             oz_sleep_between_checks: Duration::from_millis(10),
-            mana_usd_aggregator: Address::ZERO,
             data_writes_enabled: true,
             ops_writes_enabled: true,
             ..Self::defaults()
@@ -375,7 +372,11 @@ impl Settings {
                 "CREDITS_TRIAL_RELAY_ALL_WALLETS needs a positive MAX_RELAYED_TRANSACTIONS_PER_DAY (0 is no limit across wallets)"
             );
         }
-        Ok(())
+        crate::credits::trial::refuse_all_buyers_without_relay(
+            self.trial_mode,
+            self.trial_all_buyers,
+            self.trial_relay_all_wallets,
+        )
     }
 
     /// The wallets the relay serves alone: the trial's buyers, unless the trial relays for every
@@ -463,14 +464,6 @@ impl Settings {
                 "META_TX_BROADCAST_ENABLED=true and RELAYER_PRIVATE_KEY set, but RPC_ENDPOINT_POLYGON is empty"
             );
         }
-        if oracle::exceeds_onchain_stale_tolerance(self.usd_pegged_oracle_max_age_secs) {
-            tracing::warn!(
-                max_age_secs = self.usd_pegged_oracle_max_age_secs,
-                onchain_tolerance_secs = oracle::ONCHAIN_MANA_USD_STALE_TOLERANCE_SECS,
-                "USD_PEGGED_ORACLE_MAX_AGE_SECS is looser than the deployed marketplace manaUsdAggregatorTolerance; \
-                 the chain refuses at execution what this bound accepts"
-            );
-        }
         Ok(())
     }
 }
@@ -535,7 +528,11 @@ impl State {
     pub fn new(pool: PgPool, http: Outbound, settings: Settings) -> anyhow::Result<Self> {
         if settings.trial_mode {
             settings.refuse_an_open_trial_relay()?;
-            if settings.trial_relay_all_wallets {
+            if settings.trial_all_buyers {
+                tracing::info!(
+                    "economy: the trial relay pays gas for every wallet's meta-transactions (CREDITS_TRIAL_RELAY_ALL_WALLETS); new credits go to every wallet too (CREDITS_TRIAL_ALL_BUYERS)"
+                );
+            } else if settings.trial_relay_all_wallets {
                 tracing::info!(
                     "economy: the trial relay pays gas for every wallet's meta-transactions (CREDITS_TRIAL_RELAY_ALL_WALLETS); new credits still go to CREDITS_TRIAL_BUYERS only"
                 );

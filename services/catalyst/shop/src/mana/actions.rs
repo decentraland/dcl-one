@@ -25,6 +25,7 @@ use super::wire::{
 };
 use super::{SharedState, calls, error, verify};
 use crate::checkout::trade::{TradeAssetIn, TradeIn};
+use crate::market::moderation;
 use crate::rentals::calls as rentals_calls;
 use crate::types::{AssetId, EvmAddress, TokenRef};
 
@@ -154,6 +155,38 @@ async fn build(
                     .as_deref()
                     .and_then(|t| U256::from_str_radix(t.trim(), 10).ok())
                     .ok_or_else(|| bad("the bid names no token id".into()))?;
+                let token = crate::reported::Token {
+                    chain_id: chain.chain_id.0,
+                    contract,
+                    token_id,
+                };
+                crate::reported::refuse(&state.pool, [token])
+                    .await
+                    .map_err(|refusal| match refusal {
+                        crate::reported::Refusal::Reported => {
+                            error(StatusCode::FORBIDDEN, "Forbidden", &refusal.to_string())
+                        }
+                        crate::reported::Refusal::Unchecked => crate::market::unavailable(
+                            crate::market::Source::LandAuthzIndex,
+                            &refusal.to_string(),
+                        ),
+                    })?;
+                let assets = trade.sent.iter().chain(&trade.received);
+                moderation::refuse_on_pool(
+                    &state.pool,
+                    assets.filter_map(|a| a.asset(chain.chain_id)),
+                )
+                .await
+                .map_err(|refusal| match refusal {
+                    moderation::Refusal::Flagged => {
+                        error(StatusCode::FORBIDDEN, "Forbidden", &refusal.to_string())
+                    }
+                    moderation::Refusal::Unchecked(_) => error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Service Unavailable",
+                        &refusal.to_string(),
+                    ),
+                })?;
                 checks.push(owner_check(reader, contract, token_id, actor).await);
                 checks.push(verify::paid_in_mana_check(&trade, chain));
                 if let Some(net) = chain.net {
@@ -397,6 +430,22 @@ fn marketplace_refusal(
     None
 }
 
+/// The status an action on a stored trade is refused with, for the tests.
+#[cfg(test)]
+pub(super) async fn prepared_status(
+    state: &SharedState,
+    chain: &Chain,
+    actor: Address,
+    kind: &str,
+    trade_id: &str,
+) -> Result<(), StatusCode> {
+    let req = serde_json::from_value(json!({ "kind": kind, "tradeId": trade_id })).unwrap();
+    build(state, chain, None, actor, &req)
+        .await
+        .map(|_| ())
+        .map_err(|r| r.status())
+}
+
 pub async fn post_action(
     State(state): State<SharedState>,
     OriginalUri(original): OriginalUri,
@@ -456,7 +505,7 @@ pub async fn post_action(
             &format!("chain {chain_id} is not one the Shop settles on"),
         );
     };
-    let reader = match state.reader(chain.chain_id).await {
+    let reader = match state.reader(chain.chain_id, None).await {
         Ok(reader) => reader,
         Err(refusal) => {
             tracing::warn!(error = %refusal, "refusing to prepare an action through a mismatched chain endpoint");

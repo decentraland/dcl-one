@@ -21,7 +21,7 @@ pnpm run typecheck          # tsc, the app and the shared HUD UI (library/ui/app
 pnpm test                   # tier 1 — the unit tests present at this revision, the shared HUD UI's included
 # With the authorized visual suite and configuration present:
 pnpm run test:visual        # tier 1.5 — visual regression (headless, no engine)
-(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + eslint (must be 0 errors)
+(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + oxlint (must be 0 errors)
 ```
 
 The bridge scene is type-checked by `sdk-commands build`, not bare `tsc` — its tsconfig trips
@@ -59,7 +59,6 @@ The same popup reports loading failures (`library/ui/apps/hud/test/hosted/loadin
 Connection Error appears after two minutes without progress and offers `Exit Application`
 and, on the web, `Continue` back to the lobby. A World password prompt or a platform ban
 blocking first entry stops the timer. When either clears, the player gets a full two minutes.
-If loading continues after the prompt closes, the timer starts again with two full minutes.
 Session Ended stays open once the engine reports `sessionEnded` and only offers `Exit Application`.
 `?mockconnectivity=session-ended` opens Session Ended in the mock HUD.
 
@@ -115,6 +114,16 @@ and `mockWearables=once` only the first, so
 Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.
+The Emotes and Saved Outfits show the same for a failed read (`Couldn't load your emotes`,
+`Couldn't load your outfits`), each with a Retry of its own. The base emotes, which come with a failed
+read, stay in the grid, with `Couldn't load your other emotes` and Retry in the pager's place.
+`backpackLists.test.tsx` there has the
+reads, and `src/test/bridgeCatalog.test.ts` and `src/test/bridgeOutfits.test.ts` the bridge's answers.
+
+Not yet baselined: the map panel's failed reads (`features/map/panel/FailedList.tsx`: `Couldn't load
+the results`, `the events` or `the photos`, with Retry, in place of the lists' own empty states).
+Their contract is tier-1: `library/explorer-core/test/navmap.test.ts` and
+`library/ui/apps/hud/test/hosted/map.page.test.tsx`.
 
 Not yet baselined: the Credits balance (`features/credits`: the lobby's Credits button, which changes the `lobby`
 baseline in `?mock=1`, and the amount in the navigation bar's Shop panel). Its contract is tier-1:
@@ -128,8 +137,12 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the performance issue report offer (`features/performance/performanceIssueToast.tsx`,
+a toast; `?mock=1&perfissue=1` shows it). Its contract is tier-1: `library/ui/apps/hud/test/performanceIssueToast.test.tsx`.
+
 Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
-a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+a web link and jumping to coordinates, opened from a link in a chat message, and the web link's also from a
+link on a player's profile; the teleport card's loading,
 loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
 `chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
@@ -833,6 +846,33 @@ preview socket; the engine relays it (`textureOptimization`, from `getTextureOpt
   through the session),
   `src/test/bridgeTextureOptimization.test.ts` (the relay).
 
+## Performance issue report offer
+
+The engine decides once that a freeze (one sampled frame of 1 s or more, under a minute) or a low
+frame rate (a 15 s performance sample under 15 FPS) happened, logs it under `perf` and relays it
+(`performanceIssue`, from `getPerformanceIssueStream`, `bridge-scene/src/domains/performanceIssue.ts`);
+the shared HUD's `library/ui/apps/hud/features/performance/performanceIssueToast.tsx` offers to report
+it. Expectations:
+
+- One issue per episode: after one, the engine offers nothing until a sample completes at 15 FPS or
+  more.
+- After the player answers an offer (Report or Dismiss), the HUD shows none for 10 minutes; an offer
+  taken down by a popup or a sign-out holds nothing.
+- One persistent toast under its own key: title, the request to report, what was measured ("The
+  client froze for 2.5 seconds.", "The frame rate averaged 9 FPS."), "Don't show this again", Dismiss
+  (accessible name "Dismiss the performance issue offer") and **Report** (accessible name "Report the
+  performance issue"). Issues while it is up are dropped.
+- **Report** opens the bug report entry (`lib/openBugReport.ts`): the help page on the web, the
+  engine's `support` action on the native HUD.
+- Nothing while a popup is open, on an unattended run, or once "Don't show this again" is ticked
+  (`hud.performanceIssuePromptDismissed`). A popup opening, or the account signing out, takes it down.
+- **Simulate a freeze** in the debug panel's Performance section (`/simulate_freeze`) shows it in a
+  running client, beside the detector's state; `?mock=1&perfissue=1` shows it without an engine.
+- Tests: `library/ui/apps/hud/test/performanceIssueToast.test.tsx` (copy, the pref, Report on web and
+  native through the session, the held offer, the cooldown, the popup, unattended and sign-out rules),
+  `src/test/bridgePerformanceIssue.test.ts` (the relay), the detector's unit tests in
+  `src/perf/performance_issue.rs` and the debug-panel e2e scenario.
+
 ## Auto Graphics message
 
 When Auto Graphics starts lowering graphics for the session, and when it stops, the engine relays what it lowered
@@ -990,7 +1030,8 @@ Expectations:
   first over 300 photos. The zip goes through the same download path as one photo, so on native the CEF
   handler saves it to `Downloads` and the toast names the folder; `download_photo` is sent once
   for each photo in a saved zip. Download and Delete wait while a batch runs. A photo already
-  deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
+  deleted on another device counts as deleted, and the meter then shows the storage read from the service
+  (when that read fails, the delete does). `?mock=1`
   accepts `mockreel=flaky` (every fifth photo's delete is refused), `mockphotos=<n>` (the reel's
   size, up to 1000; 500 fills the Gallery and the camera) and, with `previousLogin=1`, `mocknoname=1`
   (the signed-in player holds no NAME, so a full Gallery offers one).
@@ -1047,7 +1088,7 @@ state but a waiting one on the local user's message and in a conversation that t
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
 
-## Chat link prompts
+## Chat and profile link prompts
 
 A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
 the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
@@ -1056,8 +1097,11 @@ link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Alw
 domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
 scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
 http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
-forgets it, so the next account is asked again. Tests:
-`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+forgets it, so the next account is asked again. A link a player put on their profile, on the passport's
+Overview and in the profile panel, asks with the same prompt and shares its trusted hosts; no host is
+trusted beforehand. Such an anchor takes its props from `lib/promptedLink.ts`, which leaves the browser no
+other way to open it. Tests, in `library/ui/apps/hud/test/hosted`: `chatLinkPrompts.test.tsx`,
+`chatLinkTrust.session.test.tsx` and `profileLinks.test.tsx`.
 
 ## User menu
 
@@ -1224,17 +1268,25 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
-- **Satellite images** use a separate public manifest. The 8×8 base chunks under the tiles come from it too: when it names a set (`"base"`, read through the node's `/satellite-maps/base/...`; on a mirror node that is the node's pinned commit) the chunks load from the node, else from the community's repository. A map draws no base chunk until the manifest has answered or the fallback deadline has passed, so none loads from the wrong place. The full map and minimap share a one-minute
-  refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
-  the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
+- **Satellite images** use a separate public manifest. The 8×8 base chunks under the tiles come from
+  it too: when it names a set (`"base"`, read through the node's `/satellite-maps/base/...`; on a
+  mirror node that is the node's pinned commit) the chunks load from the node, else from the
+  community's repository. A map draws no base chunk until the manifest has answered or the fallback
+  deadline has passed, so none loads from the wrong place. The full map and minimap share a
+  one-minute refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts
+  read the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
   preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
-  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
-  tile reads separately when checking the imagery offline. Both maps ask for the detail level of
-  the device px a parcel covers on screen (CSS px × `--ui-scale` × `devicePixelRatio`), and report
-  a new view only when it leaves the last one or needs another level (`nextDetailView`); each draws
-  a tile at its own rect's size. Nothing is asked before a map has measured its view, and the
-  minimap starts from none again whenever its satellite style shows again. The minimap reports once
-  a zoom ease settles (a press during an ease replaces it), and asks for its square's diagonal only while it turns with the camera.
+  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and tile
+  reads separately when checking the imagery offline. Both maps ask for the detail level of the
+  device px a parcel covers on screen (CSS px × `--ui-scale` × `devicePixelRatio`), and report a new
+  view only when it leaves the last one or needs another level (`nextDetailView`); each draws a tile
+  at its own rect's size. The minimap asks for nothing before it is laid out, and starts from no
+  view again whenever its satellite style shows again; the full map reports at once, from its
+  default size until it is measured. The minimap reports once a zoom ease settles (a press during an
+  ease replaces it), and asks for its square's diagonal only while it turns with the camera. A new
+  view re-renders only the layer that draws the tiles. It also drops the loads it does not need, so
+  its own tiles do not wait for one of the four places; an engine read cannot be cancelled and keeps
+  its place until it answers.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope
@@ -1339,6 +1391,9 @@ Expectations:
   The toast and the panel row show unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
   unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
   `features/notifications/summary.ts`).
+- **The notifications poll runs every 30 s, from a random point after world entry**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_INTERVAL_S`), so a toast or a reward popup may come that much
+  after its notification; opening the panel reads the list at once.
 - **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
   (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
   carries its block's time and is stored minutes later, after newer ones may have arrived
@@ -1385,6 +1440,10 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
 - **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
   crash), and none of those replaces it (`preferFatalError`). A runtime crash in turn replaces a
   dialog that is no crash (`World not found`, `HUD not connected`).
+- **Out of memory**: a runtime crash the watchdog reports with the cause `memory` keeps its Reload
+  and Dismiss, is titled "The world ran out of memory", says what can help, and shows which memory
+  ran out above the original error (`src/test/bootWatchdog.test.ts`, `library/ui/apps/hud/test/error.test.tsx`).
+  Any other crash, a stall with no cause included, does not mention memory.
 - Tests: `library/explorer-core/test/startupWatch.test.ts`, `library/explorer-core/test/preferFatalError.test.ts`,
   `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
   `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`,

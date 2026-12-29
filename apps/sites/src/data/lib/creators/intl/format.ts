@@ -1,6 +1,4 @@
-const LOCALE = 'en'
-
-type Node =
+export type Node =
   | string
   | { kind: 'arg'; name: string }
   | { kind: 'number'; name: string }
@@ -10,7 +8,7 @@ type Node =
 export type FormatValue = string | number | ((chunks: never[]) => unknown)
 
 /** Parses the ICU subset the copy uses: `{name}`, `{n, number}`, `{n, plural, …}`, `{v, select, …}` and `<tag>…</tag>`. */
-function parse(source: string): Node[] {
+export function parse(source: string): Node[] {
   let at = 0
 
   const sequence = (closer: '}' | '<' | undefined): Node[] => {
@@ -69,38 +67,44 @@ function parse(source: string): Node[] {
 }
 
 const parsed = new Map<string, Node[]>()
-const numberFormat = new Intl.NumberFormat(LOCALE)
-const pluralRules = new Intl.PluralRules(LOCALE)
 
-function render(nodes: Node[], values: Record<string, FormatValue>, count: string | undefined): unknown[] {
-  const parts: unknown[] = []
-  for (const node of nodes) {
-    if (typeof node === 'string') {
-      parts.push(count === undefined ? node : node.replaceAll('#', count))
-    } else if (node.kind === 'arg') {
-      parts.push(values[node.name] ?? `{${node.name}}`)
-    } else if (node.kind === 'number') {
-      parts.push(numberFormat.format(Number(values[node.name])))
-    } else if (node.kind === 'choice') {
-      const value = values[node.name]
-      const arm = node.plural
-        ? (node.arms[`=${value}`] ?? node.arms[pluralRules.select(Number(value))])
-        : node.arms[String(value)]
-      const inner = node.plural ? numberFormat.format(Number(value)) : count
-      parts.push(...render(arm ?? node.arms.other ?? [], values, inner))
-    } else {
-      const children = render(node.children, values, count)
-      const wrap = values[node.name]
-      if (typeof wrap === 'function') parts.push(wrap(children as never[]))
-      else parts.push(...children)
+/**
+ * Builds the language's `formatParts`: a message's parts with its values filled in, as strings plus whatever the tag
+ * functions returned.
+ */
+export function createFormatter(locale: string) {
+  const numberFormat = new Intl.NumberFormat(locale)
+  const pluralRules = new Intl.PluralRules(locale)
+
+  function render(nodes: Node[], values: Record<string, FormatValue>, count: string | undefined): unknown[] {
+    const parts: unknown[] = []
+    for (const node of nodes) {
+      if (typeof node === 'string') {
+        parts.push(count === undefined ? node : node.replaceAll('#', count))
+      } else if (node.kind === 'arg') {
+        parts.push(values[node.name] ?? `{${node.name}}`)
+      } else if (node.kind === 'number') {
+        parts.push(numberFormat.format(Number(values[node.name])))
+      } else if (node.kind === 'choice') {
+        const value = values[node.name]
+        const arm = node.plural
+          ? (node.arms[`=${value}`] ?? node.arms[pluralRules.select(Number(value))])
+          : node.arms[String(value)]
+        const inner = node.plural ? numberFormat.format(Number(value)) : count
+        parts.push(...render(arm ?? node.arms.other ?? [], values, inner))
+      } else {
+        const children = render(node.children, values, count)
+        const wrap = values[node.name]
+        if (typeof wrap === 'function') parts.push(wrap(children as never[]))
+        else parts.push(...children)
+      }
     }
+    return parts
   }
-  return parts
-}
 
-/** The message's parts with its values filled in: strings, plus whatever the tag functions returned. */
-export function formatParts(message: string, values: Record<string, FormatValue> = {}): unknown[] {
-  let nodes = parsed.get(message)
-  if (!nodes) parsed.set(message, (nodes = parse(message)))
-  return render(nodes, values, undefined)
+  return (message: string, values: Record<string, FormatValue> = {}): unknown[] => {
+    let nodes = parsed.get(message)
+    if (!nodes) parsed.set(message, (nodes = parse(message)))
+    return render(nodes, values, undefined)
+  }
 }

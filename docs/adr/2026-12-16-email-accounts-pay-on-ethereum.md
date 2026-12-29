@@ -11,9 +11,10 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 ## Where it is offered
 
 The page of one token on Ethereum offers it, and only there: its purchase when
-it is on sale, and an offer on it. What an owner does with a token there is
-under its own headings below. The cart, renting a LAND from its owner and the
-in-world Shop keep asking for a web3 wallet.
+it is on sale, an offer on it, and its transfer when the account holds it. So
+does the rent page of a LAND or an Estate listed for rent, for its rent (below).
+What an owner does with a token there is under its own headings below. The
+cart and the in-world Shop keep asking for a web3 wallet.
 The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
@@ -26,7 +27,8 @@ Used NAMEs stay with web3 wallets for now, offers on them included. Their
 buyer has to reclaim the NAME's ENS record in another transaction. The Shop
 doesn't send that reclaim after a purchase yet, and an email account sends only
 what the Shop's screens confirm. A transfer is not that case: it hands the
-record over itself, as below.
+record over itself, as below. Nor is taking a NAME off sale: an account that
+holds one with a listing, signed or older, removes it as it does a LAND's.
 
 The account qualifies while the switch is on and this browser holds its
 sign-in:
@@ -92,7 +94,11 @@ of an account goes out at a time.
 ## Giving a token away
 
 The same store and sender can give a token of the account's to another address.
-Nobody can undo that, so who it is for is part of what is confirmed.
+Nobody can undo that, so who it is for is part of what is confirmed. The
+token's transfer dialog asks for the address as it does for a wallet, then
+reviews the transfer with its network fee and, for a NAME, its two steps. What
+follows is on the screens of the account's purchases. The dialog opens on a
+transfer this browser sent and hasn't seen end, after a reload too.
 
 - The only call is the token's own `safeTransferFrom`. The plain transfer also
   goes to a contract that can't hold the token, where it is lost.
@@ -134,9 +140,10 @@ entry per action: the contract of the book its one call goes to, what it
 refuses, the call, and the most gas it may take. The sender compares each
 transaction with its entry's call byte for byte, with no ETH and no
 authorization of MANA. An action outside the table can't be sent, and none
-carries an address or calldata of its own. It has six:
+carries an address or calldata of its own. It has seven:
 
 - taking down a listing the account signed;
+- taking down an older listing, an order that the older marketplace keeps;
 - withdrawing the rental listings of a LAND or an Estate it owns;
 - claiming one back from the Rentals contract once its rental ended;
 - allowing the Rentals contract to move its LAND, or its Estates, when they are
@@ -149,8 +156,15 @@ carries an address or calldata of its own. It has six:
 Its dialog reads the listing and matches it to the account's list before it can
 be confirmed: who signed it, the token, the price and the date. It sends that
 one, whatever a later read says. The dialog shows the fee, and the day the
-listing ends by itself at no cost. A legacy order is still taken down from a web3
-wallet.
+listing ends by itself at no cost.
+
+An older listing is matched to the order its marketplace holds: the seller, the
+token, the price and the date. Its call names the token, not the order, and the
+marketplace removes whichever order it holds for that token. So the order is read
+again before the call is signed, and it counts as removed only when the receipt's
+`OrderCancelled` event names it. When the event names another one, the dialog
+says that another listing of the token was removed. When the event is missing,
+the marketplace is read again.
 
 A removal under way is kept in the purchase records, as every send from the
 account's address is. The [removal record](2026-12-23-shop-listing-removal-recovery.md)
@@ -242,6 +256,39 @@ An account lists its LAND or Estate for rent from its manage page, behind
   handed to the node, once. After a lost answer the dialog offers no
   second one; a page opened again reads the listing from the node.
 - An open listing is removed before another is signed; its price isn't edited.
+
+## Renting a LAND
+
+The same store and sender rent a LAND or an Estate from its listing, from the
+account's own address.
+
+- The calls are MANA's `approve` to the Rentals contract, when the allowance is
+  short, then the Rentals contract's `acceptListing`. That call takes the listing
+  as its lessor signed it, the period and the days the page chose, the operator,
+  and an Estate's fingerprint. The page rents a period for its longest days, as
+  it does for a wallet.
+- The operator can deploy scenes to the LAND while it is rented. It is the
+  account unless the page names another address, which has to pass the rule a
+  transfer's recipient passes (`isOperator`); the sender checks it again. The
+  review shows the operator as it is sent, and warns when its address holds a
+  contract on that chain, holds one only on the other chain, or couldn't be read
+  there.
+- An Estate is rented with the parcels its page shows, read again with its
+  fingerprint. The gas sent for the rent stops at a cap that grows with the
+  Estate's size. One that needs more than that cap is refused (`too-large`), and
+  so is, before its approval, one whose cap would pass what one transaction may
+  carry (16,777,216 gas, EIP-7825): an Estate of more than 6,490 parcels.
+- What the rent relies on is read before it is sent: the listing still open and
+  as it was signed, and the LAND not rented already, by the account
+  (`already-rented`) or by somebody else (`sold`).
+- The page rents only a listing of the LAND or Estate it shows.
+- The records keep one rent per LAND or Estate, whatever its listing or period.
+  Another rent of it (another listing, period, number of days, operator or
+  Estate fingerprint) drops a new fee still waiting for the first.
+- After a reload, the rent page opens on a rent that this browser hasn't seen
+  end, follows it to its end and shows the LAND rented, until the days its rent
+  step was sent for. One the network lost, with no new try to take its place,
+  can be dismissed.
 
 ## Where its state lives
 

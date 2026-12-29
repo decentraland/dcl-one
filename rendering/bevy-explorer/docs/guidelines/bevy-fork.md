@@ -107,6 +107,11 @@ across workers:
   keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
+- **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
+  replaces `EntitySpecializationTicks` for 3D materials.
+  A mesh can become visible with a material added after the `PostUpdate` specialization
+  scan. The main, prepass and shadow passes specialize it from the current mesh and material
+  until the next scan supplies its first change tick. Only then can they reuse a cached pipeline.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.

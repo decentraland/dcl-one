@@ -183,19 +183,21 @@ beforeEach(() => {
 afterEach(() => undoSplit());
 
 describe("the NAMEs page's pills and nametag", () => {
-  it("offers RESALE NAME only to a web3 session with the Marketplace, and switches the section in the URL", async () => {
+  it.each(["web3", "signedOut"] as const)("offers RESALE NAME to a %s visitor with the Marketplace, and switches the section in the URL", async (session) => {
     onTestFinished(marketplaceOn());
-    setup({ session: "web3", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
+    setup({ session, extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
     const pills = screen.getByRole("tablist", { name: "NAMEs" });
     expect(within(pills).getByRole("tab", { name: "Unique NAME" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(within(pills).getByRole("tab", { name: "Resale NAME" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
     expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    // LAND's link is for who is signed in, as in the Shop's bar.
+    expect(screen.queryAllByRole("link", { name: "Lands" })).toHaveLength(session === "signedOut" ? 0 : 1);
     fireEvent.click(within(screen.getByRole("tablist", { name: "NAMEs" })).getByRole("tab", { name: "Unique NAME" }));
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
   });
 
-  it("without the Marketplace shows UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
+  it("an email account sees UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
     onTestFinished(marketplaceOn());
     setup({ session: "web2", path: "/shop/names?section=resale" });
     const pills = screen.getByRole("tablist", { name: "NAMEs" });
@@ -1333,7 +1335,7 @@ describe("the NAME buy dialog", () => {
     reenter(dialog, "nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    expect(within(done).getByText("Your purchase was successful! You can find your NAME in the My Items tab.")).toBeInTheDocument();
+    expect(within(done).getByText("Your purchase was successful! Nacho shows in My Items in a few minutes.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
     expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
@@ -1912,7 +1914,7 @@ describe("NAMEs being resold", () => {
         <NamesHub client={client} />
       </ShopHarness>,
     );
-    expect(await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).toBeInTheDocument();
+    expect((await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).closest("[role=status]")).toHaveAttribute("data-tone", "warning");
     expect(document.body.textContent).not.toMatch(/statement bound/);
   });
 

@@ -1,6 +1,6 @@
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { onTestFinished } from "vitest";
@@ -28,6 +28,9 @@ export type Mounted = {
   /** Signs in with another account, as switching the wallet's does, without leaving the page. */
   setHost: (next: Partial<ShopWalletHost>) => void;
   shop: FakeShop; wallet: FakeWallet; host: ShopWalletHost; client: QueryClient; router: ReturnType<typeof createMemoryRouter> };
+
+/** What a sale's dialog says, over its buttons, of the permission given in it; null when it says nothing. */
+export const permissionNote = (): string | null => screen.queryByTestId("sale-permission-stays")?.textContent ?? null;
 
 export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null; manaHeld?: boolean | null; hostQueryClient?: boolean }): Mounted & ReturnType<typeof render> {
   // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx then asks

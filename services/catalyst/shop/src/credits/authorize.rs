@@ -19,18 +19,12 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::metrics::{self, Pledge};
 use super::store::{Credits, now};
-use crate::types::{ManaUsdRate, ManaWei, UsdCents};
+use crate::market::moderation;
+use crate::types::{AssetId, UsdCents};
 
 /// Upstream's live-intent ceiling per wallet: complete or cancel a purchase
 /// before starting another once this many credits are outstanding.
 pub const MAX_LIVE_CREDITS_PER_WALLET: i64 = 10;
-
-/// The MANA a pledge of `cents` is signed for at `rate` with no buffer and
-/// no headroom (the reference value of the credits; the batch path sizes a
-/// credit through `CreditSizing` instead).
-pub fn pledge_wei(cents: UsdCents, rate: ManaUsdRate) -> Option<ManaWei> {
-    ManaWei::from_usd_cents(cents, rate.rate(), rate.decimals(), 0)
-}
 
 #[derive(Debug, Clone)]
 pub struct AuthorizationRow {
@@ -79,11 +73,17 @@ pub struct NewGroup<'a> {
     pub quoted_cents: i64,
     pub charged_cents: i64,
     pub amount_wei: &'a str,
+    /// The part of `amount_wei` that is the purchase's
+    /// (`CreditSizing::purchase_share`); `None` leaves the row without one,
+    /// and its first use settles at the charge alone.
+    pub purchase_wei: Option<&'a str>,
     pub oracle_rate: &'a str,
     pub oracle_decimals: i16,
     pub source: Option<&'a str>,
     pub expires_at: NaiveDateTime,
     pub lines: &'a [GroupLine],
+    /// Every token and item the credit may pay for, all of a bundle's.
+    pub assets: &'a [AssetId],
 }
 
 /// A pledge one purchase may hold only once, which a fresh request takes
@@ -93,29 +93,17 @@ pub struct NewGroup<'a> {
 /// `settles_wei` the call pulls, and outlives `live_until`, the call it
 /// co-signs; one that does not is retired and a fresh pledge reserved. Taking
 /// it binds it to `request_digest`, so the relay carries the call the client
-/// holds now; a request that already has a pledge of its own is answered
+/// holds now, and raises its purchase's share to `purchase_wei`, this call's,
+/// when that is higher (never above its signed value); a request that already has a pledge of its own is answered
 /// before this, and a request whose pledge is already in flight is refused
 /// rather than given a second credit.
 pub struct PledgeReuse<'a> {
     pub sale_kind: &'a str,
     pub asset_contract: &'a str,
     pub settles_wei: &'a str,
+    pub purchase_wei: &'a str,
     pub live_until: NaiveDateTime,
     pub request_digest: &'a str,
-}
-
-/// The single-line reserve of the closure pass, kept for the tests and the
-/// mock lanes: no chain, no manager, no lines.
-pub struct NewAuthorization<'a> {
-    pub id: &'a str,
-    pub address: &'a str,
-    pub usd_cents: i64,
-    pub amount_wei: &'a str,
-    pub trade_id: Option<&'a str>,
-    pub contract_address: Option<&'a str>,
-    pub item_id: Option<&'a str>,
-    pub source: Option<&'a str>,
-    pub expires_at: NaiveDateTime,
 }
 
 #[derive(Debug, Clone)]
@@ -149,22 +137,6 @@ pub struct PriorAuthorization {
     pub request_digest: Option<String>,
 }
 
-impl From<ReserveRefusal> for ApiError {
-    fn from(r: ReserveRefusal) -> Self {
-        match r {
-            ReserveRefusal::Insufficient { .. } => {
-                ApiError::payment_required("insufficient credit balance")
-            }
-            ReserveRefusal::TooManyLive { .. } => ApiError::conflict(
-                "Too many purchases in progress. Complete or cancel them before starting another one.",
-            ),
-            ReserveRefusal::OperationReused => ApiError::conflict(
-                "This purchase was already authorized for other items. Start a new purchase.",
-            ),
-        }
-    }
-}
-
 /// What a wallet can still pledge: the balance at the peg minus its live pledges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spendable {
@@ -183,100 +155,6 @@ impl Spendable {
 pub const LIVE_STATUSES: &str = "('authorized', 'retired')";
 
 impl Credits {
-    pub async fn reserve_authorization(
-        &self,
-        a: &NewAuthorization<'_>,
-        idempotency_key: &str,
-    ) -> Result<ReserveOutcome, ApiError> {
-        self.reserve_single(a, a.amount_wei, idempotency_key).await
-    }
-
-    /// [`Self::reserve_authorization`] with the MANA amount [`pledge_wei`]
-    /// derives from `a.usd_cents` at `mana_usd`; also returns the rate in wei-per-MANA.
-    pub async fn reserve_authorization_priced(
-        &self,
-        a: &NewAuthorization<'_>,
-        mana_usd: &str,
-        idempotency_key: &str,
-    ) -> Result<(ReserveOutcome, String), ApiError> {
-        let rate = ManaUsdRate::parse_usd_per_mana(mana_usd).ok_or_else(|| {
-            ApiError::Internal(format!(
-                "oracle rate {mana_usd:?} is not a positive decimal"
-            ))
-        })?;
-        let wei = pledge_wei(UsdCents::new(a.usd_cents), rate).ok_or_else(|| {
-            ApiError::Internal(format!("no MANA value for {} cents", a.usd_cents))
-        })?;
-        let outcome = self
-            .reserve_single(a, &wei.get().to_string(), idempotency_key)
-            .await?;
-        Ok((outcome, rate.rate().to_string()))
-    }
-
-    async fn reserve_single(
-        &self,
-        a: &NewAuthorization<'_>,
-        amount_wei: &str,
-        idempotency_key: &str,
-    ) -> Result<ReserveOutcome, ApiError> {
-        let group = NewGroup {
-            id: a.id,
-            address: a.address,
-            chain_id: 0,
-            contract: "",
-            credit_hash: "",
-            quoted_cents: a.usd_cents,
-            charged_cents: a.usd_cents,
-            amount_wei,
-            oracle_rate: "",
-            oracle_decimals: 0,
-            source: a.source,
-            expires_at: a.expires_at,
-            lines: &[],
-        };
-        self.reserve_group(
-            &group,
-            idempotency_key,
-            None,
-            LegacyColumns {
-                trade_id: a.trade_id,
-                contract_address: a.contract_address,
-                item_id: a.item_id,
-            },
-            None,
-        )
-        .await?
-        .map_err(ApiError::from)
-    }
-
-    /// Reserves ONE credit for the group: BEGIN; lock the wallet row (the
-    /// budget is `available` in cents at the peg, flooring); then, in that
-    /// snapshot, the idempotency probe, the outstanding pledged sum, the
-    /// live-credit count and the conditional INSERT as one statement; the
-    /// lines follow in the same transaction. `Ok(Err(refusal))` is a refusal
-    /// with the figures the wire answers.
-    pub async fn reserve_credit_group(
-        &self,
-        g: &NewGroup<'_>,
-        idempotency_key: &str,
-        request_digest: Option<&str>,
-        reuse: Option<&PledgeReuse<'_>>,
-    ) -> Result<Result<ReserveOutcome, ReserveRefusal>, ApiError> {
-        let first = g.lines.first();
-        self.reserve_group(
-            g,
-            idempotency_key,
-            request_digest,
-            LegacyColumns {
-                trade_id: first.and_then(|l| l.trade_id.as_deref()),
-                contract_address: first.and_then(|l| l.contract_address.as_deref()),
-                item_id: first.and_then(|l| l.item_id.as_deref()),
-            },
-            reuse,
-        )
-        .await
-    }
-
     /// What [`Self::reserve_credit_group`] would refuse for `address` asking
     /// `charged_cents`, read without a lock: lets a caller refuse before
     /// paying for an external read (the marketplace feed). The reservation
@@ -311,14 +189,21 @@ impl Credits {
         })
     }
 
-    async fn reserve_group(
+    /// Reserves ONE credit for the group: BEGIN; lock the wallet row (the
+    /// budget is `available` in cents at the peg, flooring); then, in that
+    /// snapshot, the idempotency probe, the outstanding pledged sum, the
+    /// live-credit count and the conditional INSERT as one statement; the
+    /// lines follow in the same transaction. `Ok(Err(refusal))` is a refusal
+    /// with the figures the wire answers. A new credit for a flagged asset
+    /// (`market::moderation`) is a 403; one already reserved replays.
+    pub async fn reserve_credit_group(
         &self,
         g: &NewGroup<'_>,
         idempotency_key: &str,
         request_digest: Option<&str>,
-        legacy: LegacyColumns<'_>,
         reuse: Option<&PledgeReuse<'_>>,
     ) -> Result<Result<ReserveOutcome, ReserveRefusal>, ApiError> {
+        let first = g.lines.first();
         let mut tx = self.pool.begin().await?;
 
         let wallet = sqlx::query(
@@ -364,10 +249,11 @@ impl Credits {
                  INSERT INTO credits.authorizations \
                      (id, address, usd_cents, amount_wei, trade_id, contract_address, item_id, source, status, \
                       expires_at, idempotency_key, chain_id, contract, credit_hash, quoted_cents, oracle_rate, oracle_decimals, \
-                      request_digest, signature_withheld) \
+                      request_digest, signature_withheld, purchase_wei) \
                  SELECT $1::text, $2::text, $3::bigint, $4::numeric, $5::text, $6::text, $7::text, $8::text, 'authorized', \
                         $9::timestamp, $10::text, NULLIF($12::bigint, 0), NULLIF($13::text, ''), NULLIF($14::text, ''), \
-                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean \
+                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text, $20::boolean, \
+                        $21::numeric \
                  FROM live l \
                  WHERE NOT EXISTS (SELECT 1 FROM prior) AND $3::bigint <= $11::bigint - l.held AND l.n < $18::bigint \
                  RETURNING id \
@@ -381,9 +267,9 @@ impl Credits {
         .bind(g.address)
         .bind(g.charged_cents)
         .bind(g.amount_wei)
-        .bind(legacy.trade_id)
-        .bind(legacy.contract_address)
-        .bind(legacy.item_id)
+        .bind(first.and_then(|l| l.trade_id.as_deref()))
+        .bind(first.and_then(|l| l.contract_address.as_deref()))
+        .bind(first.and_then(|l| l.item_id.as_deref()))
         .bind(g.source)
         .bind(g.expires_at)
         .bind(idempotency_key)
@@ -397,6 +283,7 @@ impl Credits {
         .bind(MAX_LIVE_CREDITS_PER_WALLET)
         .bind(request_digest)
         .bind(withholds_signature(g.lines))
+        .bind(g.purchase_wei)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -432,6 +319,13 @@ impl Credits {
                     required_cents: g.charged_cents,
                 }
             }));
+        }
+        if let Err(refusal) = moderation::refuse(&mut tx, g.assets.iter().copied()).await {
+            tx.rollback().await?;
+            return Err(match refusal {
+                moderation::Refusal::Flagged => ApiError::forbidden(refusal.to_string()),
+                moderation::Refusal::Unchecked(error) => error.into(),
+            });
         }
         for (position, line) in (0i32..).zip(g.lines.iter()) {
             sqlx::query(
@@ -551,12 +445,16 @@ impl Credits {
             metrics::pledges(Pledge::Retired, 1);
             return Ok(None);
         }
+        // A row without a share keeps none: its first use settles at the charge.
         let bound = sqlx::query(
-            "UPDATE credits.authorizations SET request_digest = $2 \
+            "UPDATE credits.authorizations SET request_digest = $2, \
+                    purchase_wei = CASE WHEN purchase_wei IS NULL THEN NULL \
+                                        ELSE GREATEST(purchase_wei, LEAST(amount_wei, $3::numeric)) END \
              WHERE id = $1 AND status = 'authorized' AND submitted_tx_hash IS NULL",
         )
         .bind(&id)
         .bind(reuse.request_digest)
+        .bind(reuse.purchase_wei)
         .execute(&mut **tx)
         .await?
         .rows_affected();
@@ -624,27 +522,6 @@ impl Credits {
         Ok(statuses.len() as u64)
     }
 
-    pub async fn insert_authorization(&self, a: &NewAuthorization<'_>) -> Result<(), ApiError> {
-        sqlx::query(
-            "INSERT INTO credits.authorizations \
-                 (id, address, usd_cents, amount_wei, trade_id, contract_address, item_id, source, status, expires_at, quoted_cents) \
-             VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, 'authorized', $9, $3)",
-        )
-        .bind(a.id)
-        .bind(a.address)
-        .bind(a.usd_cents)
-        .bind(a.amount_wei)
-        .bind(a.trade_id)
-        .bind(a.contract_address)
-        .bind(a.item_id)
-        .bind(a.source)
-        .bind(a.expires_at)
-        .execute(&self.pool)
-        .await?;
-        metrics::pledges(Pledge::Authorized, 1);
-        Ok(())
-    }
-
     /// The client cancelled: the signer's `authorized` rows among `salts`
     /// become `retired`, and keep counting until the sweep releases them; the
     /// answer names when that is at the earliest. A row whose signature was
@@ -685,12 +562,6 @@ impl Credits {
             ids: rows.iter().map(|r| r.get("id")).collect(),
             latest_expiry: latest,
         })
-    }
-
-    /// The closure pass's name for [`Self::retire_intents`]: the count.
-    pub async fn release_intents(&self, salts: &[String], address: &str) -> Result<u64, ApiError> {
-        let retired = self.retire_intents(salts, address).await?.retired;
-        Ok(u64::try_from(retired).unwrap_or(0))
     }
 
     /// Stamps the transaction the caller reported submitting `salts` in, on
@@ -759,12 +630,6 @@ impl Credits {
     }
 }
 
-struct LegacyColumns<'a> {
-    trade_id: Option<&'a str>,
-    contract_address: Option<&'a str>,
-    item_id: Option<&'a str>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retired {
     /// Rows the cancel took, retired or released.
@@ -787,9 +652,15 @@ pub fn withholds_signature(lines: &[GroupLine]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{ManaUsdRate, ManaWei};
 
     fn wei(text: &str) -> ManaWei {
         ManaWei::new(alloy_primitives::U256::from_str_radix(text, 10).unwrap())
+    }
+
+    /// The MANA of `cents` at `rate`, with no buffer.
+    fn unbuffered(cents: UsdCents, rate: ManaUsdRate) -> Option<ManaWei> {
+        ManaWei::from_usd_cents(cents, rate.rate(), rate.decimals(), 0)
     }
 
     #[test]
@@ -798,30 +669,30 @@ mod tests {
         let budget = UsdCents::from_credits(50).unwrap();
         assert_eq!(budget, UsdCents::new(500), "50 credits at ten cents");
         assert_eq!(
-            pledge_wei(budget, rate),
+            unbuffered(budget, rate),
             Some(wei("20000000000000000000")),
             "500 cents at 0.25 USD/MANA is 20 MANA"
         );
         assert_eq!(
-            pledge_wei(UsdCents::new(5_000), rate),
+            unbuffered(UsdCents::new(5_000), rate),
             Some(wei("200000000000000000000")),
             "the old 100-cent peg signed 200 MANA for the same pack"
         );
         assert_ne!(
-            pledge_wei(budget, rate),
-            pledge_wei(UsdCents::new(5_000), rate)
+            unbuffered(budget, rate),
+            unbuffered(UsdCents::new(5_000), rate)
         );
     }
 
     #[test]
-    fn pledge_wei_is_the_integer_oracle_path() {
+    fn the_mana_of_a_price_is_the_integer_oracle_path() {
         let rate = ManaUsdRate::parse_usd_per_mana("0.30").unwrap();
         assert_eq!(
             rate.rate(),
             alloy_primitives::U256::from(300_000_000_000_000_000u64)
         );
         assert_eq!(rate.decimals(), 18);
-        let base = pledge_wei(UsdCents::new(200), rate).unwrap();
+        let base = unbuffered(UsdCents::new(200), rate).unwrap();
         assert_eq!(
             base,
             wei("6666666666666666666"),
@@ -832,7 +703,7 @@ mod tests {
             Some(wei("6799999999999999999")),
             "the rounding-vectors.json case at buffer 200"
         );
-        assert_eq!(pledge_wei(UsdCents::new(0), rate), None);
+        assert_eq!(unbuffered(UsdCents::new(0), rate), None);
         assert_eq!(ManaUsdRate::parse_usd_per_mana("0"), None);
         assert_eq!(ManaUsdRate::parse_usd_per_mana("0.5x"), None);
         assert_eq!(
@@ -852,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn spendable_never_goes_negative_and_refusals_map_to_their_statuses() {
+    fn spendable_never_goes_negative() {
         assert_eq!(
             Spendable {
                 balance_cents: 500,
@@ -871,16 +742,5 @@ mod tests {
             .spendable_cents(),
             300
         );
-        assert!(matches!(
-            ApiError::from(ReserveRefusal::Insufficient {
-                balance_cents: 1,
-                required_cents: 2
-            }),
-            ApiError::PaymentRequired(_)
-        ));
-        assert!(matches!(
-            ApiError::from(ReserveRefusal::TooManyLive { balance_cents: 1 }),
-            ApiError::Conflict(_)
-        ));
     }
 }

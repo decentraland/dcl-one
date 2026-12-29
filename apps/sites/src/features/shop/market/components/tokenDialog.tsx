@@ -2,7 +2,7 @@
 // cancelling one's own offer): the purchase modal's row for it, why this account can't act on it now, the profile an address
 // has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
+import { Alert, CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
@@ -13,7 +13,7 @@ import { chainLabel, type ChainId } from "@shop/model/chain";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
-import { useShopProvider } from "./kit";
+import { useNoSigner, useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
 import styles from "./tokenDialog.module.css";
 
@@ -86,7 +86,8 @@ export function CancelRejectedText({ token }: { token: Pick<DialogAsset, "catego
   return <>The network rejected it. <TokenNameText token={token} /> may have been sold or taken off sale already.</>;
 }
 
-export type Block = { text: ReactNode; action?: ReactNode; closeLabel?: "Close" };
+/** `title`: the dialog's own meanwhile, in place of what it was opened for. */
+export type Block = { title?: string; text: ReactNode; /** It only says how something ended: nothing to beware of. */ informs?: boolean; /** It takes the place of a screen in use, by itself: read out at once. */ interrupts?: boolean; action?: ReactNode; closeLabel?: "Close" };
 
 /**
  * Why this account's wallet can't sign for `what` now, and what would let it; null when it can. `managed`: a web2 account's
@@ -95,6 +96,7 @@ export type Block = { text: ReactNode; action?: ReactNode; closeLabel?: "Close" 
 export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; managed: boolean; sendsOn: ChainId | null }): Block | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
+  const { signsIn, action } = useNoSigner(managed);
   const { host } = wallet;
   if (!wallet.account)
     return {
@@ -107,10 +109,10 @@ export function useSignerBlock({ what, managed, sendsOn }: { what: ReactNode; ma
     };
   if (!provider)
     return {
-      text: <>{what} needs a web3 wallet.</>,
-      action: host?.onConnectWallet ? (
-        <DialogButton variant="primary" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
+      text: signsIn ? <>Sign in again to continue.</> : <>{what} needs a web3 wallet.</>,
+      action: action ? (
+        <DialogButton variant="primary" onClick={action.run}>
+          {action.label}
         </DialogButton>
       ) : undefined,
     };
@@ -144,7 +146,7 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   return (
     <DialogBody testId={testId}>
       {asset}
-      <DialogWarning>{block.text}</DialogWarning>
+      {block.informs ? <Alert tone="info">{block.text}</Alert> : <DialogWarning alert={block.interrupts}>{block.text}</DialogWarning>}
       <DialogCtas stack>
         <DialogButton variant="secondary" onClick={onClose}>
           {block.closeLabel ?? (block.action ? "Cancel" : "Close")}

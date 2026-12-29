@@ -67,7 +67,6 @@ export function ProfileCreationsScreen({ profile, own }: ProfileCreationsScreenP
   const creator: ShopCardCreator = {
     name: displayName(profile),
     picture: profile.avatarUrl || undefined,
-    color: profile.nameColor,
   };
 
   const { filters, panel } = useCategoryTabs(copy.creationsShown, categoryTabs(copy), category, setCategory);

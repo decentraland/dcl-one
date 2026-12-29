@@ -384,11 +384,13 @@ describe('welcome page', () => {
   })
 
   it.each([
-    { native: false, accepted: true },
-    { native: false, accepted: false },
-    { native: true, accepted: true },
-    { native: true, accepted: false }
-  ])('keeps an unentered World link through sign-out (native $native, terms accepted $accepted)', async ({ native, accepted }) => {
+    { native: false, accepted: true, banned: false },
+    { native: false, accepted: false, banned: false },
+    { native: true, accepted: true, banned: false },
+    { native: true, accepted: false, banned: false },
+    { native: true, accepted: true, banned: true },
+    { native: false, accepted: true, banned: true }
+  ])('keeps an unentered World link through sign-out (native $native, terms accepted $accepted, banned $banned)', async ({ native, accepted, banned }) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
     await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
       const driver = native ? manual() : new LaunchRecordingDriver(accepted)
@@ -396,6 +398,12 @@ describe('welcome page', () => {
       await signIn(h)
       driver.emit({ kind: 'welcome', terms: !accepted, newProfile: !accepted })
       await waitFor(() => expect(h.session().phase).toBe(accepted ? 'entering' : 'welcome'))
+      if (banned) {
+        driver.emit({ kind: 'platformBan', ban: { banned: true, reason: '', customMessage: null, expiresAt: null } })
+        driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+        driver.emit({ kind: 'event', name: 'playerReady' })
+        await waitFor(() => expect(h.session().platformBan.notice).not.toBeNull())
+      }
       act(() => h.session().logout())
       await waitFor(() => expect(h.session().phase).toBe('login'))
       driver.clearSent()

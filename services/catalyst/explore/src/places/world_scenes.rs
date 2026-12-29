@@ -139,7 +139,9 @@ impl PlacesComponent {
     /// Candidate keys are selected before joining deployments and validating
     /// parcels. UUID probes use the identity primary key; favorites use the
     /// signed viewer's membership keys. Named place lookups use the world
-    /// key before applying the scene and parent visibility checks.
+    /// key before applying the scene and parent visibility checks. The same
+    /// keys restrict the catalogue leg: the list reads `scene_catalogue`
+    /// twice, so PostgreSQL stores every row of it first.
     pub(super) fn scene_list_source(
         &self,
         f: &super::PlaceListFilters,
@@ -177,12 +179,16 @@ impl PlacesComponent {
                     .collect(),
             ));
             predicates.push(format!("p.identity = ANY(${}::uuid[])", binds.len()));
+            // Every requested id, in the spelling the page filter compares.
+            binds.push(Bind::TextArray(f.ids.clone()));
+            catalogue.push_str(&format!(" AND id = ANY(${})", binds.len()));
         }
         if f.viewer_favorites_only {
             binds.push(Bind::Text(
                 f.viewer.clone().unwrap_or_default().to_lowercase(),
             ));
             predicates.push(format!("p.identity = ANY(ARRAY(SELECT CASE WHEN pg_input_is_valid(uf.entity_id, 'uuid') THEN uf.entity_id::uuid END FROM explore.user_favorites uf WHERE uf.\"user\" = ${}))", binds.len()));
+            catalogue.push_str(&format!(" AND id = ANY(ARRAY(SELECT uf.entity_id FROM explore.user_favorites uf WHERE uf.\"user\" = ${}))", binds.len()));
         }
         let rows = typed_scene_rows(&format!(
             "{} AND {}",
@@ -319,7 +325,7 @@ impl PlacesComponent {
         let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM worlds.worlds w LEFT JOIN explore.place_moderation m ON m.place_id = w.name WHERE w.name = $1 AND w.blocked_since IS NULL AND w.show_in_places AND NOT COALESCE(m.disabled, false) AND {PARENT_VISIBILITY} AND (w.mirror_source IS NULL OR {copied_world_parent}))"
         ))).bind(&world).fetch_one(&self.pool).await?;
-        if exists {
+        if exists && !self.refused_worlds().await?.contains(&world) {
             Ok(())
         } else {
             Err(ApiError::not_found(format!("Not found world \"{world}\"")))
@@ -496,6 +502,158 @@ mod tests {
             .await
             .unwrap();
         (admin, pool, database)
+    }
+
+    /// A rule for World names that refuses the ones it holds.
+    struct Refuses(parking_lot::Mutex<Vec<&'static str>>);
+
+    impl super::super::world_names::WorldNames for Refuses {
+        fn refused(&self, mut names: Vec<String>) -> futures::future::BoxFuture<'_, Vec<String>> {
+            names.retain(|name| self.0.lock().contains(&name.as_str()));
+            Box::pin(std::future::ready(names))
+        }
+    }
+
+    /// The lists, the search and a World's own pages leave the World out while
+    /// its name is refused, and answer as before once it is allowed again.
+    #[tokio::test]
+    async fn a_world_is_shown_only_while_its_name_is_allowed() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let raw = |world: &str| json!({"world": true, "world_name": world, "owner": "0xaa", "image": "https://content.example/a.png", "positions": ["0,0"]});
+        let mut scenes = Vec::new();
+        for world in ["harbour.dcl.eth", "meadow.dcl.eth"] {
+            sqlx::query("INSERT INTO worlds.worlds (name, categories) VALUES ($1, '{game}')")
+                .bind(world)
+                .execute(&pool)
+                .await
+                .unwrap();
+            scenes.push(deploy(&pool, world, world, &["0,0"]).await);
+            sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw) VALUES ($1, $1, true, '0,0', 'Lantern', $2)")
+                .bind(world).bind(raw(world)).execute(&pool).await.unwrap();
+        }
+        // A World this node knows by its catalogue row alone.
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, categories, raw) VALUES ('copied.dcl.eth', '0,0', 'Lantern', '{game}', $1)")
+            .bind(raw("Copied.dcl.eth")).execute(&pool).await.unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let names = Arc::new(Refuses(Default::default()));
+        state.places.set_world_names(names.clone());
+        let app = crate::router(state.clone());
+        let [harbour, meadow] = [&scenes[0], &scenes[1]];
+        // Each list with its total, and how many of it stay.
+        let lists = [
+            ("/api/worlds".to_string(), 3, 1),
+            ("/api/worlds?search=lantern".to_string(), 3, 1),
+            ("/api/destinations".to_string(), 3, 1),
+            ("/api/destinations?search=lantern".to_string(), 3, 1),
+            ("/v1/destinations".to_string(), 3, 1),
+            ("/api/worlds?names=harbour.dcl.eth".to_string(), 1, 0),
+            ("/api/places?names=harbour.dcl.eth".to_string(), 1, 0),
+            ("/api/places?names=meadow.dcl.eth".to_string(), 1, 1),
+            ("/api/worlds?offset=5".to_string(), 3, 1),
+        ];
+        let pages = [
+            ("/api/worlds/harbour.dcl.eth".to_string(), false),
+            ("/api/worlds/harbour.dcl.eth/scenes".to_string(), false),
+            (format!("/api/places/{harbour}"), false),
+            (format!("/v1/destinations/{harbour}"), false),
+            ("/v1/destinations/copied.dcl.eth".to_string(), false),
+            ("/api/worlds/meadow.dcl.eth".to_string(), true),
+            ("/api/worlds/meadow.dcl.eth/scenes".to_string(), true),
+            (format!("/api/places/{meadow}"), true),
+        ];
+        let read = async || {
+            let mut totals = Vec::new();
+            for (url, ..) in &lists {
+                totals.push(get(&app, url).await);
+            }
+            let mut shown = Vec::new();
+            for (url, _) in &pages {
+                shown.push(get(&app, url).await);
+            }
+            let listed = state.places.world_names().await.unwrap();
+            let status = state.places.find_by_ids_status(&scenes).await.unwrap();
+            let status: Vec<bool> = status.iter().map(|scene| scene.disabled).collect();
+            (totals, shown, listed, status)
+        };
+        use super::super::world_names::{REFUSED_WORLDS_MAX_AGE, REFUSED_WORLDS_TTL};
+        let known = &state.places.refused.known;
+        // The last answer stands while the rule is asked again.
+        let ask_again = async |refused: Vec<&'static str>| {
+            let last = state.places.refused_worlds().await.unwrap();
+            let count = refused.len();
+            *names.0.lock() = refused;
+            known.backdate(&(), REFUSED_WORLDS_TTL);
+            assert_eq!(state.places.refused_worlds().await.unwrap(), last);
+            let asked = async {
+                while state.places.refused_worlds().await.unwrap().len() != count {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), asked)
+                .await
+                .expect("the rule is asked again");
+        };
+
+        let before = read().await;
+        for ((url, total, _), (_, body)) in lists.iter().zip(&before.0) {
+            assert_eq!(body["total"], *total, "{url}: {body}");
+        }
+        for ((url, _), (status, body)) in pages.iter().zip(&before.1) {
+            assert_eq!(*status, StatusCode::OK, "{url}: {body}");
+        }
+        assert_eq!(before.2.len(), 3);
+
+        ask_again(vec!["harbour.dcl.eth", "copied.dcl.eth"]).await;
+        let (totals, shown, listed, _) = read().await;
+        for ((url, _, total), (_, body)) in lists.iter().zip(&totals) {
+            assert_eq!(body["total"], *total, "{url}: {body}");
+        }
+        for ((url, stays), (status, body)) in pages.iter().zip(&shown) {
+            let expected = if *stays {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            assert_eq!(*status, expected, "{url}: {body}");
+        }
+        assert_eq!(listed, ["meadow.dcl.eth"]);
+        let disabled = async |id: &String| {
+            let ids = std::slice::from_ref(id);
+            state.places.find_by_ids_status(ids).await.unwrap()[0].disabled
+        };
+        assert_eq!(
+            (disabled(harbour).await, disabled(meadow).await),
+            (true, false)
+        );
+        let categories = async || {
+            let mut counts = Vec::new();
+            for place in [harbour, meadow, "copied.dcl.eth"] {
+                let found = state.places.categories_for_place(place).await;
+                counts.push(found.unwrap().len());
+            }
+            counts
+        };
+        assert_eq!(categories().await, [0, 1, 0]);
+
+        ask_again(vec![]).await;
+        assert_eq!(read().await, before);
+        assert_eq!(categories().await, [1, 1, 1]);
+
+        // After a quiet minute the first request waits for the answer.
+        *names.0.lock() = vec!["harbour.dcl.eth"];
+        known.backdate(&(), REFUSED_WORLDS_MAX_AGE);
+        let refused = state.places.refused_worlds().await.unwrap();
+        assert_eq!(*refused, ["harbour.dcl.eth"]);
+        // When it cannot be read, the last one stands.
+        known.backdate(&(), REFUSED_WORLDS_MAX_AGE);
+        pool.close().await;
+        assert_eq!(state.places.refused_worlds().await.unwrap(), refused);
     }
 
     #[tokio::test]
@@ -1231,6 +1389,134 @@ mod tests {
             .unwrap();
         admin.close().await;
     }
+
+    /// The rows of the stored catalogue a page of `filters` reads.
+    async fn stored_rows(
+        pool: &PgPool,
+        places: &super::super::PlacesComponent,
+        filters: &super::super::PlaceListFilters,
+    ) -> f64 {
+        fn stored(node: &Value) -> Option<f64> {
+            if node["Subplan Name"] == "CTE scene_catalogue" {
+                return node["Actual Rows"].as_f64();
+            }
+            node["Plans"].as_array()?.iter().find_map(stored)
+        }
+        let (filters, scenes) = places
+            .normalized_scene_filters(filters)
+            .await
+            .unwrap()
+            .unwrap();
+        let source = places.scene_list_source(&filters, &scenes);
+        let (sql, binds, live) = super::super::list_sql_from(&filters, true, source);
+        assert!(live.is_empty());
+        let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(explain));
+        for bind in &binds {
+            query = super::super::query::bind_param(query, bind);
+        }
+        if let Some(viewer) = &filters.viewer {
+            query = query.bind(viewer);
+        }
+        let row = query
+            .bind(filters.limit)
+            .bind(filters.offset)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let plan: Value = sqlx::Row::get(&row, 0);
+        stored(&plan[0]["Plan"]).unwrap_or_else(|| panic!("no stored catalogue: {plan}"))
+    }
+
+    #[tokio::test]
+    async fn a_list_of_favorites_or_ids_stores_only_the_rows_it_names() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let world = "favorites.dcl.eth";
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+            .bind(world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let scene = deploy(&pool, world, "scene", &["0,0"]).await;
+        sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, raw) VALUES ($1, $1, true, '0,0', '{}')")
+            .bind(world).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO explore.place (id, base_position, raw) SELECT 'place-' || i, i || ',0', '{\"sdk\": \"7\"}' FROM generate_series(1, 40) i")
+            .execute(&pool).await.unwrap();
+        let viewer = "0x0000000000000000000000000000000000000001";
+        sqlx::query("INSERT INTO explore.user_favorites (\"user\", entity_id) SELECT $1, unnest($2::text[])")
+            .bind(viewer)
+            .bind(["place-1", "place-2", world, &scene, "gone"])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let places =
+            super::super::PlacesComponent::new(pool.clone(), "https://content.example", None);
+        let list = |favorites: bool, ids: &[&str]| super::super::PlaceListFilters {
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+            viewer: Some(viewer.into()),
+            viewer_favorites_only: favorites,
+            destinations_mode: true,
+            limit: 10,
+            ..Default::default()
+        };
+        let uppercase = scene.to_uppercase();
+        for (label, filters, mut expected) in [
+            (
+                "favorites",
+                list(true, &[]),
+                vec!["place-1", "place-2", world, &scene],
+            ),
+            (
+                "ids",
+                list(false, &["place-3", &uppercase, "unknown"]),
+                vec!["place-3", &scene],
+            ),
+            (
+                "ids among the favorites",
+                list(true, &["place-1", "place-3", &scene]),
+                vec!["place-1", &scene],
+            ),
+            (
+                "SDK 7 favorites",
+                super::super::PlaceListFilters {
+                    sdk: Some("7".into()),
+                    ..list(true, &[])
+                },
+                vec!["place-1", "place-2"],
+            ),
+            (
+                "favorites of a named world",
+                super::super::PlaceListFilters {
+                    names: vec![world.into()],
+                    destinations_mode: false,
+                    places_table: true,
+                    ..list(true, &[])
+                },
+                vec![&scene],
+            ),
+        ] {
+            let (rows, total) = places.list_page(&filters).await.unwrap();
+            let mut served: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+            served.sort_unstable();
+            expected.sort_unstable();
+            let count = i64::try_from(expected.len()).unwrap();
+            assert_eq!(served, expected, "{label}");
+            assert_eq!(total, count, "{label}");
+            // A page past the end takes its total from the count alone.
+            let past = super::super::PlaceListFilters {
+                offset: 10,
+                ..filters.clone()
+            };
+            let (rows, total) = places.list_page(&past).await.unwrap();
+            assert!(rows.is_empty(), "{label}");
+            assert_eq!(total, count, "{label}");
+            let stored = stored_rows(&pool, &places, &filters).await;
+            assert!(stored <= 4.0, "{label}: {stored} rows stored");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "disposable 10,000-scene EXPLAIN measurement; run explicitly with --ignored --nocapture"]
     async fn scene_candidate_query_profile() {

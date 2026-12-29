@@ -345,7 +345,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // Everything else IS a crash → the full-screen CrashModal (narrowed so it never sees a dialog source).
   const crash =
     session.fatalError != null && !isDialogSource(session.fatalError.source)
-      ? { message: session.fatalError.message, source: session.fatalError.source }
+      ? { ...session.fatalError, source: session.fatalError.source }
       : null
 
   // Scene permission prompts (e.g. ChangeRealm), one at a time, opened through the popup layer. Escape
@@ -596,7 +596,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address, 'friends_panel')} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
-            <ProfilePanel profile={session.profile} />
+            <ProfilePanel profile={session.profile} onOpenLink={(url) => void confirmOpenLink(url, session.openExternalUrl)} />
           </SurfaceBoundary>
           {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
           {(chrome || session.lobbyPage.open) && (

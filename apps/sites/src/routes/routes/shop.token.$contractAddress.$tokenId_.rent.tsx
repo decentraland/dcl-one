@@ -2,6 +2,7 @@ import { useParams } from "react-router";
 
 import Page from "@/features/shop/land/RentPage";
 import { MarketplaceGate } from "@/features/shop/market/MarketplaceGate";
+import { ReportedGate } from "@/features/shop/market/ReportedGate";
 
 import { shopLoader } from "../shop/loader.server";
 import { ShopPage, shopClientLoader, shopHeaders, shopMeta } from "../shop/page";
@@ -17,9 +18,11 @@ export default function ShopTokenRentRoute() {
   const { contractAddress = "", tokenId = "" } = useParams();
   return (
     <ShopPage>
-      <MarketplaceGate audience="web3">
-        {/* Another LAND's rental starts with a page of its own: nothing chosen or sent for one carries over to the next. */}
-        <Page key={`${contractAddress.toLowerCase()}/${tokenId}`} />
+      <MarketplaceGate audience="web3" ethereumByEmail>
+        <ReportedGate>
+          {/* Another LAND's rental starts with a page of its own: nothing chosen or sent for one carries over to the next. */}
+          <Page key={`${contractAddress.toLowerCase()}/${tokenId}`} />
+        </ReportedGate>
       </MarketplaceGate>
     </ShopPage>
   );

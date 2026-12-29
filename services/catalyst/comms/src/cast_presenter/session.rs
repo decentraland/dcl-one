@@ -4,8 +4,9 @@
 //! stop, and the idle deadline (a session with no audience for
 //! 5 minutes stops; other bots and the RTMP ingress are no audience).
 //! The presentation manager checks every minute. Here the deadline runs
-//! from the empty-room event, so a brief visit resets the full grace period
-//! and expiry does not wait up to another minute for a poll.
+//! from the empty-room event, so a brief visit resets the full grace period.
+//! Viewers of the Cast link are an audience too: they are in a room of their
+//! own, which is read once a minute while the scene room is empty.
 //!
 //! The bot token is checked here before anything else: signed by this
 //! node's LiveKit key, unexpired, a `presentation-bot:` identity in the room
@@ -73,6 +74,8 @@ use super::wire::{
 use super::worker::{self, Reply, Request};
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How often a presentation whose scene room is empty looks for Cast link viewers.
+pub(super) const LINK_CHECK: Duration = Duration::from_secs(60);
 const OVERLAY_BROADCAST_INTERVAL: Duration = Duration::from_millis(250);
 /// Time allowed for one worker, including input, output and exit.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -615,6 +618,21 @@ impl Presenter {
         }
     }
 
+    /// Whether somebody watches the bot of `seat` through its Cast link; `None` when the
+    /// gatekeeper cannot say.
+    async fn has_link_viewers(&self, seat: &Seat) -> Option<bool> {
+        let Some(rooms) = self.room_service.get() else {
+            return Some(false);
+        };
+        rooms
+            .has_link_viewers(&seat.identity)
+            .await
+            .inspect_err(
+                |e| tracing::warn!(room = %seat.room, "Cast link viewers not checked: {e}"),
+            )
+            .ok()
+    }
+
     /// A permit to read a multipart upload, or 429 when as many uploads as
     /// there are slots are being read. Unlimited when the slots are.
     pub fn upload_permit(&self) -> Result<Option<OwnedSemaphorePermit>, CreateError> {
@@ -900,19 +918,37 @@ impl Presenter {
         );
     }
 
+    /// Stops the presentation after [`IDLE_TIMEOUT`] with nobody in the scene room and nobody
+    /// watching through the Cast link. It waits as long again for a check that gets no answer.
     async fn expire_when_idle(&self, session: &Session) {
         let mut room = session.room.clone();
         let mut stopped = session.announced.subscribe();
+        let (mut watched, mut checked) = (session.started, session.started);
         loop {
             let empty = room.borrow_and_update().empty_since;
-            let due = empty.map(|since| since.max(session.started) + IDLE_TIMEOUT);
+            let due = empty.map(|since| since.max(watched) + IDLE_TIMEOUT);
+            let next = due.map(|due| {
+                let check = checked + LINK_CHECK;
+                if due > checked { due.min(check) } else { check }
+            });
             tokio::select! {
                 _ = async { let _ = stopped.wait_for(|done| *done).await; } => return,
                 changed = room.changed() => {
                     if changed.is_err() { return; }
                 }
-                _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                    if room.borrow().empty_since == empty {
+                _ = tokio::time::sleep_until(next.unwrap_or_else(tokio::time::Instant::now)), if next.is_some() => {
+                    let viewers = self.has_link_viewers(&session.seat).await;
+                    checked = tokio::time::Instant::now();
+                    let grace = match viewers {
+                        Some(true) => {
+                            // They may leave just before the next check.
+                            watched = checked + LINK_CHECK;
+                            continue;
+                        }
+                        Some(false) => Duration::ZERO,
+                        None => IDLE_TIMEOUT,
+                    };
+                    if due.is_some_and(|due| due + grace <= checked) && room.borrow().empty_since == empty {
                         tracing::info!(presentation = %session.id, "idle with no participants, stopping");
                         self.stop(&session.id).await;
                         return;

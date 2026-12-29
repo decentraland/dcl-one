@@ -19,12 +19,6 @@ export function photoLabel(photo: ProfilePhoto, copy: PhotosCopy): string {
   return copy.photoAt(place, formatPhotoDate(photo.dateTime, copy.dateLocale));
 }
 
-/** The share card's line: who took the photo, when the service recorded a name. */
-export function photoDescription(photo: ProfilePhoto): string {
-  const name = photo.author.name.replace(/\s+/g, " ").trim();
-  return name ? `A photo taken by ${name} in Decentraland.` : "A photo taken in Decentraland.";
-}
-
 export function downloadName(photo: ProfilePhoto, imageType: string): string {
   const name =
     photo.author.name
