@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
+import { groupSent } from "@shop/cart/machine";
 import { removeSentToken } from "@shop/cart/sentToken";
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -182,8 +183,7 @@ function clearWhenSent(cart: CartStore, buyerCart: CartStore, buyer: string | nu
   watched.add(cart);
   const token = { chainId: asset.chainId, contractAddress: asset.contract, tokenId: asset.token.tokenId };
   cart.subscribe(() => {
-    const sent = cart.getSnapshot().checkout?.groups.some((g) => g.status === "pending" || g.status === "confirmed" || (g.status === "submitted" && g.txHash !== null));
-    if (sent) removeSentToken(buyerCart, buyer, token);
+    if (cart.getSnapshot().checkout?.groups.some(groupSent)) removeSentToken(buyerCart, buyer, token);
   });
 }
 

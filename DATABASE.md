@@ -9512,6 +9512,30 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
     (`neighbours::weighted_neighbours_of`).
   - Equal scores keep the order of the `contract-itemId` ids, then the
     network.
+  - The personal shortlist holds up to three times the requested count of
+    eligible listings for the diversity pass. The weighted query scores at
+    most 270 seeds (200 held, 20 saved, 30 equipped, 20 requested) with 50
+    neighbours each. It keeps the strongest seed with each result.
+  - The first query limits its output to three times the page size (36 for
+    a page of 12). When the eligible items fill the page, the diversity pass
+    uses just those matches. If the page is short and the limit could have
+    hidden more neighbours, a second score query excludes the checked keys
+    by network and returns a bounded tail in order. Only eligible
+    items count toward the expanded shortlist.
+  - One personal pass checks at most 676 keys in three lookups. The second
+    checks up to 128 and the third up to 512 within that total. The reader
+    starts no further listing lookup 250 ms after it begins widening.
+    A statement already running keeps its normal timeout. All lookups use
+    the same catalogue snapshot, clock and conversion rate. Each key gets
+    one listing check per pass. The reader takes qualifying keys in score
+    order before applying the diversity rules. A failed batch fails the
+    read. A budget stop keeps the matches found so far and can leave
+    lower-scored available items out.
+  - A full personal page skips the sales floor. With fewer than four personal
+    rows only the floor can answer. When that floor needs a remote sales
+    signal, the reader releases the snapshot before that call and rebuilds
+    the personal page on the new snapshot. This puts a ceiling of two
+    personal passes on one request.
 
 Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
@@ -13335,10 +13359,18 @@ second scan of the token index per item. Each open Polygon order adds one
 index entry until its status changes or the row is deleted. On existing
 databases the object pass builds it concurrently after the migration
 transaction commits (`schema_migrate::CONCURRENT_INDEXES`).
-The rank uses the later of the first off-chain mint listing
-and the item's first listing for `newest`, and the item's sale time for
-`recently_sold`. The reader counts all qualifying items before pagination
-and fetches complete legacy listing values for the page keys.
+The reader counts all qualifying items before pagination and fetches
+complete legacy listing values for the page keys. The `recently_sold`
+rank uses the item's sale time.
+
+For v2 `newest` searches with an item ID list, the order in that list
+takes priority. The next sort key, or the first key for other `newest`
+requests, is the later of the first off-chain mint listing and the item's
+first listing. Ties, including items without either date, use
+`shop.items.created_at` descending, then contract, item ID and network ascending.
+The candidate and final sorts use the same keys so a page boundary
+preserves that order. The on-sale ranking carries
+the creation time from the item row it already reads.
 
 **Legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
@@ -18649,6 +18681,28 @@ The capped total of every open order reads each open order's owner until it
 counts 5,000 open ones; in the synthetic data 98% of the open orders' tokens
 had moved or had no owner row, so it read all 130,050. Production row counts are
 unmeasured.
+
+### Item detail listings
+
+The item page requests up to five resales at a time for one network,
+collection and item. It needs the exact total even for an empty page.
+Each request reads the published order and NFT folds, catalogue and
+trades on one read-only snapshot with a single clock and conversion rate.
+An external order book cannot supply that snapshot.
+
+The classic leg uses the open order reader's predicates, including the
+Polygon token range or the Ethereum NFT's wearable and collection URN.
+Classic identity is order ID plus token ID. The unified leg takes eligible
+secondary trades by trade ID, in the feed's cheapest-first order. A token
+page can exclude that token from the trade leg alone. Distinct orders
+on the same token count separately. The two legs share no listings.
+
+The count and ordered window read the same eligible keys. Price and
+issue sorts compare numeric values, with unknown values last. Ties
+keep trades first and then each source's original price and identifier
+order. A later request can see later publications. A token's own trade
+is read separately by full item key and token ID, with the unified
+listing fields. The five display rows never determine purchase identity.
 
 ## Internal signed request replay workload
 

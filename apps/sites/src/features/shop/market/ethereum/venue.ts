@@ -206,7 +206,7 @@ export function recordRent({ venue, clock }: Pick<EthereumPurchaseIntent, "venue
   return { signer: venue.listing.signer.toLowerCase(), nonces: venue.listing.indexes.map((n) => n.toString()), days: venue.days.toString(), pinnedAt: clock.chain.toString() };
 }
 
-const RENT_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["sold", "listing-ended", "estate-empty", "estate-changed", "already-rented"]);
+const RENT_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["sold", "listing-ended", "estate-empty", "estate-changed", "already-rented", "reserved"]);
 
 const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "too-many-tries", "decentraland-contract", "estate-empty", "estate-changed", "record-moved"]);
 
@@ -356,7 +356,7 @@ function rentVenue(purchase: Extract<EthereumPurchase, { kind: "rent" }>, accoun
   }
 }
 
-/** Some wallets sign with v = 0/1; the Rentals contract wants 27/28. */
+/** The fingerprint a LAND's rent carries: only an Estate has one. */
 const ZERO_WORD = `0x${"00".repeat(32)}` as Hex;
 
 /** A signed trade's venue; null too when its amounts or its token id are no numbers. */
@@ -594,6 +594,9 @@ async function rentState(venue: Extract<EthereumVenue, { kind: "rent" }>, accoun
   const { listing, rentals } = venue;
   const signer = listing.signer.toLowerCase();
   const me = account.toLowerCase();
+  // A listing its lessor made for one account only: the Rentals contract takes it from no other, so it is refused before
+  // anything is paid, the approval included.
+  if (BigInt(listing.target) !== 0n && listing.target.toLowerCase() !== me) return { kind: "ended", cause: "reserved" };
   const rental = (functionName: string, args: readonly unknown[] = []) => at({ address: rentals, abi: RENTALS_ABI, functionName, args });
   const sent = facts.sent;
   const [held, time, owner, sentIndex] = (await Promise.all([
