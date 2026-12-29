@@ -49,6 +49,12 @@ const WEARABLES: readonly string[] = [
   "0xdd9c7bc159dacb19c9f6b9d7e23948c87aa2397f", // XmashUp
 ];
 
+/** The collections an account's tokens are sold from on Ethereum, lowercase: LAND, Estates and the wearables. Not NAMEs. */
+export function soldCollections(chainId: number): readonly string[] {
+  const { land, estate } = landNetwork(chainId);
+  return [land.toLowerCase(), estate.toLowerCase(), ...(chainId === CHAIN.ETHEREUM ? WEARABLES : [])];
+}
+
 /**
  * Whether a token of `contract` may be given away from an account: LAND, an Estate, a NAME or a wearable. A list of what is
  * known, since a wrong answer about the token on screen could name any other one the account holds.

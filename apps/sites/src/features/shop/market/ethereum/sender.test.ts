@@ -1,4 +1,6 @@
 import { decodeFunctionData, encodeFunctionResult, getAbiItem, keccak256, parseAbi, toFunctionSelector, type Hex } from "viem";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WalletError } from "@/data/lib/auth/wallet";
@@ -174,6 +176,15 @@ describe("the Ethereum purchase sender", () => {
     ])("should not sign one that raises %s by less than an eighth", async (_, fees) => {
       await expect(send(fees)).rejects.toMatchObject({ reason: "fee" });
       expect(signer.signed).toEqual([]);
+    });
+
+    it("should hold it to the same over an offer's acceptance that the network lost", async () => {
+      const [lost] = records.read(signer.address);
+      records.write(signer.address, [{ ...lost!, purchase: `${TEST_CHAIN}:action:acceptOffer:${TRADES}:${LAND}:7:0x${"ab".repeat(32)}` }]);
+      await expect(send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_001n })).rejects.toMatchObject({ reason: "fee" });
+      expect(signer.signed).toEqual([]);
+      await send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
+      expect(signer.signed.at(-1)).toMatchObject({ nonce: 4 });
     });
 
     it("should send one that raises both by an eighth, at the same nonce", async () => {
@@ -565,6 +576,45 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).resolves.toMatch(/^0x[0-9a-f]{64}$/);
     });
 
+    it("should not ask the wallet to sign for a token reported as stolen", async () => {
+      const reportedToken = vi.fn(async () => ({ ok: true, data: { reported: true } }));
+      setShopClient({ market: { reportedToken } } as unknown as ShopClient);
+      try {
+        const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
+        const asked = intentFor(signer.address, venue, 5n);
+        const intent = { ...asked, approve: null, fee: { ...asked.fee, gas: { ...asked.fee.gas, approve: null } } };
+        scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        await expect(sender()(signer.address, requestOf(intent, "buy"), confirmIntent(intent), "buy", LIVE)).rejects.toMatchObject({ reason: "simulation", cause: "reported" });
+        expect(reportedToken).toHaveBeenCalledWith({ chainId: TEST_CHAIN, contractAddress: net.land.toLowerCase(), tokenId: "7" });
+        expect(signer.signed).toEqual([]);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
+    it("should pay for no approval of a sale whose token is reported while the send waits for its turn", async () => {
+      let reported = false;
+      setShopClient({ market: { reportedToken: async () => ({ ok: true, data: { reported } }) } } as unknown as ShopClient);
+      try {
+        const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
+        const intent = intentFor(signer.address, venue, 5n);
+        scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"01".repeat(32)}`, SELLER, net.land, 5n, BigInt(Math.floor(NOW / 1000) + 3_600)]);
+        scriptCall(chain, net.land, ERC721_ABI, "ownerOf", SELLER);
+        const lock = queueLock();
+        let release = () => {};
+        void lock(signer.address, () => new Promise<void>((resolve) => (release = resolve)));
+        const sent = sender(lock)(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+        const refused = expect(sent).rejects.toMatchObject({ reason: "simulation", cause: "reported" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        reported = true;
+        release();
+        await refused;
+        expect([signer.signed, chain.sent]).toEqual([[], []]);
+      } finally {
+        setShopClient(null);
+      }
+    });
+
     it("should name a gone legacy order as ended, never sold", async () => {
       scriptCall(chain, LEGACY, LEGACY_ORDER, "orderByAssetId", [`0x${"00".repeat(32)}`, `0x${"00".repeat(20)}`, `0x${"00".repeat(20)}`, 0n, 0n]);
       const venue: EthereumVenue = { kind: "legacy", marketplace: LEGACY, nft: net.land.toLowerCase(), tokenId: 7n, price: 5n, fingerprint: null };
@@ -743,6 +793,19 @@ describe("the Ethereum purchase sender", () => {
       expect(chain.asked.slice(signedAt)).toEqual([]);
       expect(chain.sent).toEqual([]);
       expect(records.read(signer.address)).toEqual([]);
+    });
+
+    it("should send it for a token reported as stolen, without asking whether it was: only sales are refused for that", async () => {
+      const reportedToken = vi.fn(async () => ({ ok: true, data: { reported: true } }));
+      setShopClient({ market: { reportedToken } } as unknown as ShopClient);
+      try {
+        scriptCall(chain, LAND, ERC721_ABI, "ownerOf", signer.address);
+        await expect(send()).resolves.toMatch(/^0x[0-9a-f]{64}$/);
+        expect(reportedToken).not.toHaveBeenCalled();
+        expect(chain.sent).toHaveLength(1);
+      } finally {
+        setShopClient(null);
+      }
     });
 
     it("should drop the signature when the sign-in ends while the token is read again", async () => {

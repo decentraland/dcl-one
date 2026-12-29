@@ -7,9 +7,11 @@ import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { ReviewEndedError } from "@shop/model/review";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
-import type { BidIntent } from "@shop/market/lib/signingIntent";
+import type { BidIntent, ListingIntent, RentalIntent } from "@shop/market/lib/signingIntent";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
-import { createBidTrade } from "../lib/trades";
+import { PeriodOption } from "@shop/land/rentalTerms";
+import { listingPeriods, signRental } from "../../land/rentals";
+import { createBidTrade, createManaListing } from "../lib/trades";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { magicSignTypedData, resetMagicForTests, setMagicConnectForTests } from "./magic";
 import { createOfferSigner } from "./offerSigner";
@@ -155,18 +157,57 @@ describe("an email account's offer on Ethereum", () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
-  it("should leave a listing on Ethereum to the everyday check, which refuses it even on the web Shop's word", async () => {
-    const signOffer = vi.fn();
-    // A resale step: a wallet no host handed its word refuses it first; one that agrees to every step leaves it to the check.
-    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer, async () => () => true);
-    const { createManaListing } = await import("../lib/trades");
-    const listing = confirmIntent({ kind: "listing" as const, account, chainId: CHAIN.ETHEREUM, asset: { kind: "token" as const, contract: land, tokenId: 7n }, price: { kind: "mana" as const, wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs });
-    const deps = { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) };
-    await expect(
-      createManaListing({ provider: intentProvider(provider, listing, () => true), review: REVIEW, nft: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" }, priceWei: PRICE, expiresAtMs }, deps),
-    ).rejects.toThrow("Polygon only");
-    expect(signOffer).not.toHaveBeenCalled();
-    expect(asked).not.toHaveBeenCalled();
+  describe("when it is a listing", () => {
+    const listing = (over: Partial<ListingIntent> = {}): ListingIntent => ({ kind: "listing", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, price: { kind: "mana", wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs, ...over });
+    const list = (intent: ListingIntent, priceWei = PRICE, from = wallet()) =>
+      createManaListing(
+        { provider: intentProvider(from, confirmIntent(intent), () => live), review: REVIEW, nft: { contractAddress: (intent.asset as { contract: string }).contract, chainId: intent.chainId, tokenId: "7" }, priceWei, expiresAtMs },
+        { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
+      );
+
+    it("should be signed as its builder makes it, by the account, and by nothing else of the wallet", async () => {
+      await expect(list(listing())).resolves.toMatchObject({ signer: account, type: "public_nft_order", chainId: CHAIN.ETHEREUM, received: [{ amount: PRICE.toString(), beneficiary: account }] });
+      expect(sign).toHaveBeenCalledOnce();
+      expect([asked.mock.calls.length, everyday.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("should not be signed at another price, for a NAME, or once the wallet isn't the one it was confirmed with", async () => {
+      await expect(list(listing(), PRICE - 1n)).rejects.toMatchObject({ code: 4100 });
+      await expect(list(listing({ asset: { kind: "token", contract: landNetwork(CHAIN.ETHEREUM).nameRegistrar, tokenId: 7n } }))).rejects.toThrow();
+      holds = false;
+      await expect(list(listing())).rejects.toMatchObject({ reason: "capability" });
+      expect(sign).not.toHaveBeenCalled();
+    });
+
+    it("should not be signed where no host hands the wallet a signer for it, whatever a resale's word is", async () => {
+      await expect(list(listing(), PRICE, managedShopProvider(account, asked, everyday, undefined, undefined, async () => () => true))).rejects.toMatchObject({ code: 4200 });
+      expect([asked.mock.calls.length, everyday.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    describe("and it is a rental's", () => {
+      const rental = (over: Partial<RentalIntent> = {}): RentalIntent => ({ kind: "rentalListing", account, chainId: CHAIN.ETHEREUM, contract: land, tokenId: 7n, pricePerDay: PRICE, days: [7, 30], expiresAtMs, indexes: [0n, 1n, 4n], ...over });
+      const rent = (intent: RentalIntent, nonces = ["0", "1", "4"], from = wallet()) =>
+        signRental({ provider: intentProvider(from, confirmIntent(intent), () => live), review: REVIEW, account, asset: { chainId: CHAIN.ETHEREUM, contractAddress: land, tokenId: "7" }, periods: listingPeriods("5", [PeriodOption.ONE_WEEK, PeriodOption.ONE_MONTH]), expiresAt: expiresAtMs, nonces });
+
+      it("should be signed as its builder makes it, by the account alone", async () => {
+        await expect(rent(rental())).resolves.toMatchObject({ contractAddress: land, tokenId: "7", nonces: ["0", "1", "4"], signature: expect.stringMatching(/^0x[0-9a-f]{128}(1b|1c)$/) });
+        expect([sign.mock.calls.length, asked.mock.calls.length, everyday.mock.calls.length]).toEqual([1, 0, 0]);
+      });
+
+      it("should not be signed at another index, on another chain's LAND, unconfirmed, or once its wallet doesn't hold", async () => {
+        await expect(rent(rental(), ["0", "1", "5"])).rejects.toMatchObject({ code: 4100 });
+        await expect(rent(rental({ chainId: CHAIN.SEPOLIA }))).rejects.toMatchObject({ code: 4100 });
+        await expect(wallet().request({ method: "eth_signTypedData_v4", params: [account, { primaryType: "Listing", domain: {}, types: {}, message: {} }] })).rejects.toMatchObject({ code: 4100 });
+        holds = false;
+        await expect(rent(rental())).rejects.toMatchObject({ reason: "capability" });
+        expect(sign).not.toHaveBeenCalled();
+      });
+    });
+
+    it("should leave one on Polygon to the resale's own rule", async () => {
+      await expect(list(listing({ chainId: CHAIN.POLYGON }))).rejects.toMatchObject({ code: 4100 });
+      expect(sign).not.toHaveBeenCalled();
+    });
   });
 });
 

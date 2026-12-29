@@ -194,7 +194,7 @@ impl ReconnectPolicy {
 }
 
 /// A factor drawn uniformly from `1 - JITTER` to `1 + JITTER`.
-fn random_jitter() -> f64 {
+pub(crate) fn random_jitter() -> f64 {
     rand::thread_rng().gen_range(1.0 - JITTER..=1.0 + JITTER)
 }
 

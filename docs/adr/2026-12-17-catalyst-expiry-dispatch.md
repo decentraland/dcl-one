@@ -14,11 +14,10 @@ The serving process registers the following handlers with its existing
 | `worlds-scene-eviction` | 1 hour | Delete expired retired scenes in batches of 1,000 |
 | `private-voice-chat-expiry` | Configured tick | Expire unanswered calls and notify both parties |
 | `auth-api-identity-sweep` | 30 seconds | Sweep expired auth requests, relays and deletion attempts |
-| `credits-room-goal-retention` | 1 minute | Remove old room goal events |
 | `builder-validation-requests` | 10 minutes | Settle overdue requests and remove old results and signatures |
 | `profile-image-jobs-retention` | 1 hour | Remove stale profile rendering jobs |
-| `client-events-purge` | 1 hour | Enforce client event retention |
-| `credits-fulfillment-maintenance` | Configured interval | Expire stale authorizations, enqueue alerts and purge old challenges, notifications and routes |
+| `client-events-purge` | 1 minute | Enforce client event retention |
+| `credits-fulfillment-maintenance` | Configured interval | Expire stale authorizations, enqueue alerts and purge old notifications and routes |
 
 The index process starts its own `expiry-dispatch`. It also schedules
 retryable SQL maintenance that resumes from committed state. The minute
@@ -46,9 +45,10 @@ A serialization
 conflict (`40001`) rolls back the whole batch. Each listing pass allows
 three retries in fresh transactions with a 10 ms wait after each conflict.
 A fourth conflict fails the pass so the dispatcher reports the error and
-backs off. Client events wait 18 seconds after
-each full 5,000-row batch to spread the previous 200-batch hourly budget
-across the hour and limit pressure on replicas. This is pacing per leader.
+backs off. Client events wait 5 seconds after
+each full 5,000-row batch, so a backlog is deleted at just under 1,000 rows
+a second, above the rate at which rows are expected to arrive, without a burst
+that puts pressure on replicas. This is pacing per leader.
 Lease handoff can start a fresh pass. Other failures retry after five
 seconds with exponential backoff capped at one minute. These limits keep large
 backlogs moving without requiring the entire backlog to fit one deadline.

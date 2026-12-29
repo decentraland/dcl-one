@@ -83,6 +83,11 @@ impl WebSocketSplitSink {
 
         self.sink.send(message).await.map_err(|e| anyhow!(e))
     }
+
+    /// Does nothing: a browser sends no pings for a page and shows it no pongs.
+    pub async fn ping(&mut self) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
 }
 
 pub struct WebSocketSplitStream {
@@ -116,6 +121,11 @@ where
     )
     .await?;
     Ok(WebSocket { _meta, stream })
+}
+
+/// None: a browser shows no page the answer that refused a socket.
+pub fn refusal_headers(_error: &anyhow::Error) -> Option<&tungstenite::http::HeaderMap> {
+    None
 }
 
 pub trait ReqwestBuilderExt {

@@ -85,7 +85,7 @@ pub const ORDER_SCAN_PAGE: usize = 100;
 
 pub const QUOTE_ORDER_SCAN_MAX_PAGES: usize = 5;
 
-/// One oracle read serves every quote/authorize/topup caller for this long.
+/// One oracle read serves all quote and authorization callers for this long.
 pub const MANA_USD_MEMO_TTL: Duration = Duration::from_secs(20);
 
 /// An open order as the listing selection sees it (the marketplace `Order`
@@ -343,7 +343,7 @@ impl Market for LocalMarket {
 
     async fn mana_usd(&self) -> Result<String, ApiError> {
         // The marketplace's feed where it is wired: the rate the contract converts
-        // with. It sizes credit charges (authorize, quote, top-up), so its
+        // with. It sizes credit charges (authorize, quote), so its
         // round keeps the spot's bound, `MANA_PRICE_MAX_STALENESS_SECS`, on the
         // slot's monotonic clock (`mana::feed_rate::current_for_charge`); the
         // catalog may still show an older one. Why a read failed is logged by the

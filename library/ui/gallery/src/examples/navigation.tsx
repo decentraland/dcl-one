@@ -316,6 +316,26 @@ function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'plai
   )
 }
 
+function PillTextTabsDemo() {
+  const [selected, setSelected] = useState('owned')
+  return (
+    <TabsBar label="LAND" variant="pillText">
+      <Tabs
+        variant="pillText"
+        label="My LANDs"
+        selected={selected === 'owned'}
+        onClick={() => setSelected('owned')}
+      />
+      <Tabs
+        variant="pillText"
+        label="Rented"
+        selected={selected === 'rented'}
+        onClick={() => setSelected('rented')}
+      />
+    </TabsBar>
+  )
+}
+
 function PillIconTabsDemo() {
   const [selected, setSelected] = useState('unique')
   return (
@@ -708,6 +728,12 @@ export const navigationEntries: GalleryEntry[] = [
         title: 'Panel, pill with an icon',
         note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
         render: () => <PillIconTabsDemo />
+      },
+      {
+        id: 'pill-text',
+        title: 'Panel, pill, text only',
+        note: "The design system's pill-text (product=web, filled, md), as My items' LAND draws it: 40px tall, 48px on a phone.",
+        render: () => <PillTextTabsDemo />
       },
       {
         id: 'vertical',

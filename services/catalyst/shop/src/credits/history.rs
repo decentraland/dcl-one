@@ -83,7 +83,9 @@ fn ms(t: NaiveDateTime) -> i64 {
 
 impl Credits {
     /// The lines of the wallet's groups in `statuses`, newest group first,
-    /// paged over lines; `total` counts every matching line.
+    /// paged over lines; `total` counts every matching line. A credit used on
+    /// chain whose debit is still to come (the wallet can't cover it yet)
+    /// reads as pending, also once its hold ended: its item was bought.
     pub async fn purchases_history(
         &self,
         address: &str,
@@ -107,7 +109,9 @@ impl Credits {
         .fetch_one(&mut *tx)
         .await?;
         let rows = sqlx::query(
-            "SELECT a.id, a.status, a.created_at, a.submitted_tx_hash, l.position, l.charged_cents, l.trade_id, l.contract_address, l.item_id, l.registered_name, \
+            "SELECT a.id, CASE WHEN a.status IN ('expired', 'released') AND EXISTS (SELECT FROM credits.usages u WHERE u.salt = a.id) \
+                               THEN 'authorized' ELSE a.status END AS status, \
+                    a.created_at, a.submitted_tx_hash, l.position, l.charged_cents, l.trade_id, l.contract_address, l.item_id, l.registered_name, \
                     (SELECT SUM(s.value_wei)::text FROM credits.usage_settlements s WHERE s.authorization_id = a.id) AS settled_wei, \
                     (SELECT u.tx_hash FROM credits.usage_settlements s JOIN credits.usages u \
                         ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \
@@ -182,6 +186,7 @@ impl Credits {
     /// The wallet's credit orders newest first: one row per `credits.purchases`
     /// row of the card flows (a Checkout Session order or a PaymentIntent)
     /// and one per App Store purchase credited to it here or upstream (`credits.iap_transactions`).
+    /// A Checkout order with no payment recorded reads `initiated`: its buyer may go back to the page (`resume_order`).
     pub async fn credit_orders_history(
         &self,
         address: &str,
@@ -200,11 +205,11 @@ impl Credits {
         .await?;
         let rows = sqlx::query(
             "SELECT * FROM ( \
-                 SELECT 'stripe' AS provider, id, order_id, stripe_payment_intent, NULL::text AS transaction_id, sku, \
+                 SELECT 'stripe' AS provider, id, order_id, stripe_payment_intent, stripe_checkout_session, NULL::text AS transaction_id, sku, \
                         floor(credits)::bigint AS credits, amount_cents, refunded_cents, status, created_at \
                  FROM credits.purchases WHERE address = $1 AND method = 'card' \
                  UNION ALL \
-                 SELECT 'apple', NULL, NULL, NULL, transaction_id, product_id, \
+                 SELECT 'apple', NULL, NULL, NULL, NULL, transaction_id, product_id, \
                         floor(credits)::bigint, amount_cents, \
                         refunded_cents, CASE WHEN status <> 'imported' THEN status
                                              WHEN refunded_at IS NULL THEN 'paid'
@@ -224,11 +229,18 @@ impl Credits {
                 let provider: String = r.get("provider");
                 let order_id: Option<String> = r.get("order_id");
                 let pi: Option<String> = r.get("stripe_payment_intent");
+                let session: Option<String> = r.get("stripe_checkout_session");
                 let transaction_id: Option<String> = r.get("transaction_id");
                 let row_id: Option<i64> = r.get("id");
                 let status: String = r.get("status");
                 let amount_cents: i64 = r.get("amount_cents");
                 let refunded: i64 = r.get("refunded_cents");
+                let status = match status.as_str() {
+                    "pending" if session.is_some() && pi.is_none() => "initiated",
+                    // A card refund in part leaves the row `paid`.
+                    "paid" if refunded > 0 => "partially_reversed",
+                    status => order_status(status, amount_cents, refunded),
+                };
                 let (provider, id) = match transaction_id {
                     Some(t) if provider == "apple" => ("apple", format!("apple:{t}")),
                     _ => (
@@ -241,7 +253,7 @@ impl Credits {
                 CreditOrderOut {
                     id,
                     provider,
-                    status: order_status(&status, amount_cents, refunded),
+                    status,
                     credits: r.get("credits"),
                     usd_cents: amount_cents,
                     created_at: ms(r.get("created_at")),
@@ -385,7 +397,9 @@ pub fn releases_at_seconds(expires_at: NaiveDateTime) -> i64 {
     expires_at.and_utc().timestamp() + RELEASE_GRACE_SECONDS
 }
 
-/// Upstream's pack-order vocabulary over a `credits.purchases` row.
+/// Upstream's pack-order vocabulary over a `credits.purchases` row; the
+/// wallet's own list also tells an unpaid Checkout order and a card refund in
+/// part ([`Credits::credit_orders_history`]).
 pub fn order_status(status: &str, amount_cents: i64, refunded_cents: i64) -> &'static str {
     match status {
         "pending" => "processing",

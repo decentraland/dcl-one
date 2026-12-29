@@ -10,13 +10,16 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::serve::FleetDb;
 use alloy::signers::local::PrivateKeySigner;
 use bytes::Bytes;
-use catalyst::{auth::hash_bytes_v1, shared::signed_fetch::test_support::signed_headers_by};
+use catalyst::{
+    auth::hash_bytes_v1,
+    shared::{signed_fetch::test_support::signed_headers_by, test_wait::HANG_GUARD},
+};
 use catalyst_storage::{Storage, StorageLayout};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -78,6 +81,8 @@ async fn start_on(
         .env("AB_CDN_CACHE_DIR", home.join("cdn"))
         .env("STORAGE_ROOT_FOLDER", content)
         .env("STORAGE_SCRATCH_DIR", home.join("scratch"))
+        // The longest setting: a slow disk passes, and a missing tree still fails at once.
+        .env("STORAGE_PROBE_TIMEOUT_MS", "10000")
         .env("BVIMPOSTERS_STORE_ROOT", home.join("imposters"))
         .env("PROFILE_IMAGES_CACHE_DIR", home.join("profiles"))
         .env("CATALYRST_WORLDS_ADMIN_TOKEN", ADMIN_TOKEN)
@@ -184,7 +189,7 @@ async fn fixture(tag: &str) -> Option<(FleetDb, ScratchRoot, Views, Storage)> {
             "B cannot see the fresh {tree} directory created through A"
         );
     }
-    let storage = Storage::open_layout(StorageLayout::legacy(&a), true)
+    let storage = Storage::open_with_probe_timeout(StorageLayout::legacy(&a), true, HANG_GUARD)
         .await
         .unwrap();
     Some((db, root, Views { a, b }, storage))
@@ -271,19 +276,25 @@ async fn upload_once(base: &str, wallet: &PrivateKeySigner, image: &[u8]) -> req
         .unwrap()
 }
 
-/// One camera-reel upload, retried while it answers 503 (the store lock busy past its wait).
+/// One camera-reel upload, retried while it answers 503: the store lock busy past its wait, or a
+/// storage check that did not pass, whose verdict later requests share for a moment.
 async fn upload(base: &str, wallet: &PrivateKeySigner, image: &[u8]) -> Value {
-    for _ in 0..10 {
+    let started = Instant::now();
+    loop {
         let resp = upload_once(base, wallet, image).await;
         let status = resp.status();
         let text = resp.text().await.unwrap();
         if status == StatusCode::SERVICE_UNAVAILABLE {
+            assert!(
+                started.elapsed() < HANG_GUARD,
+                "the upload kept answering 503: {text}"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
             continue;
         }
         assert_eq!(status, StatusCode::OK, "{text}");
         return serde_json::from_str(&text).unwrap();
     }
-    panic!("the upload kept answering 503");
 }
 
 /// `POST /worlds-content-server/gc` with `query`, retried while another run holds the run lock.
@@ -588,9 +599,7 @@ async fn camera_upload_waits_for_matching_bytes_in_the_read_view() {
     blocked().await;
 
     std::fs::write(&original, &image).unwrap();
-    let response = upload_once(&writer.url, &wallet, &image).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let receipt = response.json().await.unwrap();
+    let receipt = upload(&writer.url, &wallet, &image).await;
     check_photo(&db, &writer, &receipt, &image).await;
     writer.child.kill().await.unwrap();
     check_photo(&db, &reader, &receipt, &image).await;
@@ -607,8 +616,7 @@ async fn camera_upload_waits_for_matching_bytes_in_the_read_view() {
     let report = gc(&reader.url, "").await;
     assert_eq!(report["failed"], 0);
     check_photo(&db, &reader, &receipt, &image).await;
-    let accepted = upload_once(&reader.url, &wallet, &image).await;
-    assert_eq!(accepted.status(), StatusCode::OK);
+    upload(&reader.url, &wallet, &image).await;
     reader.child.kill().await.unwrap();
     db.drop().await;
 }
@@ -621,7 +629,7 @@ async fn wait_for_storage(node: &Node, available: bool) {
         StatusCode::SERVICE_UNAVAILABLE
     };
     let verdict = if available { "pass" } else { "fail" };
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(HANG_GUARD, async {
         loop {
             let health = http
                 .get(format!("{}/health", node.url))

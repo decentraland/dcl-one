@@ -65,19 +65,6 @@ impl LiveDeploymentRepository {
         Ok(ts)
     }
 
-    pub async fn set_sync_frontier(&self, timestamp: Timestamp) -> Result<(), SyncError> {
-        sqlx::query(
-            "INSERT INTO content.system_properties (key, value) VALUES ('sync_frontier', $1)
-             ON CONFLICT (key) DO UPDATE SET value = $1",
-        )
-        .bind(timestamp.to_string())
-        .execute(&self.pool)
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
-        self.status.set_sync_frontier_ms(timestamp);
-        Ok(())
-    }
-
     /// Raises the persisted frontier and never lowers it: a stale offer can never rewind it.
     pub async fn advance_sync_frontier(&self, timestamp: Timestamp) -> Result<(), SyncError> {
         sqlx::query(crate::system_properties::RAISE_PROPERTY_SQL)

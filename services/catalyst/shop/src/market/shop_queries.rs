@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::market::catalog::is_canonical_item_id;
+use crate::market::moderation::{Asset, Position, shown};
 use crate::market::trending_sales::ItemKey;
+use crate::market::{catalogue, chain_walk::ChainNet};
 
 /// Where a branch's rows come from.
 #[derive(Clone, Copy)]
@@ -10,6 +12,8 @@ pub(super) enum BranchRows<'a> {
     /// `unified_trades` joined to `shop.items`, or `shop.items` for the
     /// store, restricted by the item-key predicate over `i` when given.
     Live(Option<&'a str>),
+    /// A detail page resolves sequential Ethereum tokens through their Issue.
+    Resale(ChainNet, i64),
     /// The stored item offers ([`StoredRows`]).
     Stored(StoredRows<'a>),
 }
@@ -39,6 +43,7 @@ fn branch_base(
 ) -> String {
     let key_filter = match rows {
         BranchRows::Live(key_filter) => key_filter,
+        BranchRows::Resale(_, _) => None,
         BranchRows::Stored(stored) => {
             return stored_branch_base(source, acquisition, filters, stored);
         }
@@ -61,12 +66,22 @@ fn branch_base(
             // A creator or item-key filter can discard the item within its index scan.
             // Otherwise keep the decoded ID inside the per-trade lookup:
             // OFFSET 0 prevents flattening it into a collection-wide join.
-            let item_join = if filters.base.creator.is_empty() && key_filter.is_none() {
-                format!(
-                    "JOIN LATERAL (SELECT i.* FROM shop.items i WHERE {ITEM_KEY} OFFSET 0) i ON TRUE"
-                )
+            let (item_join, issue) = if let BranchRows::Resale(net, chain) = rows {
+                resale_join(net, chain)
             } else {
-                format!("JOIN shop.items i ON {ITEM_KEY}")
+                let item_join = if filters.base.creator.is_empty() && key_filter.is_none() {
+                    format!(
+                        "JOIN LATERAL (SELECT i.* FROM shop.items i WHERE {ITEM_KEY} OFFSET 0) i ON TRUE"
+                    )
+                } else {
+                    format!("JOIN shop.items i ON {ITEM_KEY}")
+                };
+                (
+                    item_join,
+                    format!(
+                        "CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {ITEM_ID_SHIFT}::numeric)::text END"
+                    ),
+                )
             };
             format!(
                 "SELECT '{source}'::text AS source, 'trade'::text AS acquisition, u.id::text AS trade_id, u.type AS trade_type, u.signer, \
@@ -76,12 +91,11 @@ fn branch_base(
                         u.amount_received::numeric AS amount, i.network, u.created_at, i.search_is_collection_approved AS approved, \
                         u.chain_id, lower(u.trade_contract) AS trade_contract, \
                         CASE WHEN u.type = 'public_nft_order' THEN u.signer END AS seller, \
-                        CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {shift}::numeric)::text END AS issued_id \
+                        {issue} AS issued_id \
                  FROM unified_trades u \
                  {item_join} \
                  WHERE u.received_asset_type = {asset_type} AND {TRADE_ITEM_AVAILABLE}{primary}{keys}",
                 source = source.as_str(),
-                shift = ITEM_ID_SHIFT,
             )
         }
         UnifiedAcquisition::Store => format!(
@@ -92,8 +106,9 @@ fn branch_base(
                     NULL::integer AS chain_id, NULL::text AS trade_contract, \
                     NULL::text AS seller, NULL::text AS issued_id \
              FROM shop.items i \
-             WHERE {store}{keys}",
+             WHERE {store}{shown}{keys}",
             store = store_items_predicate(),
+            shown = Asset::item("i.network", "i.contract_address", "i.item_id").and_shown(),
         ),
     }
 }
@@ -112,6 +127,7 @@ fn stored_branch_base(
         .dirty
         .map(|dirty| format!(" AND NOT {dirty}"))
         .unwrap_or_default();
+    let offers = shown(Position::ItemOffer);
     const ITEM: &str = "t.contract_address, t.item_id::text AS item_id";
     const ITEM_COLUMNS: &str = "t.name, t.image, t.rarity, t.item_type, t.category AS wearable_category, \
         t.body_shapes, t.emote_loop, t.emote_outcome_type, t.emote_has_sound, t.emote_has_geometry, t.creator";
@@ -135,7 +151,7 @@ fn stored_branch_base(
                         t.chain_id, lower(t.trade_contract) AS trade_contract, \
                         CASE WHEN t.type = 'public_nft_order' THEN t.signer END AS seller, \
                         CASE WHEN t.token_id IS NOT NULL THEN mod(t.token_id::numeric, {shift}::numeric)::text END AS issued_id \
-                 FROM (SELECT o.*, false AS land_branch FROM shop.item_offer o) t \
+                 FROM (SELECT o.*, false AS land_branch FROM {offers} o) t \
                  WHERE t.acquisition = 'trade' AND t.received_asset_type = {asset_type}{primary}{fresh} \
                    AND {served} \
                    AND (t.type <> 'public_nft_order' OR {backed})",
@@ -151,7 +167,7 @@ fn stored_branch_base(
                     t.available, t.price::numeric AS amount, t.network_key AS network, \
                     (to_timestamp(t.item_created_at) AT TIME ZONE 'UTC') AS created_at, t.approved, \
                     NULL::integer AS chain_id, NULL::text AS trade_contract, NULL::text AS seller, NULL::text AS issued_id \
-             FROM shop.item_offer t WHERE t.acquisition = 'store'{fresh}"
+             FROM {offers} t WHERE t.acquisition = 'store'{fresh}"
         ),
     }
 }
@@ -275,6 +291,11 @@ pub(super) fn named_contracts(f: &UnifiedCatalogFilters) -> Option<Vec<String>> 
     Some(contracts)
 }
 
+/// The creators a read names, lowercase; `None` when it names none.
+fn named_creators(f: &ShopCatalogFilters) -> Option<Vec<String>> {
+    (!f.creator.is_empty()).then(|| f.creator.iter().map(|c| c.to_lowercase()).collect())
+}
+
 /// The filters every feed shares, over the `mv` alias of [`branch_base`].
 fn append_unified_filters(
     b: &mut Builder,
@@ -294,13 +315,8 @@ fn append_unified_filters(
         let p = b.bind_string(iid.clone());
         wheres.push(format!("mv.item_id = {p}"));
     }
-    if !f.creator.is_empty() {
-        let p = b.bind_strings(
-            &f.creator
-                .iter()
-                .map(|c| c.to_lowercase())
-                .collect::<Vec<_>>(),
-        );
+    if let Some(creators) = named_creators(f) {
+        let p = b.bind_strings(&creators);
         wheres.push(format!("lower(mv.creator) = ANY({p})"));
     }
     match f.category.as_deref() {
@@ -328,6 +344,9 @@ fn append_unified_filters(
     }
     if f.is_smart {
         wheres.push("mv.item_type = 'smart_wearable_v1'".to_string());
+    }
+    if let Some(network) = f.network {
+        wheres.push(format!("mv.network = '{}'", network.db_name()));
     }
     // A wearable's emote columns are NULL, so these keep emotes only.
     if let Some(looped) = f.emote_loop {
@@ -436,12 +455,17 @@ fn coupon_join(now_p: &str) -> String {
     )
 }
 
-/// Which open trades a read of discounted rows alone (`discounted=true`)
-/// takes when it names no contracts.
+/// Which open trades a read that names no contracts takes.
 #[derive(Clone, Copy)]
-enum CouponScope {
-    /// Those of the live coupons' collections ([`coupon_collections_sql`]).
-    Live,
+enum ReadScope {
+    /// For discounted rows alone (`discounted=true`), those of the live
+    /// coupons' collections ([`coupon_collections_sql`]); for named creators,
+    /// those that can sell an item of theirs (`catalog::TradeScope`); else
+    /// every open trade.
+    Narrow,
+    /// [`Self::Narrow`], materialized (`catalog::TradeScope::materialized`)
+    /// unless it reads both kinds of some contracts, which costs less inlined.
+    NarrowOnce,
     /// Every open trade: the parity oracle's.
     #[cfg(test)]
     All,
@@ -668,9 +692,9 @@ fn outer_page_clauses(
 
 /// The `unified_trades` CTE at the clock's instant, counting mirrored
 /// trades from its floor, over the trades of `contracts` when given
-/// ([`named_contracts`]), else of the live coupons' collections when
-/// `reads` keeps discounted rows alone ([`CouponScope::Live`]). Answers the
-/// instant's parameter, which the coupon window binds too.
+/// ([`named_contracts`]), else those [`ReadScope::Narrow`] takes for
+/// `reads`. Answers the instant's parameter, which the coupon window binds
+/// too.
 fn with_trades(
     b: &mut Builder,
     clock: FeedClock,
@@ -678,20 +702,20 @@ fn with_trades(
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
 ) -> String {
-    with_scoped_trades(b, clock, contracts, listing_type, reads, CouponScope::Live)
+    with_scoped_trades(b, clock, contracts, listing_type, reads, ReadScope::Narrow)
 }
 
-/// [`with_trades`], over the open trades `coupons` names when `reads` keeps
-/// discounted rows alone and names no contracts.
+/// [`with_trades`], over the open trades `scope` names when `reads` names no
+/// contracts.
 fn with_scoped_trades(
     b: &mut Builder,
     clock: FeedClock,
     contracts: Option<Vec<String>>,
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> String {
-    with_keyed_trades(b, clock, contracts, None, listing_type, reads, coupons).0
+    with_keyed_trades(b, clock, contracts, None, listing_type, reads, scope).0
 }
 
 /// [`with_trades`], with its item orders and listing legs restricted to the
@@ -706,27 +730,48 @@ fn with_keyed_trades(
     keys: Option<&[ItemKey]>,
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> (String, Option<BoundItemKeys>) {
     let now_p = b.bind_time(clock.now);
     let since_p = b.bind_opt_time(clock.since);
     // Every branch of a read of discounted rows alone keeps a trade only
     // when `coupon_join` finds it a live coupon (`unified_branch_scoped`),
     // and such a coupon covers the trade's collection.
-    let contracts_p = match (contracts, coupons) {
+    let contracts_p = match (contracts, scope) {
         (Some(c), _) => Some(b.bind_strings(&c)),
-        (None, CouponScope::Live) if reads.base.discounted == Some(true) => {
+        (None, ReadScope::Narrow | ReadScope::NarrowOnce)
+            if reads.base.discounted == Some(true) =>
+        {
             Some(coupon_collections_sql(&now_p))
         }
         (None, _) => None,
     };
+    let creators_p = match scope {
+        // The resales of one source are read inlined, from the items.
+        ReadScope::Narrow
+            if reads.source.is_some() && listing_type == Some(ShopListingType::Secondary) =>
+        {
+            None
+        }
+        ReadScope::Narrow | ReadScope::NarrowOnce if contracts_p.is_none() => {
+            named_creators(&reads.base).map(|c| b.bind_strings(&c))
+        }
+        _ => None,
+    };
     let bound = keys.and_then(|keys| BoundItemKeys::bind(b, keys));
     b.push("WITH ");
-    b.push(&unified_trades_cte_for_items(
+    let trades = TradeScope {
+        contracts: contracts_p.as_deref(),
+        items: bound.as_ref().map(BoundItemKeys::sql),
+        creators: creators_p.as_deref(),
+        materialized: matches!(scope, ReadScope::NarrowOnce)
+            && (contracts_p.is_none() || listing_type.is_some()),
+        ..TradeScope::default()
+    };
+    b.push(&unified_trades_cte_scoped(
         &now_p,
         &since_p,
-        contracts_p.as_deref(),
-        bound.as_ref().map(BoundItemKeys::sql),
+        trades,
         listing_type,
         Some(&|kind| trades_read_by(reads, kind)),
     ));
@@ -810,7 +855,7 @@ fn compare_at_credits_expr(alias: &str) -> String {
 }
 
 pub fn build_shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock) -> Builder {
-    shop_listings_sql(f, clock, CouponScope::Live)
+    shop_listings_sql(f, clock, ReadScope::NarrowOnce)
 }
 
 /// [`build_shop_listings_sql`] over every open trade: the parity oracle of
@@ -820,10 +865,10 @@ pub(super) fn build_shop_listings_unscoped_sql(
     f: &ShopCatalogFilters,
     clock: FeedClock,
 ) -> Builder {
-    shop_listings_sql(f, clock, CouponScope::All)
+    shop_listings_sql(f, clock, ReadScope::All)
 }
 
-fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, coupons: CouponScope) -> Builder {
+fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, scope: ReadScope) -> Builder {
     let mut b = Builder::new();
     let unified = UnifiedCatalogFilters {
         base: f.clone(),
@@ -832,14 +877,19 @@ fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, coupons: CouponSc
         item_ids: None,
         include_legacy_secondary: false,
     };
-    let now_p = with_scoped_trades(
-        &mut b,
-        clock,
-        named_contracts(&unified),
-        None,
-        &unified,
-        coupons,
-    );
+    let contracts = named_contracts(&unified);
+    let (listing_type, scope) = match scope {
+        // Inlined, the plan can start from the few items, if any, that a
+        // contract holds of a creator.
+        ReadScope::NarrowOnce if contracts.is_some() && !f.creator.is_empty() => {
+            (None, ReadScope::Narrow)
+        }
+        // The oracle reads the trades of both kinds, whichever is asked for.
+        #[cfg(test)]
+        ReadScope::All => (None, scope),
+        scope => (f.listing_type, scope),
+    };
+    let now_p = with_scoped_trades(&mut b, clock, contracts, listing_type, &unified, scope);
     let inner = unified_branch(
         &mut b,
         UnifiedSource::Native,
@@ -932,7 +982,7 @@ pub fn build_unified_listings_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_listings_sql(f, rate, clock, CouponScope::Live)
+    unified_listings_sql(f, rate, clock, ReadScope::Narrow)
 }
 
 /// Every row the branches of `f` keep at `now`, before the item core
@@ -990,14 +1040,70 @@ pub(super) fn build_unified_listings_unscoped_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_listings_sql(f, rate, clock, CouponScope::All)
+    unified_listings_sql(f, rate, clock, ReadScope::All)
+}
+
+/// A Polygon token encodes both numbers. An Ethereum token encodes
+/// neither. Match its wearable to the collection's item on the served chain.
+fn resale_join(net: ChainNet, chain: i64) -> (String, String) {
+    let item = catalogue::membership_sql("i", net, chain);
+    match net {
+        ChainNet::Matic => (
+            format!("JOIN shop.items i ON {TRADE_ITEM_KEY} AND {item} AND u.chain_id = {chain}"),
+            format!("mod(u.token_id::numeric, {ITEM_ID_SHIFT}::numeric)::text"),
+        ),
+        ChainNet::Ethereum => (
+            format!(
+                "JOIN shop.nft n ON n.network = 'ethereum' AND lower(u.network) = n.network
+                  AND n.contract_address = u.contract_address_sent AND n.token_id = u.token_id::numeric
+                  AND u.chain_id = {chain}
+                 JOIN shop.collections c ON c.contract_address = n.contract_address AND {collection}
+                 JOIN shop.items i ON i.contract_address = n.contract_address AND {item}
+                  AND i.urn = c.urn || ':' || n.wearable_id",
+                collection = catalogue::collection_membership_sql(net, chain)
+            ),
+            "n.issued_id::text".into(),
+        ),
+    }
+}
+
+/// The unique trades of an item's secondary feed. Resolve a repeated trade
+/// before excluding or selecting one token so both routes agree on its copy.
+pub(super) fn item_resales(
+    b: &mut Builder,
+    state: &MarketplaceState,
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> String {
+    let now_p = with_scoped_trades(
+        b,
+        clock,
+        named_contracts(f),
+        f.base.listing_type,
+        f,
+        ReadScope::Narrow,
+    );
+    let net = match f.base.network.expect("a detail request names its network") {
+        Network::Matic => ChainNet::Matic,
+        Network::Ethereum => ChainNet::Ethereum,
+    };
+    let rows = BranchRows::Resale(net, state.settings.catalogue().chain_id(net));
+    let inner = unified_inner(b, f, rate, &now_p, &[rows]);
+    format!(
+        "SELECT DISTINCT ON (u.trade_id) u.*
+         FROM ({inner}) u
+         WHERE u.trade_id IS NOT NULL AND u.token_id IS NOT NULL
+           AND u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric
+         ORDER BY u.trade_id, u.usd_wei, u.token_id::numeric, u.source"
+    )
 }
 
 fn unified_listings_sql(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     clock: FeedClock,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> Builder {
     let mut b = Builder::new();
     let now_p = with_scoped_trades(
@@ -1006,7 +1112,7 @@ fn unified_listings_sql(
         named_contracts(f),
         f.base.listing_type,
         f,
-        coupons,
+        scope,
     );
     let inner = unified_inner(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     let (where_clause, order, limit_p, offset_p) = outer_page_clauses(
@@ -1072,7 +1178,7 @@ pub fn build_unified_items_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_items_sql(f, rate, clock, CouponScope::Live)
+    unified_items_sql(f, rate, clock, ReadScope::Narrow)
 }
 
 /// [`build_unified_items_sql`] over every open trade: the parity oracle of
@@ -1083,14 +1189,14 @@ pub(super) fn build_unified_items_unscoped_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
-    unified_items_sql(f, rate, clock, CouponScope::All)
+    unified_items_sql(f, rate, clock, ReadScope::All)
 }
 
 fn unified_items_sql(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     clock: FeedClock,
-    coupons: CouponScope,
+    scope: ReadScope,
 ) -> Builder {
     let mut b = Builder::new();
     let now_p = with_scoped_trades(
@@ -1099,7 +1205,7 @@ fn unified_items_sql(
         named_contracts(f),
         f.base.listing_type,
         f,
-        coupons,
+        scope,
     );
     let core = item_unified_core(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     push_items_page(&mut b, f, &core);
@@ -1206,7 +1312,7 @@ pub fn build_items_by_keys_sql(
         Some(keys),
         f.base.listing_type,
         f,
-        CouponScope::Live,
+        ReadScope::Narrow,
     );
     let key_filter = item_keys_predicate(bound.as_ref());
     let core = item_unified_core(

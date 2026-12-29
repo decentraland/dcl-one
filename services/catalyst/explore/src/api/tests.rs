@@ -457,7 +457,6 @@ async fn node_on_pool(mut settings: Settings, pool: PgPool) -> Node {
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
         opensea: opensea::Runtime::default(),
-        runtime_config: runtime_config::RuntimeConfigState::default(),
         registry_denylist: Default::default(),
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
@@ -1957,9 +1956,9 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
 }
 
 /// With no Registry or asset-bundle CDN configured (an island, or a bare
-/// node) neither reader sends a request: the boot entity reads know no
-/// converted entity, the other Registry reads are unavailable and every
-/// object is this node's own.
+/// node) neither reader sends a request: the Registry reads are the
+/// database's to answer, which this node cannot reach, and every object is
+/// this node's own.
 #[tokio::test]
 async fn no_registry_or_cdn_source_reads_nothing_upstream() {
     let config = crate::config::Config::parse_for_tests(&[
@@ -1995,7 +1994,14 @@ async fn no_registry_or_cdn_source_reads_nothing_upstream() {
             Some(json!({"pointers": ["0,0"]})),
         )
         .await;
-        assert_eq!((status, body), (StatusCode::OK, json!([])), "{path}");
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::BAD_GATEWAY,
+                json!({"ok": false, "message": "Registry service unavailable"})
+            ),
+            "{path}"
+        );
     }
     let (status, _) = call_json(
         &app,
@@ -2004,7 +2010,7 @@ async fn no_registry_or_cdn_source_reads_nothing_upstream() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
     let (status, _, _) = call(&app, "GET", "/ab-cdn/v49/assets/bafy_mac", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(mock.hits.lock().is_empty(), "{:?}", mock.hits.lock());
@@ -2791,6 +2797,41 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
         doc,
         json!({"users": [{"wallet": "0x0000000000000000000000000000000000000002"}, {"wallet": "0xlocal"}]})
     );
+    for (wallet, entry) in [
+        ("0xABC0000000000000000000000000000000000001", Some(false)),
+        ("0xLocal", Some(true)),
+        ("0x0000000000000000000000000000000000000002", None),
+    ] {
+        assert_eq!(node.state.denylist.local(wallet), entry, "{wallet}");
+    }
+    let mirrored = "0x0000000000000000000000000000000000000002";
+    for (wallet, present, done, entry) in [
+        ("0xLocal", false, denylist::LocalEntry::Undone, None),
+        (
+            "0xLocal",
+            false,
+            denylist::LocalEntry::Exempted,
+            Some(false),
+        ),
+        ("0xLocal", true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, true, denylist::LocalEntry::Added, Some(true)),
+        (mirrored, false, denylist::LocalEntry::Exempted, Some(false)),
+    ] {
+        assert_eq!(
+            denylist::set_local(&db.pool, wallet, present)
+                .await
+                .unwrap(),
+            done,
+            "{wallet}"
+        );
+        node.state.denylist.reload(&db.pool).await.unwrap();
+        assert_eq!(
+            node.state.denylist.local(wallet),
+            entry,
+            "taking off a wallet undoes the operator's own entry and exempts any other"
+        );
+    }
+    denylist::clear_local(&db.pool, mirrored).await.unwrap();
     assert!(
         !node
             .state
@@ -7012,11 +7053,33 @@ async fn registry_keeps_moderation_independent_of_metadata_on_every_route() {
             )
             .await;
             if mode == "metadata-disabled" {
-                if boot {
-                    assert_eq!((status, payload), (StatusCode::OK, json!([])));
-                } else {
-                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                }
+                let expected = match path {
+                    "entities/status" => (
+                        StatusCode::BAD_REQUEST,
+                        json!({"ok": false, "message": "Invalid Auth Chain"}),
+                    ),
+                    "entities/status/test" => (
+                        StatusCode::NOT_FOUND,
+                        json!({
+                            "ok": false,
+                            "message": "No active entity found for the provided id or pointer"
+                        }),
+                    ),
+                    "queues/status" => (
+                        StatusCode::OK,
+                        json!({
+                            "windowsPendingJobs": [],
+                            "macPendingJobs": [],
+                            "webglPendingJobs": []
+                        }),
+                    ),
+                    "worlds/missing.eth/manifest" => (
+                        StatusCode::OK,
+                        json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0}),
+                    ),
+                    _ => (StatusCode::OK, json!([])),
+                };
+                assert_eq!((status, payload), expected, "{path}");
             } else {
                 assert_eq!(
                     (status, payload),
@@ -7289,7 +7352,7 @@ async fn registry_boot_reads_take_the_registry_pointer_rule() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.status(), admitted(&node), "{path}");
         }
     }
     // Only the two admitted reads (one per path, with a source) reached it.
@@ -7421,6 +7484,16 @@ async fn registry_active_entities_validators_describe_the_filtered_answer() {
     assert_eq!(response.headers()["etag"], "\"backend\"");
 }
 
+/// What a node without a database answers a boot read that passed the request
+/// rules: the source's answer, else the failed read of its own rows.
+fn admitted(node: &Node) -> StatusCode {
+    if node.state.settings.sources.registry.is_empty() {
+        StatusCode::BAD_GATEWAY
+    } else {
+        StatusCode::OK
+    }
+}
+
 /// The boot reads cap their body at 1 MiB, with or without a source and
 /// before any backend call: unity-explorer's largest read (every parcel of a
 /// world at the coordinate bound) fits, a body just over the cap is a 413.
@@ -7445,9 +7518,9 @@ async fn registry_boot_reads_cap_the_request_body() {
         let node = node_without_db(Settings::for_tests(sources)).await;
         let app = router(node.state.clone());
         for path in ["/entities/active", "/entities/versions"] {
-            let path = format!("/asset-bundle-registry{path}");
+            let path = format!("/asset-bundle-registry{path}?world_name=example.dcl.eth");
             for (body, expected) in [
-                (world.clone(), StatusCode::OK),
+                (world.clone(), admitted(&node)),
                 (over.clone(), StatusCode::PAYLOAD_TOO_LARGE),
             ] {
                 let response = app

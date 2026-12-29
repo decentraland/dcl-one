@@ -3,7 +3,8 @@
 //! `address`; one that is sent must name the signer, or the read is refused
 //! rather than answered for another wallet. The history holds the sales
 //! it bought and sold, the bids it placed and received, the orders it
-//! created and filled, the trades it signed or is a beneficiary of, and the
+//! created and filled, the trades it signed or is a beneficiary of, its open
+//! rental listings that a flag keeps off the lists (`rental_listed`), and the
 //! NFTs it sent and received outside a sale ([`super::activity_transfers`]).
 //! Each leg contributes up to 500 events. Both sales roles read the same
 //! published snapshot. Activity merges the available legs by time, keeps
@@ -12,8 +13,9 @@
 //! leg that cannot be read contributes nothing and the answer stays a 200
 //! with the legs that answered; the `x-activity-unavailable-sources` header
 //! ([`UNAVAILABLE_SOURCES_HEADER`]) names sources reported by incomplete
-//! transfer, sale, bid, order and trade reads. Bid and order failures without a
-//! source use the leg's name, as does a failed direct trade read.
+//! transfer, sale, bid, order, trade and rental reads. Bid and order failures
+//! without a source use the leg's name, as does a failed direct trade or
+//! rental read.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -27,12 +29,14 @@ use serde_json::{Value, json};
 use super::SharedState;
 use super::activity_transfers::{Transfer, transfers_of_address};
 use super::bids::{Bid, BidFilters, list_bids};
+use super::moderation;
 use super::orders::{BookRoute, Order, OrderFilters, list_orders_for};
 use super::readers::READER_MAX_FIRST;
 use super::sales::Sale;
 use super::signed::{MARKETPLACE_AUTH_SIGNERS, require_auth_metadata};
 use super::trades::{Trade, TradeAsset, trades_of_address};
 use super::wire::{ApiError, get_number_parameter};
+use crate::rentals::types::RentalListing;
 use crate::shared::signed_fetch::{
     self, AUTH_CHAIN_HEADER_PREFIX, AUTH_TIMESTAMP_HEADER, PayloadPolicy, SignedFetchError,
 };
@@ -144,6 +148,10 @@ fn leg_rows<T>(leg: (Vec<T>, Option<String>), unavailable: &mut BTreeSet<String>
     leg.0
 }
 
+/// The signer's own open listings and bids are read whatever flag their asset
+/// has (`moderation`), so they can take them down; the bids of others on their
+/// tokens are not. Their open rental listings are in the lists anybody reads,
+/// so only the ones a flag hides there are here.
 pub async fn user_activity(
     state: &super::MarketplaceState,
     address: &str,
@@ -156,9 +164,9 @@ pub async fn user_activity(
         .min(MAX_PAGE_SIZE);
     let offset = offset.filter(|v| *v > 0).unwrap_or(0);
     let lower = address.to_lowercase();
-    let (sales, bids_bidder, bids_seller, orders_owner, orders_buyer, trades, transfers) = tokio::join!(
+    let (sales, bids_bidder, bids_seller, orders_owner, orders_buyer, trades, transfers, rentals) = tokio::join!(
         super::sale_reads::activity_sales(state, &lower, INTERNAL_FETCH_CAP),
-        pages("bids", |skip| {
+        moderation::own(pages("bids", |skip| {
             let f = BidFilters {
                 bidder: Some(lower.clone()),
                 limit: READER_MAX_FIRST,
@@ -166,7 +174,7 @@ pub async fn user_activity(
                 ..Default::default()
             };
             async move { list_bids(state, &f).await }
-        }),
+        })),
         pages("bids", |skip| {
             let f = BidFilters {
                 seller: Some(lower.clone()),
@@ -176,7 +184,7 @@ pub async fn user_activity(
             };
             async move { list_bids(state, &f).await }
         }),
-        pages("orders", |skip| {
+        moderation::own(pages("orders", |skip| {
             let f = OrderFilters {
                 owner: Some(lower.clone()),
                 first: Some(READER_MAX_FIRST),
@@ -184,7 +192,7 @@ pub async fn user_activity(
                 ..Default::default()
             };
             async move { list_orders_for(state, &f, BookRoute::Activity).await }
-        }),
+        })),
         pages("orders", |skip| {
             let f = OrderFilters {
                 buyer: Some(lower.clone()),
@@ -201,6 +209,7 @@ pub async fn user_activity(
             super::trades::mirrored_since(&state.settings, chrono::Utc::now().naive_utc()),
         ),
         transfers_of_address(state, &lower, INTERNAL_FETCH_CAP),
+        super::rentals::hidden_listings(&state.pool, &lower, INTERNAL_FETCH_CAP),
     );
     let mut unavailable: BTreeSet<String> = transfers
         .unavailable
@@ -222,6 +231,11 @@ pub async fn user_activity(
     let trades = trades.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "activity: the trades leg failed");
         unavailable.insert("trades".into());
+        Vec::new()
+    });
+    let rentals = rentals.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "activity: the rentals leg failed");
+        unavailable.insert("rentals".into());
         Vec::new()
     });
     let mut events: Vec<ActivityEvent> = Vec::new();
@@ -246,6 +260,7 @@ pub async fn user_activity(
             .map(|o| order_to_event(o, "order_filled")),
     );
     events.extend(trades.iter().map(trade_to_event));
+    events.extend(rentals.iter().map(rental_to_event));
     events.extend(
         transfers
             .sent
@@ -396,6 +411,22 @@ fn sale_to_event(s: &Sale, ty: &str) -> ActivityEvent {
     }
 }
 
+fn rental_to_event(r: &RentalListing) -> ActivityEvent {
+    ActivityEvent {
+        id: format!("rental_listed:{}", r.id),
+        timestamp: r.created_at,
+        network: r.network.clone(),
+        event_type: "rental_listed".to_string(),
+        tx_hash: None,
+        contract_address: Some(r.contract_address.clone()),
+        token_id: Some(r.token_id.clone()),
+        item_id: None,
+        price: None,
+        counterparty: None,
+        details: json!({ "rental": r }),
+    }
+}
+
 fn bid_to_event(b: &Bid, ty: &str) -> ActivityEvent {
     ActivityEvent {
         id: format!("{ty}:{}", b.id),
@@ -406,7 +437,8 @@ fn bid_to_event(b: &Bid, ty: &str) -> ActivityEvent {
         contract_address: Some(b.contract_address.clone()),
         token_id: b.token_id.clone(),
         item_id: b.item_id.clone(),
-        price: Some(b.price.clone()),
+        // A bid event's price is MANA: one in dollars is only in the bid itself.
+        price: b.price_in_usd.is_none().then(|| b.price.clone()),
         counterparty: if ty == "bid_placed" {
             Some(b.seller.clone())
         } else {
@@ -474,7 +506,10 @@ fn trade_to_event(t: &Trade) -> ActivityEvent {
         contract_address: non_payment.map(|a| a.contract_address.clone()),
         token_id: non_payment.and_then(|a| a.token_id.clone()),
         item_id: non_payment.and_then(|a| a.item_id.clone()),
-        price: payment.and_then(|a| a.amount.clone()),
+        // MANA, as in a bid's event: a price in dollars is only in the trade itself.
+        price: payment
+            .filter(|a| a.asset_type == ASSET_TYPE_ERC20)
+            .and_then(|a| a.amount.clone()),
         counterparty: None,
         details: json!({ "trade": t }),
     }
@@ -494,6 +529,38 @@ mod tests {
     use crate::market::wire::{ChainId, Network};
     use axum::http::StatusCode;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_bid_in_dollars_gives_the_feed_no_mana_price() {
+        let bid = |dollars| Bid {
+            id: "b".into(),
+            bidder: "0xa".into(),
+            price: "100".into(),
+            price_in_usd: dollars,
+            created_at: 1,
+            updated_at: 1,
+            fingerprint: String::new(),
+            status: "open".into(),
+            seller: "0xb".into(),
+            network: Network::Matic,
+            chain_id: ChainId::MaticMainnet,
+            contract_address: "0xc".into(),
+            expires_at: 2,
+            token_id: None,
+            item_id: Some("1".into()),
+            trade_id: None,
+            trade_contract_address: None,
+            bid_address: None,
+            blockchain_id: None,
+            block_number: None,
+        };
+        let mana = bid_to_event(&bid(None), "bid_placed");
+        assert_eq!(mana.price.as_deref(), Some("100"));
+        assert!(mana.details["bid"].get("priceInUsd").is_none());
+        let dollars = bid_to_event(&bid(Some(true)), "bid_placed");
+        assert_eq!(dollars.price, None);
+        assert_eq!(dollars.details["bid"]["priceInUsd"], true);
+    }
 
     #[tokio::test]
     async fn incomplete_activities_keep_pages_and_name_each_failed_leg() {
@@ -607,12 +674,12 @@ mod tests {
     }
 
     #[test]
-    fn trade_event_treats_usd_pegged_mana_as_payment() {
+    fn trade_event_gives_no_mana_price_for_one_in_dollars() {
         let ev = trade_to_event(&trade(
             vec![asset(2, None, Some("500"))],
             vec![asset(4, None, None)],
         ));
-        assert_eq!(ev.price.as_deref(), Some("500"));
+        assert_eq!(ev.price, None);
         assert_eq!(ev.contract_address.as_deref(), Some("0xnft"));
     }
 

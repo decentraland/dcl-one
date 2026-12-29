@@ -6,9 +6,10 @@
 // USD-pegged resale order keeps settling in MANA at a current quote. The refusal comes BEFORE the old
 // listing is cancelled, so a refused import never leaves an item unlisted.
 
+import { wasRefusedBeforeWallet } from "@dcl/one-ui/apps/shop/checkout/chain/wallet";
 import { frozenCopy } from "@shop/market/lib/intentProvider";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
-import { isShopApiError } from "@shop/api/client";
+import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
 import type { ImportableListing } from "@catalyst-api/market/ImportableListing";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -93,15 +94,28 @@ export function legacyConflict(error: unknown): boolean {
   return isShopApiError(error) && error.status === 409 && error.code === "legacy_order_open";
 }
 
+/**
+ * The Shop's own word that it took no listing: it read the signed one and refused it. Not a 409, which it also answers for a
+ * signature it already holds, nor what a gateway answers for it.
+ */
+export function listingRefused(error: unknown): boolean {
+  if (raisedBeforeTransport(error)) return true;
+  return isShopApiError(error) && [400, 401, 403].includes(error.status) && (error.body as { ok?: unknown } | null)?.ok === false;
+}
+
 export type CancelledOrder = { id: string; marketplaceAddress: string };
 
-/** The Shop's node can trail a confirmed cancellation. Only that exact order can be stale. */
-export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder): boolean {
+/**
+ * The Shop's node can trail a confirmed cancellation. Only that exact order can be stale: the one given, or one of those the
+ * page saw cancelled.
+ */
+export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder | ((orderId: string) => boolean)): boolean {
   if (!cancelled || !isShopApiError(error) || !legacyConflict(error)) return false;
   const body = error.body as { ok?: unknown; legacyOrder?: { orderId?: unknown; marketplaceAddress?: unknown } } | null;
   const order = body?.legacyOrder;
   return body?.ok === false && typeof order?.orderId === "string" && typeof order.marketplaceAddress === "string"
-    && /^0x[0-9a-f]{64}$/i.test(order.orderId) && order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress);
+    && /^0x[0-9a-f]{64}$/i.test(order.orderId)
+    && (typeof cancelled === "function" ? cancelled(order.orderId) : order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress));
 }
 
 function stillOnSale(e: unknown): boolean {
@@ -118,7 +132,7 @@ function stillOnSale(e: unknown): boolean {
  */
 export async function postListingWithRetry(
   trade: TradeCreation,
-  opts: { review: ReviewToken; cancelledOrder?: CancelledOrder; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
+  opts: { review: ReviewToken; cancelledOrder?: Parameters<typeof cancelledOrderConflict>[1]; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
 ): Promise<Trade> {
   const post = opts.post ?? postTrade;
   const sleep =
@@ -173,8 +187,9 @@ function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void
       try {
         return await provider.request(args);
       } catch (e) {
-        // The wallet's own answer to this very request, with no signature out: nothing was sent.
-        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        // The wallet's own answer to this very request, or this page's before the wallet got it, with no signature out:
+        // nothing was sent.
+        if (signatures === 0 && sends === 1 && (declined(e) || wasRefusedBeforeWallet(e))) on("not-sent");
         throw e;
       }
     }
@@ -303,6 +318,8 @@ export async function importListing(
     provider: Eip1193Provider;
     /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
+    /** The account that confirmed it: a wallet on another one allows nothing and signs no listing. */
+    account?: string;
     cancelOld?: boolean;
     /** The old listing comes down through the relay only, never from the wallet: an email account's in-app signer pays no fee. */
     relayOnly?: boolean;
@@ -359,13 +376,14 @@ export async function importListing(
   }
   try {
     opts.onPhase?.({ step: "authorising" });
-    await ensureMinter({ provider: opts.provider, review: opts.review, contractAddress: item.contractAddress, chainId, wait: opts.wait });
+    await ensureMinter({ provider: opts.provider, review: opts.review, account: opts.account, contractAddress: item.contractAddress, chainId, wait: opts.wait });
     opts.onPhase?.({ step: "signing" });
     const now = (opts.now ?? Date.now)();
     const trade = await createPrimaryUsdPeggedListing(
       {
         provider: opts.provider,
         review: opts.review,
+        account: opts.account,
         item: { contractAddress: item.contractAddress, itemId: item.itemId, chainId },
         usdCents: priceCredits * CENTS_PER_CREDIT,
         uses: item.available,

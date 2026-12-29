@@ -1,5 +1,12 @@
 // Flows for captures/capture.ts's test: `walk` and `focus` keep the runner's rules, each other one breaks one of them.
-import { useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type ReactNode
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import type { CaptureFlowInfo } from '../../captures/flow'
 
@@ -355,9 +362,32 @@ function Hovers() {
   )
 }
 
+/** A button whose press puts a panel over the whole window but its corner: is it hovered once the image is taken? */
+function Uncovers() {
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    onEffects = () => {
+      effects.hovered = document.querySelectorAll('[data-testid=panel]:hover').length
+    }
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open
+      </button>
+      {open && (
+        <div data-testid="panel" style={{ position: 'fixed', inset: 4 }}>
+          Opened
+        </div>
+      )}
+    </main>
+  )
+}
+
 /** A row picked as a checkbox, as a payment row is: with `dead`, a press that never picks it (a swallowed click). */
-function Picker({ dead = false }: { dead?: boolean }) {
-  const [picked, setPicked] = useState(false)
+function Picker({ dead = false, first = false }: { dead?: boolean; first?: boolean }) {
+  const [picked, setPicked] = useState(first)
   return (
     <main>
       <h1>Start</h1>
@@ -395,6 +425,24 @@ function LateUnpick() {
   )
 }
 
+/** A button that does nothing, held back until what it is about comes. */
+function Loads() {
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setLoaded(true), 1_000)
+    return () => clearTimeout(timer)
+  }, [])
+  return (
+    <main>
+      <h1>Start</h1>
+      <button type="button" disabled={!loaded}>
+        Go
+      </button>
+      {loaded && <p>Loaded</p>}
+    </main>
+  )
+}
+
 const PAGES: Record<string, () => ReactNode> = {
   walk: () => <Walk />,
   focus: () => <Focus />,
@@ -410,7 +458,10 @@ const PAGES: Record<string, () => ReactNode> = {
   picker: () => <Picker />,
   pressed: () => <Pressed />,
   hovers: () => <Hovers />,
+  uncovers: () => <Uncovers />,
   'dead-picker': () => <Picker dead />,
+  'picked-picker': () => <Picker dead first />,
+  loads: () => <Loads />,
   'late-unpick': () => <LateUnpick />,
   disabled: () => (
     <Clicks>
@@ -622,6 +673,13 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     steps: [{ ...START, shows: ['Hover: yes'] }]
   },
   {
+    id: 'test/flow/uncovers',
+    page: 'uncovers',
+    title: 'A press that draws something under the mouse',
+    effects: { hovered: 0 },
+    steps: [START, { id: 'open', title: 'Open', act: click('Open'), shows: ['Opened'] }]
+  },
+  {
     id: 'test/flow/pressed',
     page: 'pressed',
     title: 'A press, then nothing drawn pressed',
@@ -663,6 +721,24 @@ const FLOWS: (CaptureFlowInfo & { page: string })[] = [
     page: 'plain',
     title: 'A text the step never shows',
     steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Arrived'] }]
+  },
+  {
+    id: 'test/flow/already-shown',
+    page: 'plain',
+    title: 'A step that names only what the page showed before it',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Start'] }]
+  },
+  {
+    id: 'test/flow/shown-as-it-waits',
+    page: 'loads',
+    title: 'A step whose text comes while its target is not ready yet',
+    steps: [START, { id: 'go', title: 'Go', act: GO, shows: ['Loaded'] }]
+  },
+  {
+    id: 'test/flow/already-checked',
+    page: 'picked-picker',
+    title: 'A row that was picked before the press',
+    steps: [START, PICK]
   },
   {
     id: 'test/flow/early-handoff',

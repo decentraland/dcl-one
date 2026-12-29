@@ -3,6 +3,7 @@
 // position maps back to its parcel by rounding up.
 
 import { PARCEL_METERS } from './atlas'
+import { isCityParcel } from './cityParcels'
 
 export const PARCEL_UNITS = 20
 
@@ -47,7 +48,6 @@ export function parseParcel(text: string | undefined | null): Vec2 | null {
 export const parcelKey = (p: Vec2): string => `${p.x},${p.y}`
 
 const MIN_PARCEL: Vec2 = { x: -150, y: -150 }
-const MAX_PARCEL: Vec2 = { x: 163, y: 158 }
 const MAX_SQUARE_CITY_PARCEL: Vec2 = { x: 150, y: 150 }
 const PADDING = 25
 
@@ -67,22 +67,8 @@ export const VISIBLE_WORLD_BOUNDS: Rect = {
   yMax: WORLD_MAX_COORDS.y * PARCEL_UNITS
 }
 
-// The city is not square: two strips of extra parcels sit along its north and east edges.
-const INTERACTABLE_PARCEL_RECTS: Rect[] = [
-  { xMin: MIN_PARCEL.x, yMin: MIN_PARCEL.y, xMax: MAX_SQUARE_CITY_PARCEL.x, yMax: MAX_SQUARE_CITY_PARCEL.y },
-  { xMin: 62, yMin: 151, xMax: 162, yMax: MAX_PARCEL.y },
-  { xMin: 151, yMin: 59, xMax: MAX_PARCEL.x, yMax: 150 }
-]
-const INTERACTABLE_BOUNDS: Rect[] = INTERACTABLE_PARCEL_RECTS.map((r) => ({
-  xMin: (r.xMin - 1) * PARCEL_UNITS,
-  yMin: (r.yMin - 1) * PARCEL_UNITS,
-  xMax: r.xMax * PARCEL_UNITS,
-  yMax: r.yMax * PARCEL_UNITS
-}))
-
+/** The city's parcel at a map position, or null where the city has none. */
 export function parcelWithinBounds(pos: Vec2): Vec2 | null {
-  for (const r of INTERACTABLE_BOUNDS) {
-    if (pos.x >= r.xMin && pos.x < r.xMax && pos.y >= r.yMin && pos.y < r.yMax) return positionToCoords(pos)
-  }
-  return null
+  const parcel = positionToCoords(pos)
+  return isCityParcel(parcel) ? parcel : null
 }

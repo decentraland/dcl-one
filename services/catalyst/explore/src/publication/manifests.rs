@@ -34,6 +34,24 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use sha2::{Digest as _, Sha256};
 
+/// Both manifests a client needs of the entity id expression `$id`, mac's and
+/// windows', are stored: what the Registry serves, `/ab-cdn` holds a replaced
+/// deployment for and the store job looks for.
+macro_rules! both_stored_sql {
+    ($id:literal) => {
+        concat!(
+            "(SELECT count(*) = 2 FROM ops.asset_bundle_manifests bs \
+              WHERE bs.retired_at IS NULL \
+                AND bs.key IN ('manifest/' || ",
+            $id,
+            " || '_mac.json', 'manifest/' || ",
+            $id,
+            " || '_windows.json'))"
+        )
+    };
+}
+pub(crate) use both_stored_sql;
+
 /// The largest manifest body a row holds (the table's check): the bound the
 /// conversion job reads a manifest to.
 pub const MAX_MANIFEST_BYTES: usize = 4 << 20;
@@ -447,6 +465,9 @@ pub(crate) struct MemoryManifests {
     writes: std::sync::atomic::AtomicUsize,
     /// The ledger whose rows a write holds, as `FOR SHARE` does.
     ledger: std::sync::OnceLock<std::sync::Arc<dyn super::Ledger>>,
+    /// Set, a write that finds a relied bundle with no row waits here twice:
+    /// once it has, and before it answers.
+    pub(crate) unpublished: std::sync::OnceLock<tokio::sync::Barrier>,
 }
 
 #[cfg(test)]
@@ -563,6 +584,11 @@ impl Manifests for MemoryManifests {
                     .hold_present(super::ASSET_BUNDLES, assets.relied)
                     .await;
                 if !present {
+                    drop(held);
+                    if let Some(barrier) = self.unpublished.get() {
+                        barrier.wait().await;
+                        barrier.wait().await;
+                    }
                     return Ok(Put::Unpublished);
                 }
                 held
