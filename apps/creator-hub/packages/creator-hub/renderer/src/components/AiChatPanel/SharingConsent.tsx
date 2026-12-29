@@ -49,6 +49,9 @@ export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: 
         <Tooltip
           {...LIGHT_REGULAR_TOOLTIP}
           label={t('editor.ai.sharing.not_now')}
+          side="bottom"
+          portal
+          keepInViewport
         >
           <IconButton
             size="small"

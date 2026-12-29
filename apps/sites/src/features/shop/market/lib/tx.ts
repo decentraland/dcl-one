@@ -193,7 +193,7 @@ export const endedText = (kind: "pending" | "approval-pending", end: "reverted" 
 
 export function purchaseFailure(e: unknown, sent: string | null): PurchaseFailure {
   if (isTxPending(e)) return sent ? { kind: "pending", txHash: sent } : { kind: "approval-pending", txHash: e.txHash, clears: e.clears, allows: e.allows };
-  if (declined(e)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was bought." };
+  if (declined(e)) return { kind: "error", message: "The request was cancelled. Nothing was bought." };
   if (isTxReverted(e))
     return { kind: "error", message: sent ? SALE_REVERTED : APPROVAL_REVERTED };
   if (sent) return { kind: "pending", txHash: sent };

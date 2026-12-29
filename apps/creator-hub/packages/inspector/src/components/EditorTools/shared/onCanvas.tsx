@@ -1,8 +1,5 @@
 import React, { useEffect, useState } from 'react';
 
-import type { TerrainState } from '../../../lib/tools/terrain/session';
-import { cursorText } from './labels';
-
 import styles from './Overlay.module.css';
 
 type Point = { x: number; y: number };
@@ -103,12 +100,12 @@ export const useHeldQuestionMark = (host: HTMLElement | null) => {
   return held;
 };
 
-export const CursorLabel: React.FC<{ state: TerrainState; host: HTMLElement | null }> = ({
-  state,
+/** A few words beside the pointer over the viewport, or nothing. */
+export const CursorLabel: React.FC<{ text: string | null; host: HTMLElement | null }> = ({
+  text,
   host,
 }) => {
   const point = useViewportPointer(host);
-  const text = cursorText(state);
   if (!point || !text) return null;
   return (
     <div
@@ -121,28 +118,16 @@ export const CursorLabel: React.FC<{ state: TerrainState; host: HTMLElement | nu
   );
 };
 
-const SHORTCUTS: [string, string][] = [
-  ['B + move', 'Brush size'],
-  ['Shift B + move', 'Brush strength'],
-  ['[  ]', 'Smaller, bigger'],
-  ['Shift [  ]', 'Weaker, stronger'],
-  ['1 – 9', 'Pick a brush, layer or model'],
-  ['0', 'Auto layer'],
-  ['Shift', 'Lower, erase, unlock'],
-  ['Ctrl', 'Smooth'],
-  ['Alt click', 'Pick the height'],
-  ['X  Z', 'Keep to one axis'],
-  ['L', 'Lock the ground'],
-  ['Esc', 'Cancel a ramp or a new ground'],
-];
-
 export const ShortcutsChip: React.FC = () => (
   <span className={styles.hintChip}>
     Hold <kbd>?</kbd> for shortcuts
   </span>
 );
 
-export const Shortcuts: React.FC = () => (
+/** The tool's keys, as `[keys, what they do]`. */
+export type ShortcutRow = [string, string];
+
+export const Shortcuts: React.FC<{ rows: ShortcutRow[] }> = ({ rows }) => (
   <div
     className={styles.shortcuts}
     role="dialog"
@@ -150,7 +135,7 @@ export const Shortcuts: React.FC = () => (
   >
     <h2 className={styles.shortcutsTitle}>Shortcuts</h2>
     <dl>
-      {SHORTCUTS.map(([keys, what]) => (
+      {rows.map(([keys, what]) => (
         <div key={keys}>
           <dt>
             <kbd>{keys}</kbd>

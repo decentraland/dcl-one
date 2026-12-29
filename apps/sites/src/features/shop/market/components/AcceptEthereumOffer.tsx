@@ -427,7 +427,7 @@ function Accept({ token, bid, reported = false, reviewed, authorized, moved, cap
             Accept offer
           </DialogButton>
         </DialogCtas>
-        {view.review ? <DialogHint>No wallet pop-up: confirming here sends it from your email account.</DialogHint> : null}
+        {view.review ? <DialogHint>Confirming here sends it from your email account.</DialogHint> : null}
       </DialogBody>
     </DialogShell>
   );

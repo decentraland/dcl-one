@@ -233,16 +233,24 @@ stopped before sending, or that it wasn't reached.
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge. That and the new accounts of some cases are all that a run without
-  gas leaves behind.
-- Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
+  some from the site's mock card first, at no charge.
+- The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
+  (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
+  for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
+  once, and nothing is typed, pressed or pictured there. Stripe's page shows the address of the receipts, so these use cases
+  leave no video or trace, and no picture of it. When Stripe asks for a person, the use case is blocked: nothing here gets
+  around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
+- A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
+  the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
+- The signatures of staged listings, offers and relayed calls are real, so no trace is kept of a window with one. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
   browser, and an account by email loses what its browser keeps to sign with. No step of theirs expects a signature or a transaction.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
-They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most. Those that buy a pack
+of Credits for the email account go one by one.
 
 ### Accounts that sign in by email
 
@@ -260,8 +268,9 @@ The run types the code that is mailed to the account, which it reads from an inb
 
 It reads only mail that comes to that exact address after the code was asked for. No picture, video or report shows the address
 or the code, and no trace is kept of a window that signs in this way. The account signs in once for all the runs of a batch,
-and again in each case that is about signing in, one at a time. It holds nothing, so what it holds is staged, and these cases send
-nothing with `--spend-gas` either: they are left out of it.
+and again in each case that is about signing in, one at a time. It holds no coins or tokens, and only the
+Credits that the use cases by card bought for it, so what it holds is staged, whatever it has. These cases send nothing with
+`--spend-gas` either: they are left out of it.
 
 ### Sending
 
@@ -286,12 +295,13 @@ A use case that sends goes on where it stops without `--spend-gas`:
   steps. It declines any other, and the step fails. A payment right after a permission may take two: the relay can refuse the
   signature, and then the wallet pays with a transaction of its own.
 - After it, each listing, offer and rental listing that it made and that nobody took is cancelled, also when a step failed.
+  UC-44e also has B send the Estate back to A, unless something that B sent before may still be on its way.
 - The ones that stay without sending are those that end before a signature, an offer that has to expire, an offer on an
   item of someone else's collection, and a wallet with no ETH.
 - A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
   rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
-- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. Before that
-  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All of them in one batch need
+- The use cases about a LAND or an Estate take a free one of A's or B's, and say that they wait for one when there is none. Before that
+  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All those about a LAND in one batch need
   three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
