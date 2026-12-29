@@ -142,7 +142,7 @@ function Fixture() {
         <Button size="sm" variant="outline" forceState="hover">
           Resume
         </Button>
-        <Button variant="outline" iconOnly round="34" forceState="hover" aria-label="Round">
+        <Button variant="outline" iconOnly round={34} forceState="hover" aria-label="Round">
           {leading}
         </Button>
       </div>
