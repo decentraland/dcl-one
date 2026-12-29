@@ -21,8 +21,11 @@ export function ShopContractLink({ name, href, testId }: ShopContractLinkProps) 
   }
   return (
     <a className={`${styles.contract} ${styles.linked}`} href={href} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`} data-testid={testId}>
-      {name}
-      <GeneralExternalLink size={14} aria-hidden="true" focusable="false" />
+      {name.slice(0, -1)}
+      <span className={styles.end}>
+        {name.slice(-1)}
+        <GeneralExternalLink size={14} aria-hidden="true" focusable="false" />
+      </span>
     </a>
   )
 }
