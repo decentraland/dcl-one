@@ -1187,6 +1187,8 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     allowed = 0n;
     fireEvent.click(sign);
     expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    // On a phone the sentence over the form goes, so that Send offer stays whole under the reason (send-offer.browser.build.test.ts).
+    expect(screen.getByText(/^Set your offer amount and expiration date for/).className).toMatch(/tried/);
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
@@ -1990,7 +1992,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText(ENDED)).toHaveRole("alert");
+        expect((await screen.findByText(ENDED)).closest("[role=alert]")).toHaveAttribute("data-tone", "error");
         m.untouched();
       });
 
