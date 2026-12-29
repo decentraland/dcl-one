@@ -17,7 +17,8 @@ had to find its paragraphs among those of the others.
   root crate's is `root.md`.
 - An area file states what the area owns, the tables and columns it shares with other areas
   by SQL, and its triggers, jobs, leases and processes. `docs/table-edges.toml` stays the
-  complete, checked list of the tables one module reaches in another's schema.
+  checked list of the tables one module names in another's schema, within the limits its
+  header states.
 - Root `AGENTS.md` "Ownership" keeps one line per area file, the rule that says when to read
   them, and the rules that hold in every area.
 - A contract between two areas can sit in either one's file. A search of the folder for the
