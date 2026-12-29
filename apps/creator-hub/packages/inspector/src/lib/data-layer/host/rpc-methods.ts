@@ -187,18 +187,14 @@ export async function initRpcMethods(
 
     async getFiles({ path, ignore = [] }) {
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignore);
-      // a listed file that can not be read, such as a link to a place outside the project,
-      // is left out, so the rest are still returned
+      // the callers take the list as complete: a listed file that can not be read fails the call
       const files = await Promise.all(
-        filesInDir.map(async $ => {
-          try {
-            return [{ path: $, content: await fs.readFile($) }];
-          } catch (_) {
-            return [];
-          }
-        }),
+        filesInDir.map(async $ => ({
+          path: $,
+          content: await fs.readFile($),
+        })),
       );
-      return { files: files.flat() };
+      return { files };
     },
 
     async getFilesSizes({ path, ignore = [] }) {
@@ -206,15 +202,11 @@ export async function initRpcMethods(
       const filesInDir = await getFilesInDirectory(fs, path, [], true, ignoredFiles);
       const files = await Promise.all(
         filesInDir.map(async $ => {
-          try {
-            const stats = await fs.stat($);
-            return [{ path: $, size: stats.size }];
-          } catch (_) {
-            return [];
-          }
+          const stats = await fs.stat($);
+          return { path: $, size: stats.size };
         }),
       );
-      return { files: files.flat() };
+      return { files };
     },
 
     async removeFiles(req) {

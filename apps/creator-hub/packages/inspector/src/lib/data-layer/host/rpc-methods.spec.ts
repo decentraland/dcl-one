@@ -213,31 +213,52 @@ describe('Init RPC Methods', () => {
   });
 
   describe('getFiles and getFilesSizes', () => {
+    async function importBatch(methods: Awaited<ReturnType<typeof initRpcMethods>>) {
+      const content = new Map<string, Uint8Array>([
+        ['Batch/a.glb', new Uint8Array([1])],
+        ['Batch/sub/b.glb', new Uint8Array([2, 3])],
+      ]);
+      await methods.importAsset({ content, basePath: 'assets', assetPackageName: '' });
+    }
+
+    describe('when every listed file can be read', () => {
+      it('should return them all', async () => {
+        const mocked = await mockedRpcInit();
+        const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+        await importBatch(methods);
+
+        const { files } = await methods.getFiles({ path: 'assets/Batch', ignore: [] });
+        expect(files.map(file => file.path).sort()).toEqual([
+          'assets/Batch/a.glb',
+          'assets/Batch/sub/b.glb',
+        ]);
+        const sizes = await methods.getFilesSizes({ path: 'assets/Batch', ignore: [] });
+        expect(sizes.files.map(file => [file.path, file.size]).sort()).toEqual([
+          ['assets/Batch/a.glb', 1],
+          ['assets/Batch/sub/b.glb', 2],
+        ]);
+      });
+    });
+
+    // the callers take the list as complete: they copy, remove or scan what it names
     describe('when one of the listed files can not be read', () => {
-      it('should return the rest', async () => {
+      it('should fail, not return a shorter list', async () => {
         const mocked = await mockedRpcInit();
         const { readFile, stat } = mocked.fs;
         const unreadable = (path: string) => path.endsWith('Batch/a.glb');
+        const refused = () => Promise.reject(new Error('outside the project folder'));
         mocked.fs.readFile = async (path: string) =>
-          unreadable(path)
-            ? Promise.reject(new Error('outside the project folder'))
-            : readFile(path);
-        mocked.fs.stat = async (path: string) =>
-          unreadable(path) ? Promise.reject(new Error('outside the project folder')) : stat(path);
+          unreadable(path) ? refused() : readFile(path);
+        mocked.fs.stat = async (path: string) => (unreadable(path) ? refused() : stat(path));
         const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
-        const content = new Map<string, Uint8Array>([
-          ['Batch/a.glb', new Uint8Array([1])],
-          ['Batch/sub/b.glb', new Uint8Array([2, 3])],
-        ]);
-        await methods.importAsset({ content, basePath: 'assets', assetPackageName: '' });
+        await importBatch(methods);
 
-        const { files } = await methods.getFiles({ path: 'assets/Batch', ignore: [] });
-        expect(files.map(file => [file.path, Array.from(file.content)])).toEqual([
-          ['assets/Batch/sub/b.glb', [2, 3]],
-        ]);
-        expect(await methods.getFilesSizes({ path: 'assets/Batch', ignore: [] })).toEqual({
-          files: [{ path: 'assets/Batch/sub/b.glb', size: 2 }],
-        });
+        await expect(methods.getFiles({ path: 'assets/Batch', ignore: [] })).rejects.toThrow(
+          'outside the project folder',
+        );
+        await expect(methods.getFilesSizes({ path: 'assets/Batch', ignore: [] })).rejects.toThrow(
+          'outside the project folder',
+        );
       });
     });
   });

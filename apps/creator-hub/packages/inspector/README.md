@@ -75,7 +75,7 @@ With `--data-layer` the CLI server listens on `127.0.0.1` and its data layer acc
 - `DATA_LAYER_TOKEN`: the token the Inspector sends, as `ws://127.0.0.1:8001/data-layer?token=<token>`. Without it, a server that other machines reach makes one and prints it.
 - `DATA_LAYER_ALLOWED_ORIGINS`: other origins an Inspector may be served from, separated by commas.
 
-The data layer reads and writes only inside the scene's folder. A file in it that is a link to a place outside is not read: the Inspector leaves it out of the files it loads and reports it as not removed when asked to delete it. Copy a shared asset into the scene to use it.
+The data layer reads and writes only inside the scene's folder. A file in it that is a link to a place outside is not read: renaming, moving, copying or deleting a folder that holds one stops with an error before anything changes, and deleting the file itself reports it as not removed. Copy a shared asset into the scene to use it.
 
 ## Local Development with Asset Packs
 
