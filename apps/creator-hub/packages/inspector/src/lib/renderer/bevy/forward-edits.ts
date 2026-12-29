@@ -711,6 +711,15 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       if (isStaged(entity)) forwardNewEntity(entity);
     }
   };
+  let isSentDuringReload = false;
+  /** None of the stage is in a scene that was loaded, save what was sent while it loaded. */
+  const refillStage = () => {
+    for (const entity of instantiated) if (isStaged(entity)) instantiated.delete(entity);
+    parkingSpot = null;
+    hasStage = false;
+    if (stageRoot !== null || isSentDuringReload) fillStage();
+    isSentDuringReload = false;
+  };
   const takeStage = (): boolean => {
     // Loading the scene again would bring in what is on screen again.
     if (!hasStage || stageRoot !== null) return false;
@@ -1004,6 +1013,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         const name = context.Name.getOrNull(entity);
         // Deleted while it waited for its turn, or the scene is about to run.
         if (name == null || isLeftOut(entity)) return false;
+        if (isStaged(entity) && reloadDeleteSerials.size > 0) isSentDuringReload = true;
         await send('new_entity', newEntityArgs(entity, name));
         return true;
       });
@@ -1528,13 +1538,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       if (serial <= deletedUpTo) deletedInEngine.delete(entity);
     }
     const restore = new Set(missingFromBundle);
-    // Nothing on the stage is in the bundle, and it is needed only while a blueprint is shown.
-    hasStage = stageRoot !== null;
-    for (const entity of [...instantiated]) {
-      if (!isStaged(entity)) continue;
-      instantiated.delete(entity);
-      if (context.Name.getOrNull(entity) != null) restore.add(entity);
-    }
     for (const [entity, serial] of awaitingReload) {
       if (serial > deletedUpTo) continue;
       awaitingReload.delete(entity);
@@ -1544,8 +1547,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       if (isStaged(entity)) continue;
       if (!restore.has(entity) && !awaitingReload.has(entity)) instantiated.add(entity);
     }
-    parkingSpot = null;
     for (const entity of restore) reinstantiateRestored(entity);
+    refillStage();
     // The engine's view stays empty until it is told of the entities that came back.
     redrawStage();
     reconcileEditorOverridesOnArm();

@@ -8,7 +8,7 @@ import { createForwardEditBridge } from './forward-edits';
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
 /** What the engine would have: the parent of each entity, and the ones it was told to delete. */
-function openViewport(engine: { isBroken?: boolean } = {}) {
+function openViewport(engine: { isBroken?: boolean; isAway?: boolean } = {}) {
   const context = new BevySceneContext();
   const parents = new Map<number, number>();
   const created: number[] = [];
@@ -20,6 +20,7 @@ function openViewport(engine: { isBroken?: boolean } = {}) {
     send: async (command, args) => {
       sent.push([command, ...args.slice(0, command === 'editor_isolate' ? 1 : 2)].join(' '));
       if (command === 'crdt_snapshot') return '{}';
+      if (engine.isAway && command !== 'scene_stats') throw new Error('no scene');
       if (command === 'new_entity') created.push(Number(args[args.indexOf('--ids') + 1]));
       if (command === 'editor_isolate' && engine.isBroken) throw new Error('no such entity');
       if (command === 'set_component' && args[1] === 'Transform') {
@@ -110,6 +111,45 @@ describe('the viewport while a blueprint is open', () => {
     expect(sent).toContain(`editor_isolate ${gate}`);
   });
 
+  it('should have all of it when it is shown while the scene is away', async () => {
+    const engine = { isAway: false };
+    const { context, bridge, created, stage, update } = openViewport(engine);
+    const gate = stage();
+    const tower = stage();
+    context.Transform.getMutable(tower).parent = gate;
+    await update();
+    bridge.noteReloadStarted(1);
+    engine.isAway = true;
+    await bridge.showStage(gate);
+    engine.isAway = false;
+    created.length = 0;
+    bridge.reconcileAfterReload(1);
+    await settle();
+    expect(created).toEqual([PARKED, gate, tower]);
+  });
+
+  it('should bring back a part that was deleted before the scene was loaded again', async () => {
+    const { context, bridge, created, sent, stage, update } = openViewport();
+    const gate = stage();
+    const tower = stage();
+    await update();
+    await bridge.showStage(gate);
+    bridge.reconcileAfterReload();
+    await settle();
+    context.Name.deleteFrom(tower);
+    context.Transform.deleteFrom(tower);
+    await update();
+    bridge.reconcileAfterReload();
+    await settle();
+
+    created.length = 0;
+    context.Name.create(tower, { value: 'Tower' });
+    context.Transform.create(tower);
+    await update();
+    expect(created).toEqual([tower]);
+    expect(sent.filter(command => command.startsWith('reload'))).toEqual([]);
+  });
+
   it('should bring a deleted part back without loading the scene again', async () => {
     const { context, bridge, sent, stage, update } = openViewport();
     const gate = stage();
@@ -186,6 +226,17 @@ describe('the viewport while a blueprint is open', () => {
       expect(bridge.takeStage()).toBe(false);
     });
 
+    it('should ask for it when one was shown and left while the scene was loading', async () => {
+      const { bridge, stage, update } = openViewport();
+      const gate = stage();
+      await update();
+      bridge.noteReloadStarted(1);
+      await bridge.showStage(gate);
+      await bridge.showStage(null);
+      bridge.reconcileAfterReload(1);
+      expect(bridge.takeStage()).toBe(true);
+    });
+
     it('should leave the open blueprints out of the scene that was loaded', async () => {
       const { context, bridge, sent, gate, stage, update } = await openAndLeave();
       bridge.reconcileAfterReload();
@@ -210,13 +261,13 @@ describe('the viewport while a blueprint is open', () => {
       expect(sent.at(-1)).toBe(`editor_isolate ${tower}`);
     });
 
-    it('should bring them in when the scene was loaded again more than once', async () => {
+    it.each([1, 2, 3])('should bring them in after the scene was loaded %i times', async times => {
       const { bridge, parents, created, sent, gate } = await openAndLeave();
       created.length = 0;
-      bridge.reconcileAfterReload();
-      await settle();
-      bridge.reconcileAfterReload();
-      await settle();
+      for (let time = 0; time < times; time++) {
+        bridge.reconcileAfterReload();
+        await settle();
+      }
       expect([...created, ...getStaged(sent)]).toEqual([]);
 
       await bridge.showStage(gate);
