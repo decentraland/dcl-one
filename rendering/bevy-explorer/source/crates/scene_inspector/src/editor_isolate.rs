@@ -205,11 +205,15 @@ fn editor_isolate_cmd(
     mut pending: ResMut<PendingConsoleResponses>,
 ) {
     while let Some(Ok(cmd)) = input.take() {
+        let mut round = isolation.round + 1;
         let shown = if cmd.entity == OFF {
-            // one on its way out is waited for
-            if !view.asked && !view.shown && waits.is_empty() {
-                input.reply_ok(OFF);
-                continue;
+            if !view.asked {
+                if !view.shown && waits.is_empty() {
+                    input.reply_ok(OFF);
+                    continue;
+                }
+                // the world is on its way: this one waits for it beside the command that asked
+                round = isolation.round;
             }
             None
         } else {
@@ -229,7 +233,6 @@ fn editor_isolate_cmd(
             }
         };
 
-        let round = isolation.round + 1;
         let waiting = waits.push(
             IsolateWait {
                 root: shown.as_ref().map(|shown| shown.root),
@@ -240,7 +243,7 @@ fn editor_isolate_cmd(
             &mut pending,
             input.take_responder(),
         );
-        if !waiting {
+        if !waiting || round == isolation.round {
             continue;
         }
         isolation.round = round;
@@ -254,8 +257,6 @@ fn change_view(
     mut commands: Commands,
     light: Res<SceneGlobalLight>,
     roots: Query<Entity, With<Propagate<Isolated>>>,
-    editor_roots: Query<(), EditorRoot>,
-    parents: Query<&ChildOf>,
     mut view: ResMut<IsolatedView>,
     mut isolation: ResMut<Isolation>,
     mut camera: MainCamera,
@@ -266,17 +267,12 @@ fn change_view(
     let Some(asked) = isolation.asked.take() else {
         return;
     };
-    isolation.shown = asked;
+    let before = std::mem::replace(&mut isolation.shown, asked);
     if let Some(shown) = &isolation.shown {
-        for root in &roots {
-            // a root under the new one keeps its mark until the next change: taking it away would
-            // hide its children for a frame
-            let kept = editor_roots.contains(root)
-                || root == shown.root
-                || parents.iter_ancestors(root).any(|e| e == shown.root);
-            if !kept {
-                commands.entity(root).try_remove::<Propagate<Isolated>>();
-            }
+        if let Some(before) = before.filter(|before| before.root != shown.root) {
+            commands
+                .entity(before.root)
+                .try_remove::<Propagate<Isolated>>();
         }
         commands.entity(shown.root).try_insert(Propagate(Isolated));
         if isolation.camera.is_none() {
@@ -751,23 +747,23 @@ mod tests {
         assert_eq!(layers(&app, first), world_layers);
         assert_eq!(layers(&app, second), in_view);
 
-        // from an entity to what it hangs from, to another part of that, and back
+        // from an entity to what it hangs from, whose other parts are marked a frame later
         let leaf = app.world_mut().spawn(ChildOf(second)).id();
-        let [outer, other] = std::array::from_fn(|_| app.world_mut().spawn_empty().id());
+        let outer = app.world_mut().spawn_empty().id();
         app.world_mut().entity_mut(second).insert(ChildOf(outer));
-        app.world_mut().entity_mut(other).insert(ChildOf(outer));
+        ask(&mut app, Some(outer));
         app.update();
-        for (root, shown) in [
-            (outer, [true, true, true, true]),
-            (other, [false, false, false, true]),
-            (outer, [true, true, true, true]),
-            (second, [false, true, true, false]),
-        ] {
-            ask(&mut app, Some(root));
-            for (part, shown) in [outer, second, leaf, other].into_iter().zip(shown) {
-                assert_eq!(layers(&app, part) == in_view, shown);
-            }
+        for part in [outer, second, leaf] {
+            assert_eq!(layers(&app, part), in_view);
         }
+        // the one shown before is a part like any other: it is hidden when it leaves
+        app.world_mut().entity_mut(second).insert(ChildOf(scene));
+        app.update();
+        assert_eq!(layers(&app, second), world_layers);
+        assert_eq!(layers(&app, leaf), world_layers);
+        ask(&mut app, Some(second));
+        assert_eq!(layers(&app, outer), world_layers);
+        assert_eq!(layers(&app, leaf), in_view);
 
         ask(&mut app, None);
         assert_eq!(layers(&app, camera), ISOLATED_RENDERLAYER);
@@ -807,11 +803,12 @@ mod tests {
         assert_eq!(off(&mut app), (0, false, false));
         app.world_mut().resource_mut::<IsolatedView>().asked = true;
         assert_eq!(off(&mut app), (1, true, false));
-        // a second one waits as the first does, until that one is answered
+        // a second one waits beside the first, in the same round, or that one would fail
         app.world_mut().resource_mut::<IsolatedView>().shown = true;
-        assert_eq!(off(&mut app), (2, true, false));
+        assert_eq!(off(&mut app), (1, true, false));
         app.world_mut().resource_mut::<IsolatedView>().shown = false;
-        assert_eq!(off(&mut app), (3, true, false));
+        app.world_mut().resource_mut::<Isolation>().asked = None;
+        assert_eq!(off(&mut app), (1, false, false));
 
         let world = app.world_mut();
         world.resource_mut::<IsolatedView>().asked = true;
@@ -824,7 +821,7 @@ mod tests {
             };
             while waits.push(wait(), None, 0.0, &mut pending, None) {}
         });
-        assert_eq!(off(&mut app), (3, false, true));
+        assert_eq!(off(&mut app), (1, false, true));
     }
 
     #[test]

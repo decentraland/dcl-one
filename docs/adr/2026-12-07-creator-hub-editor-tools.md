@@ -92,9 +92,9 @@ terrain is its first tool.
    hangs from it on a plain colour, in its own place, by a fixed light: no scene around it, no
    landscape, sea, sky, avatars, fog or scene post-processing, and no effect at the edge of the
    scene's parcels. The system scene (grid, handles) and the editor's own meshes stay in view,
-   the pointer passes through what is not shown, which sends no proximity events either, and so
-   do the system scene's raycasts while the scene is pinned (`/set_scene`), as the editor's
-   always is. Texture cameras keep drawing the same things, by the fixed light, without the
+   the pointer passes through what is not shown, and so do the system scene's raycasts while the
+   scene is pinned (`/set_scene`), as the editor's always is. What is not shown counts as out of
+   proximity range. Texture cameras keep drawing the same things, by the fixed light, without the
    scene's lamps, and with the entity whole at the edge of the scene's parcels. Nothing in the
    scene's data changes. The view is one render layer that the entity's parts gain beside the
    layers they have, so one rule leaves everything else out. A lamp in view has that layer

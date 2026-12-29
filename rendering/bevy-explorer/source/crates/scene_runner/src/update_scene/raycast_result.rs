@@ -99,9 +99,9 @@ struct DebugRaycast(bool);
 pub struct SuperUserRaycastScene {
     pub scene: Option<Entity>,
     /// While the editor shows one entity alone, its scene and the entities it shows there: the
-    /// pointer passes through everything else but super-user scenes, which sends no proximity
-    /// events either, and a pinned raycast through every other entity of its target. None = no
-    /// filter.
+    /// pointer passes through everything else but super-user scenes, and a pinned raycast through
+    /// every other entity of its target. What the pointer passes through counts as out of
+    /// proximity range. None = no filter.
     pub only: Option<(Entity, Arc<HashSet<SceneEntityId>>)>,
 }
 

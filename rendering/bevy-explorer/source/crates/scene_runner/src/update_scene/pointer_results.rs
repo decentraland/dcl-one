@@ -861,6 +861,7 @@ fn collect_proximity_candidates(
         let entity_id = scene_entity.id;
         // out of view while the editor shows another entity alone
         let only = alone.only_in(scene_entity.root).filter(|_| !super_user);
+        let only = only.as_deref();
         if only.is_some_and(|only| !only.contains(&entity_id)) {
             continue;
         }
@@ -926,14 +927,9 @@ fn collect_proximity_candidates(
         // it" one (e.g. a recessed door whose nearest point hides behind the
         // wall is still interactable via its AABB centre, which the player
         // can see through the doorway).
-        if !ray_reaches_target(&mut collider_data, player_center, nearest_point, entity_id)
-            && !ray_reaches_target(
-                &mut collider_data,
-                player_center,
-                entity_position,
-                entity_id,
-            )
-        {
+        let mut reaches =
+            |point| ray_reaches_target(&mut collider_data, player_center, point, entity_id, only);
+        if !reaches(nearest_point) && !reaches(entity_position) {
             continue;
         }
 
@@ -949,12 +945,14 @@ fn collect_proximity_candidates(
 /// Returns true if a ray from `origin` toward `target` reaches an entity with
 /// id `target_entity` without first hitting a collider that belongs to a
 /// different scene entity. Multi-collider entities (e.g. GltfContainers) are
-/// treated as a single target — hitting any of their colliders counts.
+/// treated as a single target — hitting any of their colliders counts. With `only`, the colliders
+/// of every other entity are passed through.
 fn ray_reaches_target(
     collider_data: &mut SceneColliderData,
     origin: Vec3,
     target: Vec3,
     target_entity: SceneEntityId,
+    only: Option<&HashSet<SceneEntityId>>,
 ) -> bool {
     let to_target = target - origin;
     let distance = to_target.length();
@@ -966,7 +964,13 @@ fn ray_reaches_target(
     // catches walls / floors; pointer catches another interactable entity
     // sitting in front of the target — both intuitively occlude.
     let mask = ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32;
-    match collider_data.cast_ray_nearest(origin, direction, distance, mask, true, false, None) {
+    let hit = if let Some(only) = only {
+        collider_data.update_bvh();
+        collider_data.cast_ray_nearest_of_flushed(origin, direction, distance, mask, only)
+    } else {
+        collider_data.cast_ray_nearest(origin, direction, distance, mask, true, false, None)
+    };
+    match hit {
         None => true,
         Some(hit) => hit.id.entity == target_entity,
     }
@@ -3005,44 +3009,49 @@ mod pointer_target_tests {
     }
 
     #[test]
-    fn what_the_editor_does_not_show_is_no_proximity_target() {
+    fn what_the_editor_does_not_show_is_out_of_proximity_range() {
         let (mut world, _) = notch_world();
         let mut scenes = world.query_filtered::<Entity, With<SceneColliderData>>();
         let scene = scenes.single(&world).unwrap();
-        let events = PbPointerEvents {
-            pointer_events: vec![Entry {
-                interaction_type: Some(InteractionType::Proximity as i32),
-                event_info: Some(Info {
-                    max_distance: Some(100.0),
+        // the post over the notch stands before the one behind it
+        let posts = [513, 514].map(|id| SceneEntityId { id, generation: 0 });
+        for id in posts {
+            let events = PbPointerEvents {
+                pointer_events: vec![Entry {
+                    interaction_type: Some(InteractionType::Proximity as i32),
+                    event_info: Some(Info {
+                        max_distance: Some(100.0),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }],
-        };
-        let id = SceneEntityId {
-            id: 513,
-            generation: 0,
-        };
-        let context = world.get::<RendererSceneContext>(scene).unwrap();
-        let in_the_notch = context.bevy_entity(id).unwrap();
-        world.entity_mut(in_the_notch).insert((
-            SceneEntity {
-                root: scene,
-                scene_id: SceneId::DUMMY,
-                id,
-            },
-            PointerEvents::from(events),
-        ));
+                }],
+            };
+            let context = world.get::<RendererSceneContext>(scene).unwrap();
+            let post = context.bevy_entity(id).unwrap();
+            world.entity_mut(post).insert((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id,
+                },
+                PointerEvents::from(events),
+            ));
+        }
         world.init_resource::<ProximityCandidates>();
         let mut near = |shown: Option<&[SceneEntityId]>| {
             world.resource_mut::<SuperUserRaycastScene>().only =
                 shown.map(|ids| (scene, std::sync::Arc::new(ids.iter().copied().collect())));
             world.run_system_once(collect_proximity_candidates).unwrap();
-            world.resource::<ProximityCandidates>().0.len()
+            let near = world.resource::<ProximityCandidates>().0.iter();
+            near.map(|near| world.get::<SceneEntity>(near.entity).unwrap().id)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(near(None), 1);
-        assert_eq!(near(Some(&[id])), 1);
-        assert_eq!(near(Some(&[])), 0);
+        let [front, behind] = posts;
+        assert_eq!(near(None), [front]);
+        assert_eq!(near(Some(&posts)), [front]);
+        // one out of view hides nothing
+        assert_eq!(near(Some(&[behind])), [behind]);
+        assert_eq!(near(Some(&[])), []);
     }
 
     #[test]
