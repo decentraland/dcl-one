@@ -680,6 +680,15 @@ async fn the_gated_read_is_todays_read() {
     let Some(fx) = Fx::new("itemofferreader").await else {
         return;
     };
+    // Keep this matrix's statements across the successive fixture states.
+    // The pool applies new options only when it opens a connection, so
+    // retire the sessions used to set up this private database first.
+    let options = (*fx.pool.connect_options()).clone();
+    fx.pool
+        .set_connect_options(options.statement_cache_capacity(512));
+    for _ in 0..fx.pool.size() {
+        fx.pool.acquire().await.unwrap().close().await.unwrap();
+    }
     let (mana, held, eth_nft) = seed(&fx).await;
     fx.sent_live("before any refresh", "state").await;
 
