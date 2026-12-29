@@ -1435,14 +1435,6 @@
       "path": "library/shop/discovery/lib",
       "entries": [
         {
-          "name": "batched.test.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "batched.ts",
-          "kind": "regular"
-        },
-        {
           "name": "catalogItem.test.ts",
           "kind": "regular"
         },
@@ -13881,6 +13873,14 @@
         {
           "name": "auth",
           "kind": "directory"
+        },
+        {
+          "name": "batched.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "batched.ts",
+          "kind": "regular"
         },
         {
           "name": "boundary.test.ts",

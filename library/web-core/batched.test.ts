@@ -21,6 +21,18 @@ describe("batched", () => {
     expect(read.mock.calls).toEqual([[["a", "b", "gone"]], [["a"]]]);
   });
 
+  it("should give each window its whole length, whenever the asks of the one before came", async () => {
+    const read = vi.fn(async (keys: string[]) => values(keys));
+    const one = batched(read);
+    const asked: Promise<string | null>[] = [];
+    for (const [key, after] of [["a", 5], ["b", 6], ["c", 6], ["d", 10]] as const) {
+      asked.push(one(key));
+      await vi.advanceTimersByTimeAsync(after);
+    }
+    await Promise.all(asked);
+    expect(read.mock.calls).toEqual([[["a", "b"]], [["c", "d"]]]);
+  });
+
   it("should ask for no more than its size at once, and fail only the keys of the read that failed", async () => {
     const read = vi.fn(async (keys: string[]) => {
       if (keys.includes("c")) throw new Error("down");

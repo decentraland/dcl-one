@@ -1,7 +1,7 @@
 // What an item on Ethereum is resold for, for the cards whose catalogue row doesn't say.
 import { useShopQuery } from "@dcl/one-ui";
 import { fetchEthereumResalePrices, RESOLD_OTHERWISE } from "@shop/discovery/api";
-import { batched } from "@shop/discovery/lib/batched";
+import { batched } from "@web-core/batched";
 
 import { shopReads } from "./reads";
 

@@ -3,9 +3,9 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
+import { batched } from "../../../web-core/batched";
 import { fetchCommunityProfiles, type MemberProfile } from "../../../web-core/catalyst/memberProfiles";
 import { shortAddress } from "../../../shop/model/address";
-import { batched } from "../../../shop/discovery/lib/batched";
 import { isSaleActive, saleTimeLeft, type SaleInfo } from "../../../shop/discovery/lib/sale";
 import { useShopQuery } from "./useShopQuery";
 import { cachedProfile, rememberProfiles } from "../../../web-core/catalyst/shopProfileCache";
