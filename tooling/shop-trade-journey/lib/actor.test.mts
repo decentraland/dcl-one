@@ -107,6 +107,11 @@ describe("what a window sent", () => {
     setTimeout(() => (actor.wallet.sent.push(mine), signed(), call.answers(200, { txHash: late })), 20);
     assert.deepEqual(await allSent(actor, 5000), [mine, late]);
   });
+  it("doesn't take another 429 for a call that was never read", async () => {
+    const { actor, relays } = await opened(false);
+    relays().answers(429, { ok: false, code: "quota_reached" });
+    assert.deepEqual(await allSent(actor, 1000), [null]);
+  });
   it("counts each one that may have gone out and nobody knows", async () => {
     const { actor, relays } = await opened(false);
     relays();
