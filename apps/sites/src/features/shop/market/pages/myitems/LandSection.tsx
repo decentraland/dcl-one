@@ -17,6 +17,7 @@ import LandCard from "../../../land/LandCard";
 import { CREATOR_HUB_HREF, SDK_DOCS_HREF } from "../../../land/links";
 import { formatDate, LoadFailure } from "../../components/kit";
 import { usePagedList } from "../../components/usePagedList";
+import gridPager from "../../../discovery/components/GridPager.module.css";
 
 /** What a tenant can do with its LAND: the rent page's own list. */
 const STEPS: readonly ShopRentedLandStep[] = [
@@ -32,17 +33,29 @@ function useLandLink(search: string) {
 
 function OwnedLand({ address }: { address: string }) {
   const browse = useLandLink("");
-  const { query, failed, current, skeletons, list, pager } = usePagedList(myLandKey(address, "owned"), "LAND pages", (page) => fetchOwnedLandPage(address, page, { client: shopClient() }));
+  const { query, failed, short, current, skeletons, list, pager } = usePagedList(
+    myLandKey(address, "owned"),
+    "LAND pages",
+    (page) => fetchOwnedLandPage(address, page, { client: shopClient() }),
+    (page) => page.results.length,
+  );
   const land = () => {
     if (failed) return <LoadFailure error={query.error} what="Your LAND" onRetry={() => void query.refetch()} />;
     if (!current) return <ShopInventorySkeleton label="Loading your LAND…" count={skeletons} />;
     if (current.results.length === 0) return <ShopNoOwnedLand browse={browse} />;
     return (
-      <ShopOwnedLands>
-        {current.results.map((result, position) => (
-          <LandCard key={result.nft.id} result={result} position={position} owned />
-        ))}
-      </ShopOwnedLands>
+      <>
+        <ShopOwnedLands>
+          {current.results.map((result, position) => (
+            <LandCard key={result.nft.id} result={result} position={position} owned />
+          ))}
+        </ShopOwnedLands>
+        {short ? (
+          <div className={gridPager.more}>
+            <LoadFailure error={query.error} what="More of your LAND" onRetry={() => void query.refetch()} />
+          </div>
+        ) : null}
+      </>
     );
   };
   return (

@@ -41,6 +41,8 @@ const same = (a: { contractAddress: string; tokenId: string }, contractAddress: 
  * this one, and no page shows it until this one is read again.
  */
 const goesOn = (queryKey: QueryKey, rows: number, total: number) => Number(queryKey.at(-1)) * ITEMS_PAGE_SIZE + rows < total;
+/** Whether such a page still waits for it: writing to one hides that reading it again failed. */
+const waits = (queryKey: QueryKey, rows: number, total: number) => rows < ITEMS_PAGE_SIZE && goesOn(queryKey, rows, total);
 
 /**
  * The same over My items › LAND, whose rows are the node's own: a new listing is read from it, as it holds it by then. A list
@@ -65,7 +67,10 @@ function patchMyLand(qc: QueryClient, { address, contractAddress, tokenId }: Man
       const [results, total] = [page.results.filter((row) => !is(row)), Math.max(0, page.total - (rows ?? 0))];
       if (rows) qc.setQueryData<MyLandPage>(queryKey, { results, total });
       moved = goesOn(queryKey, results.length, total);
-    } else if (page && rows) qc.setQueryData<MyLandPage>(queryKey, { ...page, results: page.results.map((row) => (is(row) ? { ...row, order: null } : row)) });
+    } else if (page && rows) {
+      qc.setQueryData<MyLandPage>(queryKey, { ...page, results: page.results.map((row) => (is(row) ? { ...row, order: null } : row)) });
+      moved = waits(queryKey, page.results.length, page.total);
+    }
     if (reading || moved || (rows && state.isInvalidated)) void qc.invalidateQueries({ queryKey, exact: true });
   }
   void qc.invalidateQueries({ ...lists, refetchType: "none" });
@@ -106,7 +111,7 @@ function patchMyAssets(qc: QueryClient, { address, contractAddress, tokenId }: M
       holding.add(listOf(queryKey));
       qc.setQueryData<MyAssetsPage>(queryKey, { items, total });
     }
-    if (out && goesOn(queryKey, items.length, total)) void qc.refetchQueries({ queryKey, exact: true, type: "active" });
+    if ((out && goesOn(queryKey, items.length, total)) || waits(queryKey, items.length, total)) void qc.refetchQueries({ queryKey, exact: true, type: "active" });
   }
   void qc.invalidateQueries({ queryKey: lists, refetchType: "none" });
   if (joins) void qc.resetQueries({ queryKey: lists, predicate: ({ queryKey }) => queryKey[3] === joins && (!category || queryKey[2] === category) && !holding.has(listOf(queryKey)) });

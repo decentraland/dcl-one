@@ -635,6 +635,82 @@ describe("My items", () => {
       expect(m.skips().slice(asked)).toEqual(["0"]);
     });
 
+    describe("when the page an item left can't be read again", () => {
+      const listed = { kind: "listed", price: { kind: "mana", wei: 5n as never }, tradeId: "t1" } as const;
+      const left = async (state: State) => {
+        const m = open("/shop/my-items?status=not_for_sale", state);
+        await screen.findByText("wearable 0");
+        Object.assign(state, { down: true, gone: ["0"] });
+        act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, listed));
+        await screen.findByText("We couldn't load more of your wearables.", undefined, { timeout: 10_000 });
+        return m;
+      };
+
+      it("says so under the items it still has, and reads the one that is missing", async () => {
+        const state: State = { count: 49 };
+        await left(state);
+        expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(47);
+        expect(screen.getByTestId("browse-count")).toHaveTextContent("48");
+        // Every item left is of this page: without the notice, nothing would lead to the last one.
+        expect(screen.queryByRole("navigation", { name: "Wearables pages" })).toBeNull();
+        state.down = false;
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+        expect(screen.getAllByTestId("shop-asset-tile")).toHaveLength(48);
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+
+      it.each([
+        ["the last item once it is read", false],
+        ["Try again when it fails again", true],
+      ])("takes the keyboard from Try again to %s", async (_, again) => {
+        const state: State = { count: 49 };
+        await left(state);
+        const retry = screen.getByRole("button", { name: "Try again" });
+        retry.focus();
+        state.down = again;
+        let answer = () => {};
+        state.held = new Promise((resolve) => (answer = resolve));
+        fireEvent.click(retry, { detail: 0 });
+        await waitFor(() => expect(retry).not.toBeInTheDocument());
+        expect(document.body).toHaveFocus();
+        answer();
+        if (again) expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 10_000 })).toHaveFocus();
+        else {
+          await screen.findByText("wearable 48");
+          expect(within(screen.getAllByTestId("shop-asset-tile").at(-1)!).getAllByRole("link").at(-1)).toHaveFocus();
+        }
+      });
+
+      it("reads it once more when another of its items changes", async () => {
+        const state: State = { count: 49 };
+        const m = open("/shop/my-items", state);
+        await screen.findByText("wearable 0");
+        Object.assign(state, { down: true, gone: ["0"] });
+        act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, { kind: "gone" }));
+        await screen.findByText("We couldn't load more of your wearables.", undefined, { timeout: 10_000 });
+        state.down = false;
+        act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "1" }, listed));
+        expect(await screen.findByText("wearable 48")).toBeInTheDocument();
+      });
+
+      it("says that the list couldn't be read, and not that it is empty, when it has none of its items left", async () => {
+        const state: State = { count: 1 };
+        const m = open("/shop/my-items?status=not_for_sale", state);
+        await screen.findByText("wearable 0");
+        const [list] = m.client.getQueryCache().findAll({ queryKey: ["my-assets"] });
+        state.down = true;
+        // Two more items, which only the count knows of.
+        act(() => void m.client.setQueryData(list!.queryKey, (page: { items: unknown[] }) => ({ ...page, total: 3 })));
+        act(() => patchManageCaches(m.client, { address: m.account(), contractAddress: BOOK.collection, tokenId: "0" }, listed));
+        expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+        expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+        Object.assign(state, { count: 3, down: false, gone: ["0"] });
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByText("wearable 2")).toBeInTheDocument();
+      });
+    });
+
     it("shows what the read that a change stops was bringing, on the page that has the item", async () => {
       const state: State = { count: 48 };
       const m = open("/shop/my-items", state);

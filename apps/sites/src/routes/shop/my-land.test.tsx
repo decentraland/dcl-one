@@ -197,6 +197,27 @@ describe("My items › LAND", () => {
     expect(first()).toHaveAttribute("href", at(1));
   });
 
+  it("says so under the LAND it still has when that page can't be read again, and reads the one that is missing", async () => {
+    const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1, order: i === 1 ? saleOrder(`${5n * 10n ** 18n}`) : null }));
+    const all = nfts(lands);
+    let down = false;
+    const m = sixty("/shop/my-items?section=land", { ...all, reply: (request) => (down ? { status: 500, body: { ok: false, message: "boom" } } : all.reply(request)) });
+    expect(await screen.findAllByTestId("land-card")).toHaveLength(48);
+    down = true;
+    const [gone] = lands.splice(0, 1);
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: gone!.nft.tokenId }, { kind: "gone" }));
+    expect(await screen.findByText("We couldn't load more of your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    expect(screen.getAllByTestId("land-card")).toHaveLength(47);
+    expect(screen.queryByRole("navigation", { name: "LAND pages" })).toBeNull();
+    // Taking another off sale reads the page once more, and doesn't pass for having read it.
+    act(() => patchManageCaches(m.client, { address: m.wallet.address, contractAddress: LAND, tokenId: lands[0]!.nft.tokenId }, { kind: "removed" }));
+    expect(await screen.findByText("We couldn't load more of your LAND.", undefined, { timeout: 10_000 })).toBeInTheDocument();
+    down = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getAllByTestId("land-card")).toHaveLength(48));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("doesn't bring back a LAND transferred while its page was being read", async () => {
     const lands = Array.from({ length: 49 }, (_, i) => parcelResult({ x: i, y: 1 }));
     const all = nfts(lands);

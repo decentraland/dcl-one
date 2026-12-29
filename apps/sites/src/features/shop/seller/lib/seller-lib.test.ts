@@ -1158,8 +1158,9 @@ describe("capabilities and caches", () => {
     const qc = new QueryClient();
     const queryKey = ["my-assets", BOOK.buyer, "wearable", status, 0];
     const asset: MyAsset = { id: "42", contractAddress: BOOK.collection, tokenId: "42", itemId: "7", name: "J", category: "wearable", image: "", network: "MATIC", chainId: 137, isOnSale: false, openRentalId: null };
+    const others = Array.from({ length: 47 }, (_, i) => ({ ...asset, id: `9${i}`, tokenId: `9${i}` }));
     const queryFn = vi.fn(() => new Promise<unknown>(() => {}));
-    qc.setQueryData(queryKey, { items: [asset], total: 49 });
+    qc.setQueryData(queryKey, { items: [asset, ...others], total: 49 });
     onTestFinished(new QueryObserver(qc, { queryKey, queryFn, staleTime: 60_000 }).subscribe(() => {}));
     patchManageCaches(qc, { address: BOOK.buyer, contractAddress: BOOK.collection, tokenId: "42" }, patch);
     expect(queryFn).toHaveBeenCalledTimes(reads);

@@ -27,6 +27,7 @@ import BidRow from "../components/BidRow";
 import { OffersApproval } from "../components/OffersApproval";
 import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
 import { usePagedList } from "../components/usePagedList";
+import gridPager from "../../discovery/components/GridPager.module.css";
 import { useTypedSearch } from "../components/useTypedSearch";
 import { LandSection } from "./myitems/LandSection";
 // From shop@2d3bf62:app/src/assets/empty/signin-empty.svg (Apache-2.0, Metaverse Holdings Ltd.).
@@ -137,7 +138,7 @@ function useOwned(address: string, section: OwnedSection, f: OwnedFilters) {
       emoteCategories: section === "emotes" ? sub : undefined,
     });
     return { items: res.assets, total: res.total };
-  });
+  }, (page) => page.items.length);
 }
 
 function OwnedGrid({
@@ -154,7 +155,7 @@ function OwnedGrid({
   filtered: boolean;
   onClear: () => void;
 }) {
-  const { query, failed, current, skeletons } = owned;
+  const { query, failed, short, current, skeletons } = owned;
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
@@ -162,19 +163,26 @@ function OwnedGrid({
   if (failed) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
   if (!current) return <ShopInventorySkeleton label={`Loading your ${what}…`} count={skeletons} />;
   return (
-    <ShopInventoryGrid
-      empty={current.items.length === 0}
-      emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration}
-      names={section === "names"}
-      filtered={filtered}
-      onClear={onClear}
-      itemsHref={itemsHref}
-      openItems={openItems}
-    >
-      {current.items.map((asset) => (
-        <AssetTile key={asset.id} asset={asset} />
-      ))}
-    </ShopInventoryGrid>
+    <>
+      <ShopInventoryGrid
+        empty={current.items.length === 0}
+        emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration}
+        names={section === "names"}
+        filtered={filtered}
+        onClear={onClear}
+        itemsHref={itemsHref}
+        openItems={openItems}
+      >
+        {current.items.map((asset) => (
+          <AssetTile key={asset.id} asset={asset} />
+        ))}
+      </ShopInventoryGrid>
+      {short ? (
+        <div className={gridPager.more}>
+          <LoadFailure error={query.error} what={`More of your ${what}`} onRetry={() => void query.refetch()} />
+        </div>
+      ) : null}
+    </>
   );
 }
 
