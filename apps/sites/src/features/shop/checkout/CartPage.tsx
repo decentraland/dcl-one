@@ -388,7 +388,7 @@ function CartScreen() {
                 signedIn={!!co.account}
                 onCheckAgain={() => void co.checkAgain()}
                 onResume={() => void co.resume()}
-                onStartOver={() => void co.discardCheckout()}
+                onDismiss={() => void co.discardCheckout()}
               />
             ) : null}
             {co.settlementIssues?.unsupported.length ? (

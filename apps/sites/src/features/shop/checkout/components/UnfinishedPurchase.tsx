@@ -90,7 +90,7 @@ function NotPaidYet({ payment, items, priced, notTaken, canResume }: { payment: 
   );
 }
 
-export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onStartOver }: {
+export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken, results, lines, canSendAgain, managed, canResume, signedIn, onCheckAgain, onResume, onDismiss }: {
   /** On the title, which is also why the cart can't be paid meanwhile. */
   titleId: string;
   /** Every payment of the checkout, done or not. */
@@ -109,7 +109,7 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
   signedIn: boolean;
   onCheckAgain(): void;
   onResume(): void;
-  onStartOver(): void;
+  onDismiss(): void;
 }) {
   const inFlight = payments.some(groupInFlight);
   const names = new Map(lines.map((l) => [l.id, lineUnits(l) > 1 ? `${l.display.name} × ${lineUnits(l)}` : l.display.name]));
@@ -162,8 +162,8 @@ export default function UnfinishedPurchase({ titleId, payments, unpaid, notTaken
             {inFlight ? "Check again" : "Resume"}
           </Button>
           {!inFlight ? (
-            <Button size="sm" variant="outline" onClick={onStartOver}>
-              Start over
+            <Button size="sm" variant="outline" onClick={onDismiss}>
+              Dismiss
             </Button>
           ) : null}
         </>

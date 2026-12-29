@@ -2841,7 +2841,7 @@ describe("the cart page", () => {
     expect(screen.getByTestId("cart-unfinished")).toHaveTextContent("Waiting for the network to confirm it. This can take a few minutes. View transaction");
     expect(screen.getByRole("link", { name: "View transaction (opens in a new tab)" })).toHaveAttribute("href", expect.stringContaining(hash));
     expect(demo.cart.getSnapshot().checkout!.groups[0]!.status).toBe("pending");
-    expect(screen.queryByRole("button", { name: "Start over" }), "a broadcast group can never be discarded").toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" }), "a broadcast group can never be discarded").toBeNull();
     demo.chain.receipts.set(hash, "success");
     await act(async () => fireEvent.click(screen.getByTestId("resume-checkout")));
     await waitFor(() => expect(demo.cart.getSnapshot().lines).toHaveLength(0));
@@ -3010,9 +3010,9 @@ describe("the cart page", () => {
       expect(loadReceipt()?.items.map((i) => i.name).sort()).toEqual(["Order", "Rainbow Hat"]);
     }, 20_000);
 
-    it("Start over takes the confirmed group's lines out with the record, so they can't be bought again", async () => {
+    it("Dismiss takes the confirmed group's lines out with the record, so they can't be bought again", async () => {
       const { demo } = renderCart(scenario());
-      await clickWhenEnabled(() => screen.getByRole("button", { name: "Start over" }));
+      await clickWhenEnabled(() => screen.getByRole("button", { name: "Dismiss" }));
       await waitFor(() => expect(demo.cart.getSnapshot().checkout).toBeNull());
       expect(names(demo)).toEqual(["Rainbow Hat"]);
     });

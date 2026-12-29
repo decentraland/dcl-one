@@ -34,7 +34,7 @@ const MANA = 10n ** 18n;
 const priced = (of: GroupProgress, total: object = of.key.method === "credits" ? { method: "credits", quoted: 120, charged: 120 } : { method: "mana", amount: (5n * MANA) / 2n }) => ({ keyId: of.keyId, total, held: false }) as UnpaidGroup;
 
 function show(payments: GroupProgress[], over: Partial<Props> = {}) {
-  const spies = { onCheckAgain: vi.fn(), onResume: vi.fn(), onStartOver: vi.fn() };
+  const spies = { onCheckAgain: vi.fn(), onResume: vi.fn(), onDismiss: vi.fn() };
   const drawn = (of: GroupProgress[]) => <UnfinishedPurchase titleId="t" payments={of} unpaid={of.map((p) => priced(p))} notTaken={{}} results={{}} lines={lines} canSendAgain managed={false} canResume signedIn {...spies} {...over} />;
   const view = render(drawn(payments));
   const notice = screen.getByTestId("cart-unfinished");
@@ -149,7 +149,7 @@ describe("the notice of a purchase with one payment", () => {
     const sent = payment("submitted");
     expect(show([sent], { managed: true }).message).toBe("Sent. Waiting for an answer…");
     const results: Props["results"] = { [sent.keyId]: { status: "pending", txHash: null, wait: "Try again in 5 minutes." } };
-    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} notTaken={{}} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onStartOver={() => {}} />);
+    render(<UnfinishedPurchase titleId="u" payments={[sent]} unpaid={[]} notTaken={{}} results={results} lines={lines} canSendAgain managed canResume signedIn onCheckAgain={() => {}} onResume={() => {}} onDismiss={() => {}} />);
     expect(screen.getByText("Payment unconfirmed. Check My Items before retrying. Try again in 5 minutes.")).toBeVisible();
   });
 });
@@ -212,14 +212,14 @@ describe("the way on from a purchase that isn't over", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(onCheckAgain).toHaveBeenCalledTimes(1);
     expect(onResume).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /Resume|Start over/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Resume|Dismiss/ })).toBeNull();
   });
 
   it("resumes or drops one that wasn't", () => {
-    const { onCheckAgain, onResume, onStartOver } = show([payment("failed", cancelled)]);
+    const { onCheckAgain, onResume, onDismiss } = show([payment("failed", cancelled)]);
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
-    expect([onResume, onStartOver, onCheckAgain].map((f) => f.mock.calls.length)).toEqual([1, 1, 0]);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect([onResume, onDismiss, onCheckAgain].map((f) => f.mock.calls.length)).toEqual([1, 1, 0]);
   });
 
   it.each([
