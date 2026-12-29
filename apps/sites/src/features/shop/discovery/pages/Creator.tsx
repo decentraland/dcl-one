@@ -240,7 +240,7 @@ export default function Creator() {
                   ) : (
                     <>
                       {grid.items.map((item, i) => (
-                        <AssetCard key={item.id} item={item} mode={isForSale(item) ? "shop" : "view"} source="creator" position={i} creatorName={profile?.name || null} />
+                        <AssetCard key={item.id} item={item} mode={isForSale(item) ? "shop" : "view"} source="creator" position={i} creatorName={profile?.name || null} outdated={grid.isOutdated} />
                       ))}
                       {grid.isFetchingNextPage ? <ShopSkeletonCards count={6} /> : null}
                     </>

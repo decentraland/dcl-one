@@ -154,6 +154,31 @@ describe("an item on Ethereum, which only its owners sell", () => {
     expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
   });
 
+  it("still says nothing of it on another page after that, until it is read", async () => {
+    const primed: HarnessProps["primed"] = [[["ethereum-resale-price", `${COLLECTION}-7`.toLowerCase()], `${80n * 10n ** 18n}`, Date.now() - 31_000]];
+    let read: () => unknown = () => Promise.reject(new Error("down"));
+    const client = catalogClient("ok", { "/v2/catalog": () => read() });
+    const [first, again] = [onEthereum({ itemId: "7" }), onEthereum({ itemId: "7", name: "Again" })];
+    const page = (shown: CatalogItem | null) => (
+      <ShopHarness path="*" entry="/shop/items" client={client} primed={primed}>
+        {shown ? <AssetCard item={shown} /> : null}
+      </ShopHarness>
+    );
+    const { rerender } = render(page(first));
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("80 MANA");
+    await waitFor(() => expect(screen.queryByTestId("card-price")).toBeNull());
+    rerender(page(null));
+    let answer = () => {};
+    const held = new Promise((resolve) => (answer = () => resolve(resold())));
+    read = () => held;
+    rerender(page(again));
+    await settle();
+    expect(screen.getByText("Again")).toBeInTheDocument();
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
+    answer();
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+  });
+
   it.each([
     ["who sees resales", {}],
     ["an account whose MANA isn't read yet", { session: "web2", manaHeld: null }],

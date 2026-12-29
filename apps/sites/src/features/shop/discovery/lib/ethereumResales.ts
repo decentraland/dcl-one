@@ -16,7 +16,7 @@ export function useEthereumResaleAccess(): MarketplaceAccess {
 /**
  * What the cheapest copy on sale of an item on Ethereum costs, for a card with no other price to show (`unpriced`): the row's
  * own answer, or a read of it where the row's route doesn't say. `unknown` until that answers, and when it couldn't be read:
- * the row's answer too, once reading its grid again failed (`outdated`). Null for any other item, and for who doesn't see
+ * the row's answer too, once reading its grid again failed (`outdated`), until a read of it succeeds. Null for any other item, and for who doesn't see
  * resales.
  */
 export function useEthereumResalePrice(item: CatalogItem, unpriced: boolean, outdated = false): { wei: ManaWei | null; unknown: boolean } {

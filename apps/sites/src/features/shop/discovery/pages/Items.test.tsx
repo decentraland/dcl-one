@@ -225,6 +225,38 @@ describe("the collectibles grid", () => {
       expect(screen.queryByTestId("browse-error")).toBeNull();
     });
 
+    it.each([
+      ["60 MANA", 60, "card-price"],
+      ["Not for Sale", null, "card-nfs"],
+    ])("still doesn't say %s back on Ethereum after that, until the items are read", async (said, mana, testId) => {
+      const row = { data: [ethereumRow("15", "Pumpkin Mouth", mana)], total: 1 };
+      let read: () => unknown = () => row;
+      const client = catalogClient("ok", { "/v2/catalog": () => read() });
+      items("/shop/items?network=ethereum&status=all", { client, marketplace: true });
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      const leave = async () => {
+        pick("Network", "Polygon");
+        await waitFor(() => expect(lastUrl(client).searchParams.get("network")).not.toBe("ETHEREUM"));
+      };
+      await leave();
+      vi.setSystemTime(Date.now() + 31_000);
+      read = () => Promise.reject(new Error("down"));
+      pick("Network", "Ethereum");
+      await screen.findByTestId("browse-error");
+      vi.setSystemTime(Date.now() + 31_000);
+      await leave();
+      let answer = () => {};
+      const held = new Promise((resolve) => (answer = () => resolve(row)));
+      read = () => held;
+      pick("Network", "Ethereum");
+      await waitFor(() => expect(lastUrl(client).searchParams.get("network")).toBe("ETHEREUM"));
+      expect(await screen.findByText("Pumpkin Mouth")).toBeInTheDocument();
+      expect([screen.queryByTestId("card-price"), screen.queryByTestId("card-nfs"), screen.queryByTestId("browse-error")]).toEqual([null, null, null]);
+      answer();
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+    });
+
     it("asks for the range in MANA, and drops it when the network's money changes", async () => {
       const client = resold();
       items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });

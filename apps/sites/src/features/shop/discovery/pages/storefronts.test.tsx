@@ -168,19 +168,32 @@ describe.each([
 
   it("no longer say Not for Sale of an item on Ethereum when reading them again fails", async () => {
     onTestFinished(marketplaceOn());
-    let down = false;
+    const row = { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 };
+    let read: () => unknown = () => row;
     mount(path, `${entry}?category=wearable&status=not_for_sale`, page, "ok", {
       "/v3/catalog/items": { data: [], total: 0 },
-      "/v2/catalog": () => (down ? Promise.reject(new Error("down")) : { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 }),
+      "/v2/catalog": () => read(),
     });
     expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
     fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
     await waitFor(() => expect(screen.queryByTestId("card")).toBeNull());
     vi.setSystemTime(Date.now() + 31_000);
-    down = true;
+    read = () => Promise.reject(new Error("down"));
     fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
     expect(await screen.findByTestId(/^(collection|creator)-error$/)).toBeInTheDocument();
     expect(screen.queryByTestId("card-nfs")).toBeNull();
+    // Nor back on it, until it is read.
+    fireEvent.click(screen.getByRole("button", { name: "Emotes" }));
+    await waitFor(() => expect(screen.queryByTestId("card")).toBeNull());
+    let answer = () => {};
+    const held = new Promise((resolve) => (answer = () => resolve(row)));
+    read = () => held;
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(screen.getByTestId("card")).toHaveTextContent("Nobody's Hat");
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    answer();
+    expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
   });
 
   it.each([
