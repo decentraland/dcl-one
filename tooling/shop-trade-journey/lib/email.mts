@@ -66,12 +66,17 @@ export async function signsByEmail(context: Pick<BrowserContext, "route">, walle
   }));
 }
 
+/** Where a page keeps what the service signs with for the account, apart from its session on the site. */
+const KEPT = "dcl:auth:thirdweb:v1";
+/** `page`'s browser no longer has it, and is still signed in. */
+export const losesSigner = (page: Page): Promise<void> => page.evaluate((kept) => localStorage.removeItem(kept), KEPT);
+
 type Typed = { domain: object; types: object; primaryType: string; message: object };
 /** The site's own signature of `data` for `from`, which `page` is signed in as. Asked for by the run, for what it stages: no
  * page asks for it, so no wallet judges it. */
 export async function signedBySite(page: Page, from: Hex, data: Typed, chainId: number): Promise<Hex> {
   const typedData = JSON.parse(JSON.stringify(data, (_, x) => (typeof x === "bigint" ? String(x) : x))) as Typed;
-  const token = await page.evaluate(() => (JSON.parse(localStorage.getItem("dcl:auth:thirdweb:v1") ?? "null") as { token?: string } | null)?.token ?? null);
+  const token = await page.evaluate((kept) => (JSON.parse(localStorage.getItem(kept) ?? "null") as { token?: string } | null)?.token ?? null, KEPT);
   if (!token) throw new Error("the page isn't signed in by email");
   const answer = await page.context().request.post(new URL(SIGNER, page.url()).href, { data: { kind: "typedData", token, from: from.toLowerCase(), typedData, chainId } }).catch((e: Error) => {
     // The rest of what it says is the request, with its headers.

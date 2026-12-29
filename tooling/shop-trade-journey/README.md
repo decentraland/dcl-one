@@ -233,6 +233,8 @@ stopped before sending, or that it wasn't reached.
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
+- For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
+  browser, and an account by email loses what its browser keeps to sign with. No step of theirs expects a signature or a transaction.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
