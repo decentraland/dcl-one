@@ -284,44 +284,6 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect([relayedCalls(), posted.length]).toEqual([calls, 0]);
     });
 
-    it.each<[string, (posted: { fails: boolean }) => void, string, string]>([
-      ["the network hasn't confirmed that its listing is down", () => neverConfirms(), "shop-sell-pending", `so it wasn't listed again. Set its new price once it is. ${STAYS}`],
-      ["the answer about taking its listing down was lost", () => { throw new TypeError("Failed to fetch"); }, "shop-sell-unknown", `Check My items before you try again. ${STAYS}`],
-      ["it can't tell whether the new listing was published", (posted) => void (posted.fails = true), "shop-sell-unknown", `before you list it again. ${STAYS}`],
-    ])("should say that the permission it just gave stays on when %s", async (_, ends, screenId, says) => {
-      const { wallet, host } = emailAccount();
-      const posted = { fails: false };
-      const answer = publish();
-      const route: FakeRoute = { ...answer, reply: (asked) => (posted.fails ? { status: 500, body: { ok: false, message: "down" } } : answer.reply!(asked)) };
-      onRelay = () => {
-        approved = true;
-        if (relayed.length === 2) ends(posted);
-      };
-      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), route] });
-      press(await review("3"));
-      expect(await screen.findByTestId(screenId)).toHaveTextContent(says);
-      expect(relayedCalls()).toEqual(["setApprovalForAll", "cancelSignature"]);
-    });
-
-    it("should say so on the form too, when the new listing's date passed on the way", async () => {
-      const { wallet, host } = emailAccount();
-      onRelay = () => {
-        approved = true;
-        advance(40 * DAY);
-      };
-      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
-      press(await review("3"));
-      expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();
-      expect(dialog().getByText(STAYS)).toBeInTheDocument();
-      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
-      // Said once: a form it goes back to later doesn't repeat it.
-      fireEvent.change(dialog().getByLabelText("Expiration date"), { target: { value: new Date(Date.now() + 5 * DAY).toISOString().slice(0, 10) } });
-      const confirm = await review("3");
-      fireEvent.click(within(confirm).getByRole("button", { name: "Back" }));
-      await dialog().findByRole("textbox", { name: "Price" });
-      expect(dialog().queryByText(STAYS)).toBeNull();
-    });
-
     it("should no longer say that it stays once it was turned off before another try", async () => {
       const { wallet, host } = emailAccount();
       // Turned off elsewhere as the listing is refused: the next review reads it as missing.
@@ -928,25 +890,20 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
     });
 
-    it.each([["and nothing of a permission it had", true, ""], ["and that the permission it just gave stays on", false, ` ${STAYS}`]])("should list nothing, and say so, when the network took another order down instead, %s", async (_, held, stays) => {
-      approved = held;
+    it("should list nothing, and say so, when the network took another order down instead", async () => {
       const { wallet, host } = emailAccount();
       const posted: unknown[] = [];
       const { client } = mountShop({ path: page, who: "web2", wallet, host, routes: [...onBook(wallet), publish(posted)] });
       const myItems = ["my-assets", wallet.address, "wearables"];
       client.setQueryData(myItems, []);
-      onRelay = () => {
-        approved = true;
-        if (relayedCalls().at(-1) === "cancelOrder") orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address };
-      };
+      onRelay = () => void (orders[BOOKS[0]!] = { id: OTHER_ID, seller: wallet.address });
       press(await review("3"));
       const alert = await dialog().findByRole("alert");
       expect(client.getQueryState(myItems)?.isInvalidated).toBe(true);
-      expect(alert.textContent).toBe(`We couldn't change its price. Another listing of Neon Jacket was removed instead of this one, and nothing was listed. Check My items to see if it's still for sale.${stays}`);
+      expect(alert).toHaveTextContent("We couldn't change its price. Another listing of Neon Jacket was removed instead of this one, and nothing was listed. Check My items to see if it's still for sale.");
       expect(dialog().queryByRole("button", { name: "Try again" })).toBeNull();
       expect(dialog().getByText("Close")).toBeInTheDocument();
-      expect([relayedCalls().at(-1), posted.length]).toEqual(["cancelOrder", 0]);
-      expect(signatures(wallet)).toEqual(relayedCalls().map(() => "MetaTransaction"));
+      expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelOrder"], ["MetaTransaction"], 0]);
     });
 
     it("should offer to remove one its list lacks, found while changing the price of a signed listing, and remove it", async () => {

@@ -101,8 +101,7 @@ const IN_APP_STEP_TEXT: Record<Step, string> = {
 const EMAIL_TRADING_OFF = "Selling from this account isn't available right now.";
 
 type Phase =
-  /** `late`: the date chosen passed on the way, and what the account authorized in the dialog stays. */
-  | { kind: "form"; late?: boolean }
+  | { kind: "form" }
   | { kind: "review" }
   | { kind: "steps"; at: At }
   /** `checking`: the token and its listing are read again, and nothing was asked yet. `at`: the step it was pressed in, which stays on screen. */
@@ -149,7 +148,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (held) return { kind: "error", headline: "We couldn't change its price.", retry: false, message: `${held}${stays}` };
   if (error instanceof OtherListing) return { kind: "error", retry: false, recovery: error.order, message: `We found another active listing for this item, so the price wasn't changed. Your current listing wasn't removed.${stays}` };
   if (error instanceof BookCheckFailed) return { kind: "error", headline: "We couldn't change its price.", message: `We couldn't check for other listings, so the price wasn't changed. Your current listing wasn't removed. Try again in a minute.${stays}` };
-  if (error instanceof OtherOrderRemovedError) return { kind: "error", headline: "We couldn't change its price.", retry: false, over: true, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one, and nothing was listed. Check My items to see if it&apos;s still for sale.{stays}</> };
+  if (error instanceof OtherOrderRemovedError) return { kind: "error", headline: "We couldn't change its price.", retry: false, over: true, message: <>Another listing of <TokenNameText token={token} /> was removed instead of this one, and nothing was listed. Check My items to see if it&apos;s still for sale.</> };
   if (error instanceof ListingChangedError) return { kind: "changed" };
   if (error instanceof TokenMovedError) return { kind: "error", headline: "Nothing was listed.", retry: false, over: true, message: <><TokenNameText token={token} /> isn&apos;t in this account anymore.{removed ? " The earlier listing was removed." : null}{stays}</> };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
@@ -378,7 +377,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   async function list({ paid = false, at }: { paid?: boolean; at?: At } = {}) {
     if (busy) return;
     // The day chosen came since the dialog was drawn: only the form can take another date, and drawn again it says so.
-    if (dayPassed()) return setPhase({ kind: "form", late: true });
+    if (dayPassed()) return setPhase({ kind: "form" });
     if (!provider || !account || !ready || amount === null) return;
     // The listing an email account replaces, as prepared. Signed in anew since it was read, even as the same account: it is
     // read again under this sign-in, and only a later press, once that read is done, goes on.
@@ -608,7 +607,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         void qc.invalidateQueries({ queryKey: approvalKey });
       }
       // The form says that the date passed, and that the earlier listing is down when it is.
-      if (error instanceof ListingDatePassedError || end === "date") return setPhase({ kind: "form", late: true });
+      if (error instanceof ListingDatePassedError || end === "date") return setPhase({ kind: "form" });
       // The web Shop stopped letting this account sell while it went on: that is what it says.
       const ended = end === "off" ? new EmailTradingOffError() : end === "review" && lost.current ? new TokenMovedError() : error;
       const stillUp = current !== null && !down;
@@ -707,7 +706,6 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           <p className={styles.lead}>{current ? "Set a new price for your item and choose an expiration date." : "Set a price for your item and choose an expiration date."}</p>
           {asset}
           {gone && managed ? <DialogWarning alert>{gone}</DialogWarning> : gone ? <DialogNote>{gone}</DialogNote> : null}
-          {phase.late && stays ? <DialogNote>{stays}</DialogNote> : null}
           {estate.retry ? (
             <Alert
               tone="error"
@@ -878,7 +876,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           text={
             phase.step === "cancel" ? (
               <>
-                {chainLabel(chainId)} hasn&apos;t confirmed yet that the current listing of {named} is down, so it wasn&apos;t listed again. Set its new price once it is.{stays}
+                {chainLabel(chainId)} hasn&apos;t confirmed yet that the current listing of {named} is down, so it wasn&apos;t listed again. Set its new price once it is.
               </>
             ) : replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is left as it was.
@@ -911,12 +909,12 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           testId="shop-sell-unknown"
           text={
             phase.step === "publish" ? (
-              <>You signed the listing of {named}, and we couldn&apos;t tell whether it was published. Check whether it&apos;s on sale in My items before you list it again.{stays}</>
+              <>You signed the listing of {named}, and we couldn&apos;t tell whether it was published. Check whether it&apos;s on sale in My items before you list it again.</>
             ) : phase.step === "cancel" ? (
               viaRelay ? (
-                <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check My items before you try again.{stays}</>
+                <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check My items before you try again.</>
               ) : (
-                <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.{stays}</>
+                <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.</>
               )
             ) : viaRelay && replaces ? (
               // The permission is asked for before the listing on sale is taken down: that one is left as it was.
