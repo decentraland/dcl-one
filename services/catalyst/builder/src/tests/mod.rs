@@ -27,6 +27,7 @@ mod publication_preparation;
 mod publication_transactions;
 mod review_flow;
 mod sent_files;
+mod slack_threads;
 mod small_reads;
 mod third_parties;
 mod third_party_matrix;

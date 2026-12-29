@@ -8,7 +8,7 @@ interface AstNode {
   [k: string]: any;
 }
 
-const PLATFORM_HELPER = 'usePlatform';
+export const PLATFORM_HELPER = 'usePlatform';
 
 /** Platform kinds, desktop first for a stable branch order. */
 export const PLATFORMS = ['desktop', 'mobile'] as const;

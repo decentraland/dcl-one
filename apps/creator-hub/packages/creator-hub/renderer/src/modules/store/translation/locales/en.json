@@ -752,6 +752,14 @@
           "toggle": "Use development asset CDN",
           "help": "Load smart items from the development CDN instead of production, so assets uploaded from a pull request can be tested before release. Restart the editor and re-add items after changing this. Development builds only."
         },
+        "experimental_terrain": {
+          "toggle": "Terrain tool",
+          "help": "Adds a Terrain button to the scene editor toolbar, to sculpt the ground of your scene. The terrain is saved as ordinary models, so it shows in every Decentraland client. Open scenes reload when you change this."
+        },
+        "experimental_blocks": {
+          "toggle": "Blocks tool",
+          "help": "Adds a Blocks button to the scene editor toolbar, to draw boxes, ramps and stairs and shape them by pulling their faces. The blocks are saved as ordinary models, so they show in every Decentraland client. Open scenes reload when you change this."
+        },
         "dcl_dev_play": {
           "toggle": "Use dcl.dev/play for the web preview",
           "help": "Open the Web (Bevy) preview in dcl.dev/play instead of the older version on decentraland.org. Applies the next time you press Play. If the browser asks to access apps on your device, allow it so the scene can load. Development builds only."
@@ -986,6 +994,8 @@
       "unpublish_world_scene_failed": "Failed to unpublish scene from world. Please try again.",
       "unpublish_world_failed": "Failed to unpublish world. Please try again.",
       "update_permissions_failed": "Failed to update world permissions. Please try again.",
+      "update_invites_failed": "Couldn't save every change to the invites. Some may have been saved; please try again.",
+      "invites_refused": "The World didn't accept {count, plural, one {this invite} other {# invites}}: {invites}{reason}",
       "add_permission_failed": "Failed to add address permission. Please try again.",
       "remove_permission_failed": "Failed to remove address permission. Please try again.",
       "fetch_parcels_permission_failed": "Failed to fetch parcel permissions. Please try again.",
@@ -1423,7 +1433,9 @@
     "details": {
       "name": "World Name",
       "description_placeholder": "Write something about your world here",
-      "thumbnail_hint": "PNG or JPG | 1920x1080 (16:9)",
+      "length": "Use {min} to {max} characters.",
+      "thumbnail_hint": "PNG or JPG | 1920x1080 (16:9) | up to 1 MB",
+      "thumbnail_too_large": "This image is over 1 MB. Choose a smaller one.",
       "change_thumbnail": "Change thumbnail",
       "saved": "Changes saved",
       "categories": "Categories",
@@ -1996,13 +2008,15 @@
         },
         "metrics": {
           "new_players": "New Players Attributable",
-          "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, over the last 30 days.",
+          "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, so far this cycle.",
+          "new_players_info_closed": "Wallets new to Decentraland whose first day was spent mostly in your place during this cycle.",
           "new_players_info_label": "About New Players Attributable",
           "d3_retention": "D3 Retention",
           "d3_retention_info_label": "About D3 Retention",
-          "playtime": "Total Playtime",
-          "playtime_info": "Total time players spent in your place over the last 30 days.",
-          "playtime_info_label": "About Total Playtime",
+          "playtime": "Active Playtime",
+          "playtime_info": "Time players spent in your place so far this cycle, not counting AFK.",
+          "playtime_info_closed": "Time players spent in your place during this cycle, not counting AFK.",
+          "playtime_info_label": "About Active Playtime",
           "minutes": "{value} {minutes, plural, one {minute} other {minutes}}",
           "no_data": "No data"
         },
@@ -2054,6 +2068,8 @@
           "processing": "Processing",
           "not_eligible": "Not Eligible",
           "not_eligible_tooltip": "Not enough activity in the cycle to be eligible for rewards.",
+          "included": "Included in World Reward",
+          "included_tooltip": "A World earns one reward. This scene's activity counted towards it.",
           "usdc": "{amount} USDC",
           "view_transaction": "View transaction",
           "cycle_error": "Couldn't load this cycle."

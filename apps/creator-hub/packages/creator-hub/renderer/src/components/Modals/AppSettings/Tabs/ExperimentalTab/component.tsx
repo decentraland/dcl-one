@@ -32,6 +32,19 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     },
     [settings, updateSettings],
   );
+  const handleTerrainChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalTerrain: checked });
+    },
+    [settings, updateSettings],
+  );
+
+  const handleBlocksChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalBlocks: checked });
+    },
+    [settings, updateSettings],
+  );
 
   const handleDclDevPlayChange = useCallback(
     (checked: boolean) => {
@@ -94,6 +107,32 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
             )}
           </div>
         )}
+      </div>
+      <div className="SettingsToggleField">
+        <ToggleRow
+          checked={!!settings.experimentalTerrain}
+          label={t('modal.app_settings.fields.experimental_terrain.toggle')}
+          onChange={handleTerrainChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.experimental_terrain.help')}
+        </Text>
+      </div>
+      <div className="SettingsToggleField">
+        <ToggleRow
+          checked={!!settings.experimentalBlocks}
+          label={t('modal.app_settings.fields.experimental_blocks.toggle')}
+          onChange={handleBlocksChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.experimental_blocks.help')}
+        </Text>
       </div>
       {/* Dev/QA only: shown solely in non-production builds, so unreleased smart items can be tested
           from the dev CDN and scenes on the Explorer that dcl.dev serves. */}

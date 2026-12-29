@@ -1,14 +1,12 @@
-use std::{
-    collections::VecDeque,
-    marker::PhantomData,
-    panic::Location,
-    path::{Path, PathBuf},
-};
+use std::{collections::VecDeque, marker::PhantomData, panic::Location};
+
+/// Defined in `platform`, below this crate, whose own file writes use it too.
+pub use platform::JoinRelativeExt;
 
 use alloy_core::primitives::Address;
 use bevy::{
     app::Update,
-    asset::{AsAssetId, AssetServer, UntypedAssetId},
+    asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
@@ -20,9 +18,9 @@ use bevy::{
     log::error,
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
-    prelude::{Bundle, Command, Entity, GlobalTransform, Plugin, Res, With, World},
+    prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
     render::{
-        mesh::Mesh3d,
+        mesh::{morph::MeshMorphWeights, Mesh3d},
         view::{Layer, RenderLayers},
     },
     scene::{InstanceId, SceneSpawner},
@@ -294,7 +292,7 @@ pub use dcl_assert;
 
 use crate::{
     sets::SceneSets,
-    structs::{AudioEmitter, PrimaryCameraRes, PrimaryUser, Rolloff},
+    structs::{AudioEmitter, IsolatedView, PrimaryCameraRes, PrimaryUser, Rolloff},
 };
 
 // quaternion normalization
@@ -447,20 +445,35 @@ pub struct VolumePanning<'w, 's> {
     receivers: Query<'w, 's, (Entity, &'static GlobalTransform, &'static AudioReceiver)>,
     player: Query<'w, 's, &'static GlobalTransform, With<PrimaryUser>>,
     primary_camera: Res<'w, PrimaryCameraRes>,
+    isolated: Option<Res<'w, IsolatedView>>,
 }
 
 impl VolumePanning<'_, '_> {
-    /// An emitter's distance gain and panning: centred at gain 1 when it is `global` or has no
-    /// position, otherwise its own rolloff to each listener.
+    /// An emitter's distance gain and panning: its own rolloff to each listener, unless it is
+    /// `global`.
     pub fn emitter_volume_and_panning(
         &self,
         emitter: &AudioEmitter,
         transform: Option<&GlobalTransform>,
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
-        match (emitter.global, transform) {
-            (false, Some(gt)) => {
-                self.volume_and_panning_with(gt.translation(), layers, emitter.rolloff)
+        let rolloff = (!emitter.global).then_some(emitter.rolloff);
+        self.volume_and_panning(rolloff, transform, layers)
+    }
+
+    /// A sound's distance gain and panning: centred at gain 1 when it has no `rolloff` (it is
+    /// heard the same everywhere) or no position, otherwise its rolloff to each listener.
+    /// Silent when an isolated view hides it.
+    pub fn volume_and_panning(
+        &self,
+        rolloff: Option<Rolloff>,
+        transform: Option<&GlobalTransform>,
+        layers: Option<&RenderLayers>,
+    ) -> (f32, f32) {
+        match (rolloff, transform) {
+            _ if self.hidden(layers) => (0.0, 0.5),
+            (Some(rolloff), Some(gt)) => {
+                self.volume_and_panning_with(gt.translation(), layers, rolloff)
             }
             _ => (1.0, 0.5),
         }
@@ -489,14 +502,23 @@ impl VolumePanning<'_, '_> {
         Self::mix(translation, Rolloff::NearbyVoice, listeners)
     }
 
-    /// The listeners that hear a sound on `layers`.
+    fn hidden(&self, layers: Option<&RenderLayers>) -> bool {
+        self.isolated
+            .as_ref()
+            .is_some_and(|view| view.hides(layers))
+    }
+
+    /// The listeners that hear a sound on `layers`: none when an isolated view hides it.
     fn listeners<'a>(
         &'a self,
         layers: Option<&'a RenderLayers>,
     ) -> impl Iterator<Item = (Entity, &'a GlobalTransform)> + 'a {
+        let hidden = self.hidden(layers);
         self.receivers
             .iter()
-            .filter(move |(_, _, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
+            .filter(move |(_, _, receiver)| {
+                !hidden && layers.unwrap_or_default().intersects(&receiver.layers)
+            })
             .map(|(entity, transform, _)| (entity, transform))
     }
 
@@ -526,11 +548,22 @@ impl VolumePanning<'_, '_> {
         for (transform, origin) in listeners {
             let sound_path = translation - origin;
             let distance = sound_path.length();
+            // nested transforms can put a sound infinitely far away, where it has no direction
+            if !distance.is_finite() {
+                continue;
+            }
             let volume = rolloff.gain(distance);
             // inside half a metre a sound has no side to speak of: its direction is a few
             // centimetres of movement, so it fades to the centre rather than flipping ears
             let side = if distance > f32::EPSILON {
-                transform.right().dot(sound_path / distance) * (distance / CENTRED_WITHIN).min(1.0)
+                // zero for a listener scaled to nothing, which has no direction either
+                let right = transform
+                    .affine()
+                    .transform_vector3(Vec3::X)
+                    .normalize_or_zero();
+                // two rounded unit vectors can come to more than 1
+                right.dot(sound_path / distance).clamp(-1.0, 1.0)
+                    * (distance / CENTRED_WITHIN).min(1.0)
             } else {
                 0.0
             };
@@ -849,7 +882,7 @@ fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     }
 }
 
-/// SSRF guard for scene-controlled URLs (fetch / signedFetch / readFile). Enforces an
+/// SSRF guard for scene-controlled URLs (fetch / signedFetch). Enforces an
 /// http(s)/ws(s) scheme and resolves the host, rejecting if ANY resolved address is
 /// non-public (defeats a literal private IP and static-DNS pointers to internal hosts).
 /// `allow_private` permits the local network for preview and trusted native system scenes,
@@ -1055,6 +1088,46 @@ impl Curve {
     }
 }
 
+pub fn watch_send_if_modified<T: PartialEq>(
+    watch: &tokio::sync::watch::Sender<T>,
+    value: T,
+) -> bool {
+    watch.send_if_modified(|old_value| {
+        let diff = old_value != &value;
+        *old_value = value;
+        diff
+    })
+}
+
+/// The glTF loader can leave weights on a primitive whose targets it couldn't read.
+/// Those weights select a morph bind group the mesh doesn't have. Only a loaded
+/// mesh can tell us whether the targets are missing.
+pub fn drop_orphaned_morph_weights(commands: &mut Commands, entity: Entity, mesh: Option<&Mesh>) {
+    if mesh.is_some_and(|mesh| !mesh.has_morph_targets()) {
+        commands.entity(entity).try_remove::<MeshMorphWeights>();
+    }
+}
+
+/// Sends a mesh loaded cpu-side to the GPU as well, with its joint weights normalized and its
+/// morph targets. glTF morph-target images take the mesh's load usage; a morph mesh whose
+/// target image is not in the render world is skipped by the renderer.
+pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
+    mesh.normalize_joint_weights();
+    mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+    let Some(id) = mesh.morph_targets().map(|image| image.id()) else {
+        return;
+    };
+    // a mutable borrow uploads the image again, which panics once its data went to the GPU
+    if images
+        .get(id)
+        .is_some_and(|image| !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+    {
+        if let Some(image) = images.get_mut(id) {
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1101,6 +1174,78 @@ mod tests {
                 emitter.global
             );
         }
+    }
+
+    /// Each transform of a scene is finite, but the place that nested ones add up to need not be:
+    /// a sound there is out of reach, not a gain that is no number.
+    #[test]
+    fn a_sound_infinitely_far_away_is_silent() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let camera = world
+            .spawn((GlobalTransform::IDENTITY, AudioReceiver::default()))
+            .id();
+        world.insert_resource(PrimaryCameraRes(camera));
+        let mut state = SystemState::<VolumePanning>::new(&mut world);
+        let pan = state.get(&world);
+        let parent = GlobalTransform::from_scale(Vec3::splat(1e30));
+        let at = parent.mul_transform(Transform::from_xyz(1e30, 0.0, 0.0));
+        assert_eq!(at.translation().x, f32::INFINITY);
+
+        let linear = Rolloff::Linear {
+            min_distance: 0.0,
+            max_distance: 60.0,
+        };
+        for rolloff in [Rolloff::Quadratic, Rolloff::InverseDistance, linear] {
+            assert_eq!(
+                pan.volume_and_panning(Some(rolloff), Some(&at), None),
+                (0.0, 0.5),
+                "{rolloff:?}"
+            );
+        }
+    }
+
+    /// The mixers take the square root of the panning and of what it leaves of 1: rounding must
+    /// not take a sound directly to one side past either end, however the listener is turned.
+    #[test]
+    fn a_sound_directly_to_one_side_is_panned_no_further_than_that_side() {
+        for turn in 0..2000 {
+            let turn = turn as f32;
+            let listener = GlobalTransform::from(
+                Transform::from_xyz(turn * 0.37, 1.6, turn * -0.73).with_rotation(
+                    bevy::math::Quat::from_euler(
+                        bevy::math::EulerRot::YXZ,
+                        turn * 0.137,
+                        (turn * 0.071).sin(),
+                        0.0,
+                    ),
+                ),
+            );
+            for (side, expected) in [(-1.0, 0.0), (1.0, 1.0)] {
+                let at = listener.transform_point(Vec3::X * side * (1.0 + turn * 0.01));
+                let origin = listener.translation();
+                let (_, panning) =
+                    VolumePanning::mix(at, Rolloff::Quadratic, [(&listener, origin)].into_iter());
+                assert!(
+                    (0.0..=1.0).contains(&panning) && (panning - expected).abs() < 1e-3,
+                    "turn {turn}, side {side}: {panning}"
+                );
+            }
+        }
+    }
+
+    /// A listener shrunk to nothing, such as a scene's camera on a tiny entity, has no right side.
+    #[test]
+    fn a_listener_without_a_direction_hears_a_centred_sound() {
+        let listener = GlobalTransform::from_scale(Vec3::splat(1e-30));
+        let (volume, panning) = VolumePanning::mix(
+            Vec3::X * 15.0,
+            Rolloff::Quadratic,
+            [(&listener, Vec3::ZERO)].into_iter(),
+        );
+        assert!((volume - 0.64).abs() < 1e-5, "{volume}");
+        assert_eq!(panning, 0.5);
     }
 
     /// A listening player with the camera 5 m behind it, and the voice system state over them.
@@ -1420,76 +1565,5 @@ mod tests {
         make_test!(Vec3::new(-1., 1., -1.), false);
         make_test!(Vec3::new(1., -1., -1.), false);
         make_test!(Vec3::new(-1., -1., -1.), true);
-    }
-}
-
-/// Join a path fragment that came from outside, keeping the result under the base.
-pub trait JoinRelativeExt {
-    /// `self.join(rhs)`, or `None` if `rhs` would escape `self`.
-    ///
-    /// [`Path::join`] and [`PathBuf::push`] discard the base entirely when the right side is
-    /// absolute, so any fragment whose contents we do not control has to be checked first.
-    ///
-    /// Tests the components rather than [`Path::is_absolute`], which on windows demands both a
-    /// prefix and a root and so answers `false` for `C:x` and `\\windows\\x` - both of which still
-    /// replace all or part of the base. Ordinary separators are fine; only escapes are rejected.
-    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf>;
-}
-
-impl JoinRelativeExt for Path {
-    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf> {
-        let rhs = rhs.as_ref();
-        use std::path::Component;
-        let escapes = rhs.components().any(|c| {
-            matches!(
-                c,
-                Component::Prefix(_) | Component::RootDir | Component::ParentDir
-            )
-        });
-        (!escapes).then(|| self.join(rhs))
-    }
-}
-
-pub fn watch_send_if_modified<T: PartialEq>(
-    watch: &tokio::sync::watch::Sender<T>,
-    value: T,
-) -> bool {
-    watch.send_if_modified(|old_value| {
-        let diff = old_value != &value;
-        *old_value = value;
-        diff
-    })
-}
-
-#[cfg(test)]
-mod join_relative_tests {
-    use super::*;
-
-    #[test]
-    fn only_escapes_are_rejected() {
-        let base = Path::new("/cache");
-        for ok in ["abc", "b64-aGVsbG8/d29ybGQ", "a/b", "./a"] {
-            assert!(base.join_relative(ok).is_some(), "{ok} should be allowed");
-        }
-        // a `b64-` id is standard base64, so `/` is expected and must stay allowed
-        assert_eq!(
-            base.join_relative("b64-aGVsbG8/d29ybGQ"),
-            Some(PathBuf::from("/cache/b64-aGVsbG8/d29ybGQ"))
-        );
-        for bad in ["/etc/x", "../x", "a/../../x"] {
-            assert!(
-                base.join_relative(bad).is_none(),
-                "{bad} should be rejected"
-            );
-        }
-        // these are only prefix/root components on windows; elsewhere they are ordinary names,
-        // which is the correct platform answer - `Component` decides, not a hand-rolled rule
-        #[cfg(windows)]
-        for bad in [r"\\host\share", r"C:\x", "C:x", r"\windows\x"] {
-            assert!(
-                base.join_relative(bad).is_none(),
-                "{bad} should be rejected"
-            );
-        }
     }
 }

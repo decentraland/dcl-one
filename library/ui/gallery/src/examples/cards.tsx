@@ -274,7 +274,7 @@ function EventDetailPreview({ live = false }: { live?: boolean }) {
   )
 }
 
-function PlaceDetailPreview() {
+function PlaceDetailPreview({ showMobileBackLabel = false }: { showMobileBackLabel?: boolean }) {
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -284,7 +284,8 @@ function PlaceDetailPreview() {
         layout="detail"
         title="Genesis Plaza"
         className={layout.placeDetails}
-        mobileBackLabel="Back to gallery"
+        mobileBackLabel={showMobileBackLabel ? 'Back to Places' : 'Back to gallery'}
+        showMobileBackLabel={showMobileBackLabel}
         onClose={() => setOpen(false)}
         image={
           <PlaceDetailPanel
@@ -562,6 +563,25 @@ export const cardEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'purchased',
+        title: 'Large, on the page a purchase ends on',
+        render: () => (
+          <CartItem
+            size="lg"
+            art={
+              <img
+                src={covers.wearable}
+                alt=""
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            }
+            title="Cyberpunk gloves with a name on two lines"
+            creator={{ name: people.ada.name, avatar: <img src={people.ada.picture} alt="" /> }}
+            price={<span>97 Credits</span>}
+          />
+        )
       }
     ]
   },
@@ -811,6 +831,23 @@ export const cardEntries: GalleryEntry[] = [
     components: ['CommunityCard'],
     examples: [
       {
+        id: 'profile',
+        title: 'Profile communities with a 16:9 cover',
+        render: () => (
+          <div className={layout.cards}>
+            <CommunityCard
+              wideCover
+              name="Builders Guild"
+              href="#community"
+              image={covers.plaza}
+              ownerName="By A community founder with a very long display name"
+              privacy="public"
+            />
+            <CommunityCard wideCover loading />
+          </div>
+        )
+      },
+      {
         id: 'privacy',
         title: 'Public and private',
         render: () => (
@@ -946,7 +983,14 @@ export const cardEntries: GalleryEntry[] = [
     group: 'Cards',
     summary: 'A place’s live activity, actions and destination.',
     components: ['PlaceDetailPanel'],
-    examples: [{ id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> }]
+    examples: [
+      { id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> },
+      {
+        id: 'mobile-back-label',
+        title: 'Place details with a visible back label on phones',
+        render: () => <PlaceDetailPreview showMobileBackLabel />
+      }
+    ]
   },
   {
     name: 'PlaceCard',
@@ -1146,6 +1190,29 @@ export const cardEntries: GalleryEntry[] = [
               priceAlign="start"
               href="#item"
             />
+          </div>
+        )
+      },
+      {
+        id: 'price-bottom',
+        title: 'Prices on one line across a row',
+        note: 'priceAlign="bottom", as the catalogue draws what an item is resold for on Ethereum: one long price drops under its tags on a wide window, and the cards beside it keep theirs at the same height.',
+        render: () => (
+          <div className={layout.cards}>
+            {['60', '1,250,000.5', '95'].map((amount) => (
+              <ShopCard
+                key={amount}
+                variant="catalogue"
+                name="Pumpkin Mouth"
+                rarity="legendary"
+                image={covers.wearable}
+                categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+                creator={people.ada}
+                price={<ShopCardPrice kind="mana" amount={amount} network="ethereum" />}
+                priceAlign="bottom"
+                href="#item"
+              />
+            ))}
           </div>
         )
       },

@@ -17,7 +17,9 @@ import {
 } from './camera';
 import {
   getGroundPointAtPointer,
+  getPointerRayAtPointer,
   getSceneOffset,
+  setGizmoGround,
   setSpawnGizmo,
   setupGizmo,
   setSelectedEntity,
@@ -27,10 +29,19 @@ import {
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
+import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
-import { cleanErrorMessage, isDevWarning, sceneError } from './scene-errors';
+import { cleanErrorMessage, isDevWarning } from './scene-errors';
+import {
+  isEngineFailure,
+  isSceneBroken,
+  NOT_RESPONDING,
+  readSceneLogs,
+  toConsoleEntry,
+} from './scene-logs';
+import { setCameraLockAllowed, setToolOverlay, setToolPointer, setupToolSurface } from './tool';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -127,6 +138,7 @@ export function main(): void {
         kind: 'drop-point',
         id: msg.id,
         position: getGroundPointAtPointer(msg.ndc),
+        ray: getPointerRayAtPointer(msg.ndc),
       });
       return;
     }
@@ -152,6 +164,10 @@ export function main(): void {
       return;
     }
     // Show/hide the spawn-point move-handle at a scene-local position.
+    if (msg.kind === 'gizmo-ground') {
+      setGizmoGround(msg.lift);
+      return;
+    }
     if (msg.kind === 'set-spawn-gizmo') {
       setSpawnGizmo(msg.position);
       return;
@@ -200,6 +216,18 @@ export function main(): void {
     }
     // Enable/disable viewport editing (click-to-pick + gizmo grab). Disabled lets
     // clicks reach the running scene so the user can test mechanics (#1458).
+    if (msg.kind === 'set-tool-pointer') {
+      setToolPointer(msg.capture, msg.stream);
+      return;
+    }
+    if (msg.kind === 'set-camera-lock-allowed') {
+      setCameraLockAllowed(msg.allowed);
+      return;
+    }
+    if (msg.kind === 'set-tool-overlay') {
+      setToolOverlay(msg.id, msg.lines);
+      return;
+    }
     if (msg.kind === 'set-editing-enabled') {
       setEditingEnabled(msg.enabled);
       return;
@@ -213,60 +241,106 @@ export function main(): void {
 
   // setupGizmo installs the pointer-down handler (grab-or-pick) + drag system.
   setupGizmo();
+  setupToolSurface();
   // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
   // setupActivityReporting installs the player-move sampler (idle until reporting).
   setupActivityReporting(getSceneOffset);
-  // Watch the inspected scene's logs for a runtime error (#1448). The SDK wraps
-  // main() (and each system) in a try/catch that `console.error(e)`s the throw, so
-  // an uncaught scene error surfaces as a SceneError log entry (prefixed "ERROR ")
-  // — NOT a SystemError, which the engine only records for its own runtime failures.
-  // Report each new error so the host can notify + stop the scene. Throttled — the
-  // agent (a super scene) keeps ticking even while the inspected scene is frozen.
-  setupSceneErrorWatch();
+  // Follow the inspected scene's log: its console output goes to the editor's console, and
+  // a runtime error (#1448) also stops the scene. The SDK wraps main() (and each system) in
+  // a try/catch that `console.error(e)`s the throw, so an uncaught scene error surfaces as a
+  // SceneError log entry (prefixed "ERROR ") — NOT a SystemError, which the engine only
+  // records for its own runtime failures. Throttled — the agent (a super scene) keeps
+  // ticking even while the inspected scene is frozen.
+  setupSceneLogWatch();
 
   void boot();
 }
 
-// --- Scene runtime-error watch (#1448) ---
+// --- Scene log watch: console output and runtime errors (#1448) ---
 
-/** Log-line signatures already reported, so a persisted error isn't re-toasted
- * every poll. Cleared on Stop/reset (the reloaded scene starts a fresh log). */
-const reportedErrors = new Set<string>();
-let sinceErrorCheck = 0;
-const ERROR_CHECK_INTERVAL = 1.5; // seconds
+const LOG_CHECK_INTERVAL = 0.5; // seconds
+/** What the engine keeps of a scene's log, so the first read misses none of it. */
+const LOG_BACKLOG = '1000';
+/** Lines per read of an engine without the log cursor, which repeats them every time. */
+const LOG_WINDOW = '100';
 
-/** Poll `/scene_logs` for NEW error entries and report them to the host. */
-async function reportSceneErrors(): Promise<void> {
+let sinceLogCheck = 0;
+/** The engine's log cursor after the last read: the next one returns only newer lines. */
+let logCursor: string | undefined;
+/** Entries already reported, for an engine without the cursor. Cleared on Stop/reset
+ * (the reloaded scene starts a fresh log). */
+const reportedLogs = new Set<string>();
+/** The scene instance being read (`scene-logs`). Starts at the clock so an agent restarted
+ * by an engine reboot does not repeat an earlier one. */
+let sceneInstance = Date.now();
+let logRead: Promise<void> | null = null;
+/** While the scene reloads, a line can't be told to be the old instance's or the new one's. */
+let logsPaused = false;
+/** Whether the editor knows the engine stopped this instance: a hung scene stops with
+ * nothing in its log. */
+let stopReported = false;
+/** Whether the last read held a failure the engine logged. It may have stopped the scene just
+ * after that read asked for its state. */
+let failedInLastRead = false;
+
+/** Report the scene's new log entries. One read at a time: two would share a cursor. */
+function reportSceneLogs(): Promise<void> {
+  logRead ??= readNewSceneLogs().finally(() => {
+    logRead = null;
+  });
+  return logRead;
+}
+
+async function readNewSceneLogs(): Promise<void> {
   const api = getBevyApi();
   if (!api) return;
+  const isFirstRead = logCursor === undefined && reportedLogs.size === 0;
   let reply: string;
+  let isStopped: boolean;
   try {
-    reply = await api.consoleCommand('scene_logs', ['100']);
+    // Before the log: the engine logs a failure as it stops the scene, so a log read after
+    // the scene is seen stopped holds it. An engine without the command still has the log.
+    const stats = stopReported ? '' : await api.consoleCommand('scene_stats', []).catch(() => '');
+    isStopped = isSceneBroken(stats);
+    reply = await api.consoleCommand(
+      'scene_logs',
+      logCursor !== undefined ? ['--since', logCursor] : [isFirstRead ? LOG_BACKLOG : LOG_WINDOW],
+    );
   } catch {
     return; // no pinned scene yet / command failed — nothing to report
   }
-  // Each entry is `<seq> [<ts>] [scene] <severity> <message>` after a header line; a
-  // scene-side throw the SDK caught and console.error'd (prefixed "ERROR ") and an
-  // engine-level failure are both `error`, and both mean the scene is broken.
-  for (const line of reply.split('\n')) {
-    const error = sceneError(line);
-    if (!error) continue;
-    if (reportedErrors.has(error.key)) continue;
-    reportedErrors.add(error.key);
+  const { latestSeq, lines } = readSceneLogs(reply);
+  logCursor = latestSeq ?? logCursor;
+  const fresh = lines.filter(line => !reportedLogs.has(line.key));
+  if (latestSeq === undefined) for (const line of fresh) reportedLogs.add(line.key);
+  const hasFailure = fresh.some(isEngineFailure);
+  if (isStopped && !hasFailure && !failedInLastRead) fresh.push(NOT_RESPONDING);
+  stopReported ||= isStopped;
+  failedInLastRead = hasFailure;
+  if (fresh.length === 0) return;
+  // The log goes first, so the console already holds the error when the host stops the scene.
+  bus.postToPage({
+    kind: 'scene-logs',
+    instance: sceneInstance,
+    entries: fresh.map(toConsoleEntry),
+  });
+  // A scene-side throw the SDK caught and console.error'd (prefixed "ERROR ") and an
+  // engine-level failure both mean the scene is broken.
+  for (const { isError, message } of fresh) {
     // A framework development warning is not fatal: the scene keeps running.
-    if (isDevWarning(error.message)) continue;
-    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(error.message) });
+    if (!isError || isDevWarning(message)) continue;
+    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(message) });
   }
 }
 
-/** Install the throttled scene-error poll. */
-function setupSceneErrorWatch(): void {
+/** Install the throttled scene-log poll. */
+function setupSceneLogWatch(): void {
   engine.addSystem((dt: number) => {
-    sinceErrorCheck += dt;
-    if (sinceErrorCheck < ERROR_CHECK_INTERVAL) return;
-    sinceErrorCheck = 0;
-    void reportSceneErrors();
+    sinceLogCheck += dt;
+    if (sinceLogCheck < LOG_CHECK_INTERVAL || logsPaused) return;
+    sinceLogCheck = 0;
+    void reportSceneLogs();
   });
 }
 
@@ -428,18 +502,27 @@ async function resetScene(
     return;
   }
   const hash = pinnedSceneHash;
-  // The reload starts a fresh scene instance with a fresh log — drop the reported
-  // signatures so a re-thrown error surfaces again (#1448).
-  reportedErrors.clear();
   // Stop lands stopped: hide the UI before the reload, so the fresh instance's UI
   // root is created hidden instead of showing until the re-pin below.
   await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), paused ? 'pause' : 'stop'));
+  // The reload drops the scene's log: read what it wrote since the last poll first.
+  logsPaused = true;
+  await logRead;
+  await reportSceneLogs();
   try {
     await api.consoleCommand('reload', [hash]);
+    // The fresh instance has a fresh log, and an error it throws again surfaces again (#1448).
+    reportedLogs.clear();
+    stopReported = false;
+    failedInLastRead = false;
+    sceneInstance += 1;
+    bus.postToPage({ kind: 'scene-logs', instance: sceneInstance, entries: [] });
   } catch (e) {
     console.error('[bevy-agent] reset (reload) failed:', e);
     bus.postToPage({ kind: 'reset-complete', ok: false, id, reloaded: false });
     return;
+  } finally {
+    logsPaused = false;
   }
   // Return the player to the scene's spawn point (#1423). On a reload the ground/
   // colliders briefly disappear, so the avatar can fall through the floor and end
@@ -477,6 +560,14 @@ async function resetScene(
           await sceneUi.reassert();
         }
         bus.postToPage({ kind: 'reset-complete', ok: true, id, reloaded: true });
+        // The teleport above lands before the new instance's models, so the player may
+        // have fallen through the ground meanwhile; put them back once it is there.
+        const spawn = getDefaultSpawnWorld();
+        if (spawn) {
+          void landAfterReload((cmd, args) => api.consoleCommand(cmd, args), spawn).catch(e =>
+            console.error('[bevy-agent] landing after reload failed:', e),
+          );
+        }
         return;
       }
     } catch (e) {
@@ -527,7 +618,7 @@ async function teleportPlayerToSpawn(): Promise<void> {
   const spawn = getDefaultSpawnWorld();
   if (!api || !spawn) return;
   try {
-    await api.consoleCommand('move_player_to', [String(spawn.x), String(spawn.y), String(spawn.z)]);
+    await placeOnSpawn((cmd, args) => api.consoleCommand(cmd, args), spawn);
   } catch (e) {
     console.error('[bevy-agent] teleport to spawn failed:', e);
   }

@@ -27,7 +27,12 @@ function Fixture() {
 
   return (
     <main>
-      <ProfileFriendsButton count={friends.length} mutual={mutual} onOpen={() => setOpen(true)} />
+      <ProfileFriendsButton
+        count={friends.length}
+        mutual={mutual}
+        avatars={mutual ? friends.slice(0, 3).map(({ key }) => ({ key, name: '' })) : undefined}
+        onOpen={() => setOpen(true)}
+      />
       {open ? (
         <ProfileFriendsDialog
           mutual={mutual}

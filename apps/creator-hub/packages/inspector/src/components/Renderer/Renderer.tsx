@@ -69,6 +69,7 @@ import {
   FOCUS_SELECTED,
 } from '../../hooks/useHotkey';
 import { analytics, Event } from '../../lib/logic/analytics';
+import { groundHeightAt, raycastGround } from '../../lib/logic/ground';
 import { checkAssetCompatibility } from '../../lib/sdk/operations/add-asset/compatibility';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
 import {
@@ -84,6 +85,7 @@ import { TransformInput } from './TransformInput';
 import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
+import { EditorToolOverlay } from '../EditorTools';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -266,9 +268,14 @@ const Renderer: React.FC = () => {
             y: -(((clientOffset.y - rect.top) / rect.height) * 2 - 1),
           }
         : undefined;
-    const point = (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
+    const ray = (await sdk!.renderer.getPointerRay?.(ndc)) ?? null;
+    const hit = ray ? raycastGround(ray) : null;
+    const point = hit ?? (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
     // Plain {x,y,z} throughout — no Babylon Vector3, so this works for any renderer.
-    return snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
+    const snapped = snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
+    // Snapping moves the item off the hit, so it stands on the ground where it lands.
+    const ground = groundHeightAt(snapped.x, snapped.z);
+    return { ...snapped, y: ground === null ? 0 : fixedNumber(ground) };
   };
 
   const addAsset = async (
@@ -364,10 +371,13 @@ const Renderer: React.FC = () => {
     }
 
     const position = await getDropPosition();
+    const fillsGround = isGround(asset) && !placeSingleTile;
 
     setIsLoading(true);
     const result = await importCatalogAssetToFilesystem(asset, {
       renameContent: await getCompositeRename(asset),
+      // Filling the ground reports `Set Ground`, so the import still reports the item.
+      willPlace: !fillsGround,
     });
     if (!isMounted()) return;
     setIsLoading(false);
@@ -383,7 +393,7 @@ const Renderer: React.FC = () => {
       },
       composite: asset.composite,
     };
-    if (isGround(asset) && !placeSingleTile) {
+    if (fillsGround) {
       await setGround(model, result.basePath);
     } else {
       if (isGround(asset)) {
@@ -414,6 +424,7 @@ const Renderer: React.FC = () => {
     const result = await importCatalogAssetToFilesystem(template, {
       skipContent: path => isTemplateMedia(kind, path),
       renameContent,
+      willPlace: true,
     });
     if (!isMounted()) return;
     setIsLoading(false);
@@ -553,6 +564,7 @@ const Renderer: React.FC = () => {
       <TransformInput />
       {!hiddenPanels[PanelName.METRICS] && <Metrics />}
       <SceneMinimap />
+      <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts
           viewport={viewportRef}

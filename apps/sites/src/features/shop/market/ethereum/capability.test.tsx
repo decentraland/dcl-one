@@ -9,11 +9,11 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { REMOTE_FLAG } from "@shop/discovery/lib/rolloutFlags";
 import { evmAddress } from "@shop/model/address";
-import { markMagicSession } from "@/data/lib/auth/magic-session";
+import { magicSessionMark, markMagicSession } from "@/data/lib/auth/magic-session";
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { fixtureHost, type SessionKind } from "../../discovery/fixtures";
-import { ethereumByEmailNow, ethereumWalletNow, sameEthereumWallet, useEthereumByEmail } from "./capability";
+import { ethereumWalletNow, holdWallet, sameEthereumWallet, useEthereumByEmail, walletHeld } from "./capability";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const OTHER = `0x${"b2".repeat(20)}`;
@@ -46,7 +46,6 @@ describe("the Ethereum capability of an email account", () => {
     it("should be thirdweb with the parent switch alone", () => {
       flags(true, false);
       expect(ethereumWalletNow(ACCOUNT)).toEqual({ kind: "thirdweb", session: expect.any(String) });
-      expect(ethereumByEmailNow(ACCOUNT)).toBe(true);
     });
 
     it("should be none with the parent switch off, even with Magic's on", () => {
@@ -69,9 +68,18 @@ describe("the Ethereum capability of an email account", () => {
   describe("when the account signed in through Magic", () => {
     beforeEach(() => magicSignIn());
 
+    it("should be another wallet once the account signs in through Magic again, with the same key", () => {
+      flags(true, true);
+      const before = ethereumWalletNow(ACCOUNT);
+      markMagicSession();
+      const after = ethereumWalletNow(ACCOUNT);
+      expect(after).toMatchObject({ kind: "magic", key: KEY });
+      expect(sameEthereumWallet(before, after)).toBe(false);
+    });
+
     it("should be Magic, with this page's key, only with both switches on", () => {
       flags(true, true);
-      expect(ethereumWalletNow(ACCOUNT)).toEqual({ kind: "magic", key: KEY });
+      expect(ethereumWalletNow(ACCOUNT)).toEqual({ kind: "magic", key: KEY, mark: magicSessionMark() });
       flags(true, false);
       expect(ethereumWalletNow(ACCOUNT)).toBeNull();
       flags(false, true);
@@ -140,14 +148,81 @@ describe("the Ethereum capability of an email account", () => {
   });
 
   describe("when two wallets are compared", () => {
+    it("should tell a new Magic sign-in of the same account and key from the one before, as the signer does", () => {
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, { kind: "magic", key: KEY, mark: "2" })).toBe(false);
+    });
+
     it("should be the same only for the same kind and sign-in", () => {
-      expect(sameEthereumWallet({ kind: "magic", key: KEY }, { kind: "magic", key: KEY })).toBe(true);
-      expect(sameEthereumWallet({ kind: "magic", key: KEY }, { kind: "magic", key: "pk_example_other" })).toBe(false);
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, { kind: "magic", key: KEY, mark: "1" })).toBe(true);
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, { kind: "magic", key: "pk_example_other", mark: "1" })).toBe(false);
       expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "thirdweb", session: "1" })).toBe(true);
       expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "thirdweb", session: "2" })).toBe(false);
-      expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "magic", key: KEY })).toBe(false);
-      expect(sameEthereumWallet({ kind: "magic", key: KEY }, null)).toBe(false);
+      expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "magic", key: KEY, mark: "1" })).toBe(false);
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, null)).toBe(false);
       expect(sameEthereumWallet(null, null)).toBe(false);
+    });
+  });
+
+  describe("when a confirmed operation is held to the account's wallet", () => {
+    /** A confirmed operation of the account, as the confirmation points hold it. */
+    const confirmed = () => ({ account: ACCOUNT });
+
+    it("should hold while the account's thirdweb session stays the one it confirmed with, and not once it signs in again", () => {
+      recordSignIn(ACCOUNT, "managed");
+      setThirdwebSession({ token: "token-for-the-test-1234", address: ACCOUNT });
+      flags(true, false);
+      const held = confirmed();
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
+      expect(walletHeld(held, ACCOUNT)).toBe(true);
+      setThirdwebSession({ token: "token-for-the-test-5678", address: ACCOUNT });
+      expect(walletHeld(held, ACCOUNT)).toBe(false);
+    });
+
+    it("should not hold once the account signs in through Magic again, with the same key", () => {
+      magicSignIn();
+      flags(true, true);
+      const held = confirmed();
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
+      expect(walletHeld(held, ACCOUNT)).toBe(true);
+      markMagicSession();
+      expect(walletHeld(held, ACCOUNT)).toBe(false);
+    });
+
+    it("should hold to the wallet read on the press, not to the one there when it was confirmed", () => {
+      magicSignIn();
+      flags(true, true);
+      const pressed = ethereumWalletNow(ACCOUNT);
+      markMagicSession();
+      const held = confirmed();
+      holdWallet(held, pressed);
+      expect(walletHeld(held, ACCOUNT)).toBe(false);
+    });
+
+    it("should not hold once a switch it needs is off", () => {
+      magicSignIn();
+      flags(true, true);
+      const held = confirmed();
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
+      flags(true, false);
+      expect(walletHeld(held, ACCOUNT)).toBe(false);
+    });
+
+    it("should hold for its own account only", () => {
+      recordSignIn(ACCOUNT, "managed");
+      setThirdwebSession({ token: "token-for-the-test-1234", address: ACCOUNT });
+      flags(true, false);
+      const held = confirmed();
+      holdWallet(held, ethereumWalletNow(ACCOUNT));
+      expect(walletHeld(held, OTHER)).toBe(false);
+    });
+
+    it("should hold nothing that wasn't held, nor what was held with no wallet here, even once one signs in", () => {
+      flags(true, true);
+      expect(walletHeld(confirmed(), ACCOUNT)).toBe(false);
+      const none = confirmed();
+      holdWallet(none, ethereumWalletNow(ACCOUNT));
+      magicSignIn();
+      expect(walletHeld(none, ACCOUNT)).toBe(false);
     });
   });
 });

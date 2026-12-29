@@ -21,6 +21,8 @@ const DEFAULT_LABELS: CommunityCardLabels = { public: 'Public', private: 'Privat
 export type CommunityCardProps = {
   /** Figma "Loading": a skeleton in place of the card, marked busy. */
   loading?: boolean
+  /** Use a 16:9 cover for both the loaded card and its skeleton. */
+  wideCover?: boolean
   /** The name assistive technology reads for the loading card. */
   loadingLabel?: string
   name?: string
@@ -68,6 +70,7 @@ function Anchor(props: CommunityCardLinkProps) {
  */
 export function CommunityCard({
   loading = false,
+  wideCover,
   loadingLabel = 'Loading',
   name = '',
   href,
@@ -95,6 +98,7 @@ export function CommunityCard({
     return (
       <div
         className={styles.container}
+        data-wide-cover={wideCover || undefined}
         role="progressbar"
         aria-label={loadingLabel}
         aria-busy="true"
@@ -122,7 +126,7 @@ export function CommunityCard({
     </span>
   )
   return (
-    <div className={styles.container}>
+    <div className={styles.container} data-wide-cover={wideCover || undefined}>
       <article
         className={styles.card}
         data-private-request={privacy === 'private' && !requestPending ? 'available' : undefined}

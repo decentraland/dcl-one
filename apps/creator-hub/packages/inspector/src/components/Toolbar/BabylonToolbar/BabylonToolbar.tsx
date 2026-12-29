@@ -28,6 +28,7 @@ import {
   UNDO_ALT,
   useHotkey,
 } from '../../../hooks/useHotkey';
+import { EditorToolButtons } from '../../EditorTools';
 import { Gizmos } from '../Gizmos';
 import { Preferences } from '../Preferences';
 import { ToolbarButton } from '../ToolbarButton';
@@ -110,6 +111,7 @@ const BabylonToolbar = withSdk(({ sdk }) => {
         <BiRedo />
       </ToolbarButton>
       <Gizmos />
+      <EditorToolButtons variant="babylon" />
       <Preferences />
       <div className="RightContent">
         <ToolbarButton

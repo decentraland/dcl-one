@@ -3,13 +3,15 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import { relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
+import { MetaTransactionError } from "../lib/metaTx";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useMemo, useState, type ReactNode } from "react";
 
-import { Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
+import { Alert, Button, EmptyState, ManaAmount as SharedManaAmount, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -18,8 +20,9 @@ import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError } from "../lib/tx";
 import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
+import { useSignerAway } from "../signerAway";
 import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
@@ -52,11 +55,13 @@ export function useSignsInApp(): boolean {
 
 /**
  * Whether the account's writes go through the relay only (`marketplaceSession`'s web2): they never fall back to a
- * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks.
+ * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks. An
+ * account that signed in with a wallet that isn't here isn't one: nothing signs for it until it connects one.
  */
 export function useRelaysOnly(): boolean {
   const wallet = useShopWallet();
-  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
+  const away = useSignerAway();
+  return away !== "web3" && marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
 }
 
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
@@ -88,52 +93,71 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
   );
 }
 
-/** Seller writes need a wallet that can sign: a web2 session is told how to connect one (never offered credits). */
-export function WalletRequired({ what }: { what: string }) {
-  const { host, account } = useShopWallet();
+/**
+ * What an account with nothing here to sign for it is told, and what would let it. An email account is never asked to connect a
+ * wallet: it signs in again for what its own signer does (`managed`), and what needs a web3 wallet isn't for it.
+ */
+export function useNoSigner(managed: boolean): { signsIn: boolean; action?: { label: string; run: () => void } } {
+  const { host, session } = useShopWallet();
+  const byEmail = session.kind === "web2";
+  if (byEmail && managed) return { signsIn: true, action: host?.onSignIn && { label: "Sign in", run: () => host.onSignIn?.() } };
+  return { signsIn: false, action: byEmail || !host?.onConnectWallet ? undefined : { label: "Connect a wallet", run: () => host.onConnectWallet?.() } };
+}
+
+/** A write needs something that signs it: what this account lacks, never offering it Credits instead. */
+export function WalletRequired({ what, managed = false }: { what: string; managed?: boolean }) {
+  const { account } = useShopWallet();
+  const { signsIn, action } = useNoSigner(managed);
   return (
-    <div className="mk-note" role="status" data-testid="shop-wallet-required">
-      <p>
-        {what} needs a web3 wallet to sign{account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.
-      </p>
-      {host?.onConnectWallet ? (
-        <Button size="sm" onClick={() => host.onConnectWallet?.()}>
-          Connect a wallet
-        </Button>
-      ) : null}
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-wallet-required"
+      actions={
+        action ? (
+          <Button size="sm" onClick={action.run}>
+            {action.label}
+          </Button>
+        ) : undefined
+      }
+    >
+      {signsIn ? "Sign in again to continue." : `${what} needs a web3 wallet to sign${account ? ` for ${account.slice(0, 6)}…${account.slice(-4)}` : ""}.`}
+    </Alert>
   );
 }
 
 /**
  * What stands in for a write's form when it cannot sign for the signed-in account; null when it can. A write signs with the
- * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a web2 session is told to connect a
- * wallet, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
+ * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a session with no wallet here is told that
+ * it needs one, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
  * silent signature for someone else.
  */
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
-  if (!provider) return <WalletRequired what={what} />;
+  if (!provider) return <WalletRequired what={what} managed={managed} />;
   if (wallet.accountMismatch && wallet.walletAccount && wallet.account)
     return (
-      <div className="mk-note mk-note--warning" role="alert" data-testid="shop-account-mismatch">
-        <p>
-          Your wallet is on {shortAddr(wallet.walletAccount)}, but you are signed in as {shortAddr(wallet.account)}. {what} signs with your wallet, so switch it back to{" "}
-          {shortAddr(wallet.account)}, or sign in as {shortAddr(wallet.walletAccount)}.
-        </p>
-        {wallet.host?.onSwitchAccount ? (
-          <Button size="sm" variant="secondary" onClick={() => wallet.host?.onSwitchAccount?.()}>
-            Sign in as {shortAddr(wallet.walletAccount)}
-          </Button>
-        ) : null}
-      </div>
+      <Alert
+        tone="warning"
+        role="alert"
+        data-testid="shop-account-mismatch"
+        actions={
+          wallet.host?.onSwitchAccount ? (
+            <Button size="sm" variant="secondary" onClick={() => wallet.host?.onSwitchAccount?.()}>
+              Sign in as {shortAddr(wallet.walletAccount)}
+            </Button>
+          ) : undefined
+        }
+      >
+        Your wallet is on {shortAddr(wallet.walletAccount)}, but you are signed in as {shortAddr(wallet.account)}. {what} signs with your wallet, so switch it back to{" "}
+        {shortAddr(wallet.account)}, or sign in as {shortAddr(wallet.walletAccount)}.
+      </Alert>
     );
   return null;
 }
 
-/** `valueClassName`: styles the figure alone, such as a price that wraps. */
-export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. `tip={false}`: a total of both networks, whose mark names neither. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals, tip }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number; tip?: boolean }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
@@ -141,6 +165,7 @@ export function ManaAmount({ wei, network = "polygon", className, valueClassName
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
+      tip={tip}
     />
   );
 }
@@ -149,32 +174,17 @@ export function manaNetworkOf(chainId: number): "polygon" | "ethereum" {
   return isPolygon(chainId) ? "polygon" : "ethereum";
 }
 
-const SOURCE_TEXT: Record<string, string> = {
-  "nft-indexer": "the NFT index",
-  "trade-events": "the trade events index",
-  coupons: "the coupons index",
-  "catalyrst-fed": "federation",
-};
-
-/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
+/** A read failed: a 503 unavailable envelope is an index still catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
+  // Inside the sentence it starts in lower case; LAND and NAMEs keep theirs.
+  const named = what.charAt(0).toLowerCase() + what.slice(1);
   return (
-    <div className="mk-note mk-note--error" role="alert" data-testid={outage ? "shop-outage" : "shop-error"}>
-      {outage ? (
-        <p>
-          We can't load {what.toLowerCase()} on this node right now: {SOURCE_TEXT[outage.source] ?? outage.source} is still catching up.
-          Nothing is missing from your account; try again later.
-        </p>
-      ) : (
-        <p>We could not load {what.toLowerCase()}.</p>
-      )}
-      {onRetry ? (
-        <Button size="sm" variant="secondary" onClick={onRetry}>
-          Try again
-        </Button>
-      ) : null}
-    </div>
+    <Alert tone={outage ? "warning" : "error"} role="alert" data-testid={outage ? "shop-outage" : "shop-error"} actions={onRetry ? <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button> : undefined}>
+      {outage
+        ? `We can't load ${named} right now: our index is still catching up. Nothing is missing from your account; try again later.`
+        : `We couldn't load ${named}.`}
+    </Alert>
   );
 }
 
@@ -192,21 +202,33 @@ export function NetworkNotice({ chainId }: { chainId: number }) {
   const wallet = useShopWallet();
   if (wallet.chainId === null || wallet.chainId === chainId) return null;
   return (
-    <div className="mk-note" role="status" data-testid="shop-network-notice">
-      <p>
-        Your wallet is on {chainLabel(wallet.chainId)}. This runs on {chainLabel(chainId)}.
-      </p>
-      <Button size="sm" variant="secondary" disabled={wallet.pendingChainId != null} onClick={() => void wallet.switchTo(chainId)}>
-        {wallet.pendingChainId != null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
-      </Button>
-    </div>
+    <Alert
+      tone="warning"
+      data-testid="shop-network-notice"
+      actions={
+        <Button size="sm" variant="secondary" disabled={wallet.pendingChainId != null} onClick={() => void wallet.switchTo(chainId)}>
+          {wallet.pendingChainId != null ? "Confirm in your wallet…" : `Switch to ${chainLabel(chainId)}`}
+        </Button>
+      }
+    >
+      Your wallet is on {chainLabel(wallet.chainId)}. This runs on {chainLabel(chainId)}.
+    </Alert>
   );
 }
 
 export type WriteState = { kind: "idle" } | { kind: "working"; label: string } | { kind: "done"; hash: string | null; label: string } | { kind: "failed"; error: unknown };
 
+/** Whether a write without an answer went out, or may have: it isn't known to have failed. */
+const unanswered = (error: unknown): error is MetaTransactionError => error instanceof MetaTransactionError && !error.notSent;
+const mayStillComplete = (error: unknown): boolean => unanswered(error) || isTxPending(error) || isTxPending((error as { cause?: unknown } | null)?.cause);
+
 /** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
+  if (unanswered(error)) {
+    return ["We couldn't confirm whether the transaction went through. Check your wallet before trying again.", relayWaitText(error)].filter(Boolean).join(" ");
+  }
+  const limit = relayLimitText(error);
+  if (limit) return limit;
   if (declined(error)) return "You declined in your wallet. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";
   if (isTxReverted(error)) return "The transaction was reverted on chain. Nothing changed.";
@@ -214,7 +236,11 @@ export function writeFailureText(error: unknown): string {
   return (error as Error)?.message || "Something went wrong.";
 }
 
+/** What an email account reads when its sign-in changed under a write: it has no wallet to switch. */
+export const SIGN_IN_CHANGED = "Your sign-in changed before this was sent, so it wasn't. Try again.";
+
 export function WriteStatus({ state }: { state: WriteState }) {
+  const inApp = useSignsInApp();
   if (state.kind === "idle") return null;
   if (state.kind === "working")
     return (
@@ -222,16 +248,11 @@ export function WriteStatus({ state }: { state: WriteState }) {
         <Spinner variant="light" size={16} aria-hidden /> {state.label}
       </p>
     );
-  if (state.kind === "done")
-    return (
-      <p className="mk-write mk-write--done" role="status">
-        {state.label}
-      </p>
-    );
+  if (state.kind === "done") return <Alert className="mk-write" tone="success">{state.label}</Alert>;
   return (
-    <p className="mk-write mk-write--failed" role="alert">
-      {writeFailureText(state.error)}
-    </p>
+    <Alert className="mk-write" tone={mayStillComplete(state.error) ? "warning" : "error"} role="alert">
+      {inApp && state.error instanceof WalletAccountChangedError ? SIGN_IN_CHANGED : writeFailureText(state.error)}
+    </Alert>
   );
 }
 

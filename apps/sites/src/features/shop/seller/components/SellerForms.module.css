@@ -132,6 +132,11 @@ label.importItem {
   font-size: var(--dcl-font-size-body-xs);
 }
 
+/* What a row's old listing says of itself, under its fields. */
+.importNotice {
+  grid-column: 1 / -1;
+}
+
 /* An empty status line stays in the accessibility tree, so its first message is announced, but takes no room. */
 .importStatus:empty {
   position: absolute;

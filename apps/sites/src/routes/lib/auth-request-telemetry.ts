@@ -10,7 +10,7 @@
 import { hashTypedData, type Abi } from "viem";
 
 import type { RequestSummary } from "@/features/auth/telemetry";
-import { ContractName, getContract, replacedCreditsManager } from "@/data/lib/creators/chain/contracts";
+import { ContractName, getContract, replacedCreditsManagers } from "@/data/lib/creators/chain/contracts";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI } from "@shop/checkout/chain/abi";
 
 import { COLLECTION_ABI, MANA_ABI } from "./auth-relay-abis";
@@ -80,7 +80,7 @@ export type DescribeContext = {
 /** The Decentraland contract this site's registry has at `address` on `chainId`, by upstream's name; null if none. */
 function registryContract(address: string, chainId: number): KnownContract | null {
   const wanted = address.toLowerCase();
-  if (replacedCreditsManager(chainId) === wanted) return { name: ContractName.CreditsManager, abi: [] };
+  if (replacedCreditsManagers(chainId).includes(wanted)) return { name: ContractName.CreditsManager, abi: [] };
   for (const name of Object.keys(ContractName) as ContractName[]) {
     try {
       const contract = getContract(name, chainId);

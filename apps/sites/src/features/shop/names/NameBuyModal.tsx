@@ -2,6 +2,7 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
+import { ERROR_COPY, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -132,6 +133,15 @@ export type NameBuyModalProps = {
   timing?: { wait?: { pollMs?: number; timeoutMs?: number }; acrossPoll?: { intervalMs?: number; maxAttempts?: number; fetchImpl?: typeof fetch }; watchMs?: number };
 };
 
+/** Nothing here signs the purchase. `first`: what the buyer does before another try. */
+class NoSignerError extends Error {
+  readonly first: "signIn" | "connect";
+  constructor(first: "signIn" | "connect", text: string) {
+    super(text);
+    this.first = first;
+  }
+}
+
 function escapeName(name: string): string {
   return name.replace(/[^A-Za-z0-9]/g, "");
 }
@@ -224,7 +234,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [phase, setPhase] = useState<Phase>(creditsAdded ? "added" : "confirm");
   const [reentry, setReentry] = useState("");
   const [stage, setStage] = useState<NameBuyStage>("preparing");
-  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
+  const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean; /** What it takes before another try: a new sign-in, or a wallet. */ first?: "signIn" | "connect" } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   // The rail the purchase used, kept from BUY on: the balances reload after it, which can change `rail`, and every
@@ -418,7 +428,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     setStage("preparing");
     try {
       if (rail === "mana") {
-        if (!wallet.provider || !wallet.signer) throw new Error("Connect your wallet to register with MANA.");
+        if (!wallet.provider) throw new NoSignerError("connect", "Connect your wallet to register with MANA.");
+        // It is here, on another account: moving it back is what it takes, and then another try.
+        if (!wallet.signer) throw new Error(ERROR_COPY.otherAccount);
         const out = await registerNameWithEthereumMana({
           name,
           review,
@@ -454,7 +466,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         const submit =
           submitUseCredits ?? (signerProvider ? (managed ? relayedUseCreditsSubmitter(signerProvider) : walletUseCreditsSubmitter(signerProvider)) : null);
         if (!provider || !submit) {
-          throw new Error(managed ? "Your sign-in can't confirm purchases right now. Sign in again to continue." : "This purchase needs a wallet to confirm it. Connect your wallet and try again.");
+          throw managed
+            ? new NoSignerError("signIn", "Your sign-in can't confirm purchases right now. Sign in again to continue.")
+            : new NoSignerError("connect", "This purchase needs a wallet to confirm it. Connect your wallet and try again.");
         }
         const quoted = creditsQuote?.method === "credits" ? creditsQuote.quoted : null;
         if (quoted === null) throw new Error("The Credits price is unavailable right now.");
@@ -505,7 +519,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           : e instanceof NameNotRegisteredError
             ? "The NAME could not be registered on Ethereum. The payment was recovered by Decentraland; contact support if it does not show in your history."
             : e instanceof NameSettlementUnknownError
-              ? "We couldn't confirm whether the purchase went through. Check your purchase history before trying again."
+              ? ["We couldn't confirm whether the purchase went through. Check your purchase history before trying again.", relayWaitText(e.cause)].filter(Boolean).join(" ")
               : e instanceof NameTakenError
                 ? "This NAME has just been registered by someone else. Nothing was charged."
                 : e instanceof InsufficientManaError
@@ -514,8 +528,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                     ? "You declined the request in your wallet. Nothing was charged."
                     : creditsShort
                       ? "Your Credits balance does not cover this NAME. Top up to continue."
-                      : (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
-    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
+                      : relayLimitText(e) || (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
+    setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed, first: e instanceof NoSignerError ? e.first : undefined });
     setPhase("error");
   }
 
@@ -844,7 +858,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             </div>
           )}
           {phase === "success" ? (
-            <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+            // A NAME lands on Ethereum, whose index shows it in My Items only minutes later.
+            <p className={styles.doneText}>Your purchase was successful! {name} shows in My Items in a few minutes.</p>
           ) : phase === "approval-pending" ? (
             <p className={styles.doneText} role="status">
               {APPROVAL_STILL_PENDING} You can also close this and buy it later.
@@ -964,6 +979,14 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       error.retryUnsafe ? (
         <Button size="lg" viewport="responsive" onClick={onClose}>
           Close
+        </Button>
+      ) : error.first === "signIn" && wallet.host?.onSignIn ? (
+        <Button size="lg" viewport="responsive" onClick={() => wallet.host?.onSignIn?.()}>
+          Sign in
+        </Button>
+      ) : error.first === "connect" && wallet.host?.onConnectWallet ? (
+        <Button size="lg" viewport="responsive" onClick={() => wallet.host?.onConnectWallet?.()}>
+          Connect a wallet
         </Button>
       ) : (
         // After a 402 it waits (busy) for the balance read again. It can't be left waiting without an account: the page

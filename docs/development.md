@@ -81,6 +81,7 @@ again with a fresh generation, without limit. A stack started before this policy
 ## Data profiles
 
 - `mirror` (default) refreshes the Events catalogue hourly and reads content and worlds through on a miss. Events answer 503 until their first pass. The Places and Worlds catalogues use held rows.
+- The `mirror` and `testnet` profiles use read-through without scene sync, so they cannot publish a complete [Genesis City manifest](../services/catalyst/docs/places.md#genesis-city-world-manifest). `GET /world-manifest.json` serves the last stored document or returns 503. The `offline` profile computes it after a local Genesis scene deployment.
 - `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` trusts the upstream's deployer list; it is not verification.
 - Deployments answer 503 except profiles (`SERVE_UNSYNCED_DEPLOY_TYPES=profile`); nothing is written upstream.
 - `offline` (`FOUNDATION_DEV_PROFILE=offline`) starts empty for local deployments. It runs no collections mirror, so the `/create` builder's draft routes answer 503 on it; `mirror` and `testnet` serve them once the first Polygon collections pass completes.
@@ -114,6 +115,35 @@ the retired source unreachable, verify a held World and the expected missing
 or denied responses on a cold node and after restart. Import wanted data
 manually using the [Worlds migration mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md).
 
+## Satellite regions
+
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` render PNGs from
+[stored region images](../DATABASE.md#satellite-render-caches) over the
+parcel grid. A missing region shows the grid, or transparency without a
+grid. Regions and thumbnails are read-only in every posture. No job adds,
+refreshes or prunes them. Adding new PNG regions is unsupported.
+
+Each `explore.satellite_region` row refers to a `blob_cid` object in the
+blob store. Replicas reload the index when its revision changes.
+`/mirrors` reports the local region count as `satelliteRegions`. It counts
+index rows and does not check their blobs. Rendering skips a region whose
+blob is missing or unreadable and logs a warning. That tile can stay
+cached until the next grid update, even once the blob is back. After a
+restore, restart the replicas, then fetch and decode a tile over the
+restored regions from each one. The public and admin mirror reports omit
+the retired `satellite` job.
+See the [PNG compatibility decision](adr/2026-12-21-satellite-region-pngs.md).
+
+`catalyst serve` rejects nonblank values for `SATELLITE_MIRROR_UPSTREAM_URL`,
+`SATELLITE_MIRROR_INTERVAL_SECS`, `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM`
+and their `_FILE` forms, even an interval alone or an explicit `false`.
+The retired `--satellite-mirror-*` flags fail argument parsing for every
+subcommand.
+
+`SATELLITE_SOURCE_BUDGET_MB` and `SATELLITE_OUTPUT_ENTRIES` still size the
+renderer caches. The HUD and Shop use the separate
+[`/satellite-maps` JPEG service](../infra/containers/README.md#genesis-city-satellite-images).
+
 ## Production APIs in use
 
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.
@@ -140,7 +170,6 @@ Status values:
 | Explorer download counts (the `explorer-alpha-downloads.json` shape). Read only when the deployment sets `DOWNLOAD_COUNTS_URL`; a 2 s deadline, then the last total; with no total the home page shows "+400K". Status: production | `apps/sites/src/data/lib/download/counts.server.ts` | `@decentraland/web-applications` | No target yet |
 | Genesis Places catalogue `places` (`/api/places`, hourly). `PLACES_MIRROR_UPSTREAM=true` and a configured `PLACES_UPSTREAM_URL`. Status: inactive by default | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | The node serves its own catalogue. Use the [manual Places import](../tooling/migration/sources/places/MAPPING.md) for wanted records. |
 | Worlds catalogue `places` (`/api/worlds`, hourly). `WORLDS_MIRROR_UPSTREAM=true` and a configured `WORLDS_UPSTREAM_URL`. Status: inactive by default | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | The node serves the Worlds catalogue it holds. Use the [manual Places import](../tooling/migration/sources/places/MAPPING.md) for wanted records. |
-| Genesis City manifest (`places-dcf8abb.s3.amazonaws.com/WorldManifest.json`, daily). An explicit `WORLD_MANIFEST_UPSTREAM_URL` and `EXPLORER_MIRRORS_ENABLED=true` enable the copy. Status: inactive by default | `services/catalyst/explore/src/api/world_manifest.rs` | `@decentraland/apis` | With the URL empty the node computes the manifest from held scene pointers and roads. The Decentraland desktop explorer still reads the separate Places upload ([manifest ADR](adr/2026-12-04-world-manifest-computed-natively.md), [#1605](https://github.com/decentraland/dcl-one/issues/1605)). |
 | Events `events` (`/api/events`, `/api/events/{id}`). `EVENTS_UPSTREAM_URL`. Status: mirror | `explore/src/events/mirror.rs` | `@decentraland/apis` | `EVENTS_MIRROR_ADOPT` adopts the mirrored rows as local once the old service stops ([explore API parity ADR](adr/2026-11-05-explore-api-parity-contract.md)) |
 | Event posters `events-assets-099ac00` (`/poster/{file}`, `/poster-vertical/{file}`). `EVENTS_POSTER_UPSTREAM_URL`. Status: mirror | `explore/src/api/posters.rs` | `@decentraland/apis` | With a rewrite domain, event records use the node's `/events-assets-099ac00/poster/{file}` and `/events-assets-099ac00/poster-vertical/{file}` paths. A cache miss reads the poster from the upstream bucket. |
 | Worlds content server `worlds-content-server`. The scheduled mirror reads `/index`, `/world/{name}/{about,scenes,settings,permissions}` and scene files. With `READ_THROUGH_ENABLED` and a Worlds source set, a world with no held scenes can fill on `/about` or an unfiltered `/scenes` independently of the schedule. A CID miss on the Content and Worlds mounts can use `WORLDS_CONTENT_MIRROR_SOURCE` after `SYNC_SOURCE`. `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` controls acceptance of a deployment grant asserted by the source during a fill. Status: mirror | `services/catalyst/worlds/src/mirror.rs`, `worlds/src/mirror_catalogue.rs`, `worlds/src/mirror_reconcile.rs`, `worlds/src/mirror_upstream.rs`, `content/src/read_through.rs` | `@decentraland/apis` | Move publishing and permission changes to the node. Verify local reads, access checks and expected misses with the origin unreachable. [Disable the Worlds source](#worlds-isolation-and-manual-imports) and import wanted data manually. |
@@ -148,13 +177,13 @@ Status values:
 | Banned-name policy `dcl-lists` (`POST /banned-names`, every 15 minutes). `EXPLORER_LISTS_SOURCE_URL`. Worlds reads the effective banned names. Status: mirror | `explore/src/api/lists.rs`, `worlds/src/core/names.rs` | `@decentraland/apis` | Publish ban additions and lifts through local authority and verify the public list and Worlds checks with the origin unavailable. |
 | Curated points of interest (`POST /dcl-lists/pois`). The node uses stored parcels and operator edits for both the list and derived place categories. Status: served by the node | `explore/src/api/lists.rs`, `explore/src/places/poi.rs` | `@decentraland/apis` | The server uses [manual POI publication](../tooling/migration/README.md#curated-points-of-interest). Explorer's direct default still reads the upstream, as listed under direct client reads. |
 | Explorer wallet denylist `config` (`/denylist.json`, every five minutes). `EXPLORER_DENYLIST_SOURCE_URL`. The node serves the mirrored wallets with local overrides and checks the effective set for referral eligibility. Status: mirror | `explore/src/api/denylist.rs`, `social/src/communities/referral.rs` | `@decentraland/apis` | Adopt the effective set into local authority and verify that additions and removals reach the route and referral check with the origin unavailable. |
-| Comms wallet denylist `config` (`/denylist.json`, five-minute cache on admission). `DENY_LIST_URL` or `DENYLIST_JSON_URL`. Status: mirror (the dev mirror profile leaves both unset) | `comms/src/deny_list.rs`, `comms/src/archipelago/mod.rs` | `@decentraland/apis` | Admission reads an authoritative policy with equivalent wallet coverage, update and removal bounds, and tested startup and refresh failure behavior. |
+| Comms wallet denylist `config` (`/denylist.json`, five-minute cache on admission, with the node's local overrides). `DENY_LIST_URL` or `DENYLIST_JSON_URL`. Status: mirror (the dev mirror profile leaves both unset) | `comms/src/deny_list.rs`, `comms/src/archipelago/mod.rs` | `@decentraland/apis` | Admission reads an authoritative policy with equivalent wallet coverage, update and removal bounds, and tested startup and refresh failure behavior. |
 | Content moderation `asset-bundle-registry` (`/denylist`, every 120 seconds). `DENYLIST_URLS`. Content retains one stored snapshot per URL and applies those IDs alongside operator denials. Status: mirror (the dev mirror profile leaves this setting unset) | `content/src/denylist.rs`, `src/serve.rs` | `@decentraland/apis` | A local policy preserves the effective content denials and propagates additions and lifts through content and blob checks, including on cold replicas and after restart. |
-| Registry moderation feed `asset-bundle-registry` (`GET /denylist`, forwarded per request, including client HEAD). `EXPLORER_REGISTRY_SOURCE_URL`. The node merges the response with operator denials. Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Publish the complete denylist from local authority with compatible records. Verify that pollers receive additions and lifts, and that a failed read cannot publish a partial success. |
+| Registry moderation feed `asset-bundle-registry` (`GET /denylist`, fresh upstream GET including for HEAD, with identical anonymous polls sharing a pending read in its first second, per replica). `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). The node merges the response with operator denials. Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Publish the complete denylist from local authority with compatible records. Verify that pollers receive additions and lifts, and that a failed read cannot publish a partial success. |
 | Scene lease authorizations `decentraland.github.io` (`/linker-server-authorizations/authorizations.json`, five-minute cache). `LEASE_AUTHORIZATIONS_URL`. The gatekeeper evaluates lease plots, holders, dates and development-only entries. Status: mirror (the dev mirror profile leaves this setting unset) | `comms/src/gatekeeper/admission/scene_policy.rs`, `comms/src/gatekeeper/moderation/maintenance.rs` | `@decentraland/apis` | A local authority preserves the active grants and their expiry and revocation, with admission and moderation checks exercised on failure and restart. |
 | Explorer flags `feature-flags` (`/explorer.json`). The [shared publisher](adr/2026-12-15-shared-feature-flags.md) uses `EXPLORER_FEATURE_FLAGS_SOURCE_URL`. Every replica applies local overrides, including with mirrors disabled. | `explore/src/api/flag_publisher.rs` | `@decentraland/apis` | No target yet |
 | Event Foundation names `feature-flags` (`/events.json`). `EVENTS_FEATURE_FLAGS_URL` enables publication independently of `EXPLORER_MIRRORS_ENABLED`. The shared publisher uses the site origin and the optional `X-Address-Hash` from `EVENTS_FEATURE_FLAGS_USER_ID`. Event reads refresh stored names every five minutes. Status is mirror. | `explore/src/api/flag_publisher.rs`, `explore/src/events/foundation.rs` | `@decentraland/apis` | No target yet |
-| Asset-bundle registry `asset-bundle-registry` (`/entities/{active,versions,status}`, `/worlds/{name}/manifest`, `/queues/status`). `EXPLORER_REGISTRY_SOURCE_URL`. Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | The local abgen runtime with native Registry state ([registry ADR](adr/2026-11-09-registry-local-catalyst.md)) |
+| Asset-bundle registry `asset-bundle-registry` (`/entities/{active,versions,status}`, `/worlds/{name}/manifest`, `/queues/status`). `EXPLORER_REGISTRY_METADATA_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Blank: the node answers from its own rows ([registry ADR](adr/2026-12-25-registry-local-reads.md)), with `ASSET_BUNDLES_DIR` set and `ABGEN_UPSTREAM_AB_CDN` or `ABGEN_RESULT_CDN` holding the conversions of its active entities, those synced from other nodes included |
 | Asset-bundle CDN `ab-cdn` (`/{key}`). `ABGEN_UPSTREAM_AB_CDN`. Status: mirror | `explore/src/api/ab_cdn.rs` | `@decentraland/apis` | Empty: every object comes from this node's cache and abgen (`config/src/explore.rs`). `AB_CDN_STORE_ON_REQUEST=false`: requests store nothing, for when the conversion job is the only publisher |
 | Satellite map JPEGs at `/satellite-maps/sections/{sx},{sy}/{version}/{level}/{x},{y}.jpg` and `/satellite-maps/manifest.json`. Status: locally published with upstream fallback | `explore/src/api/satellite_maps.rs` | `@decentraland/apis` | `SATELLITE_MAPS_PUBLISHED_DIR` serves retained Bevy captures and overlays local section versions on the manifest. With `AB_CDN_ENABLED` and `SATELLITE_MAPS_UPSTREAM_URL`, Catalyst also reads the upstream KTX2 tiles at their current section versions and caches converted JPEGs in `<AB_CDN_CACHE_DIR>/satellite-maps` under `SATELLITE_MAPS_CACHE_MAX_BYTES`. The map's base chunks are read at `/satellite-maps/base/{version}/{col},{row}.jpg` from the set the upstream manifest names, or, while it names none, from `SATELLITE_MAPS_BASE_SOURCE_URL` at the commit `SATELLITE_MAPS_BASE_SOURCE_VERSION` (the mirror posture sets both; island and journey set neither). See [publisher setup](../infra/containers/README.md#genesis-city-satellite-images). |
 | Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_UPSTREAM_REALM`, `BVIMPOSTERS_REALMS`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
@@ -169,7 +198,7 @@ Status values:
 | Media convert remote sources: mirrored place and event images on the peers' `/content/contents/...`. `MEDIA_CONVERT_REMOTE_SOURCES`. Status: mirror | `social/src/media/` | `@decentraland/apis` | No target yet |
 | Chat translation (`/translate`). `TRANSLATE_BACKEND_URL` names a standalone LibreTranslate-compatible engine only when an operator sets it; no posture supplies an address. Status: inactive by default | `services/catalyst/social/src/media/` | `@decentraland/apis` | Keep the engine separate from the node's translation hostname, including after a DNS cutover |
 | Creators chain reads `rpc` (`/polygon`, `/amoy`, `/mainnet`, `/sepolia`), and the Polygon entry a wallet adds (`wallet_addEthereumChain`), which the wallet keeps and sends through after the page is gone. `RPC_URL`, `MATIC_RPC_URL`. Writes go through the serving node's `/transactions-api/v1`. Status: production (browser) | `apps/sites/src/data/lib/creators/auth/`, `chain/` | `@decentraland/web-applications` | Reads go through the node's relay (`/rpc/<network>`) once it admits every method they send; the add-chain entry stays external ([serving node ADR](adr/2026-12-08-web-consumes-its-serving-node.md)) |
-| Creators credits and the signing clock: the serving node's `/credits` (`/users/{address}/credits`, `/credits/packs`, `/credits/orders`, `/credits/authorize-publication`) and, for its clock, its `/lambdas/status`. The fee's CreditsManager is the one the Shop settles through: the registry deployment of the network the creators environment names (`MATIC_CHAIN_ID`: Polygon on production and staging, Amoy on development), replaced by `VITE_SHOP_CREDITS_MANAGER` where the build names its own for the chain in `VITE_SHOP_CHAIN_ID` (`image-sites-polygon-credits`). A node whose `CREDITS_MANAGER_CONTRACT` is another one answers 503 and the fee is paid in MANA. Status: served by the node | `apps/sites/src/data/lib/creators/` (`credits.ts`, `creditPacks.ts`, `auth/serverClock.ts`), `services/catalyst/shop/src/credits/` | `@decentraland/web-applications` | Done. The site no longer needs `CREDITS_SERVER_URL`. Catalyst accepts it as an optional [flag audience check](adr/2026-12-15-shared-feature-flags.md). |
+| Creators credits and the signing clock: the serving node's `/credits` (`/users/{address}/credits`, `/credits/packs`, `/credits/orders`, `/credits/authorize-publication`) and, for its clock, its `/lambdas/status`. The fee's CreditsManager is the one the Shop settles through: the registry deployment of the network the creators environment names (`MATIC_CHAIN_ID`: Polygon on production and staging, Amoy on development), overridden for the configured chain by the [Sites settlement settings](../infra/containers/README.md#shop-settlement). A node whose `CREDITS_MANAGER_CONTRACT` is another one answers 503 and the fee is paid in MANA. Status: served by the node | `apps/sites/src/data/lib/creators/` (`credits.ts`, `creditPacks.ts`, `auth/serverClock.ts`), `services/catalyst/shop/src/credits/` | `@decentraland/web-applications` | Done. The site no longer needs `CREDITS_SERVER_URL`. Catalyst accepts it as an optional [flag audience check](adr/2026-12-15-shared-feature-flags.md). |
 | Creators previews and campaign hint: the item preview iframe and `cms-api` (the campaign tag hint). The creators previews draw with the Bevy preview this site serves at `/avatar-preview/`; a page mounts `wearable-preview` (`unity=true`) only after a Bevy frame failed to start on it, with the `unity-wearable-preview` flag on and a capable device (`pickRenderer`). `WEARABLE_PREVIEW_URL`, `CMS_API_URL`. The preview iframe (the Bevy preview, or the `wearable-preview` fallback) reads a published item's stored files itself; Chrome's Local Network Access blocks it from reaching a builder on this machine or a private address unless the page delegates the permission, so the iframe is given `local-network-access` (and `local-network`, `loopback-network`) only when the builder's host is local. The builder-api, relay, marketplace-api, content, lambdas and social RPC of `/create` are the serving node's ([serving node ADR](adr/2026-12-08-web-consumes-its-serving-node.md)). Status: production (browser) | `apps/sites/src/data/lib/creators/` (`campaign.ts`, `pickRenderer.ts`), `features/creators/components/WearablePreview/`, `features/creators/hooks/usePreviewRenderer.ts` | `@decentraland/web-applications` | `wearable-preview` goes, with `WEARABLE_PREVIEW_URL` and the `unity-wearable-preview` flag, once that flag is off in production and no open avatar-preview parity row affects a creators page; the hint moves with the node's CMS |
 | Shop Unity fallback: `wearable-preview` (the item preview iframe, `unity=true`). The Shop, and the profile page's avatar (`/profile/<address>`), draw with the Bevy preview at `/avatar-preview/` on every device with WebGL; only after Bevy failed (it did not load, stayed silent for 45 s, or errored), with the `unity-wearable-preview` flag on and a device `pickRenderer` calls full, does a page mount this iframe. Promo tiles, the NAMEs hero's live avatar and the navigation profile menu's portrait never do: they draw with Bevy or keep their still picture. Status: production (browser) | `library/shop/detail/lib/frameRenderer.ts`, `library/ui/apps/shop/preview/`, `apps/sites/src/features/shop/detail/`, `apps/sites/src/features/profile/ProfileOverviewScreen.tsx` | `@decentraland/web-applications` | Removed when the fallback is no longer needed |
 | Testnet upstreams: `contracts` (`/addresses.json`), `transactions-api.decentraland.zone` (`/v1/transactions`), and the `.zone` peer, marketplace and subgraphs of the `testnet` profile. Status: dev-only | `tooling/dev.py` (`testnet_env()`); `shop/src/evm/mod.rs`, `shop/src/evm/upstream.rs` | `@decentraland/infra`, `@decentraland/apis` | No target yet |
@@ -221,7 +250,7 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    `Retry-After` in whole seconds, rounded up. IPv6 clients are grouped by /64. A client is a public socket
    peer, or the public `X-Real-IP` of a peer in `HTTP_TRUSTED_PROXY_CIDRS`. A request from an unlisted
    private or loopback peer, or one whose trusted proxy forwards no address or a private one, names no
-   client and is not burst-limited; the first request without a distinct public client address logs one
+   client and is not burst-limited; the first such request, on this or another limit per client, logs one
    warning naming `HTTP_TRUSTED_PROXY_CIDRS`. Windows start when the relay state is created; replicas have
    independent limits. This is separate from the atomic per-wallet daily quota. Exhausted authenticated
    wallets are refused before gas reads and simulation, with the reservation still enforcing the quota
@@ -353,6 +382,62 @@ in the settings moves it for a second stack on the machine. `foundation-dev env`
 transaction relay's burst limit and the deploy and referral quotas count per client; a front that drops
 `X-Forwarded-For` leaves every client sharing one bucket.
 
+## Focused tests
+
+Run from the root with the relevant packages installed. The default compares
+the working tree with HEAD, including staged changes and new, non-ignored files.
+It runs against the files on disk. A renamed file contributes both paths.
+
+```sh
+make test-affected PLAN=1
+make test-affected
+make test-affected FILES='library/shop/cart/store.test.ts apps/sites/src/features/shop/cart/store.test.ts'
+make test-affected FILES=services/catalyst/shop/src/market/catalog.rs PLAN=1
+make test-affected FILES='apps/sites/src/routes/routes/$slug.loader.test.ts' PLAN=1
+make test-affected BASE=origin/main PLAN=1
+```
+
+`FILES` selects specific current paths relative to the repository root.
+In a POSIX shell, single-quote paths containing `$` as shown above. Make
+preserves the literal dollar sign.
+`BASE` compares the working tree against the merge base of HEAD and the named
+ref, including committed changes. Pick the actual target branch, for example
+`upstream/main` in a fork. Use one option at a time. `PLAN=1` prints each test
+or filter and the paths that selected it without building or running tests.
+
+- Sites, Play and shared UI use their installed Vitest runners. The selector
+  looks for changed tests, adjacent tests named after the source and literal
+  references from tests. It also knows about several cross-package file readers.
+  It runs the selected project directly, including shop-core through Play.
+  Matching tests outside the mapped projects appear as separate checks.
+  Use the package checks separately for generated files, types and other hosts.
+- Catalyst workspace Rust files select a library module or integration target.
+  The runner builds and lists the selected target before running matching tests.
+  The Catalyst root package enables `test-support`. External workspace members
+  run from the Catalyst workspace with `-p` to use its pinned Rust toolchain.
+  Missing modules, binary-only sources and filters without matching tests
+  remain pending. Other filters in the same target still run.
+  A root module, custom module path or test in another crate can require an
+  explicit Cargo command. Supply the [test services](../README.md#test) when
+  needed. A test may skip its service-dependent assertions without them.
+- Python tooling selects a changed unittest module or its matching test file.
+
+The selector is a first check. Transitive imports, computed paths, shared
+setup, schema changes and other workspaces need individual review. A path
+without a focused selection is printed for a separate check. The runner reports
+each group as passed, pending or failed. A failure leaves the remaining groups
+free to run. The command returns a nonzero status after the last group if
+anything failed or still needs a separate check.
+Markdown documentation outside Sites content is skipped. A clean checkout
+has nothing to run.
+
+An invocation selects at most 20 files or Rust filters. A Cargo target with
+more than 100 matching cases stops after listing. Narrow a large selection
+with `FILES` or run the relevant case directly. Vitest workers, Cargo build
+jobs and Rust test threads are each limited to two. Separate invocations can
+run concurrently. Each attempted group appends its target, selection count,
+elapsed seconds and outcome to `.agent-work/test-affected.jsonl`.
+
 ## Validation
 
 ```sh
@@ -378,11 +463,25 @@ delete `.git/hooks/pre-commit` and `.git/hooks/pre-push`, then run `git lfs upda
 CI runs the Rust suites in `nix develop .#ci`: the toolchain, the services the tests
 start and the build tools, without the web and media tools.
 
+Web tests and contracts use `nix develop .#web` with the same Node and pnpm
+versions as the default shell. The job restores its own Nix snapshot and
+uses Chrome from the Linux runner. Only the Sites job on main saves a new
+snapshot. A missing snapshot builds the shell from its pinned inputs.
+
 The `tooling/tests` suite runs in its own job, Tooling tests, beside smoke. It needs
 only the dev shell: its PostgreSQL tests start their own clusters with the shell's
 binaries. It includes the workflow tests, so the CI gate requires it. The Changes job
 also runs some of them on every pull request, because they read files outside the path
 list of `development.yml`.
+
+Marking a draft ready still runs Development and Explorer. On the first
+ready event, Development can reuse the previous draft's Web checks for the
+same PR and merge commit. The previous Development run, its gate and every
+expected Web job and test step must have passed on the first attempt. CI gate
+links to that run when Web is skipped. A new merge commit, missing evidence,
+a fork or the `ci:macos` label keeps normal scheduling. Choose **Re-run all
+jobs** to run the checks again. Smoke and the other jobs keep their usual
+selection.
 
 The Rust job sets `FOUNDATION_DEV_DISPOSABLE_POSTGRES=1`. A cluster that
 `foundation-dev` initializes with it set runs without durability (`fsync`,
@@ -422,7 +521,22 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+always run the Rust tests.
+
+A pull request that explicitly skips Rust and needs full web tests can split
+the work if Changes waited at most 30 seconds for a runner. Before checkout,
+Changes reads its creation and start times for the current attempt. A missing
+timestamp or a failed read keeps the two full jobs. A short initial wait
+cannot rule out a later queue, particularly when many PRs arrive at once.
+
+On a qualifying run, two Linux jobs split the Sites unit tests, with three
+workers per job. A third runs the Play units and the Sites type and generator
+checks. A fourth runs both browser suites and checks Play types. This repeats
+setup on two additional runners. Each type check runs once. Other
+full runs keep two web jobs, including when selection is unavailable. A
+contracts-only run still uses one job.
+
+The Rust tests run in three shards. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to

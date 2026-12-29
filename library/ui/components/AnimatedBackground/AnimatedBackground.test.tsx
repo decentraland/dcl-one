@@ -147,13 +147,17 @@ describe('AnimatedBackground', () => {
   describe('when its visibility changes', () => {
     let intersect: (isIntersecting: boolean) => void
     let resized: () => void
-    let disconnects: Mock
-    let observed: Element[]
+    let intersectionDisconnect: Mock
+    let resizeDisconnect: Mock
+    let watchedForVisibility: Element[]
+    let watchedForSize: Element[]
 
     beforeEach(() => {
       reducedMotion(false)
-      disconnects = vi.fn()
-      observed = []
+      intersectionDisconnect = vi.fn()
+      resizeDisconnect = vi.fn()
+      watchedForVisibility = []
+      watchedForSize = []
       vi.stubGlobal(
         'IntersectionObserver',
         class {
@@ -161,9 +165,9 @@ describe('AnimatedBackground', () => {
             intersect = isIntersecting => callback([{ isIntersecting }])
           }
           observe(target: Element) {
-            observed.push(target)
+            watchedForVisibility.push(target)
           }
-          disconnect = disconnects
+          disconnect = intersectionDisconnect
         }
       )
       vi.stubGlobal(
@@ -173,9 +177,9 @@ describe('AnimatedBackground', () => {
             resized = callback
           }
           observe(target: Element) {
-            observed.push(target)
+            watchedForSize.push(target)
           }
-          disconnect = disconnects
+          disconnect = resizeDisconnect
         }
       )
     })
@@ -197,7 +201,10 @@ describe('AnimatedBackground', () => {
 
     it('should watch the background for visibility and the canvas for size', () => {
       const { container } = render(<AnimatedBackground />)
-      expect(observed).toEqual([container.querySelector('canvas'), container.firstElementChild])
+      expect(watchedForVisibility).toHaveLength(1)
+      expect(watchedForVisibility[0]).toBe(container.firstElementChild)
+      expect(watchedForSize).toHaveLength(1)
+      expect(watchedForSize[0]).toBe(container.querySelector('canvas'))
     })
 
     it('should not request a second loop when it is reported on screen twice', () => {
@@ -228,7 +235,8 @@ describe('AnimatedBackground', () => {
       const removeListener = vi.spyOn(document, 'removeEventListener')
       const { container } = render(<AnimatedBackground />)
       container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'))
-      expect(disconnects).toHaveBeenCalledTimes(2)
+      expect(intersectionDisconnect).toHaveBeenCalledTimes(1)
+      expect(resizeDisconnect).toHaveBeenCalledTimes(1)
       expect(removeListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
       intersect(false)
       intersect(true)
@@ -243,7 +251,8 @@ describe('AnimatedBackground', () => {
       intersect(true)
       hideTab(false)
       expect(frames.size).toBe(0)
-      expect(disconnects).toHaveBeenCalledTimes(2)
+      expect(intersectionDisconnect).toHaveBeenCalledTimes(1)
+      expect(resizeDisconnect).toHaveBeenCalledTimes(1)
     })
 
     it('should measure the canvas once, then only after it is resized', () => {

@@ -7,6 +7,7 @@ import { onSceneBuildEvent } from '../../logic/scene-build-events';
 import { getSceneClient } from '../../rpc/scene';
 import { store } from '../../../redux/store';
 import { selectAssetCatalog } from '../../../redux/app';
+import { getScenePreviewRuns } from '../../../redux/ui';
 import {
   setEntityIdFloor,
   resetEntityIdFloor,
@@ -23,6 +24,7 @@ import { createActivityBridge } from './activity-bridge';
 import { combineActivitySources, createSceneObserver } from './scene-observer';
 import { createCameraBridge } from './camera-bridge';
 import { createDropPointBridge } from './drop-point-bridge';
+import { createBevyToolSurface } from './tool-surface-bridge';
 import { createForwardEditBridge } from './forward-edits';
 import { createBuildReloadBridge } from './build-reload-bridge';
 import { createInputFocusBridge } from './input-focus-bridge';
@@ -40,11 +42,13 @@ import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
 import { createPreviewBridge } from './preview-bridge';
 import { createSceneBaseBridge } from './scene-base-bridge';
+import { createSceneConsole } from './scene-console';
 import { createSceneRunBridge } from './scene-run-bridge';
 import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
+import { hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -294,6 +298,7 @@ export function registerBevyRenderer(): void {
 
         bevy.attachEngine(engineWindow);
         modifiers.retarget(engineWindow as unknown as Window);
+        toolSurface.retarget(engineWindow as unknown as Window);
 
         // Forward inspector edits into the running engine scene as console commands
         // (the only live-edit path — the loaded scene has no CRDT channel back in).
@@ -453,7 +458,36 @@ export function registerBevyRenderer(): void {
       // Drag-drop placement: the agent raycasts the ground under the pointer and
       // replies over the bus; wire it into the renderer's getPointerWorldPoint.
       const dropPoint = createDropPointBridge();
-      bevy.setDropPointResolver(ndc => dropPoint.query(ndc));
+      bevy.setDropPointResolver(
+        ndc => dropPoint.query(ndc),
+        ndc => dropPoint.queryRay(ndc),
+      );
+
+      // Editor tools (terrain): pointer rays and lines through the agent, preview
+      // models and hiding through the forward bridge (tool-surface-bridge.ts).
+      const toolSurface = createBevyToolSurface({
+        forward: () => forwardBridge,
+        modifiers: () => ({
+          shift: modifiers.isShift(),
+          ctrl: modifiers.isMultiSelect() && !modifiers.isShift(),
+          alt: false,
+        }),
+        editorCamera: bevy.editorCamera,
+        iframe: engine.iframe,
+        engineWindow: engine.engineWindow as unknown as Window,
+        hostWindow: window,
+        console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
+        canvasParent: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.querySelector('canvas')
+            ?.parentElement,
+        releasePointerLock: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.exitPointerLock?.(),
+      });
+      bevy.tools = toolSurface;
+      // The scene preview hands the viewport to the scene: the tool's brush ring hides with
+      // the gizmo, and comes back when editing resumes.
+      toolSurface.setSuspended(!bevy.interaction.isEditingEnabled());
+      bevy.interaction.onEditingChange(enabled => toolSurface.setSuspended(!enabled));
 
       // Editor camera: the toggle posts the chosen mode to the agent, which
       // enacts the fly-camera takeover in the engine. The agent also streams the
@@ -485,6 +519,7 @@ export function registerBevyRenderer(): void {
           cameraBridge.setEditingEnabled(bevy.interaction.isEditingEnabled());
           // Its boot also pinned the day clock at noon, which a running scene must not keep.
           forwardBridge?.syncSceneClock();
+          toolSurface.resend();
         },
       });
       // The player's avatar is hidden while the scene is stopped and the user drives
@@ -516,7 +551,16 @@ export function registerBevyRenderer(): void {
       // Scene run/freeze: the toolbar toggle posts the intent to the agent, which
       // runs /freeze_scene or /unfreeze_scene on the pinned scene. Default frozen
       // (the agent freezes on boot); the toggle runs it live.
+      const sceneConsole = createSceneConsole({
+        // The host may be gone or predate the method; the inline console has the lines anyway.
+        send: output =>
+          void getSceneClient()
+            ?.pushSceneConsole(output)
+            .catch(() => {}),
+        getUserRuns: () => getScenePreviewRuns(store.getState()),
+      });
       const sceneRunBridge = createSceneRunBridge({
+        onSceneLogs: (instance, entries) => sceneConsole.receive(instance, entries),
         // The agent finished a Stop/reset: the reloaded scene is re-pinned +
         // re-frozen. Now — and ONLY now, not on a blind timeout — replay the editor
         // overrides + animation pause (#1421: without this the fresh GLTFs animate
@@ -561,6 +605,7 @@ export function registerBevyRenderer(): void {
           if (bevy.sceneRun.isRunning()) bevy.sceneRun.setRunning(false);
         },
       });
+      const offSceneConsole = sceneRunBridge.onStoppedChange(sceneConsole.setStopped);
       // Hot-reload on code changes (#1419) — decided from the bundler's own per-file
       // build events the host relays, so the editor's autosave rebuilds never reload
       // (#1391). See build-reload-bridge.ts.
@@ -782,7 +827,7 @@ export function registerBevyRenderer(): void {
         assets: {
           isValidSrc: src => {
             const catalog = selectAssetCatalog(store.getState());
-            return !!catalog?.assets.some(asset => asset.path === src);
+            return hasSceneFile(src, !!catalog?.assets.some(asset => asset.path === src));
           },
           onChange: onAssetCatalogChange,
         },
@@ -822,9 +867,11 @@ export function registerBevyRenderer(): void {
           spawnAreas.disconnect();
           disconnectBrokenAssets();
           avatarHitboxes?.disconnect();
+          offSceneConsole();
           sceneRunBridge.disconnect();
           cameraBridge.disconnect();
           dropPoint.disconnect();
+          toolSurface.disconnect();
           disconnectSelection();
           disconnectPick();
           disconnectHoverHint();

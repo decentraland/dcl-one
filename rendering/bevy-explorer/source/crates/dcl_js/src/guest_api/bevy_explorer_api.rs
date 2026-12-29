@@ -80,6 +80,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_get_official_wallets",
     "op_get_feature_flags",
     "op_get_satellite_view",
+    "op_get_realm_kind",
     "op_get_satellite_tile",
     "op_get_world_access",
     "op_get_system_action_stream",
@@ -167,6 +168,8 @@ const ANSWERED_LATER: &[&str] = &[
     "op_read_scene_ban_stream",
     "op_get_auto_graphics_stream",
     "op_read_auto_graphics_stream",
+    "op_get_performance_issue_stream",
+    "op_read_performance_issue_stream",
 ];
 
 #[derive(Serialize)]
@@ -286,6 +289,7 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
             answered(system_api::op_get_feature_flags(state, names).await)
         }
         "op_get_satellite_view" => answered(system_api::op_get_satellite_view(state).await),
+        "op_get_realm_kind" => answered(system_api::op_get_realm_kind(state).await),
         "op_get_satellite_tile" => {
             let (path,) = given(args, 1)?;
             answered(system_api::op_get_satellite_tile(state, path).await)
@@ -714,6 +718,13 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_read_auto_graphics_stream" => {
             let (rid,) = given(args, 1)?;
             answered(system_api::op_read_auto_graphics_stream(state, rid).await)
+        }
+        "op_get_performance_issue_stream" => {
+            answer(system_api::op_get_performance_issue_stream(state).await)
+        }
+        "op_read_performance_issue_stream" => {
+            let (rid,) = given(args, 1)?;
+            answered(system_api::op_read_performance_issue_stream(state, rid).await)
         }
         _ => Err(format!("{name} is not an op of BevyExplorerApi")),
     }

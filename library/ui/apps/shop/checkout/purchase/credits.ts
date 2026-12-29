@@ -116,10 +116,10 @@ export type BuiltUseCredits = { args: UseCreditsArgs; salts: string[]; chainId: 
  */
 export type OnBuilt = (built: BuiltUseCredits) => boolean | void;
 
-/** Thrown before anything is signed when the caller couldn't keep a group's call (`onBuilt`): nothing was sent. */
+/** Thrown before a group's call goes when the caller couldn't keep it (`onBuilt`), or may not send it any more: nothing was sent. */
 export class CallNotKeptError extends Error {
-  constructor() {
-    super("This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged.");
+  constructor(message = "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged.") {
+    super(message);
     this.name = "CallNotKeptError";
   }
 }

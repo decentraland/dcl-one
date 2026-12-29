@@ -17,23 +17,17 @@ export type ServiceResult = { readonly name: string; readonly state: ServiceStat
 export const SERVICE_PING_TIMEOUT_MS = 8_000;
 export const SERVICE_STATUS_STALE_MS = 60_000;
 
-/** The services production Sites pings (decentraland/sites src/pages/help/HelpPage.tsx). */
+/** Probe the public gateway the visitor uses, including deployments on a custom domain. */
 export const DEFAULT_STATUS_SERVICES: readonly Service[] = [
-  { name: "Catalyst EC1", url: "https://peer-ec1.decentraland.org/about" },
-  { name: "Catalyst Interconnected", url: "https://interconnected.online/about" },
-  { name: "Catalyst Melonwave", url: "https://peer.melonwave.com/about" },
-  { name: "Catalyst UADevops", url: "https://peer.uadevops.com/about" },
-  { name: "Catalyst DCLNodes", url: "https://peer.dclnodes.io/about" },
-  { name: "Catalyst AP1", url: "https://peer-ap1.decentraland.org/about" },
-  { name: "Catalyst EU1", url: "https://peer-eu1.decentraland.org/about" },
-  { name: "Marketplace", url: "https://marketplace-api.decentraland.org/ping" },
-  { name: "Chat", url: "https://peer-ec2.decentraland.org/about" },
-  { name: "Builder", url: "https://builder-api.decentraland.org/v1/info" },
-  { name: "Places", url: "https://places.decentraland.org/api/status" },
-  { name: "Events", url: "https://events.decentraland.org/api/status" },
+  { name: "Catalyst", url: "/health" },
+  { name: "Content", url: "/content/status" },
+  { name: "Lambdas", url: "/lambdas/status" },
+  { name: "Builder", url: "/builder-api/v1/info" },
+  { name: "Places", url: "/places/api/status" },
+  { name: "Events", url: "/events/api/status" },
 ];
 
-export const DEFAULT_STATUS_PAGE_URL = "https://status.decentraland.org/";
+export const DEFAULT_STATUS_PAGE_URL = "/health";
 
 function isHttpsUrl(value: unknown): value is string {
   if (typeof value !== "string") return false;
