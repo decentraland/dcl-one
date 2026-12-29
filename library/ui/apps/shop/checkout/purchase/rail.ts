@@ -27,8 +27,8 @@ export type RailContext = {
    */
   relayOnly?: boolean;
   /**
-   * A relayed MANA sale whose allowance reads short right before it sets none of its own: every approval is the buyer's own
-   * step's (`CheckoutDeps.approvalStepAlways`), which ran for this sale (`asked`) or didn't (`unasked`).
+   * A relayed MANA sale whose allowance reads short right before it sets none of its own: the approval is the one of the
+   * step before it, which ran for this sale (`asked`) or found enough (`unasked`).
    */
   approvedOnly?: "asked" | "unasked";
   /** The browser's Web Locks an exact MANA grant runs under (the page's by default; null: none). */

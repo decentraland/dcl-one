@@ -56,6 +56,7 @@ import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { RefusedBeforeWallet } from "../chain/wallet";
 import { refusedBeforeWallet, WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { ChainReader } from "../chain/rpc";
+import { noteMined } from "../../../../../web-core/shop-rpc";
 import { requireContracts } from "../chain/contracts";
 import { AuthorizationKind, type ShopAuthorization } from "../lib/authorizations";
 import { directGrantKey, exactGrantLock } from "@shop/checkout/persistenceKeys";
@@ -1934,7 +1935,7 @@ describe("when the relay's minimum is above a MANA line's price", () => {
   });
 });
 
-describe("a MANA group whose approval takes the buyer's own step", () => {
+describe("a relayed MANA group's approval", () => {
   const PRICE = 10n ** 20n;
   const ALLOWANCE = `137:${BOOK.buyer}:${BOOK.marketplace.contract}`;
   /** A group (an email account's by default), its allowance as `answer` gives it on each read (from 1); "unread" fails that read, "hangs" never ends it. */
@@ -1946,6 +1947,9 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     h.deps.ctx.wait = { ...h.deps.ctx.wait, sleep: (ms) => (waits.push(ms), sleep(ms)) };
     h.deps.ctx.reader = {
       ...h.chain,
+      // Each read is at "latest", but in the tests of the ones since a block.
+      blockNumber: undefined,
+      callAt: undefined,
       call: async (chainId, to, data, signal) => {
         if (data.startsWith("0xdd62ed3e")) {
           const allowance = answer(++reads);
@@ -1957,7 +1961,20 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
       },
     };
     const requestApproval = vi.fn<(request: ApprovalRequest) => Promise<boolean>>(async () => true);
-    return { ...h, waits, reads: () => reads, requestApproval, run: () => runGroup({ ...h.deps, requestApproval, approvalStepAlways: true }, h.group, h.resolved) };
+    return { ...h, waits, reads: () => reads, requestApproval, run: () => runGroup({ ...h.deps, requestApproval, approvalStepAlways: session.kind === "web2" }, h.group, h.resolved) };
+  }
+  /** Nodes that also answer as of a block: `head` is the newest they have on each read, and `allowance` what they hold there. */
+  function sinceBlocks(h: Harness, head: (read: number) => bigint, allowance: () => bigint) {
+    let reads = 0;
+    const latest = h.deps.ctx.reader;
+    h.deps.ctx.reader = {
+      ...latest,
+      blockNumber: async () => head(++reads),
+      callAt: async (chainId, to, data) => {
+        h.chain.allowances.set(ALLOWANCE, allowance());
+        return h.chain.call(chainId, to, data);
+      },
+    };
   }
   const signed = (h: Harness) => h.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4");
 
@@ -1993,19 +2010,21 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     expect(h.relay.posts).toHaveLength(1);
   });
 
-  it("a web3 wallet, asked by itself, still approves it right before the sale when the first read fails", async () => {
-    const h = await group((read) => (read === 1 ? "unread" : 0n), web3());
-    expect(await runGroup({ ...h.deps, requestApproval: h.requestApproval }, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+  it("a web3 wallet, asked by itself, still approves it right before the sale when no read answers before", async () => {
+    const h = await group((read) => (read <= 5 ? "unread" : 0n), web3());
+    expect(await h.run()).toMatchObject({ status: "confirmed" });
     expect(h.requestApproval).not.toHaveBeenCalled();
     expect(h.relay.posts.map(relayedApproval).map((a) => a?.amount ?? null)).toEqual([maxUint256, null]);
   });
 
   it.each([
-    ["the step waits for it", true],
-    ["the step doesn't", false],
-  ] as const)("goes on when the approval appears on the third read after it, and approves nothing again (%s)", async (_who, stepWaits) => {
+    ["an email account, the step waits for it", web2(), true],
+    ["an email account, the step doesn't", web2(), false],
+    ["a web3 wallet, the step waits for it", web3(), true],
+    ["a web3 wallet, the step doesn't", web3(), false],
+  ] as const)("goes on when the approval appears on the third read after it, and approves nothing again (%s)", async (_who, session, stepWaits) => {
     // The first read is the plan's.
-    const h = await group((read) => (read < 4 ? 0n : PRICE));
+    const h = await group((read) => (read < 4 ? 0n : PRICE), session);
     let seenByStep: number | null = null;
     h.requestApproval.mockImplementation(async ({ inEffect }) => {
       if (stepWaits) {
@@ -2019,11 +2038,15 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     expect(h.waits.slice(0, 2)).toEqual([500, 1_000]);
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
     expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+    expect(signed(h)).toHaveLength(1);
   });
 
-  it("waits again right before the sale when another node, behind the approval, answers then", async () => {
+  it.each([
+    ["an email account", web2()],
+    ["a web3 wallet", web3()],
+  ] as const)("waits again right before the sale when another node, behind the approval, answers then (%s)", async (_who, session) => {
     // The plan's read, the step's, two of a node behind, and one of a node that has it.
-    const h = await group((read) => (read === 2 || read >= 5 ? PRICE : 0n));
+    const h = await group((read) => (read === 2 || read >= 5 ? PRICE : 0n), session);
     expect(await h.run()).toMatchObject({ status: "confirmed" });
     expect(h.requestApproval).toHaveBeenCalledTimes(1);
     expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
@@ -2033,8 +2056,8 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     ["it still reads short", (): bigint | "unread" => 0n, "Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment."],
     ["it read short once and no read answers since", (read: number): bigint | "unread" => (read <= 2 ? 0n : "unread"), "Your MANA authorization hasn't taken effect yet, so nothing was bought. Try again in a moment."],
     ["no read answers", (read: number): bigint | "unread" => (read === 1 ? 0n : "unread"), "We couldn't check your MANA authorization, so nothing was bought. Try again in a moment."],
-  ] as const)("buys nothing and approves nothing when %s 15 seconds after the step", async (_when, answer, message) => {
-    const h = await group(answer);
+  ].flatMap(([when, answer, message]) => [web2(), web3()].map((session) => [when, session.kind, answer, message, session] as const)) as [string, string, (read: number) => bigint | "unread", string, Session][])("buys nothing and approves nothing when %s 15 seconds after the step (%s)", async (_when, _who, answer, message, session) => {
+    const h = await group(answer, session);
     h.requestApproval.mockImplementation(async ({ inEffect }) => {
       await inEffect!();
       return true;
@@ -2066,10 +2089,56 @@ describe("a MANA group whose approval takes the buyer's own step", () => {
     expect([h.wallet.requests, h.relay.posts]).toEqual([[], []]);
   });
 
-  it("gives the step nothing to wait for with a web3 wallet asked by itself, which is asked again if its allowance reads short", async () => {
-    const h = await group(() => 0n, web3());
-    await runGroup({ ...h.deps, requestApproval: h.requestApproval }, h.group, h.resolved);
-    expect(h.requestApproval.mock.calls.map(([request]) => request.inEffect)).toEqual([undefined]);
+  describe.each([
+    ["an email account", web2()],
+    ["a web3 wallet", web3()],
+  ] as const)("once this page saw it mined (%s)", (_who, session) => {
+    // The block of every receipt of the fake chain.
+    beforeEach(() => noteMined(CHAIN.POLYGON, 1n));
+
+    it("buys at once when a read at latest is still from before it but its block says it is there", async () => {
+      let approved = false;
+      const h = await group(() => 0n, session);
+      sinceBlocks(h, () => 1n, () => (approved ? PRICE : 0n));
+      h.requestApproval.mockImplementation(async ({ inEffect }) => {
+        approved = true;
+        await inEffect!();
+        return true;
+      });
+      expect(await h.run()).toMatchObject({ status: "confirmed" });
+      expect([h.reads(), h.waits]).toEqual([0, []]);
+      expect(h.requestApproval).toHaveBeenCalledTimes(1);
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+      expect(signed(h)).toHaveLength(1);
+    });
+
+    it("asks for no other approval on the next try, when the first node to answer is behind it", async () => {
+      const h = await group(() => 0n, session);
+      sinceBlocks(h, (read) => (read === 1 ? 0n : 1n), () => PRICE);
+      expect(await h.run()).toMatchObject({ status: "confirmed" });
+      expect(h.requestApproval).not.toHaveBeenCalled();
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+      expect(signed(h)).toHaveLength(1);
+    });
+
+    it("asks for it at once when its block says it isn't there", async () => {
+      const h = await group(() => 0n, session);
+      sinceBlocks(h, () => 2n, () => 0n);
+      let waited: number[] = [];
+      h.requestApproval.mockImplementation(async () => ((waited = [...h.waits]), false));
+      expect(await h.run()).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." } });
+      expect([h.requestApproval.mock.calls.length, h.reads(), waited]).toEqual([1, 0, []]);
+      expect(h.relay.posts).toEqual([]);
+    });
+
+    it("still reads it at latest while no node answers as of that block, and takes what covers the sale", async () => {
+      // The plan's five reads, one more of a node behind, and one of a node that has it.
+      const h = await group((read) => (read < 7 ? 0n : PRICE), session);
+      sinceBlocks(h, () => 0n, () => 0n);
+      expect(await h.run()).toMatchObject({ status: "confirmed" });
+      expect(h.requestApproval).toHaveBeenCalledTimes(1);
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+    });
   });
 
   it("reads it no more once the purchase isn't its caller's", async () => {

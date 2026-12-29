@@ -13,14 +13,15 @@ import { ReviewEndedError } from "@shop/model/review";
 
 import type { ChainId } from "@shop/model/chain";
 import { gaslessEnabled } from "../chain/config";
-import { defaultSleep } from "../chain/rpc";
+import { defaultSleep, minedThrough } from "../chain/rpc";
 import { assertSender, offRelayChain, relayRuns } from "../chain/sender";
 import { requireContracts } from "../chain/contracts";
-import { boundedReader } from "../chain/manaEvidence";
+import { deadline } from "../chain/manaEvidence";
 import { GaslessUnavailableError, isGaslessUnavailable, isSignatureDeclined, provedNotSent, relayMetaTransaction, type MetaTxTarget, type SignedCall } from "../chain/metatx";
 import { isRevertedTxError, isWalletRefusal, revertedTxHash, sendAndConfirm, TxPendingError, wasRefusedBeforeWallet } from "../chain/wallet";
 import type { TxReceipt } from "../chain/rpc";
 import {
+  allowanceCovers,
   AuthorizationKind,
   ensureAuthorization,
   ExactGrantUnavailableError,
@@ -123,24 +124,37 @@ const RELAYED_ALLOWANCE_WAIT_MS = 15_000;
 const RELAYED_ALLOWANCE_READ_MS = 4_000;
 
 /**
- * Whether a relayed sale's allowance covers it, for a buyer whose approvals take a step of their own. It is only read, again
- * after each of `RELAYED_ALLOWANCE_GAPS_MS` within `RELAYED_ALLOWANCE_WAIT_MS`: until a read answers or, with `until`
- * "covered", until one covers it. Null when no read answered. The review is read before each (`SaleCancelledError`).
+ * One read of a relayed sale's allowance: as of the last block this page saw a transaction mined in, or later. When no node
+ * answers that, it is read at "latest", which may come from a node still before the approval: `behind` says so.
+ */
+async function readRelayedAllowance(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined): Promise<{ covered: boolean; behind: boolean }> {
+  const mined = ctx.reader.callAt && ctx.reader.blockNumber ? minedThrough(auth.chainId) : undefined;
+  if (mined) {
+    const allowance = await directAllowanceOnce(auth, ctx.buyer, ctx.reader, mined);
+    if (allowance !== null) return { covered: allowanceCovers(allowance, requiredWei), behind: false };
+  }
+  return { covered: await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader, AbortSignal.timeout(RELAYED_ALLOWANCE_READ_MS)), behind: !!mined };
+}
+
+/**
+ * Whether a relayed sale's allowance covers it. It is only read (`readRelayedAllowance`), again after each of
+ * `RELAYED_ALLOWANCE_GAPS_MS` within `RELAYED_ALLOWANCE_WAIT_MS`: until a read covers it or, with `until` "answered", until
+ * a node that isn't behind says it doesn't. Null when no read answered. The review is read before each
+ * (`SaleCancelledError`).
  */
 export async function relayedAllowanceCovers(ctx: RailContext, auth: ShopAuthorization, requiredWei: bigint | undefined, until: "answered" | "covered"): Promise<boolean | null> {
   const sleep = ctx.wait?.sleep ?? ((ms: number) => defaultSleep(ms));
   const now = ctx.wait?.now ?? Date.now;
   const end = now() + RELAYED_ALLOWANCE_WAIT_MS;
-  const reader = boundedReader(ctx.reader, RELAYED_ALLOWANCE_READ_MS);
   let answer: boolean | null = null;
   for (const gap of [0, ...RELAYED_ALLOWANCE_GAPS_MS[until]]) {
     const left = end - now();
     if (left <= 0) break;
     if (gap > 0) await sleep(Math.min(gap, left));
     if (!ctx.review.live()) throw new SaleCancelledError();
-    const covered = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, reader).catch(() => null);
-    if (covered || (covered === false && until === "answered")) return covered;
-    answer = covered ?? answer;
+    const read = await deadline(readRelayedAllowance(ctx, auth, requiredWei), RELAYED_ALLOWANCE_READ_MS).catch(() => null);
+    if (read?.covered || (read && !read.behind && until === "answered")) return read.covered;
+    answer = read?.covered ?? answer;
   }
   return answer;
 }

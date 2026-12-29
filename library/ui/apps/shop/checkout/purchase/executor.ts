@@ -32,7 +32,7 @@ import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
 import { assertSender, isNoSender, offRelayChain, relayRuns } from "../chain/sender";
 import { accountCodeKind, isPendingTxError, isRevertedTxError, isWalletRefusal, wasRefusedBeforeWallet } from "../chain/wallet";
-import { AuthorizationKind, getAuthorizationStatus, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
+import { AuthorizationKind, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
@@ -64,8 +64,8 @@ import { coversEverySend, mayHaveTwoTransactions, readEnding, RESEND_MS, sentAga
 export type DirectApproval = { usdPegged: boolean; replaces?: bigint; heldClearing?: "covered" | "short" };
 
 /**
- * `inEffect`: with `CheckoutDeps.approvalStepAlways`, settles once the approval given shows on the chain, or after about
- * 15 s without it. The step stays on screen until then; the purchase itself reads how that ended.
+ * `inEffect`: for a sale the relay carries, settles once the approval given shows on the chain, or after about 15 s without
+ * it. The step stays on screen until then; the purchase itself reads how that ended.
  */
 export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
 
@@ -793,6 +793,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     // The wallet will send this sale itself: on another network it is told so before it is asked for an approval.
     if (ownFee) await requireChain(ctx.provider, group.key.chainId);
     const pending: { auth: ShopAuthorization; requiredWei: bigint; direct?: DirectApproval }[] = [];
+    let unread = false;
     for (const { spender, chainId, requiredWei, usdPegged } of spenders) {
       const auth: ShopAuthorization = { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId };
       if (offRelayChain(chainId)) {
@@ -810,15 +811,13 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         else if (allowance < requiredWei) pending.push({ auth, requiredWei, direct: { usdPegged, ...(allowance > 0n ? { replaces: allowance } : {}) } });
         continue;
       }
-      if (deps.approvalStepAlways === true) {
-        // Its step is the only place that asks for it, so an allowance that can't be read isn't taken for enough.
-        const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "answered");
-        if (covered === null) throw new SaleAllowanceUnreadError();
-        if (!covered) pending.push({ auth, requiredWei });
-        continue;
-      }
-      const authorized = await getAuthorizationStatus(auth, ctx.buyer, requiredWei, ctx.reader).catch(() => true);
-      if (!authorized) pending.push({ auth, requiredWei });
+      const covered = await relayedAllowanceCovers(ctx, auth, requiredWei, "answered");
+      if (covered === null) {
+        // Its step is the only place that asks for it, so an allowance that can't be read isn't taken for enough. A wallet
+        // that asks by itself does right before the sale, if it is short then.
+        if (deps.approvalStepAlways === true) throw new SaleAllowanceUnreadError();
+        unread = true;
+      } else if (!covered) pending.push({ auth, requiredWei });
     }
     for (const [i, { auth, requiredWei, direct }] of pending.entries()) {
       // Each approval starts only while the purchase is still its caller's: the one before may have waited on the wallet.
@@ -827,7 +826,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
         // Asked once, by the step or else here: a node a few blocks behind doesn't show the approval yet.
         let shows: Promise<boolean | null> | undefined;
         const inEffect = () => (shows ??= relayedAllowanceCovers(ctx, auth, requiredWei, "covered"));
-        const waits = deps.approvalStepAlways === true && !direct;
+        const waits = !direct;
         const granted = deps.requestApproval
           ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
           : false;
@@ -847,8 +846,8 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
     if (!ctx.review.live()) throw new SaleCancelledError();
-    // The sale reads its allowance again and sets none: the buyer may have turned it off since.
-    if (deps.approvalStepAlways === true) saleCtx = { ...saleCtx, approvedOnly: pending.length > 0 ? "asked" : "unasked" };
+    // The sale reads its allowance again and sets none: the buyer may have turned it off since, or a node be behind it.
+    if (!unread) saleCtx = { ...saleCtx, approvedOnly: pending.length > 0 ? "asked" : "unasked" };
   } catch (e) {
     const failure = failureFor(e);
     dispatchSafe(store, keyId, { type: "failed", failure });

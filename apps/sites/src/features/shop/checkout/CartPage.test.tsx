@@ -1760,10 +1760,10 @@ describe("the cart page", () => {
     expect(relayedTo(demo)).toEqual([BOOK.mana.toLowerCase(), BOOK.marketplace.contract.toLowerCase()]);
   });
 
-  it("web2: the Authorize step stays busy until the approval shows on the chain", async () => {
+  it.each(["web2", "web3"] as const)("%s: the Authorize step stays busy until the approval shows on the chain, and asks for one", async (session) => {
     let next = () => {};
     let behind = false;
-    const { demo } = renderCart({ session: "web2", lines: [ORDER_LINE] }, (d) => {
+    const { demo } = renderCart({ session, lines: [ORDER_LINE] }, (d) => {
       HELD(d);
       const call = d.chain.call.bind(d.chain);
       // A node behind the approval, once it was relayed.
