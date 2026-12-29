@@ -1464,15 +1464,54 @@ describe("the token route (one existing copy)", () => {
       expect(screen.queryByRole("button", { name: /^(Buy|Connect)/ })).toBeNull();
     });
 
-    it.each<[string, () => "web3" | null]>([
-      ["that signed in with a wallet that isn't in this browser", () => "web3"],
-      ["nobody recorded how it signed in", () => null],
-    ])("still sells a token on Ethereum to an account %s", async (_, signerAway) => {
-      visit({ chainId: 1, network: "ETHEREUM" }, sold(CHAIN.ETHEREUM, { venues: { mana: BOOK.ethMarketplace } }), { host: fixtureHost("web3", undefined, { web3Usable: false, signerAway, provider: () => null, onConnectWallet: vi.fn(), onSignIn: vi.fn() }) });
+    const ETHEREUM = { chainId: 1, network: "ETHEREUM" };
+    /** On sale on Ethereum with a signed listing, or with an order of the older marketplace. */
+    const ON_ETHEREUM: [string, OfferSource][] = [
+      ["a signed listing", sold(CHAIN.ETHEREUM, { venues: { mana: BOOK.ethMarketplace } })],
+      ["an older order", sold(CHAIN.ETHEREUM, { price: { manaWei: (12n * 10n ** 18n) as ManaWei }, venues: { mana: BOOK.legacy }, call: { kind: "one", asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID) } as never })],
+    ];
+
+    it.each(ON_ETHEREUM)("still sells %s to an account whose wallet isn't in this browser", async (_, offers) => {
+      visit(ETHEREUM, offers, { host: fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => "web3", provider: () => null, onConnectWallet: vi.fn(), onSignIn: vi.fn() }) });
       const panel = await screen.findByTestId("payment-panel");
       expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
       expect(within(panel).getAllByRole("button", { name: /^(Buy|Connect)/ })[0]).toBeEnabled();
       expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+    });
+
+    // It may be an email account, whatever the wallet here answers: on Polygon's network, with its account never said, none,
+    // refused, another's, or the very same.
+    describe.each<[string, (() => Promise<unknown>) | null]>([
+      ["there is no wallet here", null],
+      ["the wallet here never says its account", () => new Promise(() => {})],
+      ["the wallet here has no account to say", async () => []],
+      ["the wallet here refuses to say its account", () => Promise.reject(new Error("locked"))],
+      ["the wallet here is on another account", async () => [BOOK.reseller]],
+      ["the wallet here is on its account", async () => [BOOK.buyer]],
+    ])("when nobody recorded how it signed in and %s", (_when, accounts) => {
+      it.each(ON_ETHEREUM)("shows the price of %s and asks to sign in again, with nothing of a wallet", async (_, offers) => {
+        const asked: string[] = [];
+        const signIn = vi.fn();
+        const provider = accounts && {
+          request: async ({ method }: { method: string }) => {
+            asked.push(method);
+            return method === "eth_accounts" ? accounts() : method === "eth_chainId" ? "0x89" : null;
+          },
+          on: () => {},
+          removeListener: () => {},
+        };
+        const view = visit(ETHEREUM, offers, { host: fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => null, provider: () => provider as never, onConnectWallet: vi.fn(), onSignIn: signIn }) });
+        const panel = await screen.findByTestId("payment-panel");
+        expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
+        expect(within(panel).getByRole("alert")).toHaveTextContent(/^Sign in again to continue\.$/);
+        await act(async () => {});
+        expect(screen.queryByRole("button", { name: /^(Buy with|Connect|Make an offer)/ })).toBeNull();
+        expect(view.container).not.toHaveTextContent(/wallet/i);
+        fireEvent.click(within(panel).getByTestId("cta-sign-in"));
+        expect(signIn).toHaveBeenCalledOnce();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(asked.filter((method) => !["eth_accounts", "eth_chainId"].includes(method))).toEqual([]);
+      });
     });
   });
 

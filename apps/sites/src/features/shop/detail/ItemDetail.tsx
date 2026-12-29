@@ -382,8 +382,10 @@ export default function ItemDetail() {
   const sendsLater = useEthereumAfterSignIn();
   const byEmail = sendsNow || sendsLater;
   const soldOnEthereum = onPage?.chainId != null && isEthereum(onPage.chainId);
+  // One nobody knows how it signed in may be an email account: the wallet here is never asked about it.
+  const mayBeEmail = wallet.session.kind === "web2" || wallet.signInUnknown;
   // The MANA an email account holds is on Polygon: it opens nothing of a token or an item on Ethereum.
-  const marketplaceAccess = useMarketplaceAccess(wallet.session.kind === "web2" && soldOnEthereum && !sendsOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum });
+  const marketplaceAccess = useMarketplaceAccess(mayBeEmail && soldOnEthereum && !sendsOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
@@ -550,8 +552,8 @@ export default function ItemDetail() {
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
   const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified && !reported;
   // A token on sale on Ethereum is on sale for an email account that can't send there too: the page shows its price, and
-  // no Buy (PaymentPanel).
-  const priceOnly = session.kind === "web2" && isTokenRoute && marketplacePublic && soldOnEthereum && !sendsOnEthereum && !!current.onSale && !unidentified && !reported;
+  // no Buy (PaymentPanel); one nobody knows how it signed in is asked to sign in again.
+  const priceOnly = mayBeEmail && isTokenRoute && marketplacePublic && soldOnEthereum && !sendsOnEthereum && !!current.onSale && !unidentified && !reported;
   const priced = forSale || priceOnly;
   const queries: OfferQuery[] = useMemo(
     () => (asset && priced ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
@@ -1282,6 +1284,7 @@ export default function ItemDetail() {
                     walletAccount: wallet.walletAccount,
                     accountMismatch: wallet.accountMismatch,
                     signInUnknown: wallet.signInUnknown,
+                    signsInFirst: priceOnly && wallet.signInUnknown,
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
                     onSwitchAccount: wallet.host?.onSwitchAccount,

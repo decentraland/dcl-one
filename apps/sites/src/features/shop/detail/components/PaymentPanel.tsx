@@ -35,6 +35,8 @@ export type WalletView = {
   accountMismatch: boolean;
   /** `ShopWalletState.signInUnknown`: it signs in again, and is told nothing of the wallet here. */
   signInUnknown?: boolean;
+  /** It has to sign in again before it can buy this: Sign in takes the place of Buy. */
+  signsInFirst?: boolean;
   onSignIn?(): void;
   onConnectWallet?(): void;
   onSwitchAccount?(): void;
@@ -198,7 +200,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   // offers it (`onEthereum`). Where it has no way to pay, the page shows the price and no Buy, on the phone's bar too.
   const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
   const onEthereum = needsWallet ? (props.onEthereum ?? null) : null;
-  const priceOnly = needsWallet && !onEthereum;
+  const signsInFirst = !!wallet.signsInFirst && current.method === "mana";
+  const priceOnly = (needsWallet && !onEthereum) || (signsInFirst && !wallet.onSignIn);
   // Signed out, a price in MANA only (a resale) asks to sign in first: what the account can pay with isn't known until then.
   const signInForMana = session.kind === "signedOut" && current.method === "mana" && current.state.kind === "walletRequired" && !!wallet.onSignIn;
   const cartDisabled = props.atStockCap || props.canAdd === false || needsWallet;
@@ -212,6 +215,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       return (
         <Button variant="primary" size="lg" className={className} onClick={props.onBuyNow} data-testid={id("buy-now")}>
           {pdpText("assetCard.buyNow")}
+        </Button>
+      );
+    if (signsInFirst)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
+          Sign in
         </Button>
       );
     if ((current.state.kind === "signInRequired" || deferToSignIn) && wallet.onSignIn)
@@ -353,13 +362,13 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </Alert>
           ) : null}
 
-          {wallet.accountMismatch && current.method === "mana" ? (
+          {(wallet.accountMismatch || signsInFirst) && current.method === "mana" ? (
             <Alert
               tone="warning"
               role="alert"
               data-testid="account-mismatch"
               actions={
-                wallet.signInUnknown ? (
+                signsInFirst ? undefined : wallet.signInUnknown ? (
                   wallet.onSignIn ? <Button variant="secondary" size="sm" onClick={wallet.onSignIn}>Sign in</Button> : undefined
                 ) : wallet.onSwitchAccount ? (
                   <Button variant="secondary" size="sm" onClick={wallet.onSwitchAccount}>{t("itemDetail.switchAccount")}</Button>
