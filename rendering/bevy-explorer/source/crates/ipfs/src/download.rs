@@ -228,7 +228,14 @@ impl IpfsIo {
         let request = self
             .client
             .get(remote)
-            .header(reqwest::header::RANGE, format!("bytes=0-{}", len - 1))
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", len - 1));
+        #[cfg(target_arch = "wasm32")]
+        let request = if self.private.is_private(remote) {
+            request.fetch_cache_no_store()
+        } else {
+            request
+        };
+        let request = request
             .build()
             .map_err(|e| AssetReaderError::Io(Arc::new(std::io::Error::other(e))))?;
         let policy = FetchPolicy {
@@ -838,7 +845,8 @@ impl RequestMetrics {
 /// is right to reuse the copy; the server owes the `Vary`.
 ///
 /// Only a url download is sent this way. One named by a content hash, and one with no cache key
-/// (preview content, an inline entity's files), keep the browser's cache.
+/// (preview content, an inline entity's files), keep the browser's cache; a private read is sent
+/// with `no-store` instead.
 #[cfg(any(target_arch = "wasm32", test))]
 fn skips_browser_cache(cache_key: Option<&CacheKey>) -> bool {
     matches!(cache_key, Some(CacheKey::Url(_)))
