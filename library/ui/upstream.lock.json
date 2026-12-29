@@ -685,7 +685,7 @@
           ]
         },
         "library/ui/figma/agent-kit/skills/implement-figma-design/SKILL.md": {
-          "sha256": "3a22735b144eb5cf547f1bf152195887b8333db86257348374ef3c587781a19a",
+          "sha256": "b59afffea40b35b64af7421f8b393c831245c1719c3d706d965b9b3687300028",
           "fds": {
             "path": "component-library/agent-kit/skills/implement-figma-design/SKILL.md",
             "sha256": "d817e30d4343b12e02dba7597879696382176eba05d8b21f51911e47b02a25d2"

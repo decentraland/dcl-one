@@ -9,7 +9,7 @@ The library owns the components. Find the mapped component, import it and pass t
 
 ## Scope
 
-Only components with a public mapping in `library/ui/components` resolve. That set is small and is not the set of components in the Figma file or in the Review gallery. Everything else is outside the supported scope: report it, do not reimplement it. `--mapping-only` reads no capture, so such a component comes back as `identity-uncertain`, never `mapping-missing`. The components that do resolve are the `*.figma.ts` mappings under `library/ui/components`; `pnpm --silent figma check-mappings --mapping-only` in `library/ui` lists them.
+Only components with a public mapping in `library/ui/components` resolve. That set is small and is not the set of components in the Figma file or in the Review gallery. Everything else is outside the supported scope: report it, do not reimplement it. `--mapping-only` reads no capture, so such a component comes back as an identity error (`identity-uncertain`, or `identity-ambiguous` when several mappings share its name), never `mapping-missing`. The components that do resolve are the `*.figma.ts` mappings under `library/ui/components`; `pnpm --silent figma check-mappings --mapping-only` in `library/ui` lists them.
 
 ## Preflight
 
