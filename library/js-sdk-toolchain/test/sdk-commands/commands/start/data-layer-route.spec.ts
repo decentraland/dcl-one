@@ -37,6 +37,9 @@ describe('start/server/routes: /data-layer', () => {
   let attachTransport: jest.Mock
   let log: jest.Mock
   let url: string
+  let httpUrl: string
+
+  const printed = () => log.mock.calls.map(([message]) => String(message))
 
   async function startServer(env: Record<string, string>) {
     const port = await getPort(0)
@@ -68,6 +71,7 @@ describe('start/server/routes: /data-layer', () => {
     }
     await server.start!({} as any)
     url = `ws://127.0.0.1:${port}/data-layer`
+    httpUrl = `http://127.0.0.1:${port}`
   }
 
   beforeEach(() => {
@@ -92,6 +96,25 @@ describe('start/server/routes: /data-layer', () => {
       expect(await connect(url, 'https://example.org')).toEqual({ opened: false, status: 403 })
       expect(attachTransport).not.toHaveBeenCalled()
     })
+
+    it('should print why it refused, once however many times the page tries', async () => {
+      await connect(url, 'https://example.org')
+      await connect(url, 'https://example.org')
+      const refusals = printed().filter((message) => message.includes('Data layer connection refused'))
+      expect(refusals).toHaveLength(1)
+      expect(refusals[0]).toContain('DATA_LAYER_ALLOWED_ORIGINS')
+    })
+
+    it('should print nothing about refusals when it opens', async () => {
+      await connect(url)
+      expect(printed().join('\n')).not.toContain('Data layer connection refused')
+    })
+
+    it('should answer 404 to /mobile-preview, as no phone can reach it', async () => {
+      const response = await fetch(`${httpUrl}/mobile-preview`)
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ ok: false, error: 'The preview server answers only this machine' })
+    })
   })
 
   describe('when the server has a token', () => {
@@ -106,6 +129,14 @@ describe('start/server/routes: /data-layer', () => {
       expect(await connect(`${url}?token=other`)).toEqual({ opened: false, status: 401 })
       expect(attachTransport).not.toHaveBeenCalled()
     })
+
+    it('should print why it refused, without the token', async () => {
+      await connect(`${url}?token=other`)
+      const refusals = printed().filter((message) => message.includes('Data layer connection refused'))
+      expect(refusals).toHaveLength(1)
+      expect(refusals[0]).toContain('token query parameter')
+      expect(printed().join('\n')).not.toMatch(/expected|other/)
+    })
   })
 
   describe('when the server answers other machines and no token was given', () => {
@@ -117,6 +148,15 @@ describe('start/server/routes: /data-layer', () => {
       expect(token).toBeDefined()
       expect(await connect(url)).toEqual({ opened: false, status: 401 })
       expect(await connect(`${url}?token=${token}`)).toEqual({ opened: true })
+    })
+
+    it('should not answer /mobile-preview as a server that only this machine reaches', async () => {
+      const response = await fetch(`${httpUrl}/mobile-preview`)
+      const body = await response.json()
+      // a machine with no LAN address answers 404 too, with its own reason
+      if (response.status === 404) expect(body).toEqual({ ok: false, error: 'No LAN IP address found' })
+      else
+        expect(body).toMatchObject({ ok: true, data: { url: expect.stringContaining('decentraland://open?preview=') } })
     })
   })
 

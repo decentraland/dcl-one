@@ -102,6 +102,8 @@ export async function resolveInProject(
     ? path.join(await realpathOfExisting(path.dirname(resolved)), path.basename(resolved))
     : await realpathOfExisting(resolved)
   if (!isInside(realRoot, real)) throw outside()
+  // the project folder reached by another name, such as a link inside it that points up
+  if (options.keepLast && real === realRoot) throw outside()
   return resolved
 }
 

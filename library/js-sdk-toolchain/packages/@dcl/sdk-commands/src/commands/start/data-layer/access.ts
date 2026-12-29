@@ -12,6 +12,15 @@ export type DataLayerAccess = {
   allowedOrigins: string[]
 }
 
+/**
+ * The address the preview server listens on when `HTTP_SERVER_HOST` names none. The data layer
+ * edits the files of the project, so with it the server answers only this machine, unless a
+ * phone has to reach the preview.
+ */
+export function defaultServerHost(options: { withDataLayer?: boolean; isMobile?: boolean }): string {
+  return options.withDataLayer && !options.isMobile ? '127.0.0.1' : '0.0.0.0'
+}
+
 /** Tells if `host` names this machine only. */
 export function isLoopbackHost(host: string): boolean {
   const name = host.toLowerCase().replace(/^\[|\]$/g, '')

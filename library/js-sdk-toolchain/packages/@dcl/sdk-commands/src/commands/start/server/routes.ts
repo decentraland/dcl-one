@@ -9,6 +9,7 @@ import {
   createDataLayerAccess,
   DATA_LAYER_ALLOWED_ORIGINS,
   DATA_LAYER_TOKEN,
+  isLoopbackHost,
   refuseDataLayerRequest
 } from '../data-layer/access'
 import { printWarning } from '../../../logic/beautiful-logs'
@@ -21,9 +22,11 @@ export const sceneUpdateClients = new Set<WebSocket>()
 export async function wireRouter(components: PreviewComponents, workspace: Workspace, dataLayer?: DataLayer) {
   const router = new Router<PreviewComponents>()
 
+  const host = (await components.config.getString('HTTP_SERVER_HOST')) || '0.0.0.0'
+
   if (dataLayer) {
     const access = createDataLayerAccess({
-      host: (await components.config.getString('HTTP_SERVER_HOST')) || '0.0.0.0',
+      host,
       token: await components.config.getString(DATA_LAYER_TOKEN),
       allowedOrigins: await components.config.getString(DATA_LAYER_ALLOWED_ORIGINS)
     })
@@ -34,6 +37,9 @@ export async function wireRouter(components: PreviewComponents, workspace: Works
       )
     }
 
+    // the editor connects again after a refusal: each reason is printed once
+    const printedRefusals = new Set<string>()
+
     router.get('/data-layer', async (ctx, next) => {
       if (ctx.request.headers.get('upgrade') === 'websocket') {
         const refusal = refuseDataLayerRequest(
@@ -41,7 +47,13 @@ export async function wireRouter(components: PreviewComponents, workspace: Works
           ctx.request.headers.get('origin'),
           ctx.url.searchParams.get('token')
         )
-        if (refusal) return refusal
+        if (refusal) {
+          if (!printedRefusals.has(refusal.body)) {
+            printedRefusals.add(refusal.body)
+            printWarning(components.logger, `Data layer connection refused: ${refusal.body}`)
+          }
+          return refusal
+        }
         return upgradeWebSocketResponse((ws) => handleDataLayerWs(components, ws as any, dataLayer))
       }
 
@@ -67,6 +79,14 @@ export async function wireRouter(components: PreviewComponents, workspace: Works
 
   // Mobile preview QR code endpoint
   router.get('/mobile-preview', async (ctx) => {
+    // a server that answers only this machine has no address a phone can reach
+    if (isLoopbackHost(host)) {
+      return {
+        status: 404,
+        body: { ok: false, error: 'The preview server answers only this machine' }
+      }
+    }
+
     const lanUrl = getLanUrl(ctx.url.port)
     if (!lanUrl) {
       return {

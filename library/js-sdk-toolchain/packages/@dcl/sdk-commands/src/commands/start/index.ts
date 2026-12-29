@@ -23,6 +23,7 @@ import { createRoomsComponent, roomsMetrics } from './server/rooms'
 import { b64HashingFunction } from '../../logic/project-files'
 import type { DataLayer } from './data-layer/rpc'
 import { createDataLayer } from './data-layer/rpc'
+import { defaultServerHost } from './data-layer/access'
 import { createExitSignalComponent } from '../../components/exit-signal'
 import { getValidWorkspace } from '../../logic/workspace-validations'
 import { printCurrentProjectStarting, printProgressInfo, printWarning } from '../../logic/beautiful-logs'
@@ -169,15 +170,15 @@ export async function main(options: Options) {
 
   printProgressInfo(options.components.logger, 'Starting preview server')
 
-  const port = await getPort(options.args['--port'] || 0)
+  // HTTP_SERVER_HOST names another address when it is set
+  const defaultHost = defaultServerHost({ withDataLayer, isMobile })
+  const port = await getPort(options.args['--port'] || 0, undefined, process.env.HTTP_SERVER_HOST || defaultHost)
   const program = await Lifecycle.run<PreviewComponents>({
     async initComponents(): Promise<PreviewComponents> {
       const metrics = createTestMetricsComponent(roomsMetrics)
       const config = createRecordConfigComponent({
         HTTP_SERVER_PORT: port.toString(),
-        // the data layer edits the project's files: with it the server answers only this
-        // machine, unless a phone has to reach the preview or HTTP_SERVER_HOST names an address
-        HTTP_SERVER_HOST: withDataLayer && !isMobile ? '127.0.0.1' : '0.0.0.0',
+        HTTP_SERVER_HOST: defaultHost,
         ...process.env
       })
       const logs = await createConsoleLogComponent({})

@@ -357,6 +357,22 @@ describe('FsInterface paths', () => {
     })
   })
 
+  describe('when a link in the project leads back to the project folder', () => {
+    beforeEach(() => {
+      symlinkSync(parent, path.join(project, 'up'), 'dir')
+    })
+
+    it('should not remove the project folder', async () => {
+      await expect(fsInterface.rmdir('up/project')).rejects.toThrow(outside)
+      await expect(fsInterface.rm('up/project')).rejects.toThrow(outside)
+      expect(readdirSync(path.join(project, 'assets'))).toEqual(['model.glb'])
+    })
+
+    it('should still reach the files of the project through it', async () => {
+      expect((await fsInterface.readFile('up/project/assets/model.glb')).toString()).toBe('model')
+    })
+  })
+
   describe('when a link in the project points outside of it', () => {
     beforeEach(() => {
       symlinkSync(elsewhere, path.join(project, 'linked'), 'dir')

@@ -1,10 +1,26 @@
 import {
   createDataLayerAccess,
+  defaultServerHost,
   isLoopbackHost,
   isOriginAllowed,
   isTokenValid,
   refuseDataLayerRequest
 } from '../../../../packages/@dcl/sdk-commands/src/commands/start/data-layer/access'
+
+describe('defaultServerHost', () => {
+  it('should be this machine only with the data layer', () => {
+    expect(defaultServerHost({ withDataLayer: true })).toBe('127.0.0.1')
+  })
+
+  it('should be every address when a phone has to reach the preview', () => {
+    expect(defaultServerHost({ withDataLayer: true, isMobile: true })).toBe('0.0.0.0')
+  })
+
+  it('should be every address without the data layer', () => {
+    expect(defaultServerHost({})).toBe('0.0.0.0')
+    expect(defaultServerHost({ isMobile: true })).toBe('0.0.0.0')
+  })
+})
 
 describe('isLoopbackHost', () => {
   it.each(['localhost', 'LOCALHOST', 'app.localhost', '127.0.0.1', '127.1.2.3', '::1', '[::1]'])(
