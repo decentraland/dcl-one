@@ -373,12 +373,14 @@ pub struct SocialConfig {
     #[arg(long, env = "PROFILE_URL", default_value = "https://decentraland.org")]
     pub referral_profile_url: String,
 
-    /// Handshake timestamp window, seconds; also the frame deadline, up to 10 s,
-    /// when `WS_AUTH_TIMEOUT_IN_MS` is unset.
+    /// Handshake timestamp window, seconds. With `WS_AUTH_TIMEOUT_IN_MS` unset it
+    /// is also the deadline for the handshake's verdict, and the first frame
+    /// must arrive within 10 s (or this, when shorter).
     #[arg(long, env = "AUTH_WINDOW_SECS", default_value_t = 300)]
     pub social_rpc_auth_window_secs: i64,
 
-    /// First-frame authentication deadline; independent of signature age.
+    /// Authentication deadline, milliseconds from open to verdict (the first
+    /// frame and its verification); independent of signature age.
     #[arg(long, env = "WS_AUTH_TIMEOUT_IN_MS", value_parser = source_number, allow_hyphen_values = true)]
     pub ws_auth_timeout_in_ms: Option<f64>,
     /// Maximum absolute signature age in milliseconds.

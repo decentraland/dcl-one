@@ -93,23 +93,27 @@ use crate::rpc::drpc::server::{RpcServer, ServerEventsSender};
 use crate::rpc::profiles::Profiles;
 use crate::shared::rpc::ws::{AxumWsTransport, OrdinaryQueueConfig};
 
-/// The longest a socket waits for its first frame's verdict unless
+/// The longest a socket waits for its first frame unless
 /// `WS_AUTH_TIMEOUT_IN_MS` says otherwise: a client signs and sends that frame
-/// as soon as the socket opens.
-pub const DEFAULT_AUTH_TIMEOUT_MS: f64 = 10_000.0;
+/// as soon as the socket opens. Verifying the frame is not held to it (a
+/// contract wallet's check may take longer); see [`Settings::auth_timeout`].
+pub const DEFAULT_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The socket's settings (the old `catalyrst-social-rpc` env, minus its
 /// database and gatekeeper URLs, which the ONE pool and the voice seam
 /// replace).
 #[derive(Clone)]
 pub struct Settings {
-    /// `AUTH_WINDOW_SECS`: how old the first frame's signature may be, and how
-    /// long the frame may take to arrive (at most [`DEFAULT_AUTH_TIMEOUT_MS`]),
-    /// when the `WS_AUTH_*` settings are unset.
+    /// `AUTH_WINDOW_SECS`: how old the first frame's signature may be and how
+    /// long the handshake may take, when the `WS_AUTH_*` settings are unset.
     pub auth_window_secs: i64,
-    /// WS_AUTH_TIMEOUT_IN_MS; unset is AUTH_WINDOW_SECS, at most
-    /// [`DEFAULT_AUTH_TIMEOUT_MS`].
+    /// WS_AUTH_TIMEOUT_IN_MS, from open to verdict; unset keeps the legacy
+    /// AUTH_WINDOW_SECS fallback, with [`DEFAULT_FIRST_FRAME_TIMEOUT`] for the
+    /// frame to arrive.
     pub ws_auth_timeout_ms: Option<f64>,
+    /// Stands in for [`DEFAULT_FIRST_FRAME_TIMEOUT`].
+    #[cfg(test)]
+    pub first_frame_timeout_for_tests: Option<Duration>,
     /// WS_AUTH_SIGNATURE_EXPIRATION_IN_MS, independent from the first-frame timer;
     /// unset keeps the legacy AUTH_WINDOW_SECS fallback.
     pub ws_auth_signature_expiration_ms: Option<f64>,
@@ -159,6 +163,8 @@ impl Default for Settings {
         Self {
             auth_window_secs: 300,
             ws_auth_timeout_ms: None,
+            #[cfg(test)]
+            first_frame_timeout_for_tests: None,
             ws_auth_signature_expiration_ms: None,
             ws_idle_timeout_secs: 300,
             private_voice_chat_expiration_ms: 60_000,
@@ -182,12 +188,28 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// How long a socket has, from open, to send its first frame:
+    /// [`Self::auth_timeout`], and at most [`DEFAULT_FIRST_FRAME_TIMEOUT`]
+    /// when `WS_AUTH_TIMEOUT_IN_MS` is unset.
+    pub(crate) fn first_frame_timeout(&self) -> Duration {
+        let timeout = self.auth_timeout();
+        if self.ws_auth_timeout_ms.is_some() {
+            return timeout;
+        }
+        #[cfg(test)]
+        if let Some(stand_in) = self.first_frame_timeout_for_tests {
+            return timeout.min(stand_in);
+        }
+        timeout.min(DEFAULT_FIRST_FRAME_TIMEOUT)
+    }
+
+    /// How long a socket has, from open, to be authenticated: the timer the
+    /// source runs until the verdict. A frame that arrived in time
+    /// ([`Self::first_frame_timeout`]) is verified under this one.
     pub(crate) fn auth_timeout(&self) -> Duration {
-        // Unset, a socket that has not authenticated is held for the window,
-        // and no longer than the default deadline.
-        let configured = self.ws_auth_timeout_ms.unwrap_or_else(|| {
-            (crate::casts::approx_f64(self.auth_window_secs) * 1000.0).min(DEFAULT_AUTH_TIMEOUT_MS)
-        });
+        let configured = self
+            .ws_auth_timeout_ms
+            .unwrap_or(crate::casts::approx_f64(self.auth_window_secs) * 1000.0);
         // Node setTimeout inserts into an integer millisecond bucket and uses
         // one millisecond outside its supported positive signed-32-bit range.
         let ms = if (1.0..=i32::MAX as f64).contains(&configured) {
