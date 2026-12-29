@@ -14207,7 +14207,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "fca313beffcc48ba04128a668be28b54502ca82bdf624eb2f1bb482660fa5aed"
+      "sha256": "d599ffc1c528332d1ffcb32f20650cb3147e531ad7054925b48260202abc5913"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -14291,11 +14291,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "5a34f9e80f4431074f5942973e25b001667987259770edcf578f893fb01fbc8d"
+      "sha256": "2f0b638e953584df86b4b15455786d93599f6a5f3fec99783025d43c8e7820f4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
-      "sha256": "5c92fd15a6d7331b80ffc6dc2e1a37abb012d5f5da8303c42f2ac8fe954f789a"
+      "sha256": "2970828fd48c9d26c3959cadc8aa45b4436f9680c3b6ebb2af2d2c4c9508b4c0"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/performanceIssue.ts",
@@ -14563,7 +14563,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "d2a999b9831cbc6955a1803d0afd9bf481e61c6e0266886ca1b4da296829e469"
+      "sha256": "9dfab672fed757fd802e363bf2620c92cd3a7011908b64197bba2497a0740c2f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -14635,7 +14635,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "f71423dbbef42186447f4580b991905acd025a947a44e321acc6228c901f5683"
+      "sha256": "2424503d13bb70e0c0993d3f39fead0d51d07320b71278865b99e4b360aab7b0"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
@@ -15117,7 +15117,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "5742c2d2e7f5b4e8da06c8fac4f4c37a377c81c81666723242ba0e038eb82632"
+      "sha256": "e71554dd1c1c1bd5ada09b5cb1317ac71d930e1a9060e0ac1550c644750df305"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -15161,7 +15161,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "9901a831b7a26a829b32c664f3346a61661dc1005b510c89efc3ce1062f008f6"
+      "sha256": "a24cacb5d2481db4949443845d1455b434dd7dea7ef7422d4d209f4b936dc605"
     },
     {
       "path": "library/explorer-core/engine/realmKind.ts",
