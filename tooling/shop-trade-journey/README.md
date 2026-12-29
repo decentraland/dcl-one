@@ -188,7 +188,8 @@ and at most, which is the limit's with every call taking the most gas that it ha
 refuse. Then it adds them up for each payer against what they hold, and says who would run short first and what would cover
 it, how many calls the relay takes from each wallet, and where a limit would stop the batch. It also says which of the
 selection wouldn't run, and why. All of it goes to `<date>-<time>-plan/plan.json` too. It doesn't cover the journeys: with
-`all` or their names, it says which ones it leaves out.
+`all` or their names, it says which ones it leaves out. Nor does it count buying an Estate, and it says so when that one is
+selected.
 
 `lib/plan.mts` has what each use case sends, and a test fails when one with something to send isn't there. The gas of each
 kind of call comes from receipts of earlier runs, or is an estimate (`measured` in the file says which).
@@ -264,9 +265,9 @@ A use case that sends goes on where it stops without `--spend-gas`:
   item of someone else's collection, and a wallet with no ETH.
 - A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
   rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
-- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. All of them in
-  one batch need three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a
-  comes after them.
+- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. Before that
+  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All of them in one batch need
+  three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
 it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
@@ -313,14 +314,23 @@ Each run does what comes next for each collection, so it takes two with a curato
 1. The first saves both drafts, brings the creator up to the fee from the treasury, accepts the site's publishing terms and
    publishes. The fee is 1 test MANA per item. The site asks for a little more, and the report says how much of that
    permission is left.
-2. A curator of the site approves both by hand. Until then a run says that it is blocked.
-   After a publication that failed, wait some minutes before another run: while one is still on its way, another one fails, and the
-   relay pays its gas.
-3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there.
+2. A curator of the site approves both by hand. Until then a run says that it is blocked. If the site never asks for the
+   review, a run fails and says so: its page has no button for that, so a curator has to be told by hand.
+3. The second puts on sale the items that need it. One collection stays as it was approved, since a use case starts there. An
+   item that is sold out, on sale at another price, or on sale when it shouldn't be fails the run.
 
-A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run
-shows it the fee as its balance, and says so in its report. One with it starts no collection while the relay
-holds under 0.6 POL, and no further step once a collection took `E2E_MAX_POL`, which is 0.5 here by default.
+The site keeps a collection locked for a day after its publication is sent, also when that one fails on chain. A run that finds
+it so gives the publication 15 minutes to arrive, and then publishes again if the page offers to: while one is still on its way,
+another one fails, and the relay pays its gas.
+
+A run without `--spend-gas` saves the drafts too. The page offers no payment to a wallet that can't make it, so that run shows
+it the fee as its balance, and says so in its report. If an earlier run left a permission that covers the fee, it gets as far as
+the publication: the site records the publishing terms, with the contact's address, just before the wallet is asked and
+declines. The report says when it did.
+
+A run with `--spend-gas` starts no collection while the relay holds under 0.6 POL, and no further step once a collection took
+`E2E_MAX_POL`, which is 0.5 here by default. That limit never comes between the publication and the request for its review,
+since they are one step.
 
 ### Settings and reports
 
@@ -363,7 +373,7 @@ for each run, and the videos of the latest and of the runs that failed. An older
 in. A batch of 20 or more goes by use case, folded, with a button for each result. `--top <batch>` shows another batch in
 full, `--note <text>` adds a line at the top, and a `catalogue.html` already in the folder gets a link. It deletes from the
 folder it makes what the page doesn't show, so it refuses one that overlaps the folder of runs, or that has runs of its own.
-It refuses to write through a link, and to show a run whose folder is one.
+It refuses a link where it writes, or in a run that it shows.
 
 A step pictures the forms as they open and as they are filled, and any other screen its dialog shows on the way. The test
 wallet has no window to picture. It holds each request until the page that waits for it is pictured, and the caption says
@@ -391,7 +401,8 @@ there with viem. It names its account only to a page that asked to connect. Only
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;
-- a transaction that gives away the chain's coin, or whose `data` and `input` are two different calls;
+- a transaction that gives away the chain's coin, that may take over 2,000,000 gas, or whose `data` and `input` are two
+  different calls;
 - requests for another address, and any method that it doesn't know to be a read, such as `eth_sign` or
   `eth_sendRawTransaction`.
 

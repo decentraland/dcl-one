@@ -14,6 +14,8 @@ const LEAST_TIP: Record<number, bigint> = { [polygonAmoy.id]: parseGwei("30"), [
 const most: Record<number, bigint> = { [polygonAmoy.id]: parseGwei(String(MAX_GWEI)), [sepolia.id]: parseGwei(String(SEPOLIA_MAX_GWEI)) };
 /** Sets Amoy's limit, for every transaction that this program sends from then on. */
 export const capAmoy = (gwei: number): void => void (most[polygonAmoy.id] = parseGwei(String(gwei)));
+/** The limit on a testnet now, in gwei. */
+export const gweiLimit = (chainId: number): number => Number(formatGwei(most[chainId]!));
 
 type FeeReader = {
   getBlock(): Promise<{ baseFeePerGas: bigint | null }>;

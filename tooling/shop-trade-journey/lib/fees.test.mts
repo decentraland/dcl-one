@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { parseGwei } from "viem";
-import { capAmoy, feesFor, gweiNow, MAX_GWEI, offer, SEPOLIA_MAX_GWEI } from "./fees.mts";
+import { capAmoy, feesFor, gweiLimit, gweiNow, MAX_GWEI, offer, SEPOLIA_MAX_GWEI } from "./fees.mts";
 
 const gwei = (n: number) => parseGwei(String(n));
 const reader = (base: number | null, tip: number | Error = 0) => ({
@@ -37,6 +37,7 @@ describe("feesFor", () => {
     capAmoy(100);
     assert.equal((await feesFor(AMOY, reader(40, 30))).maxFeePerGas, gwei(100));
     assert.equal((await feesFor(SEPOLIA, reader(6, 1))).maxFeePerGas, gwei(SEPOLIA_MAX_GWEI));
+    assert.deepEqual([gweiLimit(AMOY), gweiLimit(SEPOLIA)], [100, SEPOLIA_MAX_GWEI]);
   });
   it("waits while gas is over the limit, and then sends nothing", async () => {
     const waited: number[] = [];

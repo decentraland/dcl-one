@@ -2,13 +2,14 @@
 // holds. It only reads: the chain, and the Shop's answers about who owns what.
 import { formatEther, type Hex } from "viem";
 import { permissionsOf } from "./direct.mts";
-import { gweiNow, SEPOLIA_MAX_GWEI } from "./fees.mts";
+import { gweiLimit, gweiNow } from "./fees.mts";
 import { fundsOf, TREASURY_GAS, type ChainClient, type Funds } from "./funding.mts";
 import { SEPOLIA_LAND, SEPOLIA_RENTALS } from "./contracts.mts";
+import { overRentals } from "./land.mts";
 import { accountOf, flowsOf, tierOf } from "./levels.mts";
-import { LEAST_RELAY_POL, tooDear } from "./mode.mts";
+import { LEAST_RELAY_POL, relayShort, tooDear } from "./mode.mts";
 import { AMOY, SEPOLIA, type Place } from "./places.mts";
-import { costBy, costOf, measured, planOf, relayCalls, shortOf, type Cost, type Entry, type Holds, type Price, type Sent, type Short, type Start, type Wallet } from "./plan.mts";
+import { costBy, costOf, measured, planOf, relayCalls, shortOf, type Allows, type Cost, type Entry, type Holds, type Price, type Sent, type Short, type Start, type Wallet } from "./plan.mts";
 import type { Scenario } from "./scenarios.mts";
 import { idleTokens, offersOn, type Item } from "./shop.mts";
 import { STORE } from "./stops.mts";
@@ -19,7 +20,6 @@ export type Asked = {
   item: Item;
   wallets: { A: Hex; B: Hex; "the treasury": Hex; "the relay": Hex | null };
   at: Record<Name, { chain: ChainClient; target: Funds; maxGas: number; maxBatchGas: number }>;
-  maxGwei: number;
 };
 
 const number = ({ gas, mana }: Funds) => ({ gas: Number(formatEther(gas)), mana: Number(formatEther(mana)) });
@@ -27,15 +27,18 @@ const number = ({ gas, mana }: Funds) => ({ gas: Number(formatEther(gas)), mana:
 async function walletNow({ origin, item, at }: Asked, place: Place, address: Hex): Promise<Wallet> {
   const { chain } = at[place.name];
   const of = place === AMOY ? item.contract.toLowerCase() : SEPOLIA_LAND;
-  const [funds, idle, on] = await Promise.all([fundsOf(chain, address), idleTokens(origin, of, address), permissionsOf({ chain, item }, { address })]);
-  const allowed = (what: "MANA" | "items", spender: string) => on.some((p) => p.what === what && p.for === spender && (what === "MANA" || (p.of ?? of) === of));
+  const [funds, idle, on, ended] = await Promise.all([fundsOf(chain, address), idleTokens(origin, of, address), permissionsOf({ chain, item }, { address }), place === SEPOLIA ? overRentals(origin, address) : []]);
+  const allowed = (what: "MANA" | "items", spender: string): Allows => {
+    const p = on.find((q) => q.what === what && q.for === spender && (what === "MANA" || (q.of ?? of) === of));
+    return p?.partly ? "partly" : !!p;
+  };
   const allows = {
     market: allowed("MANA", place.marketplace), items: allowed("items", place.marketplace),
     ...(place === AMOY ? { store: allowed("MANA", STORE) } : { rentals: allowed("MANA", SEPOLIA_RENTALS), holds: allowed("items", SEPOLIA_RENTALS) }),
   };
   // One with an open offer is left alone, as the use cases do.
   const offers = await Promise.all(idle.map((t) => offersOn(origin, t)));
-  return { ...number(funds), tokens: offers.filter((o) => o?.length === 0).length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
+  return { ...number(funds), tokens: offers.filter((o) => o?.length === 0).length, ended: ended.length, allows, others: on.length - Object.values(allows).filter(Boolean).length };
 }
 
 const NOTHING: Wallet = { gas: 0, mana: 0, tokens: 0, allows: {} };
@@ -106,7 +109,7 @@ export function tell(cases: Scenario[], start: Start, on: Place, read: { gwei: n
         return [who, { ...three((key) => (key === "most" ? most : by[key].get(who))?.cost ?? 0), transactions, gives, holds: holds ? { gas: holds.gas, mana: holds.mana } : null }];
       })),
       short: { now: shortOf(plans.now, prices.now, known), atLimit: shortOf(plans.atLimit, prices.atLimit, known), most: shortOf(plans.most, prices.most, known) },
-      wontStart: tooDear(gwei, maxGwei, on.name),
+      wontStart: tooDear(gwei, maxGwei, on.name) ?? (on === AMOY ? relayShort(read.holds["the relay"]?.gas) : null),
       stopsBefore: { now: stopped("now"), atLimit: stopped("atLimit"), most: stopped("most") },
       overOwn: entries.filter((e) => e.most > maxGas && caseOf.has(e.id)).map((e) => e.id),
       ...(on === AMOY ? { relayCalls: { A: relayCalls(entries, "A"), B: relayCalls(entries, "B") }, relayStops: { A: refused("A"), B: refused("B") } } : {}),
@@ -126,7 +129,7 @@ export async function readNow(o: Asked, p: Place): Promise<{ start: Start; read:
   };
   return {
     start: { Amoy: { A: NOTHING, B: NOTHING }, Sepolia: { A: NOTHING, B: NOTHING }, [p.name]: { A, B } },
-    read: { gwei, maxGwei: p === AMOY ? o.maxGwei : SEPOLIA_MAX_GWEI, maxGas, maxBatchGas, target, holds },
+    read: { gwei, maxGwei: gweiLimit(p.chain.id), maxGas, maxBatchGas, target, holds },
   };
 }
 
@@ -151,12 +154,14 @@ export function forecastText({ entries, blocks, skipped }: Forecast, { at }: Pic
     for (const e of entries.filter((x) => x.on === b.on)) {
       lines.push(`\n  ${e.id}. ${e.title}: ${cost(e)}`);
       if (e.cant) lines.push(`    It would stop there: ${e.cant}`);
+      if (e.notCounted) lines.push(`    NOT COUNTED: ${e.notCounted}`);
       for (const t of e.sends) lines.push(`    ${t.part.padEnd(8)}  ${t.by}: ${t.does} (${t.paidBy === t.by ? "pays its gas" : `${t.paidBy} pays the gas`}${t.spare ? ", only if needed" : ""})`);
       for (const s of e.signs) lines.push(`    signs     ${s.by}: ${s.what}. ${s.lets}`);
       for (const m of e.moves) lines.push(`    moves     ${m.mana} MANA from ${m.from} to ${m.to}`);
       for (const x of e.stays) lines.push(`    stays     ${x}`);
     }
-    lines.push(`\n  In all, with gas at ${b.gwei < 0.001 ? "under 0.001" : b.gwei.toFixed(1)} gwei: ${cost(b.total)}`);
+    const uncounted = entries.filter((x) => x.on === b.on && x.notCounted).map((x) => x.id);
+    lines.push(`\n  In all${uncounted.length ? `, without ${uncounted.join(", ")}` : ""}, with gas at ${b.gwei < 0.001 ? "under 0.001" : b.gwei.toFixed(1)} gwei: ${cost(b.total)}`);
     for (const [payer, c] of Object.entries(b.payers)) {
       const gives = c.gives.gas || c.gives.mana ? `, and it gives A and B ${[c.gives.gas && coins(c.gives.gas, b.coin), c.gives.mana && `${c.gives.mana.toFixed(2)} test MANA`].filter(Boolean).join(" and ")}` : "";
       lines.push(`    ${payer}: ${c.transactions} transaction${c.transactions === 1 ? "" : "s"}, ${cost(c)}${gives}${c.holds ? `; it holds ${coins(c.holds.gas, b.coin)}${c.gives.mana ? ` and ${c.holds.mana.toFixed(2)} test MANA` : ""}` : ""}`);
@@ -168,7 +173,7 @@ export function forecastText({ entries, blocks, skipped }: Forecast, { at }: Pic
     }
     // Over the limit nothing starts, so what it would cost at that price is nobody's worry.
     const [when, short] = ([["Now", b.wontStart ? [] : b.short.now], [`At ${b.maxGwei} gwei`, b.short.atLimit], ["At most", b.short.most]] as const).find(([, l]) => l.length) ?? [];
-    lines.push(short ? `    ${when}, runs short first: ${short.map((s) => shortText(s, b.coin)).join("; then ")}` : "    Nobody runs short, not even at most");
+    lines.push(short ? `    ${when}, runs short first: ${short.map((s) => shortText(s, b.coin)).join("; then ")}` : "    Nobody runs short of what these would take, not even at most");
     if (b.wontStart) lines.push(`    It wouldn't start now: ${b.wontStart}`);
     const [then, stops] = ([["Now", b.wontStart ? null : b.stopsBefore.now], [`At ${b.maxGwei} gwei`, b.stopsBefore.atLimit], ["At most", b.stopsBefore.most]] as const).find(([, id]) => id) ?? [];
     if (stops) lines.push(`    ${then}, it would stop before ${stops}, over its limit of ${at[b.on].maxBatchGas} ${b.coin}`);

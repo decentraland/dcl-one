@@ -25,7 +25,7 @@ type Gas = keyof typeof GAS;
 export type Sent = { part: "top-up" | "setup" | "use case" | "cleanup"; by: string; paidBy: string; does: string; gas: Gas; spare?: true; gives?: { to: Who; gas?: number; mana?: number } };
 export type Signed = { by: Who; what: string; lets: string };
 export type Moved = { from: string; to: string; mana: number };
-export type Entry = { id: string; title: string; on: Place["name"]; sends: Sent[]; signs: Signed[]; moves: Moved[]; cancels: string[]; stays: string[]; cant?: string };
+export type Entry = { id: string; title: string; on: Place["name"]; sends: Sent[]; signs: Signed[]; moves: Moved[]; cancels: string[]; stays: string[]; cant?: string; notCounted?: string };
 /** A price of gas, and whether each call takes what it usually does or the most it has. */
 export type Price = { gwei: number; how: "usual" | "high" };
 
@@ -36,9 +36,17 @@ const CALLED: Record<Allowed, string> = {
   store: "the Collection Store take its MANA", market: "the marketplace take its MANA", items: "the marketplace sell its items",
   rentals: "the Rentals contract take its MANA", holds: "the Rentals contract hold its LANDs",
 };
-/** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows. `others`: how many other
- * permissions it has on. */
-export type Wallet = { gas: number; mana: number; tokens: number; allows: Partial<Record<Allowed, boolean>>; others?: number };
+/** One wallet on one testnet: its coins, how many tokens it could sell, and what it allows, or allows only up to an amount.
+ * `others`: how many other permissions it has on. `ended`: its LANDs whose rental is over, still with the Rentals contract. */
+export type Wallet = { gas: number; mana: number; tokens: number; allows: Partial<Record<Allowed, Allows>>; others?: number; ended?: number };
+export type Allows = boolean | "partly";
+/** What it takes to leave a permission so. Sepolia's MANA takes another amount only once none is allowed. */
+const toLeave = (on: Place["name"], what: Allowed, was: Allows, is: Allows): { does: string; gas: Gas }[] => {
+  const stop = { does: `Stops letting ${CALLED[what]}`, gas: "disallow" } as const;
+  if (was === is) return [];
+  if (!is) return [stop];
+  return [...(was && on === "Sepolia" ? [stop] : []), { does: `Lets ${CALLED[what]}`, gas: what === "items" || what === "holds" ? "allow items" : "allow MANA" }];
+};
 export type Start = Record<Place["name"], Record<Who, Wallet>>;
 
 /** The price that all of it is for, in MANA. */
@@ -83,8 +91,7 @@ class Pages {
   /** The harness leaves a permission as the case needs it, from the wallet and with no page. */
   given(x: Who, what: Allowed, on: boolean) {
     const { allows } = this.#at[x];
-    if (!!allows[what] === on) return;
-    this.send("setup", x, `${on ? "Lets" : "Stops letting"} ${CALLED[what]}`, on ? (what === "items" || what === "holds" ? "allow items" : "allow MANA") : "disallow");
+    for (const { does, gas } of toLeave(this.entry.on, what, allows[what] ?? false, on)) this.send("setup", x, does, gas);
     allows[what] = on;
   }
   allows(x: Who, what: Allowed, { relay = true, exactly = "" } = {}) {
@@ -109,7 +116,9 @@ class Pages {
     this.#at[x].allows.market = false;
   }
   stops(x: Who, what: Allowed) {
-    this.relayed(x, `Stops letting ${CALLED[what]}`, "relayed: disallow", "Nothing: it turns a permission off.");
+    const does = `Stops letting ${CALLED[what]}`;
+    if (this.entry.on === "Sepolia") this.send("use case", x, does, "disallow");
+    else this.relayed(x, does, "relayed: disallow", "Nothing: it turns a permission off.");
     this.#at[x].allows[what] = false;
   }
   has(x: Who) {
@@ -118,8 +127,15 @@ class Pages {
     this.send("setup", other(x), `Gives ${x} a token, since it has none left`, this.entry.on === "Amoy" ? "transfer" : "transfer a LAND");
     this.gives(other(x));
   }
-  gets(x: Who) {
-    this.#at[x].tokens++;
+  /** A has a LAND whose rental is over. */
+  wasRented() {
+    if (!this.#at.A.ended) throw new Cant("it waits for a LAND of A whose rental is over, and there is none left");
+  }
+  claims() {
+    this.wasRented();
+    this.send("use case", "A", "Claims its LAND back", "claim");
+    this.#at.A.ended!--;
+    this.#at.A.tokens++;
   }
   gives(x: Who) {
     this.#at[x].tokens--;
@@ -226,7 +242,9 @@ class Pages {
   }
 }
 
+// A run looks for a token before it touches a permission, so with none left it sends nothing.
 const sale = (seller: Who, first: boolean, or = false) => (p: Pages) => {
+  p.has(seller);
   p.given(seller, "items", true);
   p.lists(seller);
   p.given(other(seller), "market", !first);
@@ -243,6 +261,7 @@ const firstNew = (count: number, or: boolean) => (p: Pages) => {
   p.buysNew("B", { count, or });
 };
 const listedBy = (x: Who, then: (p: Pages) => void = () => {}, price?: string) => (p: Pages) => {
+  p.has(x);
   p.given(x, "items", true);
   p.lists(x, price);
   then(p);
@@ -296,6 +315,7 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.gives("A");
   }),
   "UC-13a": (p) => {
+    p.has("B");
     p.given("B", "items", false);
     p.allows("B", "items");
     p.lists("B");
@@ -371,18 +391,19 @@ export const SENDS: Record<string, (p: Pages) => void> = {
     p.given("B", "market", false);
     p.buysLand("B");
   }),
-  "UC-25b": () => {
-    throw new Cant("this plan doesn't know yet what an Estate takes");
+  "UC-25b": (p) => {
+    p.entry.notCounted = "B buys an Estate for 1 MANA, and this plan doesn't know yet what that takes";
   },
   "UC-21g": (p) => {
     p.given("A", "market", true);
-    p.send("use case", "A", "Stops letting the marketplace spend its MANA", "disallow");
+    p.stops("A", "market");
   },
   "UC-25c": listedBy("A", (p) => {
     p.allowsLess("B");
     p.buysLand("B");
   }),
   "UC-26a": (p) => {
+    p.has("A");
     p.given("A", "items", false);
     p.allows("A", "items", { relay: false });
     p.lists("A");
@@ -416,11 +437,9 @@ export const SENDS: Record<string, (p: Pages) => void> = {
   },
   "UC-29a": (p) => p.rented(),
   "UC-29b": (p) => p.rented(),
-  "UC-30a": (p) => {
-    p.send("use case", "A", "Claims its LAND back", "claim");
-    p.gets("A");
-  },
+  "UC-30a": (p) => p.claims(),
   "UC-30b": (p) => {
+    p.wasRented();
     p.given("A", "holds", true);
     p.rental();
     p.entry.stays.push("The LAND, with the Rentals contract, still A's to claim back.");
@@ -477,8 +496,7 @@ export function planOf(cases: Scenario[], start: Start, target: Record<Place["na
     for (const x of ["A", "B"] as const) {
       for (let n = now[on][x].others ?? 0; n < (start[on][x].others ?? 0); n++) back.send("cleanup", x, "Turns on again a permission it had", "allow items");
       for (const what of Object.keys(CALLED) as Allowed[]) {
-        const was = !!start[on][x].allows[what];
-        if (was !== !!now[on][x].allows[what]) back.send("cleanup", x, `${was ? "Lets" : "Stops letting"} ${CALLED[what]}, as before`, was ? (what === "items" || what === "holds" ? "allow items" : "allow MANA") : "disallow");
+        for (const { does, gas } of toLeave(on, what, now[on][x].allows[what] ?? false, start[on][x].allows[what] ?? false)) back.send("cleanup", x, `${does}, as before`, gas);
       }
     }
     if (back.entry.sends.length) entries.push(back.entry);

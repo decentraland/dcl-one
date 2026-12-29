@@ -69,6 +69,8 @@ export const accepts = (kind: "listing" | "offer", trades: Taken[], gas: boolean
 };
 
 const DAY = 86_400;
+/** Anyone may take it, from now on: the clock that wrote it can be a little ahead of this one. */
+const openToAll = (asked: Asked, at: Place = AMOY) => must(!asked.trade!.reserved && asked.trade!.starts <= Date.now() / 1000 + 60, asked, "for anyone to take, from now on", at);
 /** A new signed listing or offer, which names no other token or price and expires. */
 export const signs = (kind: "listing" | "offer", asset: Item | Token, price: string, at: Place = AMOY): Stops => (asked) => {
   const { trade } = asked;
@@ -79,6 +81,7 @@ export const signs = (kind: "listing" | "offer", asset: Item | Token, price: str
   must((kind === "listing" ? mana : items).every((a) => isIts(a, asked)), asked, `for the wallet's own account to get the ${kind === "listing" ? "MANA" : "asset"}`, at);
   // One that can be taken again stays open after its first sale, where nothing here would cancel it.
   must(trade!.uses === 1 && !trade!.conditions, asked, "to be taken once, and on no other condition", at);
+  openToAll(asked, at);
   const days = (trade!.expires - Date.now() / 1000) / DAY;
   must(days > 0 && days < 731, asked, "with an end date in the next two years", at);
   return `${ends(asked)}. It would end in ${Math.round(days)} days`;
@@ -176,15 +179,20 @@ export const opensSales = (collection: string): Stops => (asked) => {
 
 /** What a Credit is worth: a tenth of a dollar. */
 const CREDIT = parseEther("0.1");
-/** Puts a new item on sale for `credits`. */
-export const sellsNew = (item: Item, credits: number): Stops => (asked) => {
+/** When the site ends a listing whose creator picked no date. */
+const NO_END = Date.UTC(2100, 0, 1) / 1000;
+/** Puts a new item on sale for `credits`. `supply`: how many of it there can be. */
+export const sellsNew = (item: Item, credits: number, supply: number): Stops => (asked) => {
   const { trade } = asked;
   must(!!trade && same(asked.contract, MARKETPLACE), asked, "to sign a listing on Marketplace V3");
   must(trade!.gives.length === 1 && isAsset(trade!.gives[0]!, item), asked, "about the item on the screen");
   must(trade!.gets.length === 1 && trade!.gets[0]!.kind === "dollars" && trade!.gets[0]!.value === CREDIT * BigInt(credits), asked, `for ${credits} Credits`);
   must(isIts(trade!.gets[0]!, asked), asked, "for the wallet's own account to get the MANA");
   must(!trade!.conditions, asked, "on no other condition");
-  return ends(asked);
+  must(trade!.uses >= 1 && trade!.uses <= supply, asked, `to be taken no more than ${supply} times, as many as there can be`);
+  openToAll(asked);
+  must(trade!.expires > Date.now() / 1000 && trade!.expires <= NO_END, asked, "with an end date to come, and none after the site's own for a listing with no date");
+  return `${ends(asked)}. It would end on ${new Date(trade!.expires * 1000).toISOString().slice(0, 10)}`;
 };
 
 // The rest are Sepolia's, where the wallet pays for everything.

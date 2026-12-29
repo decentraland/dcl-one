@@ -99,6 +99,9 @@ describe("where a run that sends nothing ends", () => {
     const check = { contractAddress: YOU, selector: "0x70a08231", value: "0x", required: true };
     for (const [kind, sent, received] of [["listing", [theToken], [manaOf("2")]], ["offer", [manaOf("2")], [theToken]]] as const) {
       for (const more of [{ uses: 100n }, { uses: 0n }, { externalChecks: [check] }]) refuses(signs(kind, token, "2"), signed([...sent], [...received], more), /to be taken once, and on no other condition/);
+      const from = (seconds: number) => ({ effective: BigInt(Math.floor(Date.now() / 1000) + seconds) });
+      for (const more of [from(29 * 86_400), from(120), { allowedRoot: `0x${"0".repeat(63)}1` }]) refuses(signs(kind, token, "2"), signed([...sent], [...received], more), /for anyone to take, from now on/);
+      for (const more of [from(-5), from(5), { allowedRoot: "0x" }]) passes(signs(kind, token, "2"), signed([...sent], [...received], more));
     }
   });
   it("takes a trade only if the wallet itself gets its side of it", () => {

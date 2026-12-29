@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { maxUint256 } from "viem";
 import { polygonAmoy } from "viem/chains";
 import { startsWith } from "./case.mts";
 import type { Context, Person } from "./scenarios.mts";
@@ -38,8 +39,8 @@ describe("startsWith, in a run that sends nothing", () => {
   const c = (allowed: bigint) => ({ gas: false, item: {}, chain: { chain: polygonAmoy, readContract: async () => allowed } }) as unknown as Context;
   const starts = (allowed: bigint, on: boolean) => startsWith(c(allowed), person("A") as unknown as Person, { what: "MANA", for: `0x${"1".repeat(40)}` }, on);
   it("goes on where the permission is as the case says, and nowhere else", async () => {
-    assert.deepEqual([await starts(5n, true), await starts(0n, false)], ["The permission is on", "The permission is off"]);
-    await assert.rejects(starts(0n, true), /the permission is off/);
-    await assert.rejects(starts(5n, false), /the permission is on/);
+    assert.deepEqual([await starts(maxUint256, true), await starts(0n, false)], ["The permission is on", "The permission is off"]);
+    for (const some of [0n, 5n]) await assert.rejects(starts(some, true), /the permission isn't fully on/);
+    for (const some of [maxUint256, 5n]) await assert.rejects(starts(some, false), /the permission isn't fully off/);
   });
 });

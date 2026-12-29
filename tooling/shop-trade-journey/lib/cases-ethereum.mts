@@ -13,7 +13,7 @@ import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } 
 import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
 import { accepted, noOffersLeft, notified, ownedAfter, PAGE_MS, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
+import { acceptOffer, appears, cancelOffer, finishSending, finishWith, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, shortOfEth, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
@@ -203,10 +203,8 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
             await opensLand(c, c.b, land);
             await c.b.page.getByTestId("land-buy").click({ timeout: PAGE_MS });
             const dialog = c.b.page.getByTestId("land-trade-buy");
-            const [buy, short] = [dialog.locator('[data-testid="order-buy"]:not([disabled])'), dialog.getByText(/\b(need|enough|short|add|more)\b.{0,40}\bETH\b/i).first()];
-            await appears(c.b.page, s, buy.or(short).first());
-            const said = (await short.isVisible()) ? `The Shop says “${(await short.innerText()).replace(/\s+/g, " ").trim()}”` : null;
-            if (said && !(await buy.isVisible())) {
+            const { said, buy, open } = await shortOfEth(c.b.page, s, dialog);
+            if (said && !open) {
               s.unasked();
               return said;
             }
@@ -515,11 +513,15 @@ const LAND_OFFERS = variants("UC-27", "Offers on a LAND", [
         {
           name: "B is back on the same LAND, and can make it", part: "then",
           actor: "B",
-          async run() {
+          async run(s) {
             await c.b.page.waitForURL((url) => url.pathname.includes(land.tokenId), { timeout: PAGE_MS });
             const amount = c.b.page.getByLabel("Offer amount");
-            await amount.or(offerButton(c.b)).first().waitFor({ timeout: PAGE_MS });
-            return (await amount.isVisible()) ? "The offer opens by itself" : "The offer waits for another press on Make an offer";
+            // The button is always there: whether it works is what tells.
+            return s.wait("the offer to open, or its button to work", async () => {
+              if (await amount.isVisible()) return "The offer opens by itself";
+              const offer = offerButton(c.b);
+              return (await offer.isVisible()) && (await offer.getAttribute("aria-disabled")) !== "true" ? "The offer waits for another press on Make an offer" : undefined;
+            }, PAGE_MS);
           },
         },
       ];
@@ -1075,6 +1077,7 @@ const ESTATES_OWN = variants("UC-44", "An Estate of one's own", [
 /** What a run that sends does with a LAND starts with a free one, and each rental keeps one for its days. */
 const needsLand = (s: Scenario): Scenario => (!s.sends || s.pending ? s : {
   ...s,
+  mayBeFreed: true,
   pending: async (sites, { gas, a, b }) => (gas && !(await freeToken(sites, SEPOLIA_LAND, a)) && !(await freeToken(sites, SEPOLIA_LAND, b)) ? "a LAND of A's or B's that is not on sale, for rent, rented or with an offer on it" : null),
 });
 export const ON_ETHEREUM: readonly Scenario[] = [...[...BUY_LAND, ...LANDS].map(needsLand), ...NAMES, ...MORE_NAMES, ...WEARABLES, ...ESTATES_OWN].map((s) => ({ ...s, on: SEPOLIA }));

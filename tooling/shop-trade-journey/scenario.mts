@@ -19,18 +19,18 @@ import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
-import { cancelLeftOpen, LATE_MS, permissionsNow } from "./lib/direct.mts";
+import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
 import { AMOY, contractsAt, SEPOLIA, type Place } from "./lib/places.mts";
 import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, type BatchRow, type RunRecord } from "./lib/report.mts";
-import { nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
+import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
-import { capAmoy, gweiNow, SEPOLIA_MAX_GWEI } from "./lib/fees.mts";
+import { capAmoy } from "./lib/fees.mts";
 import { forecast, forecastText, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
-import { modeOf, tooDear, whyStop, type Mode } from "./lib/mode.mts";
+import { dearNow, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
 import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
@@ -102,8 +102,8 @@ const tidies = (c: Context, people: Person[]): Step => ({
 });
 
 /** Runs one scenario in fresh windows and writes its report, whatever happens from its first step on. `cleans`: a journey ends
- * by turning the permissions off. `sent`: gets what its windows sent, however it ends, with a null for what may have gone out and nobody knows. */
-async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: (Hex | null)[]): Promise<{ run: RunRecord; dir: string; full: string | null }> {
+ * by turning the permissions off. `sent`: gets what each of its windows sent, by account, however it ends, with a null for what may have gone out and nobody knows. */
+async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: Map<Hex, (Hex | null)[]>): Promise<{ run: RunRecord; dir: string; full: string | null }> {
   const { origin, commit } = o.site;
   const on = placeFor(scenario);
   const { chain, maxGas } = o.at[on.name];
@@ -193,7 +193,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
     }
     return { run, dir, full: relayFull(people) };
   } finally {
-    sent.push(...(await Promise.all(opened.map((x) => allSent(x, 0)))).flat());
+    for (const x of opened) sent.set(x.address, [...(sent.get(x.address) ?? []), ...(await allSent(x, 0))]);
     await browser.close();
   }
 }
@@ -272,7 +272,7 @@ async function main(): Promise<boolean> {
   const { origin, commit } = setup.site;
   const here = { a: privateKeyToAccount(keys.a).address, b: privateKeyToAccount(keys.b).address };
   if (plan && setup.price !== PRICE) throw new Error(`--plan is for a price of ${PRICE} MANA: leave E2E_PRICE out`);
-  if (plan) return tellsPlan({ origin, item: setup.item, at: setup.at, maxGwei, wallets: { A: here.a, B: here.b, "the treasury": privateKeyToAccount(keys.treasury).address, "the relay": setup.site.payTo } }, scenarios, setup.runs);
+  if (plan) return tellsPlan({ origin, item: setup.item, at: setup.at, wallets: { A: here.a, B: here.b, "the treasury": privateKeyToAccount(keys.treasury).address, "the relay": setup.site.payTo } }, scenarios, setup.runs);
   console.log(`${origin} at ${commit.slice(0, 10)}, settling on Amoy and Sepolia. ${gas ? "This run sends for real and spends gas" : "This run sends nothing"}`);
 
   const started = new Date();
@@ -293,25 +293,30 @@ async function main(): Promise<boolean> {
   // batch stopped.
   const people = gas && scenarios.some((s) => s !== PREFLIGHT) ? ([["A", keys.a], ["B", keys.b]] as const) : [];
   const used = [AMOY, SEPOLIA].filter((p) => scenarios.some((s) => placeFor(s) === p));
-  const sent: Record<Place["name"], (Hex | null)[]> = { Amoy: [], Sepolia: [] };
-  const putBack = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
-    const back = await permissionsNow({ chain: setup.at[p.name].chain, item: setup.item }, name, testnetWallet({ key, allowedTo: allowedTo(setup) }));
-    return () => back(sent[p.name]);
+  const sent: Record<Place["name"], Map<Hex, (Hex | null)[]>> = { Amoy: new Map(), Sepolia: new Map() };
+  const were = await Promise.all(used.flatMap((p) => people.map(async ([name, key]) => {
+    const [{ chain }, wallet] = [setup.at[p.name], testnetWallet({ key, allowedTo: allowedTo(setup) })];
+    const back = await permissionsNow({ chain, item: setup.item }, name, wallet);
+    return () => ({ chain, sent: sent[p.name].get(wallet.address) ?? [], back });
   })));
   const spent = { Amoy: 0, Sepolia: 0 };
+  const atItsTurn = turns<BatchRow>(INDEXED_MS);
   let full: string | null = null;
-  // Nothing starts at a price that nobody could read, either.
-  const dear = async (on: Place) => gweiNow(on.chain.id, setup.at[on.name].chain).then((gwei) => tooDear(gwei, on === AMOY ? maxGwei : SEPOLIA_MAX_GWEI, on.name), (e: unknown) => `${on.name}'s price of gas can't be read: ${maskAddresses(plainError(e))}`);
+  const dear = (on: Place) => dearNow(on, setup.at[on.name].chain);
   // Each spends its own wallets' tokens and permissions when it sends, so then they go one by one.
   const all = eachOf(scenarios, atOnce, async (scenario, n) => {
     const next = scenarios.find((_, m) => m > n && !asked[m]);
     const on = placeFor(scenario);
     const { chain, maxBatchGas } = setup.at[on.name];
     const relayHolds = async () => (on === AMOY && setup.site.payTo ? chain.getBalance({ address: setup.site.payTo }).catch(() => null) : null);
-    const stop = asked[n] || !gas || scenario === PREFLIGHT ? null : (on === AMOY ? full : null) ?? whyStop(spent[on.name], maxBatchGas, await relayHolds(), on.coin) ?? (await dear(on));
+    const stops = async (): Promise<BatchRow | null> => {
+      const why = scenario === PREFLIGHT ? null : (on === AMOY ? full : null) ?? whyStop(spent[on.name], maxBatchGas, await relayHolds(), on.coin) ?? (await dear(on));
+      return why === null ? null : { of: useCaseOf(scenario, gas), pending: why };
+    };
     const cleans = isJourney(scenario) && (!next || next.permissions === "none");
-    // One that sends may have used up what the next one waits for.
-    const row = asked[n] ?? (gas && !stop ? await waits(scenario) : null) ?? (stop ? { of: useCaseOf(scenario, gas), pending: stop } : await runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e)));
+    const run = () => runScenario(setup, scenario, cleans, sent[on.name]).then(({ run, dir, full: now }) => ((full ??= now), { run, report: `../${basename(dir)}/report.html` }), (e) => brokeRow(scenario, e));
+    // One that sends may have used up what the next one waits for, or freed it.
+    const row = gas ? await atItsTurn(on.name, { waits: () => waits(scenario), stops, mayBeFreed: scenario.mayBeFreed, run, sent: () => [...sent[on.name].values()].flat().length }) : (asked[n] ?? (await run()));
     if ("run" in row) spent[on.name] += totalGas(row.run.spend ?? []);
     if ("pending" in row) console.log(`${row.of.uc} = blocked: ${row.pending}`);
     if ("broke" in row) console.error(`${row.of.uc} = failed: ${row.broke}`);
@@ -324,13 +329,10 @@ async function main(): Promise<boolean> {
     }
   });
   let permissionsLeft = false;
-  await all.finally(async () => {
-    for (const back of putBack) {
-      const { said, left } = await back();
-      console.log([said, ...left].join("\n"));
-      permissionsLeft ||= left.length > 0;
-    }
-  });
+  await all.finally(() => putBack(were.map((w) => w()), ({ said, left }) => {
+    console.log([said, ...left].join("\n"));
+    permissionsLeft ||= left.length > 0;
+  }));
   if (index) console.log(`\nAll of them: ${join(index, "index.html")}`);
   // One that waits for something is no failure in a batch; asked for alone, it did not do what was asked.
   return !permissionsLeft && rows.some((r) => r && !("pending" in r)) && rows.every((r) => r && ("run" in r ? ["passed", "held", ...(rows.length > 1 ? ["blocked"] : [])].includes(outcome(r.run)) : "pending" in r && rows.length > 1));
