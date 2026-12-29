@@ -268,6 +268,28 @@ describe('ShopActivityOffers', () => {
     expect(screen.getByTestId('activity-make-offer')).toHaveAttribute('href', '/shop/item/0xc0/1/bid')
   })
 
+  it('should only show the offers when no new one can be made', () => {
+    const offers = (rows: { key: string; bidder: string; mana: ReturnType<typeof mana>; expires: string }[]) => (
+      <ShopActivityOffers
+        rows={rows}
+        loaded
+        sort="highest"
+        onSort={() => undefined}
+        network="polygon"
+        {...paging}
+        {...routing}
+        total={rows.length}
+      />
+    )
+    const view = render(offers([]))
+    expect(screen.getByText('There are no offers yet')).toBeInTheDocument()
+    expect(screen.queryByText(/Be the first one/)).toBeNull()
+    expect(screen.queryByTestId('activity-make-offer')).toBeNull()
+    view.rerender(offers([{ key: 'b1', bidder: SELLER, mana: mana(2), expires: 'in 3 days' }]))
+    expect(screen.getByTestId('activity-offer')).toBeInTheDocument()
+    expect(screen.queryByTestId('activity-make-offer')).toBeNull()
+  })
+
   it('should draw placeholder rows under the column titles while the offers have not answered', () => {
     render(
       <ShopActivityOffers

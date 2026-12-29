@@ -33,6 +33,7 @@ pub(crate) enum TargetKind {
     Friendship,
     Block,
     PrivateVoice,
+    CommunityMember,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,6 +137,9 @@ impl Event {
             }
             SocialEvent::Block(value) => (TargetKind::Block, encode_proto(value)?),
             SocialEvent::PrivateVoice(value) => (TargetKind::PrivateVoice, encode_proto(value)?),
+            SocialEvent::CommunityMemberStatus(value) => {
+                (TargetKind::CommunityMember, encode_proto(value)?)
+            }
             _ => return None, // Every topology event is already derived on every replica.
         };
         Some(Self::Target {
@@ -209,6 +213,15 @@ impl Event {
                                         }
                                     })
                             }),
+                        TargetKind::CommunityMember => decode_proto::<
+                            CommunityMemberConnectivityUpdate,
+                        >(payload)
+                        .is_some_and(|v| {
+                            v.stream_closed.is_none()
+                                && Uuid::parse_str(&v.community_id).is_ok()
+                                && v.member.is_some_and(|u| u.address == *recipient)
+                                && ConnectivityStatus::try_from(v.status).is_ok()
+                        }),
                         TargetKind::Block => decode_proto::<BlockUpdate>(payload)
                             .is_some_and(|v| v.stream_closed.is_none() && address(&v.address)),
                         TargetKind::PrivateVoice => decode_proto::<PrivateVoiceChatUpdate>(payload)
@@ -335,6 +348,9 @@ impl Event {
             TargetKind::Friendship => decode_proto(payload).map(SocialEvent::Friendship),
             TargetKind::Block => decode_proto(payload).map(SocialEvent::Block),
             TargetKind::PrivateVoice => decode_proto(payload).map(SocialEvent::PrivateVoice),
+            TargetKind::CommunityMember => {
+                decode_proto(payload).map(SocialEvent::CommunityMemberStatus)
+            }
         };
         if let Some(event) = event {
             ctx.pubsub().publish_local(recipient, event);
@@ -574,6 +590,30 @@ mod tests {
             },
         )
         .unwrap()
+    }
+    #[test]
+    fn a_join_of_its_own_reaches_the_member_alone_on_the_other_replicas() {
+        let joined = |member: &str| {
+            SocialEvent::CommunityMemberStatus(CommunityMemberConnectivityUpdate {
+                stream_closed: None,
+                community_id: Uuid::new_v4().to_string(),
+                member: Some(User {
+                    address: member.into(),
+                }),
+                status: ConnectivityStatus::Online as i32,
+            })
+        };
+        let sent = |event| {
+            let bytes = Event::target(WALLET, &event)?.encode(Uuid::new_v4())?;
+            Event::decode(&bytes, Uuid::new_v4())
+        };
+        assert!(matches!(
+            sent(joined(WALLET)),
+            Some(Event::Target { recipient, event: TargetKind::CommunityMember, .. })
+                if recipient == WALLET
+        ));
+        let other = format!("0x{:040x}", 9);
+        assert!(sent(joined(&other)).is_none(), "another wallet's join");
     }
     #[test]
     fn envelope_checks_version_route_identity_enum_and_loopback() {

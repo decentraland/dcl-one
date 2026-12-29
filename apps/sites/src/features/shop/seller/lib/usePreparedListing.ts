@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { signedInAs } from "@/data/lib/auth/typed-data";
 
 import type { SellerOrder } from "../../market/purchase/ownListing";
-import { ListingNotShownError, prepareListing, sameSignedListing, type ListedToken, type PreparedListing } from "./emailResale";
+import { ListingNotShownError, prepareListing, samePreparedListing, type ListedToken, type PreparedListing } from "./emailResale";
 
 /**
  * `off`: nothing to prepare. `ready`: the listing, and the sign-in it was read under. `unread`: the read failed. `changed`:
@@ -28,7 +28,7 @@ export function usePreparedListing(order: SellerOrder | null, token: ListedToken
   const latest = useRef({ order, token });
   latest.current = { order, token };
   // The row's terms, not its object: a list read again with the same listing keeps what was prepared.
-  const terms = order && [order.tradeId, order.marketplaceAddress, order.price, order.expiresAt, order.owner, order.contractAddress, order.tokenId, order.chainId].join(":");
+  const terms = order && [order.tradeId ?? order.id, order.marketplaceAddress, order.price, order.expiresAt, order.owner, order.contractAddress, order.tokenId, order.chainId].join(":");
   useEffect(() => {
     const row = latest.current.order;
     if (!on || !row || !account) {
@@ -44,7 +44,7 @@ export function usePreparedListing(order: SellerOrder | null, token: ListedToken
         if (!current) return;
         if (!signedIn()) return again();
         const before = first.current.get(listing.id);
-        if (before && !sameSignedListing(before, listing)) return setPrepared({ kind: "changed" });
+        if (before && !samePreparedListing(before, listing)) return setPrepared({ kind: "changed" });
         first.current.set(listing.id, before ?? listing);
         setPrepared({ kind: "ready", listing: before ?? listing, signedIn });
       },

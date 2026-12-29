@@ -18,6 +18,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use bytes::Bytes;
 use serde_json::{Value, json};
+use sqlx::Connection as _;
 use tower::ServiceExt;
 
 use super::*;
@@ -723,6 +724,90 @@ async fn a_batch_is_refused_with_upstreams_messages() {
     );
 }
 
+/// An entity file past the largest one is refused by its size, whether or not it was read, and
+/// one with more values than a scene's takes by them.
+#[tokio::test]
+async fn an_entity_file_past_the_limits_is_refused() {
+    require_test_db!(Some(node) = Node::new("entity-limits", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let of = |bytes: Vec<u8>| {
+        let signer = signer.clone();
+        async move {
+            let mut scene = make_scene(&signer, &[b"limits"], "scene").await;
+            scene.id = hash_bytes_v1(&bytes);
+            scene.bytes = Bytes::from(bytes);
+            scene.chain = chain_for(&signer, &scene.id).await;
+            scene
+        }
+    };
+    let padded = of(vec![b' '; MAX_ENTITY_FILE_BYTES + 1]).await;
+    let (status, _, body) = send(
+        &node.router(),
+        &padded,
+        &padded.chain,
+        vec![entity_file(&padded)],
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"errors": [format!(
+                "The entity file '{}' is too large (10485761 bytes, max 10485760).",
+                padded.id
+            )]})
+        )
+    );
+    let file = json!({"id": "any", "metadata": vec![0; (1 << 20) + 1]});
+    let values = of(serde_json::to_vec(&file).unwrap()).await;
+    let (status, _, body) = send(
+        &node.router(),
+        &values,
+        &values.chain,
+        vec![entity_file(&values)],
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"errors": [
+                "The entity file holds too many values (more than 67108864 bytes once parsed)."
+            ]})
+        )
+    );
+}
+
+/// A batch without the entity file reads the stored one within the request's memory reservation.
+#[tokio::test]
+async fn a_resumed_upload_reserves_the_entity_file_it_reads_back() {
+    require_test_db!(Some(node) = Node::new("resume-memory", Limits::default()).await);
+    let signer = PrivateKeySigner::random();
+    let scene = make_scene(&signer, &[b"resume one", b"resume two"], "scene").await;
+    let router = node.router();
+    let first = vec![entity_file(&scene), scene.files[0].clone()];
+    let (status, _, body) = send(&router, &scene, &scene.chain, first).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let budget = &node.state.upload_budget;
+    let share = crate::upload_admission::MIN_UPLOAD_RESERVATION_BYTES;
+    let held = budget.try_reserve(budget.capacity() - share).unwrap();
+    let rest = vec![scene.files[1].clone()];
+    let (status, headers, body) = send(&router, &scene, &scene.chain, rest.clone()).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"errors": [BUDGET_EXHAUSTED_MESSAGE]})
+        )
+    );
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    drop(held);
+    let (status, _, body) = send(&router, &scene, &scene.chain, rest).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(budget.reserved(), 0);
+}
+
 /// `?partial=true` declares a batch before its body; a form without the
 /// `partial` field is then refused rather than deployed past the quota.
 #[tokio::test]
@@ -989,7 +1074,7 @@ async fn cleanup_waits_for_a_sync_hold_and_tolerates_a_missing_blob() {
     expire(pool, &scene.id).await;
 
     let hold = crate::sync_deployer::hold_buffered(&scene.id);
-    cleanup_expired(pool, storage, &Limits::default())
+    cleanup_expired(pool, storage, &Limits::default(), CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -1068,18 +1153,21 @@ async fn cleanup_reads_references_under_the_store_lock() {
     gc::lock_store_shared(&mut deploy).await.unwrap();
     let naming = make_scene_listing(&signer, &[b"lock-missing"], &[&expiring.files[0].0]).await;
     let limits = Limits::default();
-    let (cleaned, ()) = tokio::join!(cleanup_expired(pool, storage, &limits), async {
-        wait_for_exclusive_store_lock(pool).await;
-        assert_eq!(
-            pending_rows(pool, &expiring.id).await,
-            1,
-            "nothing went yet"
-        );
-        let (status, _, body) =
-            send(&router, &naming, &naming.chain, vec![entity_file(&naming)]).await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-        deploy.commit().await.unwrap();
-    });
+    let (cleaned, ()) = tokio::join!(
+        cleanup_expired(pool, storage, &limits, CancellationToken::new()),
+        async {
+            wait_for_exclusive_store_lock(pool).await;
+            assert_eq!(
+                pending_rows(pool, &expiring.id).await,
+                1,
+                "nothing went yet"
+            );
+            let (status, _, body) =
+                send(&router, &naming, &naming.chain, vec![entity_file(&naming)]).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            deploy.commit().await.unwrap();
+        }
+    );
     cleaned.unwrap();
     assert!(
         storage.exist(&expiring.files[0].0).await.unwrap(),
@@ -1160,11 +1248,14 @@ async fn cleanup_keeps_staged_blobs_a_world_scene_names() {
     let mut deploy = pool.begin().await.unwrap();
     gc::lock_store_shared(&mut deploy).await.unwrap();
     let limits = Limits::default();
-    let (cleaned, ()) = tokio::join!(cleanup_expired(pool, storage, &limits), async {
-        wait_for_exclusive_store_lock(pool).await;
-        name_in_scene(format!("during-{tag}"), expiring.files[1].0.clone()).await;
-        deploy.commit().await.unwrap();
-    });
+    let (cleaned, ()) = tokio::join!(
+        cleanup_expired(pool, storage, &limits, CancellationToken::new()),
+        async {
+            wait_for_exclusive_store_lock(pool).await;
+            name_in_scene(format!("during-{tag}"), expiring.files[1].0.clone()).await;
+            deploy.commit().await.unwrap();
+        }
+    );
     cleaned.unwrap();
     assert!(
         storage.exist(&expiring.files[1].0).await.unwrap(),
@@ -1244,12 +1335,276 @@ async fn cleanup_until_gone(
 ) -> usize {
     let mut removed = 0;
     for _ in 0..300 {
-        removed += cleanup_expired(pool, storage, limits).await.unwrap();
+        removed += cleanup_expired(pool, storage, limits, CancellationToken::new())
+            .await
+            .unwrap();
         if pending_among(pool, ids).await == 0 {
             return removed;
         }
     }
     panic!("cleanup left an upload of {ids:?} after 300 runs");
+}
+
+/// Expires an upload that wrote one file more than a hold takes; answers the keys, in the order
+/// the holds take them.
+async fn insert_many_files(
+    pool: &PgPool,
+    storage: &Storage,
+    ids: &[String],
+    files: usize,
+) -> Vec<String> {
+    insert_expired(pool, ids).await;
+    let mut keys = Vec::new();
+    for i in 0..files {
+        let bytes = Bytes::from(format!("file-{i}"));
+        let key = hash_bytes_v1(&bytes);
+        storage.store(&key, bytes).await.unwrap();
+        keys.push(key);
+    }
+    sqlx::query(
+        "INSERT INTO content.pending_deployment_files (entity_id, hash, size, stored, written)
+         SELECT $1, hash, 1, true, true FROM unnest($2::text[]) hash",
+    )
+    .bind(&ids[0])
+    .bind(&keys)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar("SELECT hash FROM content.pending_deployment_files ORDER BY hash")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// A batch reads the World scenes once. A scene written between two holds still keeps its file,
+/// and a file recorded after that read is looked for in every scene.
+#[tokio::test]
+async fn later_holds_keep_the_files_that_scenes_name() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-scenes-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let limits = Limits::default();
+    let world = "holds.dcl.eth";
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let name_in_scene = async |entity_id: &str, hash: &str| {
+        sqlx::query(
+            "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ($1, $2, '[]'::json, $3, '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{\"0,0\"}', 1)",
+        )
+        .bind(world)
+        .bind(entity_id)
+        .bind(json!({ "content": [{ "file": "a", "hash": hash }] }))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let mut scenes = None;
+    let mut hold = async |ids: &[String]| {
+        let expired_before = now_ms() - limits.ttl_ms;
+        let done = reclaim_uploads(&pool, &storage, &limits, ids, expired_before, &mut scenes)
+            .await
+            .unwrap();
+        (done, scenes.as_ref().unwrap().keys.len())
+    };
+
+    let recorded_later = b"recorded-later";
+    let older = hash_bytes_v1(recorded_later);
+    name_in_scene("older", &older).await;
+    let ids = vec!["many-files".to_string()];
+    let keys = insert_many_files(&pool, &storage, &ids, gc::UNLINK_BATCH + 1).await;
+    let (last, others) = keys.split_last().unwrap();
+    let (mut done, _) = hold(&ids).await;
+    assert_eq!((done.removed, &done.unsettled), (0, &ids));
+    name_in_scene("between", last).await;
+    while !done.unsettled.is_empty() {
+        let read;
+        (done, read) = hold(&ids).await;
+        assert_eq!(read, keys.len(), "read again");
+    }
+    assert_eq!((done.removed, done.failed), (1, 0));
+    assert!(storage.exist(last).await.unwrap(), "a scene names it");
+    for key in others {
+        assert!(!storage.exist(key).await.unwrap(), "{key}");
+    }
+
+    let late = vec!["late".to_string()];
+    storage
+        .store(&older, Bytes::from_static(recorded_later))
+        .await
+        .unwrap();
+    insert_expired(&pool, &late).await;
+    sqlx::query(
+        "INSERT INTO content.pending_deployment_files (entity_id, hash, size, stored, written)
+         VALUES ('late', $1, 1, true, true)",
+    )
+    .bind(&older)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (done, read) = hold(&late).await;
+    assert_eq!((done.removed, read), (1, 1));
+    assert!(storage.exist(&older).await.unwrap(), "a scene names it");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A run takes as many holds as an upload's files need; a stopped job takes none.
+#[tokio::test]
+async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let recorder = crate::series::test_support::recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-holds-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let ids = vec!["many-files".to_string()];
+    let keys = insert_many_files(&pool, &storage, &ids, gc::UNLINK_BATCH + 1).await;
+
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    let limits = Limits::default();
+    let run = |cancel| cleanup_expired(&pool, &storage, &limits, cancel);
+    assert_eq!(run(stopped).await.unwrap(), 0);
+    assert_eq!(pending_among(&pool, &ids).await, 1);
+    assert!(storage.exist(&keys[0]).await.unwrap());
+
+    // Out of time, a run takes one hold and says that it left something.
+    let out_of_time = Limits {
+        cleanup_budget: Duration::ZERO,
+        ..Limits::default()
+    };
+    let removed = cleanup_expired(&pool, &storage, &out_of_time, CancellationToken::new());
+    assert_eq!(removed.await.unwrap(), 0);
+    assert_eq!(
+        crate::series::test_support::sample(
+            &recorder.handle().render(),
+            crate::series::PARTIAL_CLEANUP_RUNS.descriptor.name,
+            &[("outcome", "deferred")]
+        ),
+        Some(2.0),
+        "the stopped run and the one out of time"
+    );
+
+    assert_eq!(run(CancellationToken::new()).await.unwrap(), 1);
+    assert_eq!(pending_among(&pool, &ids).await, 0);
+    for key in &keys {
+        assert!(!storage.exist(key).await.unwrap(), "{key}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The exclusive store lock is free while a run pauses between two holds, and a stopped job ends
+/// the pause.
+#[tokio::test]
+async fn a_run_leaves_the_store_lock_free_between_its_holds() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(6).await);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-gap-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let ids = vec!["many-files".to_string()];
+    let files = insert_many_files(&pool, &storage, &ids, gc::UNLINK_BATCH + 1)
+        .await
+        .len();
+    let limits = Limits {
+        hold_gap: Duration::from_secs(3600),
+        ..Limits::default()
+    };
+    let cancel = CancellationToken::new();
+    let taker = async {
+        // The first hold commits what it settled.
+        loop {
+            let written: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM content.pending_deployment_files WHERE written",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if usize::try_from(written).unwrap() < files {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let lock = gc::lock_store_exclusive_uncounted(&pool, Duration::from_secs(5)).await;
+        lock.unwrap().rollback().await.unwrap();
+        // Time enough for the last file, had the run not paused.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let left = pending_among(&pool, &ids).await;
+        cancel.cancel();
+        left
+    };
+    let run = cleanup_expired(&pool, &storage, &limits, cancel.clone());
+    let (removed, left) = tokio::join!(run, taker);
+    assert_eq!((removed.unwrap(), left), (0, 1));
+
+    let limits = Limits::default();
+    let rest = cleanup_expired(&pool, &storage, &limits, CancellationToken::new());
+    assert_eq!(rest.await.unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// An upload left because a request locks it or a sync download holds its entity makes the run
+/// `deferred`, alone or beside one that goes, with files or without.
+#[tokio::test]
+async fn a_run_that_leaves_an_upload_in_use_is_deferred() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let recorder = crate::series::test_support::recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
+    let runs = |outcome| {
+        crate::series::test_support::sample(
+            &recorder.handle().render(),
+            crate::series::PARTIAL_CLEANUP_RUNS.descriptor.name,
+            &[("outcome", outcome)],
+        )
+    };
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-in-use-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let limits = Limits::default();
+    let run = || cleanup_expired(&pool, &storage, &limits, CancellationToken::new());
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let [locked, buffered, free] =
+        ["locked", "buffered", "free"].map(|name| format!("{name}-{tag}"));
+    let all = [locked.clone(), buffered.clone(), free];
+    insert_expired(&pool, &all).await;
+    insert_written(&pool, &storage, &all).await;
+
+    let lock = EntityLock::try_acquire(&pool, &locked)
+        .await
+        .unwrap()
+        .expect("free");
+    let hold = crate::sync_deployer::hold_buffered(&buffered);
+    assert_eq!(run().await.unwrap(), 1, "the free one");
+    assert_eq!((runs("deferred"), runs("success")), (Some(1.0), None));
+    drop(hold);
+    assert_eq!(run().await.unwrap(), 1, "the one a download held");
+    assert_eq!(run().await.unwrap(), 0);
+    assert_eq!((runs("deferred"), runs("success")), (Some(3.0), None));
+    lock.release().await;
+
+    let hold = crate::sync_deployer::hold_buffered(&locked);
+    assert_eq!(run().await.unwrap(), 0);
+    sqlx::query("DELETE FROM content.pending_deployment_files")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(run().await.unwrap(), 0, "without files too");
+    assert_eq!((runs("deferred"), runs("success")), (Some(5.0), None));
+    drop(hold);
+    assert_eq!(run().await.unwrap(), 1);
+    assert_eq!(runs("success"), Some(1.0));
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Uploads that wrote no blob go without the store lock: deploys holding its
@@ -1273,7 +1628,9 @@ async fn uploads_that_wrote_nothing_go_without_the_store_lock() {
     let mut deploy = pool.begin().await.unwrap();
     gc::lock_store_shared(&mut deploy).await.unwrap();
     assert_eq!(
-        cleanup_expired(&pool, &storage, &limits).await.unwrap(),
+        cleanup_expired(&pool, &storage, &limits, CancellationToken::new())
+            .await
+            .unwrap(),
         ids.len()
     );
     assert_eq!(pending_among(&pool, &ids).await, 0);
@@ -1433,25 +1790,18 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
 
     let mut deploy = pool.begin().await.unwrap();
     gc::lock_store_shared(&mut deploy).await.unwrap();
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let (cleaned, attempts) = tokio::join!(
-        async {
-            let cleaned = cleanup_expired(&pool, &storage, &limits).await;
-            done.store(true, Ordering::SeqCst);
-            cleaned
-        },
-        async {
-            // Each attempt is a transaction of its own trying for the exclusive side.
-            let mut seen = std::collections::HashSet::new();
-            while !done.load(Ordering::SeqCst) {
-                seen.extend(store_lock_waiters(&pool, "ExclusiveLock").await);
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            seen
-        }
-    );
+    let cleaned = cleanup_expired(&pool, &storage, &limits, CancellationToken::new()).await;
     assert_eq!(cleaned.unwrap(), 0);
-    assert_eq!(attempts.len(), 1, "one exclusive attempt: {attempts:?}");
+    // Every exclusive attempt times out while the deploy holds the shared side.
+    assert_eq!(
+        crate::series::test_support::sample(
+            &recorder.handle().render(),
+            crate::storage::gc::LOCK_WRITER_TIMEOUTS.descriptor.name,
+            &[]
+        ),
+        Some(1.0),
+        "one exclusive attempt"
+    );
     assert_eq!(
         pending_among(&pool, &ids).await,
         crate::shared::casts::len_i64(ids.len())
@@ -1473,7 +1823,9 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
     let (mut cleaned, mut runs) = (0, 0);
     while cleaned < ids.len() {
         assert!(runs < ids.len(), "each run settles at least one upload");
-        cleaned += cleanup_expired(&pool, &storage, &limits).await.unwrap();
+        cleaned += cleanup_expired(&pool, &storage, &limits, CancellationToken::new())
+            .await
+            .unwrap();
         runs += 1;
     }
     assert_eq!(cleaned, ids.len());
@@ -1558,9 +1910,14 @@ async fn an_unreadable_content_list_ends_the_cleanup_run() {
     .await
     .unwrap();
 
-    let error = cleanup_expired(&pool, &storage, &Limits::default())
-        .await
-        .unwrap_err();
+    let error = cleanup_expired(
+        &pool,
+        &storage,
+        &Limits::default(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("content list"), "{error}");
     assert_eq!(
         pending_among(&pool, &first).await,
@@ -1657,9 +2014,14 @@ async fn an_unlink_failure_keeps_written_only_on_its_blob() {
 
     let mut failed = false;
     for _ in 0..50 {
-        if cleanup_expired(&pool, &storage, &Limits::default())
-            .await
-            .is_err()
+        if cleanup_expired(
+            &pool,
+            &storage,
+            &Limits::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .is_err()
         {
             failed = true;
             break;
@@ -1723,7 +2085,14 @@ async fn an_unlink_failure_keeps_only_its_upload() {
         if errors > 0 && pending_among(&pool, &ids[..1]).await == 0 {
             break;
         }
-        match cleanup_expired(&pool, &storage, &Limits::default()).await {
+        match cleanup_expired(
+            &pool,
+            &storage,
+            &Limits::default(),
+            CancellationToken::new(),
+        )
+        .await
+        {
             Ok(_) => successes += 1,
             Err(_) => errors += 1,
         }
@@ -1739,9 +2108,14 @@ async fn an_unlink_failure_keeps_only_its_upload() {
 
     std::fs::remove_dir(&path).unwrap();
     assert_eq!(
-        cleanup_expired(&pool, &storage, &Limits::default())
-            .await
-            .unwrap(),
+        cleanup_expired(
+            &pool,
+            &storage,
+            &Limits::default(),
+            CancellationToken::new()
+        )
+        .await
+        .unwrap(),
         1
     );
     assert_eq!(pending_among(&pool, &ids).await, 0);
@@ -1902,7 +2276,7 @@ async fn cleanup_skips_an_upload_whose_lock_is_held() {
             .is_none(),
         "the lock is the database's: another session cannot take it"
     );
-    cleanup_expired(pool, storage, &Limits::default())
+    cleanup_expired(pool, storage, &Limits::default(), CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -1936,9 +2310,126 @@ async fn a_dropped_entity_lock_is_freed() {
         .unwrap()
         .expect("free");
     drop(lock);
-    let again = EntityLock::acquire(pool, &id).await.unwrap();
-    assert!(again.is_some(), "the closed session released it");
-    again.unwrap().release().await;
+    let sessions = Arc::new(Semaphore::new(1));
+    let again = EntityLock::acquire(pool, &sessions, &id, ENTITY_LOCK_WAIT)
+        .await
+        .unwrap()
+        .expect("the closed session released it");
+    assert_eq!(sessions.available_permits(), 0, "kept with the lock");
+    again.release().await;
+    assert_eq!(sessions.available_permits(), 1);
+}
+
+/// The wait for a lock another batch holds, and the wait for a session, each end after their time
+/// with nothing kept, and the second does not count for the first.
+#[tokio::test]
+async fn a_wait_for_a_session_does_not_shorten_the_wait_for_the_lock() {
+    require_test_db!(Some(node) = Node::new("lock-session", Limits::default()).await);
+    let pool = &node.state.pool;
+    let sessions = Arc::new(Semaphore::new(1));
+    let short = Duration::from_millis(100);
+    let id = format!("lock-session-{}", uuid::Uuid::new_v4());
+
+    let busy = EntityLock::try_acquire(pool, &id).await.unwrap().unwrap();
+    let refused = EntityLock::acquire(pool, &sessions, &id, short)
+        .await
+        .unwrap();
+    assert!(refused.is_none(), "another session holds the lock");
+    assert_eq!(sessions.available_permits(), 1);
+
+    let session = Arc::clone(&sessions).acquire_owned().await.unwrap();
+    let free = format!("{id}-free");
+    let refused = EntityLock::acquire(pool, &sessions, &free, short)
+        .await
+        .unwrap();
+    assert!(refused.is_none(), "no session came");
+
+    let wait = Duration::from_secs(2);
+    let (taken, ()) = tokio::join!(EntityLock::acquire(pool, &sessions, &id, wait), async {
+        tokio::time::sleep(wait / 2).await;
+        drop(session);
+        // The lock is free only after `wait` has passed since the start.
+        tokio::time::sleep(wait * 3 / 4).await;
+        busy.release().await;
+    });
+    taken
+        .unwrap()
+        .expect("the lock is free in time")
+        .release()
+        .await;
+}
+
+/// Uploads of more scenes than the pool has connections, all waiting on one statement: a quarter
+/// of the pool keeps sessions, other requests still get a connection, and every batch is stored.
+#[tokio::test]
+async fn many_uploads_at_once_leave_connections_for_other_requests() {
+    const POOL: u32 = 8;
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(POOL).await);
+    let node = Node::on(pool.clone(), "sessions", Settings::for_tests(), None).await;
+    let router = node.router();
+    let mut scenes = Vec::new();
+    for i in 0..POOL + 4 {
+        let content = format!("sessions-{i}");
+        let files: [&[u8]; 2] = [content.as_bytes(), b"sessions-later"];
+        scenes.push(make_scene(&PrivateKeySigner::random(), &files, "scene").await);
+    }
+    // Every batch's accounting waits for this lock.
+    let mut budget = sqlx::PgConnection::connect_with(&pool.connect_options())
+        .await
+        .unwrap();
+    let key = "hashtextextended('partial-upload-budget', 0)";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_advisory_lock({key})"
+    )))
+    .execute(&mut budget)
+    .await
+    .unwrap();
+    let uploads = futures::future::join_all(scenes.iter().enumerate().map(|(i, scene)| {
+        let first = vec![entity_file(scene), scene.files[0].clone()];
+        let mut request = batch_request("?partial=true", &scene.id, &scene.chain, &first, true);
+        let from = format!("203.0.113.{}", i + 10);
+        request
+            .headers_mut()
+            .insert("x-real-ip", from.parse().unwrap());
+        call(&router, request)
+    }));
+    let checked = async {
+        // Until the sessions there are wait for the lock, each with its second connection.
+        let mut waiting: i64 = 0;
+        for _ in 0..500 {
+            waiting = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            )
+            .fetch_one(&mut budget)
+            .await
+            .unwrap();
+            if waiting == i64::from(POOL / 4) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let other = sqlx::query("SELECT 1").execute(&pool);
+        let other = tokio::time::timeout(Duration::from_secs(2), other).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT pg_advisory_unlock({key})"
+        )))
+        .execute(&mut budget)
+        .await
+        .unwrap();
+        (waiting, other.is_ok_and(|answer| answer.is_ok()))
+    };
+    let (answers, (waiting, other_answered)) = tokio::join!(uploads, checked);
+    for (scene, (status, _, body)) in scenes.iter().zip(answers) {
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body, json!({"missing": [scene.files[1].0]}));
+    }
+    assert_eq!(
+        waiting,
+        i64::from(POOL / 4),
+        "a quarter of the pool holds sessions"
+    );
+    assert!(other_answered, "another request waited for a connection");
 }
 
 /// Batches of one upload sent at once are serialized by the entity's lock:
@@ -2398,9 +2889,14 @@ async fn the_last_cleanup_run_is_shared() {
     let pool = &node.state.pool;
     let _reclaim = RECLAIM.lock().await;
     let before = now_ms();
-    cleanup_expired(pool, &node.state.storage, &Limits::default())
-        .await
-        .unwrap();
+    cleanup_expired(
+        pool,
+        &node.state.storage,
+        &Limits::default(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     let last = last_cleanup_at(pool).await.unwrap().expect("recorded");
     assert!(
         last >= before - 60_000 && last <= now_ms(),

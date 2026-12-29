@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { catalogClient, COLLECTION, CREATOR, ShopHarness, type CatalogAnswers, type CatalogScenario } from "../fixtures";
+import { catalogClient, catalogRow, COLLECTION, CREATOR, L1_MINT, PRIMARY_WEARABLE, ShopHarness, STORE_EMOTE, type CatalogAnswers, type CatalogScenario } from "../fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import Collection from "./Collection";
 import Creator from "./Creator";
@@ -89,6 +89,35 @@ describe("the creator storefront", () => {
       "/v3/catalog/items": (url: URL) => (url.searchParams.get("rarity") ? { data: [], total: 0 } : { data: [], total: 7 }),
     });
     expect(await screen.findByTestId("creator-empty-filters")).toHaveTextContent("This creator has 7 items");
+  });
+
+  /** The catalogue over these answers, and the page size of each read (the count of every item reads one row). */
+  function countedItems(answer: (url: URL) => { data: unknown[]; total: number }) {
+    const reads: (string | null)[] = [];
+    const items = (url: URL) => {
+      reads.push(url.searchParams.get("first"));
+      return answer(url);
+    };
+    return { reads, items };
+  }
+
+  it.each([
+    ["without filters", "", 0],
+    ["sorted another way", "?sort=cheapest", 0],
+    ["with a filter that leaves items", "?rarities=unique", 3],
+  ])("doesn't count the creator's items %s, where the grid tells", async (_how, search, rows) => {
+    const { reads, items } = countedItems(() => ({ data: [PRIMARY_WEARABLE, STORE_EMOTE, L1_MINT].slice(0, rows).map((row) => catalogRow(row)), total: rows }));
+    mount("/shop/items/creator/:address", `/shop/items/creator/${CREATOR}${search}`, <Creator />, "ok", { "/v3/catalog/items": items });
+    await screen.findAllByTestId(rows ? "card" : "creator-empty");
+    await act(async () => {});
+    expect(reads).toEqual(["48"]);
+  });
+
+  it.each(["?status=not_for_sale", "?priceMin=0", "?category=wearable&subCategory=Hair"])("counts them for the message of a filter that leaves none: %s", async (search) => {
+    const { reads, items } = countedItems((url) => ({ data: [], total: url.searchParams.get("first") === "1" ? 7 : 0 }));
+    mount("/shop/items/creator/:address", `/shop/items/creator/${CREATOR}${search}`, <Creator />, "ok", { "/v3/catalog/items": items });
+    expect(await screen.findByTestId("creator-empty-filters")).toHaveTextContent("This creator has 7 items");
+    expect(reads).toEqual(["48", "1"]);
   });
 
   it("error: says so with a retry", async () => {
