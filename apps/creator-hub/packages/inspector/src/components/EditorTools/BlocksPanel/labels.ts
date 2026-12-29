@@ -27,7 +27,11 @@ const START: Record<BlocksMode, string> = {
 
 /** What to do next, in one line. */
 export const nextStep = (state: BlocksState): string => {
-  const { mode, drawing, selected, blocks } = state;
+  const { mode, drawing, selected, blocks, aside } = state;
+  if (aside === 'item') return 'Click the item to repeat, here or in the entity list.';
+  if (aside === 'arrange') {
+    return 'Click a block and drag its handles. Pick a Blocks tool, or press Esc, to go on building.';
+  }
   if (drawing === 'footprint') return 'Drag to size it, then let go.';
   if (drawing === 'height') return 'Move up for the height, then click. Esc cancels.';
   if (blocks === 0 && (mode === 'trim' || taskOf(mode) !== 'draw')) {
@@ -36,11 +40,16 @@ export const nextStep = (state: BlocksState): string => {
   if (selected && mode === 'paint') return 'Pick a colour or a texture, or click another face.';
   if (selected && mode === 'combine') {
     return selected.others === 0
-      ? 'Now click the blocks to combine with it.'
-      : `${selected.others + 1} blocks picked. Choose what to do with the blue ones.`;
+      ? 'This one stays. Now click the blocks to combine with it.'
+      : 'Point at a choice to see what it makes, then click it.';
   }
   if (selected && (mode === 'corner' || mode === 'edge')) {
     return `Drag ${mode === 'corner' ? 'a corner' : 'an edge'}. Shift+click picks several.`;
+  }
+  if (mode === 'railing' && state.options.railingOf === 'item') {
+    return state.item
+      ? 'Drag from one end to the other. Copies stand on stairs and slopes too.'
+      : 'Pick an item of your scene to repeat, such as a fence.';
   }
   return START[mode];
 };

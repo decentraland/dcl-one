@@ -18,6 +18,8 @@ export type ToolPermissions = {
   catalog?: boolean;
   /** May ask where the scene's ground is: the surface of a terrain, say. */
   ground?: boolean;
+  /** May read and change which entities the editor has selected. */
+  selection?: boolean;
 };
 
 export type ToolManifest = {

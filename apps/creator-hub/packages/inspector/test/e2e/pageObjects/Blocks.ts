@@ -23,7 +23,8 @@ class BlocksPageObject {
   async open() {
     await actUntil(
       () => page.locator(TOOL_BUTTON).click(),
-      () => toolbar().waitFor({ state: 'visible', timeout: 3_000 }),
+      // A page still busy loading opens it late, and a second click would close it again.
+      () => toolbar().waitFor({ state: 'visible', timeout: 15_000 }),
     );
   }
 
@@ -85,6 +86,11 @@ class BlocksPageObject {
 
   button(name: string | RegExp) {
     return panel().getByRole('button', { name, exact: true });
+  }
+
+  /** One of a few choices in the open card. */
+  async choose(name: string) {
+    await panel().getByRole('radio', { name, exact: true }).click();
   }
 
   /** How much of one of the budget's counts the scene uses, from the list the gauge opens. */

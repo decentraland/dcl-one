@@ -95,7 +95,10 @@ export function clearUnusedBlocksFiles(dir: string): void {
   if (start < 0) return;
   const end = content.indexOf(SECTION_END, start);
   const rest = end < 0 ? '' : content.slice(end + SECTION_END.length).replace(/^\r?\n/, '');
-  fs.writeFileSync(dclignore, content.slice(0, start) + rest);
+  const before = content.slice(0, start);
+  // The line break the list was added after goes too, unless it now parts two of the creator's lines.
+  const head = rest === '' || before.endsWith('\n\n') ? before.replace(/\n$/, '') : before;
+  fs.writeFileSync(dclignore, head + rest);
 }
 
 /** List the unused files in the scene's `.dclignore`, which has to exist, and return them. */
@@ -105,7 +108,7 @@ export function ignoreUnusedBlocksFiles(dir: string): string[] {
   if (unused.length === 0) return [];
   const dclignore = path.join(dir, '.dclignore');
   const content = fs.readFileSync(dclignore, 'utf8');
-  const head = content === '' || content.endsWith('\n') ? content : `${content}\n`;
+  const head = content && `${content}\n`;
   fs.writeFileSync(dclignore, `${head}${[SECTION_START, ...unused, SECTION_END].join('\n')}\n`);
   return unused;
 }

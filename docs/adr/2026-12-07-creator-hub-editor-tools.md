@@ -113,6 +113,12 @@ terrain is its first tool.
    or not its tool is on. A tool with the `ground` permission can ask for the ground too
    (`ToolContext.ground`), without knowing which tool it comes from; it also tells a hole from a
    place that has no ground.
+8. **A tool can hand the viewport back to the editor while it stays open** (`EditorTool.arrange`).
+   The editor's gizmo buttons then work beside the tool's own, and one of them all is in use at a
+   time: pressing a gizmo starts the hand-over, and picking one of the tool's ways to work ends
+   it. A tool with the `selection` permission reads and sets which entities the editor has selected
+   (`ToolContext.selection`), so what was picked in one stays picked in the other. A tool without
+   `arrange`, such as the terrain tool, still closes when an entity is selected.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
@@ -398,7 +404,15 @@ and mirrored copies add blocks along a line or beside one that is there.
   file. An edit writes a new file and points only the edited entity at it.
 - **Textures are files beside the models**, `assets/blocks/<name>-<hash>.<png|jpg>`, shared by
   every block that shows them, with the terrain tool's rules for images. A face keeps its
-  texture's size in metres and place while it moves.
+  texture's size in metres and place while it moves. The tool brings its own, in groups: brick,
+  stone, metal, wood, plaster, roof and tiles, and ground. Each has the size in metres it has in
+  life, and light and dark from its relief painted in, since blocks have no relief maps. They are
+  CC0; `textures/README.md` lists where each comes from.
+- **Moving blocks** uses the editor's own move, rotate and scale tools, with Blocks left open. The
+  picked blocks stay picked on the way there and back.
+- **Combining says what each block becomes.** Cut out treats the picked blocks differently, so the
+  card says by colour which one stays and which are cut out of it, and can swap the two. Pointing
+  at a way to combine shows its result in the viewport before anything changes.
 - **Edits stay valid.** A move or extrusion that would give a face no area, turn the shape
   inside out, or make two of its parts cross or touch is refused, and the panel says why. So is
   one that takes a block out of the scene's parcels or above its height limit; a block already
@@ -423,7 +437,10 @@ and mirrored copies add blocks along a line or beside one that is there.
 - **Railings and trims are blocks of their own**, so they are painted, repeated and deleted
   apart from what they stand on, and don't follow it when it moves or changes. A railing goes
   straight from one spot to another, up stairs and slopes too, and each post stands on what is
-  under it. A trim beside the foot or the top of a wall goes around the block; beside a door, up,
+  under it. Instead of posts and rails it can repeat an item of the scene, picked in the viewport or
+  the entity list, every so many metres. The copies are entities under one, made as one undo step,
+  and show the item's model with its scale and collision, not its scripts or actions. Items that
+  fill most of that distance lie end to end; narrower ones stand on both ends. A trim beside the foot or the top of a wall goes around the block; beside a door, up,
   over and down it; elsewhere around the face; or along one edge only.
 - **Copies:** a repeat adds up to 50 copies along a scene axis as one undo step. They share one
   model, and each is an entity that keeps its height over the ground. A mirrored copy is a model

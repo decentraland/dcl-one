@@ -1,7 +1,8 @@
 import type { ToolContext } from '../types';
 import { fitTexture, readImageInfo, textureProblem } from '../terrain/image';
-import { BUILTIN_TEXTURES, starterTextureBytes } from '../terrain/layers';
+import { starterTextureBytes } from '../terrain/layers';
 import { BLOCKS_DIR, baseName, imageType, textureName } from './block';
+import { blockTexture } from './texture-catalog';
 
 /** A texture to put on a face: one the editor ships, an image of the scene, or a file picked. */
 export type TextureChoice =
@@ -36,7 +37,7 @@ export function createTextures(files: ToolContext['files']) {
     async take(choice: TextureChoice): Promise<{ name: string; note: string | null }> {
       let source: { name: string; bytes: Uint8Array | null };
       if ('builtin' in choice) {
-        const builtin = BUILTIN_TEXTURES.find(t => t.id === choice.builtin);
+        const builtin = blockTexture(choice.builtin);
         if (!builtin) throw new Error('That texture is not part of the editor.');
         source = { name: `${builtin.id}.jpg`, bytes: await starterTextureBytes(builtin) };
       } else if ('path' in choice) {

@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { createComponents, createEditorComponents } from '../sdk/components';
 import { addChild } from '../sdk/operations/add-child';
 import { removeEntity } from '../sdk/operations/remove-entity';
+import { updateSelectedEntities } from '../sdk/operations/update-selected-entities';
 import type { ToolManifest } from './manifest';
 import {
   EDITOR_TOOL_API_VERSION,
@@ -298,6 +299,29 @@ describe('createToolContext', () => {
     expect(createToolContext({ ...options, manifest }).ground).toBeNull();
     remove();
     expect(asked.ground!.heightAt(1, 1)).toBeNull();
+  });
+
+  it('lets only a tool that asks for it read and change what is selected', async () => {
+    const permissions = { ...manifest.permissions, selection: true };
+    const operations = {
+      updateSelectedEntities: updateSelectedEntities(engine),
+      dispatch,
+    } as any;
+    const options = { engine, operations, dataLayer: dataLayer as any, surface: null };
+    expect(createToolContext({ ...options, manifest }).selection).toBeNull();
+    const { selection } = createToolContext({ ...options, manifest: { ...manifest, permissions } });
+    const [a, b] = ['a', 'b'].map(name => addChild(engine)(engine.RootEntity, name));
+    const changed = vi.fn();
+    const stop = selection!.onChange(changed);
+    await selection!.set([b, a]);
+    expect(selection!.get()).toEqual([b, a]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    await selection!.set([]);
+    // The scene root stands for nothing.
+    expect(selection!.get()).toEqual([]);
+    stop();
+    await selection!.set([a]);
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 
   it('refuses files and components outside the manifest', async () => {

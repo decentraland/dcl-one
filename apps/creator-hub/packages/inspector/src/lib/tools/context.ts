@@ -68,7 +68,7 @@ const isRef = (e: EntityRef): e is { ref: string } => typeof e === 'object' && e
 export function createToolContext(options: {
   manifest: ToolManifest;
   engine: IEngine;
-  operations: Pick<Operations, 'addChild' | 'removeEntity' | 'dispatch'>;
+  operations: Pick<Operations, 'addChild' | 'removeEntity' | 'updateSelectedEntities' | 'dispatch'>;
   dataLayer: ToolDataLayer;
   surface: RendererToolSurface | null;
   /** The editor's asset-pack catalog, handed to tools with the `catalog` permission. */
@@ -173,9 +173,50 @@ export function createToolContext(options: {
     }
   };
 
+  /** Call back after any change to the components' values, `of` telling which count. */
+  const watch = (
+    watched: AnyComponent[],
+    cb: () => void,
+    of = (entity: Entity, value: unknown) => `${entity}:${JSON.stringify(value)}`,
+  ) => {
+    const systemName = `editor-tool:${manifest.id}:${Math.random().toString(36).slice(2)}`;
+    const signature = () =>
+      watched
+        .map(c => Array.from(engine.getEntitiesWith(c), ([e, value]) => of(e, value)).join('|'))
+        .join('#');
+    let last = signature();
+    engine.addSystem(
+      () => {
+        const next = signature();
+        if (next === last) return;
+        last = next;
+        cb();
+      },
+      undefined,
+      systemName,
+    );
+    return () => void engine.removeSystem(systemName);
+  };
+
+  const Selection = engine.getComponentOrNull(EditorComponentNames.Selection) as AnyComponent;
+  const reserved = new Set([engine.RootEntity, engine.PlayerEntity, engine.CameraEntity]);
+
   return {
     manifest,
     surface,
+    selection: manifest.permissions.selection
+      ? {
+          get: () =>
+            Array.from(engine.getEntitiesWith(Selection), ([entity]) => entity).filter(
+              entity => !reserved.has(entity),
+            ),
+          async set(entities) {
+            operations.updateSelectedEntities(entities, 'replace');
+            await operations.dispatch();
+          },
+          onChange: cb => watch([Selection], cb, String),
+        }
+      : null,
     catalog,
     ground: manifest.permissions.ground
       ? {
@@ -207,32 +248,7 @@ export function createToolContext(options: {
         const value = component(name).getOrNull(entity);
         return value === null ? null : structuredClone(value);
       },
-      onChange(names, cb) {
-        const watched = names.map(component);
-        const systemName = `editor-tool:${manifest.id}:${Math.random().toString(36).slice(2)}`;
-        let last = '';
-        const signature = () =>
-          watched
-            .map(c =>
-              Array.from(
-                engine.getEntitiesWith(c),
-                ([entity, value]) => `${entity}:${JSON.stringify(value)}`,
-              ).join('|'),
-            )
-            .join('#');
-        last = signature();
-        engine.addSystem(
-          () => {
-            const next = signature();
-            if (next === last) return;
-            last = next;
-            cb();
-          },
-          undefined,
-          systemName,
-        );
-        return () => engine.removeSystem(systemName);
-      },
+      onChange: (names, cb) => watch(names.map(component), cb),
       onHistory(cb) {
         return onHistoryApplied(cb);
       },

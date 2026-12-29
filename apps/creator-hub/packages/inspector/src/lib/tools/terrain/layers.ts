@@ -112,6 +112,6 @@ export function groundColorOf(layer: {
 export const TEXTURE_TILE_METRES = 4;
 
 /** The bytes of a starter layer's texture, to copy into the scene. */
-export async function starterTextureBytes(layer: StarterLayer): Promise<Uint8Array> {
+export async function starterTextureBytes(layer: Pick<StarterLayer, 'url'>): Promise<Uint8Array> {
   return fetchBytes(layer.url);
 }

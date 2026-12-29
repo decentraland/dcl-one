@@ -10,6 +10,7 @@ import { createComponents, createEditorComponents } from '../../sdk/components';
 import { addChild } from '../../sdk/operations/add-child';
 import { duplicateEntity } from '../../sdk/operations/duplicate-entity';
 import { removeEntity } from '../../sdk/operations/remove-entity';
+import { updateSelectedEntities } from '../../sdk/operations/update-selected-entities';
 import type { ToolDataLayer } from '../context';
 import { createToolContext } from '../context';
 import { blocksTool } from './index';
@@ -20,6 +21,8 @@ import type { BlocksMode } from './modes';
 import { GLTF, TRANSFORM, startBlocksSession } from './session';
 import { boxSolid, volume } from './solid';
 import { plainMaterial } from './surface';
+
+const SELECTION = 'inspector::Selection';
 
 const combiner: Combiner = {
   async combine(request) {
@@ -136,6 +139,7 @@ describe('the Blocks session', () => {
           operations: {
             addChild: addChild(engine),
             removeEntity: removeEntity(engine),
+            updateSelectedEntities: updateSelectedEntities(engine),
             dispatch: async () => void (await engine.update(1)),
           } as any,
           dataLayer: {
@@ -1110,6 +1114,179 @@ describe('the Blocks session', () => {
       send('down', EYE, [4, 0, 5]);
       send('move', EYE, [8, 1, 5]);
       expect(session.getState().readout).toBe('4.12 m, 14°');
+    });
+  });
+
+  describe('when a railing repeats an item', () => {
+    const transforms = () => engine.getComponent(TRANSFORM) as any;
+    let fence: Entity;
+
+    beforeEach(async () => {
+      surface.instancing = true;
+      surface.setInstances = vi.fn();
+      // 2 m long, 1 m high.
+      const model = {
+        nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+        accessors: [{ min: [-1, 0, -0.1], max: [1, 1, 0.1] }],
+      };
+      files.set('assets/fence/fence_01.gltf', new TextEncoder().encode(JSON.stringify(model)));
+      fence = addChild(engine)(engine.RootEntity, 'Fence');
+      transforms().getMutable(fence).position = { x: 12, y: 0, z: 12 };
+      gltf().create(fence, { src: 'assets/fence/fence_01.gltf', invisibleMeshesCollisionMask: 2 });
+      await engine.update(1);
+      await session.settled!();
+      await session.perform({ type: 'mode', mode: 'railing' });
+      await session.perform({ type: 'options', options: { railingOf: 'item' } });
+    });
+
+    const pickFence = async () => {
+      await session.perform({ type: 'pickItem', on: true });
+      updateSelectedEntities(engine)([fence], 'replace');
+      await engine.update(1);
+      await until(() => session.getState().aside === null);
+    };
+
+    it('should ask for the item first, and take the one the editor selects', async () => {
+      send('down', EYE, [4, 0, 4]);
+      expect(session.getState().notice).toMatch(/Pick the item/);
+      await session.perform({ type: 'pickItem', on: true });
+      expect(surface.capturePointer).toHaveBeenLastCalledWith(false);
+      updateSelectedEntities(engine)([fence], 'replace');
+      await engine.update(1);
+      await until(() => session.getState().aside === null);
+      expect(session.getState()).toMatchObject({ item: 'Fence', options: { itemEvery: 2 } });
+      expect(surface.capturePointer).toHaveBeenLastCalledWith(true);
+      const selected = Array.from(engine.getEntitiesWith(engine.getComponent(SELECTION)));
+      expect(selected.map(([entity]) => entity)).toEqual([engine.RootEntity]);
+    });
+
+    it('should go on waiting when what was picked has no model', async () => {
+      await session.perform({ type: 'pickItem', on: true });
+      const empty = addChild(engine)(engine.RootEntity, 'Empty');
+      updateSelectedEntities(engine)([empty], 'replace');
+      await engine.update(1);
+      await until(() => session.getState().notice !== null);
+      expect(session.getState()).toMatchObject({
+        aside: 'item',
+        notice: expect.stringMatching(/no model/),
+      });
+    });
+
+    it('should put copies up between two spots under one entity', async () => {
+      await pickFence();
+      send('down', EYE, [4, 0, 4]);
+      send('move', EYE, [10, 0, 4]);
+      expect(session.getState().readout).toBe('3 copies, 6 m');
+      const [id, set] = surface.setInstances.mock.calls.at(-1);
+      expect([id, set.src, set.instances.size]).toEqual([
+        'blocks:row',
+        'assets/fence/fence_01.gltf',
+        3,
+      ]);
+      send('up', EYE, [10, 0, 4]);
+      await session.settled!();
+      const copies = models().filter(m => m.entity !== fence);
+      expect(copies).toHaveLength(3);
+      const parents = new Set(copies.map(m => transforms().get(m.entity).parent));
+      expect(parents.size).toBe(1);
+      expect(transforms().get([...parents][0]).position).toMatchObject({ x: 4, y: 0, z: 4 });
+      expect(copies.map(m => Math.round(transforms().get(m.entity).position.x))).toEqual([1, 3, 5]);
+      expect(gltf().get(copies[0].entity).invisibleMeshesCollisionMask).toBe(2);
+    });
+
+    it('should not put copies up outside the scene', async () => {
+      await pickFence();
+      send('down', EYE, [12, 0, 4]);
+      send('move', EYE, [20, 0, 4]);
+      send('up', EYE, [20, 0, 4]);
+      await session.settled!();
+      expect(session.getState().notice).toMatch(/outside/);
+      expect(models()).toHaveLength(1);
+    });
+  });
+
+  describe('when the editor’s own gizmos take over', () => {
+    const chosen = () =>
+      Array.from(engine.getEntitiesWith(engine.getComponent(SELECTION)), ([entity]) => entity);
+
+    it('should hand over the picked blocks, stop taking input and pick them again after', async () => {
+      await drawBox();
+      await drawBox(4);
+      const [one, two] = models().map(m => m.entity);
+      await session.perform({ type: 'mode', mode: 'combine' });
+      send('down', EYE, [5, 0, 9]);
+      for (const x of [5, 9]) send('down', EYE, [x, 2, 4.5]);
+      expect(session.getState().selected?.others).toBe(1);
+      await session.perform({ type: 'arrange' });
+      expect(session.getState()).toMatchObject({ aside: 'arrange', selected: null });
+      expect(surface.capturePointer).toHaveBeenLastCalledWith(false);
+      expect(chosen()).toEqual([one, two]);
+      send('down', EYE, [5, 2, 4.5]);
+      expect(session.getState().selected).toBeNull();
+      expect(key!({ key: 'g', modifiers: { shift: false, ctrl: false, alt: false } } as any)).toBe(
+        false,
+      );
+
+      await session.perform({ type: 'mode', mode: 'combine' });
+      expect(session.getState()).toMatchObject({ aside: null, selected: { others: 1 } });
+      expect(surface.capturePointer).toHaveBeenLastCalledWith(true);
+      expect(chosen()).toEqual([engine.RootEntity]);
+    });
+
+    it('should hand over a block just drawn once it is in the scene', async () => {
+      await drawBox();
+      send('down', EYE, [8, 0, 4]);
+      send('move', EYE, [10.1, 0, 5]);
+      send('up', EYE, [10.1, 0, 5]);
+      send('move', EYE, [10, 2, 5]);
+      send('down', EYE, [10, 2, 5]);
+      await session.perform({ type: 'arrange' });
+      expect(chosen()).toEqual([models()[1].entity]);
+    });
+  });
+
+  describe('when choosing what a cut-out keeps', () => {
+    beforeEach(async () => {
+      await drawBox();
+      await draw([4.5, 3], [5.5, 6], 1);
+      for (const show of shown.splice(0)) show();
+      await new Promise(r => setTimeout(r, 0));
+      await session.perform({ type: 'mode', mode: 'combine' });
+      send('down', EYE, [5, 0, 9]);
+      send('down', EYE, [4.25, 2, 4.5]);
+      send('down', EYE, [5, 0.5, 3]);
+      expect(session.getState().selected?.others).toBe(1);
+    });
+
+    it('should keep the other block after a swap', async () => {
+      const [, small] = models();
+      await session.perform({ type: 'swap' });
+      await session.perform({ type: 'combine', kind: 'subtract' });
+      expect(models().map(m => m.entity)).toEqual([small.entity]);
+      expect(volumeOf(models()[0].src)).toBeCloseTo(2);
+    });
+
+    it('should show the result in place of the blocks while it is pointed at', async () => {
+      const entities = models().map(m => m.entity);
+      await session.perform({ type: 'try', kind: 'subtract' });
+      expect(surface.setPreviewMesh).toHaveBeenCalledWith(
+        'blocks:try',
+        expect.objectContaining({ shading: 'lit' }),
+      );
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith(entities, true);
+      await session.perform({ type: 'try', kind: null });
+      expect(surface.setPreviewMesh).toHaveBeenLastCalledWith('blocks:try', null);
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith(entities, false);
+      expect(models()).toHaveLength(2);
+    });
+
+    it('should show nothing when the pointer left before the result was ready', async () => {
+      const first = session.perform({ type: 'try', kind: 'subtract' });
+      await session.perform({ type: 'try', kind: null });
+      surface.setEntitiesHidden.mockClear();
+      await first;
+      expect(surface.setEntitiesHidden).not.toHaveBeenCalled();
     });
   });
 });

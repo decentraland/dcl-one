@@ -1,8 +1,7 @@
 import type { Entity, TransformType } from '@dcl/ecs';
 
-import type { ToolKeyEvent, ToolPointerEvent } from '../../renderer/types';
+import type { ToolKeyEvent, ToolPointerEvent, ToolTransform } from '../../renderer/types';
 import { ToolPermissionError } from '../manifest';
-import { BUILTIN_TEXTURES } from '../terrain/layers';
 import { IMAGE_FILE } from '../terrain/session/state';
 import type { EcsEdit, ToolContext, ToolSession } from '../types';
 import { bevelEdges, edgesOfFace } from './bevel';
@@ -43,6 +42,8 @@ import type { BlocksMode } from './modes';
 import { TASKS, taskOf } from './modes';
 import type { Placement } from './place';
 import { closestOnAxis, point, toLocal, toScene, vec } from './place';
+import type { RowItem } from './repeat-item';
+import { UNKNOWN_BOX, lengthAlong, modelBox, rowOf } from './repeat-item';
 import type { Part } from './reshape';
 import { cutAround, hasPart, insetFace, moveCorners, sectionLines } from './reshape';
 import type { Rise, ShapeKind } from './shapes';
@@ -51,6 +52,7 @@ import type { FaceUv, PushPull, Solid, Vec3 } from './solid';
 import {
   along,
   bounds,
+  boxSolid,
   cross,
   dot,
   faceEdges,
@@ -67,7 +69,15 @@ import {
   sub,
 } from './solid';
 import type { BlockMaterial } from './surface';
-import { DEFAULT_COLOR, DEFAULT_UV, fitUv, materialName, plainMaterial } from './surface';
+import {
+  DEFAULT_COLOR,
+  DEFAULT_UV,
+  fitUv,
+  materialName,
+  plainMaterial,
+  resizedUv,
+} from './surface';
+import { TEXTURE_GROUPS, textureOfFile } from './texture-catalog';
 import type { TextureChoice } from './textures';
 import { createTextures } from './textures';
 import { pathLength, railingSolids, trimPath, trimSolid } from './trims';
@@ -76,6 +86,7 @@ export type { BlocksMode };
 
 export const TRANSFORM = 'core::Transform';
 export const GLTF = 'core::GltfContainer';
+export const NAME = 'core-schema::Name';
 
 /** Metres between grid lines: footprints, heights and faces land on them. */
 export const GRID_SIZES = [0.1, 0.25, 0.5, 1, 2];
@@ -116,12 +127,25 @@ export type BlocksOptions = {
   railingHeight: number;
   /** Between a railing's posts. */
   railingSpacing: number;
+  /** A railing is posts and rails, or copies of an item of the scene. */
+  railingOf: 'posts' | 'item';
+  /** From one copy of the item to the next. */
+  itemEvery: number;
+  /** Degrees each copy is turned from lying along the railing. */
+  itemTurn: number;
   /** Between copies. */
   gap: number;
 };
 
 export type BlocksState = {
   mode: BlocksMode;
+  /**
+   * The editor's own selection has the viewport: to move blocks with its gizmos, or to pick the
+   * item a railing repeats.
+   */
+  aside: 'arrange' | 'item' | null;
+  /** The name of the item a railing repeats. */
+  item: string | null;
   /** The viewport draws live meshes; without them there is nothing to edit with. */
   supported: boolean;
   grid: number;
@@ -149,6 +173,8 @@ export type BlocksState = {
   /** The colours the scene's blocks have, the most used first. */
   colors: string[];
   options: BlocksOptions;
+  /** Which of the {@link TEXTURE_GROUPS} shows. */
+  textures: string;
   /** A new look goes on the whole block rather than on the selected face. */
   whole: boolean;
   busy: boolean;
@@ -157,9 +183,13 @@ export type BlocksState = {
 
 export type BlocksAction =
   | { type: 'mode'; mode: BlocksMode }
+  | { type: 'arrange' }
+  /** Pick the item a railing repeats, or stop picking it. */
+  | { type: 'pickItem'; on: boolean }
   | { type: 'grid'; grid: number }
   | { type: 'snapping'; on: boolean }
   | { type: 'whole'; on: boolean }
+  | { type: 'textures'; group: string }
   | { type: 'options'; options: Partial<BlocksOptions> }
   /** `whole` changes every face of the block. */
   /** `resting` waits for the colour to stop changing. */
@@ -173,6 +203,10 @@ export type BlocksAction =
   | { type: 'merge' }
   /** Of the selected block and the others picked with it. */
   | { type: 'combine'; kind: CombineKind }
+  /** Show what combining would make, until null. */
+  | { type: 'try'; kind: CombineKind | null }
+  /** The other picked block becomes the one to keep. */
+  | { type: 'swap' }
   | { type: 'smooth'; degrees: number | null; whole: boolean }
   | { type: 'select'; entity: Entity }
   | { type: 'listImages' };
@@ -197,7 +231,14 @@ type Ray = { origin: Vec3; dir: Vec3 };
 /** A face, by the block it is on. */
 type Target = { key: string; shape: number; faceId: number };
 /** `id` changes with what is made; `notice` says why it is less than was asked for. */
-type Made = { id: string; blocks: SceneBlock[]; readout: string; notice?: string };
+type Made = {
+  id: string;
+  blocks: SceneBlock[];
+  readout: string;
+  notice?: string;
+  /** Copies of an item, which `blocks` are the boxes of. */
+  row?: ToolTransform[];
+};
 /** What a shape stands on: the ground, the floor drawn in a hole, or a level at that height. */
 type Base = 'ground' | 'hole' | number;
 
@@ -240,6 +281,8 @@ export async function startBlocksSession(
   const textures = createTextures(ctx.files);
   let state: BlocksState = {
     mode: 'box',
+    aside: null,
+    item: null,
     supported: canPreview(),
     grid: 0.25,
     snapping: true,
@@ -258,8 +301,12 @@ export async function startBlocksSession(
       trimAround: true,
       railingHeight: 1,
       railingSpacing: 1,
+      railingOf: 'posts',
+      itemEvery: 1,
+      itemTurn: 0,
       gap: 0,
     },
+    textures: TEXTURE_GROUPS[0].id,
     whole: false,
     busy: false,
     error: null,
@@ -320,9 +367,11 @@ export async function startBlocksSession(
     cursor: string;
     /** What to make for a ray: null for nothing yet, a string when it can't be. */
     update(ray: Ray): Made | string | null;
-    finish(blocks: SceneBlock[]): void;
+    finish(blocks: SceneBlock[], row?: ToolTransform[]): void;
     made: Made | null;
   } | null = null;
+  /** The item a railing repeats, as it was when it was picked or last seen. */
+  let item: (RowItem & { entity: Entity; value: GltfValue }) | null = null;
   let eye: Vec3 = [0, 10, 0];
   /** Where the pointer is over the viewport, or null while it is off it. */
   let aim: { ray: Ray; shift: boolean } | null = null;
@@ -537,6 +586,7 @@ export async function startBlocksSession(
       ctx.scene.query<TransformType>(TRANSFORM),
     ]);
     layout = await ctx.scene.layout().catch(() => null);
+    if (trying) stopTrying();
     const transforms = new Map(places.map(p => [p.entity, p.value]));
     const found = await Promise.all(
       models
@@ -547,6 +597,12 @@ export async function startBlocksSession(
     if (disposed) return;
     entities = places.length;
     parents = new Set(places.map(p => p.value.parent as Entity));
+    if (item) {
+      const { entity, value } = item;
+      const now = models.find(m => m.entity === entity);
+      if (now) item.placement = placementOf(entity, transforms);
+      if (now && now.value.src !== value.src) void useItem(entity);
+    }
     const byEntity = new Map([...blocks.values()].map(b => [b.entity, b]));
     const seen = new Set<string>();
     for (const { entity, value, block } of found) {
@@ -1253,6 +1309,7 @@ export async function startBlocksSession(
     making = null;
     refused = false;
     surface?.setPreviewMesh('blocks:new', null);
+    surface?.setInstances?.('blocks:row', null);
     setState({ readout: null });
   };
 
@@ -1272,7 +1329,11 @@ export async function startBlocksSession(
     refused = !!next?.notice;
     if (next?.id === making!.made?.id && (next?.notice ?? null) === state.notice) return;
     making!.made = next;
-    surface?.setPreviewMesh('blocks:new', next && previewOf(next.blocks));
+    if (next?.row) showRow('blocks:row', next.blocks, next.row);
+    else {
+      surface?.setInstances?.('blocks:row', null);
+      surface?.setPreviewMesh('blocks:new', next && previewOf(next.blocks));
+    }
     setState({ readout: next?.readout ?? null, notice: next?.notice ?? null });
   };
 
@@ -1293,7 +1354,7 @@ export async function startBlocksSession(
       const { made, finish } = making;
       const { notice } = state;
       cancelMaking();
-      if (made?.blocks.length) finish(made.blocks);
+      if (made?.blocks.length) finish(made.blocks, made.row);
       setState({ notice });
       drawOutline();
     }
@@ -1375,7 +1436,106 @@ export async function startBlocksSession(
     return met < 2 ? down.origin[1] - met : y;
   };
 
+  /** Draw copies of the item, as its model or, where the viewport can't, as boxes. */
+  const showRow = (id: string, boxes: SceneBlock[], row: ToolTransform[]) => {
+    if (surface?.instancing && surface.setInstances) {
+      surface.setInstances(id, { src: item!.value.src, instances: new Map(row.entries()) });
+    } else surface?.setPreviewMesh('blocks:new', previewOf(boxes));
+  };
+
+  /** Copies of the item from one point to another, or why they don't fit. */
+  const rowAlong = (from: Vec3, to: Vec3): Made | string => {
+    const { itemEvery: every, itemTurn: turn } = state.options;
+    const row = rowOf(item!, [from, to], { every, turn, most: MOST_COPIES }, standsOn);
+    const { min, max } = item!.box;
+    const size = sub(max, min).map(n => Math.max(n, FINE)) as Vec3;
+    const solid = boxSolid({ x: size[0], y: size[1], z: size[2] }, PLAIN);
+    const middle: Vec3 = [(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2];
+    const vertices = solid.vertices.map(v => v.map((n, i) => n + middle[i]) as Vec3);
+    const box = blockOf([{ ...solid, vertices }]);
+    const boxes = row.map(
+      (copy): SceneBlock => ({
+        ...box,
+        placement: [...box.placement, { ...at(0, 0, 0), ...copy } as TransformType],
+      }),
+    );
+    const problem = boxes.map(b => outside(b, b.block)).find(Boolean);
+    const n = row.length;
+    return (
+      problem || {
+        id: to.join(),
+        blocks: boxes,
+        row,
+        readout: `${n} ${n === 1 ? 'copy' : 'copies'}, ${metres(length(sub(to, from)))} m`,
+      }
+    );
+  };
+
+  /** Add copies of the item to the scene under one entity, as one undo step. */
+  const addRow = async (from: Vec3, row: ToolTransform[]) => {
+    const { value } = item!;
+    const name = state.item!;
+    const id = `blocks:row-${nextKey++}`;
+    if (surface?.instancing) {
+      surface.setInstances?.(id, { src: value.src, instances: new Map(row.entries()) });
+    }
+    let known = new Set<Entity>();
+    await enqueue(async () => {
+      known = new Set((await ctx.scene.query(GLTF)).map(m => m.entity));
+      const { parent: _, ...stands } = at(...from);
+      await ctx.commit({
+        ecs: [
+          {
+            op: 'createEntity',
+            ref: 'railing',
+            name: 'Railing',
+            components: { [TRANSFORM]: stands },
+          },
+          ...row.map(
+            ({ position, rotation, scale }, i): EcsEdit => ({
+              op: 'createEntity',
+              ref: `copy-${i}`,
+              name,
+              parent: { ref: 'railing' },
+              components: {
+                [TRANSFORM]: {
+                  position: point(sub(vec(position), from)),
+                  rotation,
+                  scale,
+                },
+                [GLTF]: value,
+              },
+            }),
+          ),
+        ],
+      });
+      await sync();
+    });
+    const made = (await ctx.scene.query<GltfValue>(GLTF)).filter(
+      m => m.value.src === value.src && !known.has(m.entity),
+    );
+    await Promise.all(made.map(m => modelShown(m.entity, m.value.src)));
+    surface?.setInstances?.(id, null);
+  };
+
+  /** Read the item a railing repeats. False when it has no model. */
+  const useItem = async (entity: Entity) => {
+    const value = await ctx.scene.get<GltfValue>(entity, GLTF);
+    if (!value?.src) return false;
+    // A folder the tool may not read has no size to tell; the creator sets the distance.
+    const bytes = await ctx.files.read(value.src).catch(() => null);
+    const name = await ctx.scene.get<{ value: string }>(entity, NAME);
+    const places = await ctx.scene.query<TransformType>(TRANSFORM);
+    const placement = placementOf(entity, new Map(places.map(p => [p.entity, p.value])));
+    if (disposed) return true;
+    item = { entity, value, placement, box: (bytes && modelBox(bytes)) || UNKNOWN_BOX };
+    setState({ item: name?.value ?? NAMES.box });
+    return true;
+  };
+
   const startRailing = (ray: Ray) => {
+    const repeats = state.options.railingOf === 'item';
+    if (repeats && !item) return 'Pick the item to repeat first.';
     const floor = floorAt(ray);
     if (!floor || typeof floor === 'string') return floor;
     const { at: from } = floor;
@@ -1389,6 +1549,7 @@ export async function startBlocksSession(
         const steep = !!end && Math.abs(end[1] - from[1]) > run(end) * STEEP_RAIL;
         const to = steep ? level : end;
         if (!to || run(to) < 0.2) return null;
+        if (repeats) return rowAlong(from, to);
         const { railingHeight: height, railingSpacing: spacing } = state.options;
         const made = blockOf(railingSolids(from, to, { height, spacing }, standsOn, PLAIN));
         const slope = Math.round((Math.atan2(to[1] - from[1], run(to)) * 180) / Math.PI);
@@ -1400,7 +1561,8 @@ export async function startBlocksSession(
           }
         );
       },
-      finish: ([made]: SceneBlock[]) => add(made, 'Railing'),
+      finish: ([made]: SceneBlock[], row?: ToolTransform[]) =>
+        row ? void addRow(from, row) : add(made, 'Railing'),
     };
   };
 
@@ -1575,12 +1737,21 @@ export async function startBlocksSession(
       const texture = choice && (await textures.take(choice));
       await restyle(
         whole,
-        (block, target) =>
-          paint(block, target, now => {
+        (from, target) => {
+          // A new image comes at its own size, unless the creator sized the one before.
+          const block = !texture
+            ? from
+            : changeFaces(from, target, f => {
+                const before = textureOfFile(from.materials[f.material].texture);
+                const size = textureOfFile(texture.name)?.size ?? DEFAULT_UV.scale[0];
+                return { ...f, uv: resizedUv(f.uv, before?.size ?? DEFAULT_UV.scale[0], size) };
+              });
+          return paint(block, target, now => {
             if (!texture) return plainMaterial(now.texture ? DEFAULT_COLOR : now.color);
             // The default grey would only darken a face's first texture.
             return plainMaterial(now.texture ? now.color : '#ffffff', texture.name);
-          }),
+          });
+        },
         painting,
       );
       if (texture?.note) setState({ notice: texture.note });
@@ -1680,6 +1851,7 @@ export async function startBlocksSession(
     others.clear();
     parts = [];
     showPreview(b, block);
+    surface?.setPreviewMesh('blocks:try', null);
     const saved = save(
       b,
       block,
@@ -1736,7 +1908,105 @@ export async function startBlocksSession(
       fail(e);
     } finally {
       setState({ busy: false });
+      stopTrying();
     }
+  };
+
+  /** Blocks hidden behind the picture of what combining them would make. */
+  let trying: SceneBlock[] | null = null;
+  const stopTrying = () => {
+    surface?.setPreviewMesh('blocks:try', null);
+    const back = (trying ?? []).flatMap(b =>
+      b.entity !== null && !previews.has(b.key) ? [b.entity] : [],
+    );
+    trying = null;
+    if (back.length > 0) surface?.setEntitiesHidden(back, false);
+  };
+
+  /** Show in the viewport what combining the picked blocks would make. */
+  const tryCombine = async (kind: CombineKind | null) => {
+    if (state.busy) return;
+    stopTrying();
+    const b = picked();
+    const more = [...others].flatMap(key => blocks.get(key) ?? []);
+    if (!kind || !b || more.length === 0 || saving > 0 || previews.size > 0) return;
+    const mine = (trying = [b, ...more]);
+    const { block } = b;
+    const tools = more.flatMap(o => shapesIn(b.placement, o));
+    const result = await combiner.combine({ kind, shapes: block.shapes, tools }).catch(() => null);
+    if (trying !== mine || disposed || !result || 'problem' in result) return;
+    const materials = allMaterials(mine.map(o => o.block));
+    const made = { shapes: result.shapes, materials };
+    surface?.setPreviewMesh('blocks:try', blockPreview(made, placer(b), textures.of));
+    surface?.setEntitiesHidden(
+      mine.flatMap(o => o.entity ?? []),
+      true,
+    );
+  };
+
+  const swap = () => {
+    const b = picked();
+    const other = blocks.get([...others][0]);
+    if (!b || !other || others.size !== 1 || state.busy) return;
+    stopTrying();
+    select([other, b]);
+    drawOutline();
+    setState({ notice: null });
+  };
+
+  // --- The editor's own selection --------------------------------------------------------------
+
+  /** Pick blocks, the first to keep. */
+  const select = ([first, ...more]: SceneBlock[]) => {
+    deselect();
+    if (!first) return;
+    const { solid } = first.block.shapes[0];
+    selection = { key: first.key, shape: 0, faceId: solid.faces[0].id };
+    for (const b of more) others.add(b.key);
+  };
+
+  /** Leave the viewport to the editor's own selection, with the picked blocks selected in it. */
+  const stepAside = async (aside: NonNullable<BlocksState['aside']>) => {
+    if (!ctx.selection || state.aside === aside) return;
+    const chosen =
+      aside === 'arrange' ? [picked(), ...[...others].map(key => blocks.get(key))] : [];
+    void saveColor();
+    setMode(state.mode);
+    deselect();
+    aim = null;
+    surface?.capturePointer(false);
+    setState({ aside });
+    drawOutline();
+    look();
+    // A block still being added has no entity to select yet.
+    await queue;
+    if (disposed || state.aside !== aside) return;
+    await ctx.selection.set(chosen.flatMap(b => b?.entity ?? []));
+  };
+
+  /** Take the viewport again, with the blocks the editor has selected picked. */
+  const stepBack = async () => {
+    if (!state.aside) return;
+    const chosen = state.aside === 'arrange' ? ctx.selection!.get() : [];
+    await ctx.selection!.set([]);
+    if (disposed) return;
+    surface?.capturePointer(true);
+    select(chosen.flatMap(entity => [...blocks.values()].find(b => b.entity === entity) ?? []));
+    setState({ aside: null, notice: null });
+    drawOutline();
+  };
+
+  const onSelection = async () => {
+    const [entity] = state.aside === 'item' ? ctx.selection!.get() : [];
+    if (entity === undefined) return;
+    const known = await useItem(entity);
+    if (disposed || state.aside !== 'item') return;
+    if (!known) return setState({ notice: 'That has no model to repeat. Pick another item.' });
+    // Copies end to end, to begin with.
+    const every = Math.max(0.1, Math.round(lengthAlong(item!, 0) * 100) / 100);
+    const options = { ...state.options, itemEvery: every, itemTurn: 0 };
+    await stepBack();
+    setState({ options });
   };
 
   // --- Input -------------------------------------------------------------------------------
@@ -1848,7 +2118,7 @@ export async function startBlocksSession(
   }
 
   const onPointer = (event: ToolPointerEvent) => {
-    if (!canPreview()) return;
+    if (!canPreview() || state.aside) return;
     if (!state.supported) setState({});
     if (event.phase === 'leave') {
       aim = null;
@@ -1880,6 +2150,11 @@ export async function startBlocksSession(
   };
 
   const onKey = (event: ToolKeyEvent) => {
+    if (state.aside) {
+      if (event.key !== 'Escape' || event.phase === 'up') return false;
+      void stepBack();
+      return true;
+    }
     if (event.key === 'Shift' && aim) {
       aim.shift = event.phase === 'down';
       look();
@@ -1895,7 +2170,8 @@ export async function startBlocksSession(
       return true;
     }
     if (event.modifiers.ctrl || event.modifiers.alt) return false;
-    const texture = state.mode === 'paint' && BUILTIN_TEXTURES.slice(0, 9)[Number(event.key) - 1];
+    const shown = TEXTURE_GROUPS.find(group => group.id === state.textures)!.textures;
+    const texture = state.mode === 'paint' && shown[Number(event.key) - 1];
     if (texture && selection && !state.busy) {
       void setTexture({ builtin: texture.id }, state.whole);
       return true;
@@ -1925,6 +2201,7 @@ export async function startBlocksSession(
     cancelMaking();
     endDrag(false);
     showCut(null);
+    stopTrying();
     parts = [];
     setState({ mode, notice: null });
     drawOutline();
@@ -1951,6 +2228,7 @@ export async function startBlocksSession(
     surface?.onPointer(onPointer),
     surface?.onKey?.(onKey),
     ctx.scene.onChange([GLTF, TRANSFORM], syncSoon),
+    ctx.selection?.onChange(() => void onSelection()),
   ];
   surface?.capturePointer(true);
   await enqueue(sync);
@@ -1965,13 +2243,20 @@ export async function startBlocksSession(
     async perform(action) {
       switch (action.type) {
         case 'mode':
+          await stepBack();
           return setMode(action.mode);
+        case 'arrange':
+          return stepAside('arrange');
+        case 'pickItem':
+          return action.on ? stepAside('item') : stepBack();
         case 'grid':
           return setState({ grid: action.grid, snapping: true });
         case 'snapping':
           return setState({ snapping: action.on });
         case 'whole':
           return setState({ whole: action.on });
+        case 'textures':
+          return setState({ textures: action.group });
         case 'options':
           setState({ options: { ...state.options, ...action.options } });
           return look();
@@ -2000,13 +2285,17 @@ export async function startBlocksSession(
           return merge();
         case 'combine':
           return combine(action.kind);
+        case 'try':
+          return tryCombine(action.kind);
+        case 'swap':
+          return swap();
         case 'smooth':
           return restyle(action.whole, (block, target) => shade(block, target, action.degrees));
         case 'select': {
           const b = [...blocks.values()].find(o => o.entity === action.entity);
           if (!b) return setState({ notice: 'This block can’t be edited here.' });
-          deselect();
-          selection = { key: b.key, shape: 0, faceId: b.block.shapes[0].solid.faces[0].id };
+          await stepBack();
+          select([b]);
           setState({ mode: 'push' });
           return drawOutline();
         }
@@ -2028,6 +2317,7 @@ export async function startBlocksSession(
       cancelMaking();
       endDrag(false);
       void saveColor();
+      stopTrying();
       disposed = true;
       look();
       for (const stop of stops) stop?.();

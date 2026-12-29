@@ -40,6 +40,7 @@ test.describe('Blocks', () => {
 
   test('put a texture on the selected face', async () => {
     await Blocks.tool('Paint');
+    await Blocks.choose('Stone');
     await Blocks.button('Cobblestone texture').click();
 
     await expect(Blocks.button('Remove texture')).toBeVisible();
@@ -80,6 +81,8 @@ test.describe('Blocks', () => {
     await Blocks.tool('Combine');
     await expect(Blocks.button('Cut out')).toBeDisabled();
     await Blocks.pick(await Blocks.at(0.5, 0.55));
+    // The one just drawn was picked first: it would stay.
+    await Blocks.button('Swap').click();
     await Blocks.button('Cut out').click();
     await expect.poll(() => Blocks.count('Entities')).toBe(entities);
 
@@ -109,6 +112,33 @@ test.describe('Blocks', () => {
     await Blocks.tool('Railing');
     await Blocks.drag(await Blocks.at(0.4, 0.75), await Blocks.at(0.48, 0.84));
     await expect(Hierarchy.getId('Railing')).resolves.toBeGreaterThan(0);
+  });
+
+  test('repeat an item of the scene as a railing', async () => {
+    await Blocks.tool('Railing');
+    await Blocks.choose('An item');
+    // Picked in the entity list, which leaves Blocks open.
+    await Hierarchy.select(await Hierarchy.getId('Railing'));
+    await expect(Blocks.button(/^Repeats Railing/)).toBeVisible();
+
+    const entities = await Blocks.count('Entities');
+    await Blocks.drag(await Blocks.at(0.6, 0.6), await Blocks.at(0.7, 0.65));
+    await expect.poll(() => Blocks.count('Entities')).toBeGreaterThan(entities);
+    await page.getByRole('button', { name: /^Undo/ }).first().click();
+    await expect.poll(() => Blocks.count('Entities')).toBe(entities);
+    await Blocks.choose('Posts and rails');
+  });
+
+  test('move a block with the editor’s move tool, and go on with Blocks', async () => {
+    await page.getByTitle('Translation tool').click();
+    await expect(page.getByRole('group', { name: 'Move blocks' })).toBeVisible();
+    await Hierarchy.select(await Hierarchy.getId('Block'));
+    await expect(page.getByTitle('Translation tool')).toHaveClass(/active/);
+
+    await Blocks.tool('Push / pull');
+    await expect(page.getByTitle('Translation tool')).not.toHaveClass(/active/);
+    // The block selected there is the one Blocks works on.
+    await expect(Blocks.button('Duplicate')).toBeVisible();
   });
 
   test('draw a cylinder and shade a face smooth', async () => {

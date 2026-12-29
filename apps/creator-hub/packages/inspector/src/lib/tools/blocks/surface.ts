@@ -35,6 +35,10 @@ export function linear(color: string): [number, number, number, number] {
 
 export const DEFAULT_UV: FaceUv = { scale: [2, 2], offset: [0, 0], rotation: 0 };
 
+/** The face's look with an image of `size` metres in place of one of `before`, unless resized. */
+export const resizedUv = (uv: FaceUv = DEFAULT_UV, before: number, size: number): FaceUv =>
+  uv.scale.every(n => n === before) ? { ...uv, scale: [size, size] } : uv;
+
 /** Rightwards and upwards as someone facing the face from outside sees it. */
 export function faceAxes(normal: Vec3): [Vec3, Vec3] {
   const up: Vec3 = Math.abs(normal[1]) > 0.999 ? [0, 0, 1] : [0, 1, 0];

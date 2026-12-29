@@ -32,6 +32,7 @@
 }
 
 .texture {
+  background-color: var(--panel);
   position: relative;
   aspect-ratio: 1;
   padding: 0;
@@ -124,4 +125,56 @@
   flex: none;
   margin: 0;
   font-variant-numeric: tabular-nums;
+}
+
+.roles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.roles dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.roles dl > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.roles dl > div::before {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  /* The outlines the viewport draws round the blocks. */
+  background: #ff8000;
+  content: "";
+}
+
+.roles dl > [data-role="cuts"]::before {
+  background: #0066ff;
+}
+
+.roles dd {
+  margin: 0 0 0 auto;
+  color: var(--ui-muted);
+}
+
+.item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.groups {
+  gap: 4px;
+}
+
+.groups > button {
+  padding: 3px 8px;
 }

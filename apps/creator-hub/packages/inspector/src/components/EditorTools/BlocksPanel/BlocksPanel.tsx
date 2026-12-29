@@ -19,7 +19,15 @@ import type { ShortcutRow } from '../shared/onCanvas';
 import { BudgetGauge, SLOW_SAVE_MS, StripButton, Toast, useLasting } from '../shared/overlay';
 import { PreviewSlot, usePreviewSlot } from '../shared/preview';
 import type { Props } from './cards';
-import { BlockActions, CombineTiles, ModeOptions, ModeTiles, Snapping } from './cards';
+import {
+  AsideCard,
+  BlockActions,
+  CombineRoles,
+  CombineTiles,
+  ModeOptions,
+  ModeTiles,
+  Snapping,
+} from './cards';
 import { budgetOf, cursorText, nextStep } from './labels';
 import { Look, PaintTarget, Shading, Textures } from './PaintCard';
 
@@ -106,7 +114,7 @@ const BudgetList: React.FC<{ counts: ReturnType<typeof budgetOf>['counts'] }> = 
 );
 
 export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
-  const { selected, mode } = state;
+  const { selected, mode, aside } = state;
   const task = taskOf(mode);
   const [host, setHost] = useState<HTMLElement | null>(null);
   const hostRef = useCallback((root: HTMLElement | null) => {
@@ -123,7 +131,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
   last.current[task] = mode;
   const props = { state, perform };
   const tool = TOOLS.find(t => t.task === task)!;
-  useEffect(() => previews.show(null), [mode]);
+  useEffect(() => previews.show(null), [mode, aside]);
 
   const modeLabel = MODE_LABELS[task];
 
@@ -165,7 +173,7 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
               key={t.task}
               hint={t.title}
               label={t.label}
-              aria-pressed={t.task === task}
+              aria-pressed={!aside && t.task === task}
               disabled={!state.supported}
               onClick={() =>
                 void perform({ type: 'mode', mode: last.current[t.task] ?? TASKS[t.task][0] })
@@ -189,7 +197,8 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
       </div>
 
       <div className={overlay.side}>
-        {state.supported && (
+        {state.supported && aside && <AsideCard {...props} />}
+        {state.supported && !aside && (
           <div
             className={overlay.card}
             role="group"
@@ -214,6 +223,12 @@ export const BlocksPanel: React.FC<Props> = ({ state, perform }) => {
                 />
               )}
               {task === 'combine' && <CombineTiles {...props} />}
+              {task === 'combine' && selected && (
+                <CombineRoles
+                  {...props}
+                  selected={selected}
+                />
+              )}
               <p
                 className={overlay.status}
                 aria-live="polite"

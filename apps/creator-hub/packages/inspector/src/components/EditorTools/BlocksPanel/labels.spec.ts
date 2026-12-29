@@ -10,6 +10,7 @@ const stateOf = (patch: Partial<BlocksState> = {}) =>
     selected: null,
     blocks: 1,
     readout: null,
+    options: { railingOf: 'posts' },
     ...patch,
   }) as BlocksState;
 
@@ -25,7 +26,16 @@ describe('when saying what to do next', () => {
     const selected = (others: number) => ({ others }) as BlocksState['selected'];
     expect(nextStep(stateOf({ mode: 'combine' }))).toMatch(/block to keep/);
     expect(nextStep(stateOf({ mode: 'combine', selected: selected(0) }))).toMatch(/Now click/);
-    expect(nextStep(stateOf({ mode: 'combine', selected: selected(2) }))).toMatch(/^3 blocks/);
+    expect(nextStep(stateOf({ mode: 'combine', selected: selected(2) }))).toMatch(/what it makes/);
+  });
+
+  it('should ask for the item a railing repeats', () => {
+    const options = { railingOf: 'item' } as BlocksState['options'];
+    const railing = { mode: 'railing', options } as const;
+    expect(nextStep(stateOf({ ...railing, item: null }))).toMatch(/^Pick an item/);
+    expect(nextStep(stateOf({ ...railing, item: 'fence' }))).toMatch(/^Drag/);
+    expect(nextStep(stateOf({ ...railing, aside: 'item' }))).toMatch(/entity list/);
+    expect(nextStep(stateOf({ aside: 'arrange' }))).toMatch(/handles/);
   });
 });
 

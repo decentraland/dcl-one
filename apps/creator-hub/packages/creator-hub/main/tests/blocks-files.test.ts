@@ -56,8 +56,19 @@ describe('when a scene has Blocks files', () => {
     expect(dclignore()).toBe(listed);
 
     clearUnusedBlocksFiles(dir);
-    expect(dclignore()).toBe('.*\n*.md\n');
+    expect(dclignore()).toBe('.*\n*.md');
   });
+
+  it.each(['', '*.md', '*.md\n', '*.md\r\n', '*.md\n\n'])(
+    'should leave a .dclignore of %j as it was, to the last line break',
+    content => {
+      write('.dclignore', content);
+      ignoreUnusedBlocksFiles(dir);
+      expect(dclignore()).not.toBe(content);
+      clearUnusedBlocksFiles(dir);
+      expect(dclignore()).toBe(content);
+    },
+  );
 
   it('should delete the unused ones, but none written just now', () => {
     const old = new Date(Date.now() - 3_600_000);

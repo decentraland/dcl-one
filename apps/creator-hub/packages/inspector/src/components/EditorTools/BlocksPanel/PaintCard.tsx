@@ -3,8 +3,8 @@ import { TbBan, TbEraser, TbPhoto } from 'react-icons/tb';
 
 import type { BlocksAction } from '../../../lib/tools/blocks/session';
 import { SMOOTH_DEGREES } from '../../../lib/tools/blocks/shapes';
+import { TEXTURE_GROUPS, textureOfFile } from '../../../lib/tools/blocks/texture-catalog';
 import type { TextureChoice } from '../../../lib/tools/blocks/textures';
-import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
 import { Button } from '../../Button';
 import { CheckboxField, ColorPicker, Dropdown } from '../../ui';
 import { CommitRange, Segmented, useImagePicker } from '../TerrainPanel/controls';
@@ -24,36 +24,56 @@ export const Textures: React.FC<Props & { selected: Selected }> = ({
   state,
   perform,
   selected: { material },
-}) => {
-  return (
+}) => (
+  <>
+    <div
+      className={`${overlay.chips} ${styles.groups}`}
+      role="radiogroup"
+      aria-label="Kind of texture"
+    >
+      {TEXTURE_GROUPS.map(({ id, label }) => (
+        <button
+          key={id}
+          type="button"
+          role="radio"
+          className={overlay.chip}
+          aria-checked={id === state.textures}
+          onClick={() => void perform({ type: 'textures', group: id })}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
     <div
       className={styles.textures}
       role="group"
       aria-label="Textures"
     >
-      {BUILTIN_TEXTURES.map(({ id, name, url }, i) => (
-        <Hint
-          key={id}
-          label={name}
-        >
-          <button
-            type="button"
-            className={styles.texture}
-            style={{ backgroundImage: `url("${url}")` }}
-            aria-label={`${name} texture`}
-            aria-pressed={!!material.texture?.startsWith(`${id}-`)}
-            disabled={state.busy}
-            onClick={() =>
-              void perform({ type: 'texture', texture: { builtin: id }, whole: state.whole })
-            }
+      {TEXTURE_GROUPS.find(group => group.id === state.textures)!.textures.map(
+        ({ id, name, url }, i) => (
+          <Hint
+            key={id}
+            label={name}
           >
-            {i < 9 && <kbd className={styles.textureKey}>{i + 1}</kbd>}
-          </button>
-        </Hint>
-      ))}
+            <button
+              type="button"
+              className={styles.texture}
+              style={{ backgroundImage: `url("${url}")` }}
+              aria-label={`${name} texture`}
+              aria-pressed={textureOfFile(material.texture)?.id === id}
+              disabled={state.busy}
+              onClick={() =>
+                void perform({ type: 'texture', texture: { builtin: id }, whole: state.whole })
+              }
+            >
+              <kbd className={styles.textureKey}>{i + 1}</kbd>
+            </button>
+          </Hint>
+        ),
+      )}
     </div>
-  );
-};
+  </>
+);
 
 /** What to paint, with which colour, and the creator's own images. */
 export const Look: React.FC<Props & { selected: Selected }> = ({ state, perform, selected }) => {
