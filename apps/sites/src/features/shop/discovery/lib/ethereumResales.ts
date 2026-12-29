@@ -15,17 +15,18 @@ export function useEthereumResaleAccess(): MarketplaceAccess {
 
 /**
  * What the cheapest copy on sale of an item on Ethereum costs, for a card with no other price to show (`unpriced`): the row's
- * own answer, or a read of it where the row's route doesn't say. `unknown` until that answers, and when it couldn't be read.
- * Null for any other item, and for who doesn't see resales.
+ * own answer, or a read of it where the row's route doesn't say. `unknown` until that answers, and when it couldn't be read:
+ * the row's answer too, once reading its grid again failed (`outdated`). Null for any other item, and for who doesn't see
+ * resales.
  */
-export function useEthereumResalePrice(item: CatalogItem, unpriced: boolean): { wei: ManaWei | null; unknown: boolean } {
+export function useEthereumResalePrice(item: CatalogItem, unpriced: boolean, outdated = false): { wei: ManaWei | null; unknown: boolean } {
   const access = useEthereumResaleAccess();
   const resellable = unpriced && item.itemId != null && isEthereumItem(item);
   const said = item.resaleFromWei;
   const read = useEthereumResale(resellable && access === "on" && said === undefined ? item : null);
   if (!resellable || access === "off") return { wei: null, unknown: false };
   // Who sees resales isn't known yet, and so neither is this one's price, unless its row says that no copy is on sale.
-  if (access === "pending") return { wei: null, unknown: said !== null };
-  const wei = said === undefined ? read : said;
+  if (access === "pending") return { wei: null, unknown: outdated || said !== null };
+  const wei = said === undefined ? read : outdated ? undefined : said;
   return { wei: parseManaWei(wei ?? null), unknown: wei === undefined };
 }

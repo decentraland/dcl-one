@@ -202,6 +202,29 @@ describe("the collectibles grid", () => {
       expect(client.calls.filter((c) => c.url.includes("/catalog"))).toHaveLength(1);
     });
 
+    it.each([
+      ["60 MANA", 60, "card-price"],
+      ["Not for Sale", null, "card-nfs"],
+    ])("keeps the items but no longer says %s when reading them again fails, until a retry answers", async (said, mana, testId) => {
+      let down = false;
+      const client = catalogClient("ok", { "/v2/catalog": () => (down ? Promise.reject(new Error("down")) : { data: [ethereumRow("15", "Pumpkin Mouth", mana)], total: 1 }) });
+      items("/shop/items?network=ethereum&status=all", { client, marketplace: true });
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+      fireEvent.click(screen.getByRole("button", { name: "Advanced filters" }));
+      pick("Network", "Polygon");
+      await waitFor(() => expect(lastUrl(client).searchParams.get("network")).not.toBe("ETHEREUM"));
+      vi.setSystemTime(Date.now() + 31_000);
+      down = true;
+      pick("Network", "Ethereum");
+      const failed = await screen.findByTestId("browse-error");
+      expect(screen.getByTestId("card")).toHaveTextContent("Pumpkin Mouth");
+      expect([screen.queryByTestId("card-price"), screen.queryByTestId("card-nfs")]).toEqual([null, null]);
+      down = false;
+      fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+      expect(await screen.findByTestId(testId)).toHaveTextContent(said);
+      expect(screen.queryByTestId("browse-error")).toBeNull();
+    });
+
     it("asks for the range in MANA, and drops it when the network's money changes", async () => {
       const client = resold();
       items("/shop/items?network=ethereum&manaMin=50", { client, marketplace: true });

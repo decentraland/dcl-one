@@ -259,7 +259,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
               ) : (
                 <>
                   {grid.items.map((item, i) => (
-                    <AssetCard key={listingKey(item)} item={item} mode={isUnified ? "shop" : "view"} source="grid" position={i} />
+                    <AssetCard key={listingKey(item)} item={item} mode={isUnified ? "shop" : "view"} source="grid" position={i} outdated={!!grid.error} />
                   ))}
                   {!paginated && infinite.isFetchingNextPage ? <ShopSkeletonCards count={6} /> : null}
                 </>

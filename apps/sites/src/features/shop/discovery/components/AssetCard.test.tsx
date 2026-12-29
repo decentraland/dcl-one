@@ -82,11 +82,11 @@ describe("an item on Ethereum, which only its owners sell", () => {
   beforeEach(() => marketplaceOn());
 
   /** The cards on one page, with the reads of their copies. */
-  function cards(shown: CatalogItem[], answer: unknown = resold, { session, manaHeld = false, primed }: { session?: SessionKind; manaHeld?: boolean | null; primed?: HarnessProps["primed"] } = {}) {
+  function cards(shown: CatalogItem[], answer: unknown = resold, { session, manaHeld = false, primed, outdated }: { session?: SessionKind; manaHeld?: boolean | null; primed?: HarnessProps["primed"]; outdated?: boolean } = {}) {
     const client = catalogClient("ok", { "/v2/catalog": answer });
     render(
       <ShopHarness path="*" entry="/shop/items" client={client} session={session} primed={primed}>
-        <ShopManaHeldContext.Provider value={manaHeld}>{shown.map((it, n) => <AssetCard key={n} item={it} />)}</ShopManaHeldContext.Provider>
+        <ShopManaHeldContext.Provider value={manaHeld}>{shown.map((it, n) => <AssetCard key={n} item={it} outdated={outdated} />)}</ShopManaHeldContext.Provider>
       </ShopHarness>,
     );
     return () => client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.endsWith("/v2/catalog"));
@@ -152,6 +152,23 @@ describe("an item on Ethereum, which only its owners sell", () => {
     fail();
     await waitFor(() => expect(screen.queryByTestId(said)).toBeNull());
     expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
+  });
+
+  it.each([
+    ["who sees resales", {}],
+    ["an account whose MANA isn't read yet", { session: "web2", manaHeld: null }],
+  ] as const)("says nothing of what its row said once its grid couldn't be read again, to %s", async (_, visitor) => {
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum({ resaleFromWei: null })], resold, { ...visitor, outdated: true });
+    await settle();
+    expect(screen.getAllByTestId("card")).toHaveLength(2);
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
+    expect(reads()).toEqual([]);
+  });
+
+  it("keeps what its own read says when its grid couldn't be read again, and an item on Polygon as it was", async () => {
+    cards([onEthereum({ itemId: "7" }), item(unpriced)], resold, { outdated: true });
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(1);
   });
 
   it("doesn't say Not for Sale before it knows whether the account sees resales, except of one with no copy on sale and of one on Polygon", async () => {

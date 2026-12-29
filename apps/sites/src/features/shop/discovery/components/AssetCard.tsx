@@ -49,6 +49,8 @@ export type AssetCardProps = {
   creatorName?: string | null;
   /** Why the card is shown (a suggestion's reason): the card's note, under the creator. */
   note?: ReactNode;
+  /** Reading the grid again failed: what the item's row says its owners resell it for isn't shown as today's. */
+  outdated?: boolean;
 };
 
 /** What the cart reads of an item: its asset, its listing and how the cart shows it. */
@@ -153,7 +155,7 @@ export function CardCreator({
   return <ShopCreatorBadge size="card" name={shown} picture={face} fallback={{initial: avatarInitial(name || own, address), color: addressAvatarColor(address)}} accessibleLabel={t("search.byCreator", {name: shown})}/>;
 }
 
-export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note }: AssetCardProps) {
+export default function AssetCard({ item, mode = "shop", source = "grid", position, creatorName, note, outdated }: AssetCardProps) {
   const thumbnailBase = useThumbnailPublicBase();
   const { session } = useShopWallet();
   const lines = useCart((s) => s.lines);
@@ -166,7 +168,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const fromFeed = cardPrice(item, session);
   // An item on Ethereum is only sold by its owners, one copy each: its card says what the cheapest costs.
   const unpriced = fromFeed.kind === "soldOut" || fromFeed.kind === "notForSale";
-  const resold = useEthereumResalePrice(item, unpriced);
+  const resold = useEthereumResalePrice(item, unpriced, outdated);
   const price: CardPrice = resold.wei ? { kind: "mana", mana: resold.wei, reasons: ["secondarySale"] } : unpriced ? { kind: "notForSale" } : fromFeed;
   const onSale = useSaleActive({ priceCredits: item.priceCredits, compareAtCredits: item.compareAtCredits, saleEndsAt: item.saleEndsAt });
   const resale = !!item.tokenId || item.listingType === "secondary";

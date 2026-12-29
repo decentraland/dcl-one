@@ -159,7 +159,7 @@ export default function Collection() {
               ) : (
                 <>
                   {grid.items.map((item, i) => (
-                    <AssetCard key={item.id} item={item} source="collection" position={i} creatorName={creatorName || null} />
+                    <AssetCard key={item.id} item={item} source="collection" position={i} creatorName={creatorName || null} outdated={!!grid.error} />
                   ))}
                   {grid.isFetchingNextPage ? <ShopSkeletonCards count={6} /> : null}
                 </>
