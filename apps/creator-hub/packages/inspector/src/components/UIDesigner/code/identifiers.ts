@@ -67,8 +67,14 @@ export function usesOfName(program: AstNode | undefined, name: string): NameUse[
       }
       case 'TSModuleDeclaration':
         visit(node.id);
-        // Inside a namespace, a name it declares is its own.
-        if (!isModuleName(node.body, name)) visit(node.body);
+        // Inside a namespace, a name it declares is its own. `namespace A.B` nests the declaration of `B` in `A`.
+        if (
+          node.body?.type === 'TSModuleDeclaration'
+            ? !declarationBinds(node.body, name)
+            : !isModuleName(node.body, name)
+        ) {
+          visit(node.body);
+        }
         return;
       case 'Property':
         if (node.shorthand) {

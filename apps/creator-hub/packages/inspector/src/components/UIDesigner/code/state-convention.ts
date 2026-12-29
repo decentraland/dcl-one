@@ -353,6 +353,20 @@ export function setStatePropertyType(program: AstNode, name: string, newType: st
   return edits;
 }
 
+/** Whether a color can be written with an `a`: its type says so, or its current value where the type is missing or not spelled out. */
+function takesAlpha(annotation: AstNode | undefined, value: AstNode): boolean {
+  if (annotation?.type === 'TSAnyKeyword' || annotation?.type === 'TSUnknownKeyword') return true;
+  if (annotation?.type === 'TSTypeLiteral') {
+    return (annotation.members as AstNode[]).some(
+      m => m.type === 'TSIndexSignature' || keyNameOf(m) === 'a',
+    );
+  }
+  return (
+    value.type !== 'ObjectExpression' ||
+    (value.properties as AstNode[]).some(p => p.type !== 'Property' || keyNameOf(p) === 'a')
+  );
+}
+
 /** Set a state variable's default value: replace its object initializer with `rawDefault` formatted per `type`; [] when not found. */
 export function setStatePropertyValue(
   program: AstNode,
@@ -363,11 +377,12 @@ export function setStatePropertyValue(
   const loc = locateProperty(program, name);
   if (!loc.prop) return [];
   const value = loc.prop.value as AstNode;
-  // A color the file keeps without alpha has a type that takes none.
-  const opaque =
-    type === 'Color4' &&
-    value.type === 'ObjectExpression' &&
-    !(value.properties as AstNode[]).some(p => p.type !== 'Property' || keyNameOf(p) === 'a');
-  const text = opaque ? colorLiteral(rawDefault, false) : literalForType(type, rawDefault);
+  const stateType = annotationOf(stateDeclaratorOf(program));
+  const annotation = (loc.member?.typeAnnotation?.typeAnnotation ??
+    (stateType && openValueType(stateType))) as AstNode | undefined;
+  const text =
+    type === 'Color4' && !takesAlpha(annotation, value)
+      ? colorLiteral(rawDefault, false)
+      : literalForType(type, rawDefault);
   return [{ start: value.start, end: value.end, text }];
 }

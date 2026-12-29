@@ -192,10 +192,28 @@ describe('when reading and writing default values', () => {
     expect(literalForType('string[]', raw)).toBe(literal);
   });
 
-  it('should give a color without alpha no alpha', () => {
-    const src =
-      'interface State { tint: { r: number; g: number; b: number } }\nconst state: State = { tint: { r: 1, g: 1, b: 1 } }';
-    const next = applyEdits(src, setStatePropertyValue(prog(src), 'tint', 'Color4', '#ff0000'));
-    expect(next).toContain('= { tint: { r: 1, g: 0, b: 0 } }');
-  });
+  const RGB = 'r: number; g: number; b: number';
+  const OPAQUE = '{ r: 1, g: 0, b: 0 }';
+  const HALF = '{ r: 1, g: 0, b: 0, a: 0.502 }';
+
+  it.each([
+    ['a type without alpha', `interface State { tint: { ${RGB} } }\nconst state: State`, OPAQUE],
+    [
+      'an optional alpha',
+      `interface State { tint: { ${RGB}; a?: number } }\nconst state: State`,
+      HALF,
+    ],
+    ['an optional alpha for any key', `const state: Record<string, { ${RGB}; a?: number }>`, HALF],
+    ['no alpha for any key', `const state: { [key: string]: { ${RGB} } }`, OPAQUE],
+    ['any value for any key', 'const state: Record<string, any>', HALF],
+    ['a named type', 'interface State { tint: Color3 }\nconst state: State', OPAQUE],
+    ['no type', 'const state', OPAQUE],
+  ])(
+    'should write alpha in a color that has none only where its type takes it: %s',
+    (_, decl, color) => {
+      const src = `${decl} = { tint: { r: 1, g: 1, b: 1 } }`;
+      const next = applyEdits(src, setStatePropertyValue(prog(src), 'tint', 'Color4', '#ff000080'));
+      expect(next).toBe(`${decl} = { tint: ${color} }`);
+    },
+  );
 });

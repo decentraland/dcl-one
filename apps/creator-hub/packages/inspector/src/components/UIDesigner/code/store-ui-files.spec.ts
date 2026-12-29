@@ -320,6 +320,8 @@ describe('when another thing in the file has a member by the name of the GUI', (
     ['a type of a namespace', "import type * as Icons from './icons'\ntype Icon = Icons.Hud"],
     ['a type of an import', "type Icon = import('./icons').Hud"],
     ['a type its own namespace declares', 'namespace Icons { export type Hud = 1; type B = Hud }'],
+    ['a dotted namespace', 'namespace Icons.Small { export type Size = 1 }'],
+    ['a dotted namespace by that name', 'namespace Icons.Hud { export type Size = Hud.Size }'],
   ])('should leave %s alone in a rename', async (_, code) => {
     await write(HUD, `${component('Hud')}\n${code}\n`);
     await open(HUD);
@@ -327,6 +329,23 @@ describe('when another thing in the file has a member by the name of the GUI', (
     await renameRoot(HUD, 'Menu');
 
     expect(await read('src/ui/Menu.tsx')).toBe(`${component('Menu')}\n${code}\n`);
+  });
+
+  it('should follow a rename in a file that imports the GUI and has a dotted namespace', async () => {
+    const importer = (name: string) =>
+      `import { ${name} } from '../../ui/${name}'\n${component('Panel')}
+namespace Icons.Small {
+  export const icon = () => <${name} />
+}
+`;
+    await write(HUD, component('Hud'));
+    await write(PANEL, importer('Hud'));
+    await open(HUD);
+
+    await renameRoot(HUD, 'Menu');
+
+    expect(await read(PANEL)).toBe(importer('Menu'));
+    expect(state.filename).toBe('src/ui/Menu.tsx');
   });
 
   it.each([
