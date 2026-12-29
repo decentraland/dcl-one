@@ -497,10 +497,10 @@ index 1106d131298767e60464a30233118e9aa8979e77..2ab674c5d59574eecf935a8416d1851f
      }
  
 diff --git a/crates/bevy_render/src/texture/gpu_image.rs b/crates/bevy_render/src/texture/gpu_image.rs
-index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..b98946db338cfb8e669cf6ed7bcd191d1b171b5c 100644
+index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..7b176277425cb45482ccb7a82ed9164e153acc7c 100644
 --- a/crates/bevy_render/src/texture/gpu_image.rs
 +++ b/crates/bevy_render/src/texture/gpu_image.rs
-@@ -5,9 +5,11 @@ use crate::{
+@@ -5,9 +5,12 @@ use crate::{
  };
  use bevy_asset::{AssetId, RenderAssetTransferPriority};
  use bevy_ecs::system::{lifetimeless::SRes, SystemParamItem};
@@ -509,30 +509,30 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..b98946db338cfb8e669cf6ed7bcd191d
  use bevy_math::{AspectRatio, UVec2};
 -use wgpu::{Extent3d, TexelCopyBufferLayout, TextureFormat, TextureUsages};
 +use wgpu::{
-+    Extent3d, Features, TexelCopyBufferLayout, TextureDimension, TextureFormat, TextureUsages,
++    Extent3d, Features, Limits, TexelCopyBufferLayout, TextureDimension, TextureFormat,
++    TextureUsages,
 +};
  use wgpu_types::{TextureDescriptor, TextureViewDescriptor};
  
  /// The GPU-representation of an [`Image`].
-@@ -66,6 +68,8 @@ impl RenderAsset for GpuImage {
+@@ -66,6 +69,8 @@ impl RenderAsset for GpuImage {
          (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
          previous_gpu_asset: Option<&Self>,
      ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
-+        check_upload(&image, render_device)
++        check_upload(&image, &render_device.limits(), render_device.features())
 +            .map_err(|error| PrepareAssetError::InvalidAsset(error.to_string()))?;
          let had_data = image.data.is_some();
          let texture = if let Some(prev) = previous_gpu_asset
              && prev.texture_descriptor == image.texture_descriptor
-@@ -146,6 +150,47 @@ impl RenderAsset for GpuImage {
+@@ -146,6 +151,50 @@ impl RenderAsset for GpuImage {
      }
  }
  
 +/// Finds what wgpu would panic on or refuse, both of which end a native process, whichever
 +/// loader made the image. Runs once per upload and reads only sizes.
-+fn check_upload(image: &Image, device: &RenderDevice) -> Result<(), TextureError> {
++fn check_upload(image: &Image, limits: &Limits, features: Features) -> Result<(), TextureError> {
 +    image.check_upload()?;
 +    let desc = &image.texture_descriptor;
-+    let limits = device.limits();
 +    let max = match desc.dimension {
 +        TextureDimension::D1 => [limits.max_texture_dimension_1d, 1, 1],
 +        TextureDimension::D2 => [
@@ -554,11 +554,15 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..b98946db338cfb8e669cf6ed7bcd191d
 +            desc.dimension
 +        )));
 +    }
++    if desc.size.physical_size(desc.format) != desc.size {
++        return Err(TextureError::InvalidData(format!(
++            "a {width}x{height} {:?} texture isn't made of whole blocks",
++            desc.format
++        )));
++    }
 +    if desc.dimension == TextureDimension::D3
 +        && image.is_compressed()
-+        && !device
-+            .features()
-+            .contains(Features::TEXTURE_COMPRESSION_BC_SLICED_3D)
++        && !(desc.format.is_bcn() && features.contains(Features::TEXTURE_COMPRESSION_BC_SLICED_3D))
 +    {
 +        return Err(TextureError::UnsupportedTextureFormat(format!(
 +            "this device has no {:?} volumes",
@@ -571,7 +575,7 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..b98946db338cfb8e669cf6ed7bcd191d
  impl GpuImage {
      /// Returns the aspect ratio (width / height) of a 2D image.
      #[inline]
-@@ -168,3 +213,179 @@ impl GpuImage {
+@@ -168,3 +217,196 @@ impl GpuImage {
          )
      }
  }
@@ -738,6 +742,23 @@ index 16f430a4599810f5fa23516e46e1a1780b7bcc9b..b98946db338cfb8e669cf6ed7bcd191d
 +    #[ignore = "needs a GPU; run with --ignored"]
 +    fn a_compressed_volume_the_device_cannot_hold_is_dropped() {
 +        assert_dropped(image(Bc1RgbaUnorm, D3, [4, 4, 4], 1, 4 * 8));
++    }
++
++    #[test]
++    #[ignore = "needs a GPU; run with --ignored"]
++    fn a_compressed_texture_without_whole_blocks_is_dropped() {
++        assert_dropped(image(Bc1RgbaUnorm, D2, [18, 16, 1], 1, 20 * 8));
++        assert_dropped(image(Bc1RgbaUnorm, D2, [16, 18, 1], 1, 20 * 8));
++    }
++
++    #[test]
++    fn only_bc_volumes_are_taken() {
++        let check = |image: &Image, features| check_upload(image, &Limits::default(), features);
++        let bc = image(Bc1RgbaUnorm, D3, [4, 4, 4], 1, 4 * 8);
++        assert!(check(&bc, Features::all()).is_ok());
++        assert!(check(&bc, Features::empty()).is_err());
++        let etc2 = image(Etc2Rgb8Unorm, D3, [4, 4, 4], 1, 4 * 8);
++        assert!(check(&etc2, Features::all()).is_err());
 +    }
 +
 +    #[test]

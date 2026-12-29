@@ -108,12 +108,12 @@ across workers:
 - An image whose size, mip levels or data wgpu can't take is dropped with one logged error that
   names its asset id (`PrepareAssetError::InvalidAsset`), whichever loader made it. Stock bevy
   panics on one with less data than its size and mip levels need. An empty side, too many mip
-  levels, a size over the device's limits, and a compressed volume on a device without that
-  feature are wgpu errors, which end a native process. `GpuImage` checks each upload once
-  (`Image::check_upload` and the device's limits) and reads only sizes. A material that uses a
-  dropped image doesn't draw, as with one that failed to load. The tests that upload to a device
-  need a GPU, so CI skips them: `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_render
-  --lib gpu_image -- --ignored`.
+  levels, a compressed size that isn't whole blocks, a size over the device's limits, and a
+  compressed volume that the device doesn't take are wgpu errors, which end a native process.
+  `GpuImage` checks each upload once (`Image::check_upload` and the device's limits) and reads
+  only sizes. A material that uses a dropped image doesn't draw, as with one that failed to load.
+  CI doesn't run these tests, most of which need a GPU: `cargo test --manifest-path
+  ../bevy/Cargo.toml -p bevy_render --lib gpu_image -- --include-ignored`.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Throwaway**. Drop this patch on upgrade to Bevy 0.19, where `DirtySpecializations`
