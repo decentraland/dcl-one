@@ -98,15 +98,16 @@ struct DebugRaycast(bool);
 #[derive(Resource, Default)]
 pub struct SuperUserRaycastScene {
     pub scene: Option<Entity>,
-    /// While the editor shows one entity alone, its scene and the entities it shows there: a
-    /// pinned raycast passes through every other entity of its target. None = no filter.
+    /// While the editor shows one entity alone, its scene and the entities it shows there: the
+    /// pointer passes through everything else but super-user scenes, and a pinned raycast through
+    /// every other entity of its target. None = no filter.
     pub only: Option<(Entity, Arc<HashSet<SceneEntityId>>)>,
 }
 
 impl SuperUserRaycastScene {
-    /// The entities of `target` a raycast can hit, or None for all of them. Ids, since the casts
-    /// run on the compute pool and know colliders by id; an id means nothing in another scene.
-    fn only_in(&self, target: Entity) -> Option<Arc<HashSet<SceneEntityId>>> {
+    /// The entities of `target` a ray can hit, or None for all of them. Ids, since the casts run on
+    /// the compute pool and know colliders by id; an id means nothing in another scene.
+    pub(super) fn only_in(&self, target: Entity) -> Option<Arc<HashSet<SceneEntityId>>> {
         let (scene, shown) = self.only.as_ref()?;
         Some(if *scene == target {
             shown.clone()
