@@ -308,8 +308,7 @@
   background: var(--lt-card);
 }
 .shop-landtoken__sale-note {
-  width: auto;
-  margin: 24px 24px 0;
+  margin-bottom: var(--dcl-space-16);
 }
 .shop-landtoken__actions {
   padding: 24px;
