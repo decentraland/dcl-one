@@ -7899,6 +7899,10 @@
           "kind": "regular"
         },
         {
+          "name": "heightInChrome.ts",
+          "kind": "regular"
+        },
+        {
           "name": "holiday",
           "kind": "directory"
         },
@@ -20433,7 +20437,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopChrome.tsx",
-      "sha256": "7412c5c97d0680e99d52b2cb6e378fddd0b822b37dbd3236b6a34f518519f76a"
+      "sha256": "5ce0623c912f5c76fe6b20b7267b25e9fcf4209ff9acb418a220fe3195a435dd"
     },
     {
       "path": "library/ui/apps/shop/ShopCollection.module.css",
@@ -20968,6 +20972,10 @@
       "sha256": "1a948b6407846ec7ed6dea839387d79b9fd437bac14272b071b8832d73f8c102"
     },
     {
+      "path": "library/ui/apps/shop/heightInChrome.ts",
+      "sha256": "a97fbd93c6ba97911d3216cdfaa2b264b210683664241853b1af3eaa0a815bc2"
+    },
+    {
       "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
       "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
     },
@@ -20989,7 +20997,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "fc95112d01ca6e8e599656715a19fd6da14fe30fe97ee635c2339dc6e8ace77a"
+      "sha256": "f546b44140ffcf99a9796ef60dfa854f2a02b662e3153110461e8b4c42d7c5db"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -72106,6 +72114,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
       "to": "library/ui/components/AppChrome/ChromeBody.tsx",
       "kind": "native:runtime"
     },
@@ -77817,6 +77840,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
       "kind": "test:runtime"
     },
     {
@@ -103412,6 +103450,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/heightInChrome.ts",
       "kind": "type"
     },
     {
