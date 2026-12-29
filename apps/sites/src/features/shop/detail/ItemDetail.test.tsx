@@ -1917,7 +1917,7 @@ describe("the token route (one existing copy)", () => {
       expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
     });
 
-    it("leaves an older kind of listing on Ethereum to a web3 wallet", async () => {
+    it("takes an older listing on Ethereum off sale too, without editing its price", async () => {
       capability.on = true;
       onTestFinished(() => void (capability.on = false));
       const row = catalogFixtures.tokenNft(RESELLER, true);
@@ -1926,7 +1926,8 @@ describe("the token route (one existing copy)", () => {
       tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [legacy], total: 1 } : nfts(url)) } });
       const manage = await screen.findByTestId("manage-actions");
       expect(within(manage).getByTestId("owner-price")).toBeInTheDocument();
-      expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+      expect(await within(manage).findByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
     });
 
     describe("while the web Shop lets email accounts trade their resales (dapps-shop-email-trading)", () => {

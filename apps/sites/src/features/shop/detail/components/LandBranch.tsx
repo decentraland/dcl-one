@@ -909,8 +909,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             Manage
           </LinkButton>
         ) : null}
-        {isOwner && !web3 && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
+        {isOwner && !web3 && offersHere && order ? (
+          // An email account takes its listing down from its own address. The item page's own button is hidden on a LAND.
           <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
             Remove listing
           </LinkButton>

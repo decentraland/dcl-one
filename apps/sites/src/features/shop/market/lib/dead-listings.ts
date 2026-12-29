@@ -4,9 +4,10 @@ import type { QueryClient } from "@tanstack/react-query";
 
 const KEY = ["cancelled-listings"];
 
-export function markListingCancelled(qc: QueryClient, tradeId: string): void {
-  if (!tradeId) return;
-  qc.setQueryData<string[]>(KEY, (prev) => (prev?.includes(tradeId) ? prev : [...(prev ?? []), tradeId]));
+/** `id`: a signed listing's trade, or an on-chain order's own id. */
+export function markListingCancelled(qc: QueryClient, id: string): void {
+  if (!id) return;
+  qc.setQueryData<string[]>(KEY, (prev) => (prev?.includes(id) ? prev : [...(prev ?? []), id]));
 }
 
 export function liveTradeId(qc: QueryClient, tradeId?: string | null): string | undefined {

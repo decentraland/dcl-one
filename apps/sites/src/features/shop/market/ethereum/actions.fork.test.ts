@@ -8,11 +8,11 @@ import { mainnet } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC20_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { ERC20_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setShopRpc } from "../lib/rpc";
 import { createManaListing, onChainTrade, type Trade } from "../lib/trades";
-import { listingRemoval } from "./actions";
+import { listingRemoval, orderRemoval } from "./actions";
 import { createOfferSigner } from "./offerSigner";
 import { EthereumPurchaseStore } from "./purchase";
 import { createEthereumSender } from "./sender";
@@ -114,5 +114,58 @@ describe.skipIf(!FORK)("an email account's actions on the deployed contracts, on
     expect(await ownerOf(parcels[0]!)).toBe(account);
     // Nothing is left to take down.
     expect(await store(purchase).refresh()).toBe(true);
+  });
+
+  describe("and it is an older listing, an order of the older marketplace", () => {
+    const book = LEGACY_MARKETPLACE[1]!.address as Hex;
+    const ORDERS = parseAbi(["function createOrder(address,uint256,uint256,uint256)", "function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
+    const orderNow = async () => ((await chain.readContract({ address: book, abi: ORDERS, functionName: "orderByAssetId", args: [land, parcels[0]!] })) as readonly [Hex, ...unknown[]])[0];
+    const list = async (price: bigint) => {
+      expect((await send(seller.address, book, encodeFunctionData({ abi: ORDERS, functionName: "createOrder", args: [land, parcels[0]!, price, BigInt(expiresAtMs / 1000)] }))).ok).toBe(true);
+      return orderNow();
+    };
+    const buy = () => send(buyer.address, book, encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [land, parcels[0]!, 10n * M] }));
+    const removal = (order: Hex): EthereumPurchase => ({ kind: "action", chainId: 1, action: orderRemoval({ marketplace: book, order }, { contractAddress: land, tokenId: parcels[0]!.toString() }, account), item: ITEM });
+
+    beforeAll(async () => {
+      if (!FORK) return;
+      expect((await send(seller.address, land, encodeFunctionData({ abi: LAND, functionName: "setApprovalForAll", args: [book, true] }))).ok).toBe(true);
+      expect((await send(buyer.address, mana, encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [book, 10n * M] }))).ok).toBe(true);
+    }, 300_000);
+
+    it("should take it down, so that buying it fails", { timeout: 300_000 }, async () => {
+      const order = await list(10n * M);
+      const s = store(removal(order));
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["unlist"] });
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot().done).toMatchObject({ kind: "unlisted" });
+      expect(s.snapshot().done?.another).toBeUndefined();
+      const sent = records.read(account).at(-1)!;
+      expect(sent.removed).toBe(order);
+      console.info(`remove an older listing: ${(await chain.getTransactionReceipt({ hash: sent.hash })).gasUsed} gas`);
+      expect(BigInt(await orderNow())).toBe(0n);
+      expect((await buy()).ok).toBe(false);
+      expect(await ownerOf(parcels[0]!)).toBe(account);
+      expect(await store(removal(order)).refresh()).toBe(true);
+    });
+
+    it("should have nothing to send for one that a newer one replaced, and take the newer one down", { timeout: 300_000 }, async () => {
+      const [first, second] = [await list(10n * M), await list(9n * M)];
+      expect(second).not.toBe(first);
+      const old = store(removal(first));
+      expect(await old.refresh()).toBe(true);
+      expect(old.snapshot()).toMatchObject({ done: { kind: "unlisted", steps: [] } });
+      const s = store(removal(second));
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(records.read(account).at(-1)!.removed).toBe(second);
+    });
+
+    it("should leave somebody else's where it is", { timeout: 300_000 }, async () => {
+      const order = await list(10n * M);
+      expect((await send(buyer.address, book, encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [land, parcels[0]!] }))).ok).toBe(false);
+      expect(await orderNow()).toBe(order);
+    });
   });
 });

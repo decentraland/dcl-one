@@ -257,9 +257,6 @@ export default function ManageAsset(props: ManageAssetProps) {
     if (reads) asset.reload();
   };
 
-  // An email account takes down only a signed listing: the older marketplace's isn't sent from here.
-  const olderSale = sendsHere && !!order && !order.tradeId;
-
   // A dialog that stopped may have found the LAND isn't as this page shows it.
   const closed = () => {
     setByEmail(null);
@@ -378,7 +375,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             <section className="shop-land-box" aria-labelledby="shop-land-sell">
               <div className="shop-land-box__head">
                 <h2 id="shop-land-sell">{order ? "Selling" : "Sell"}</h2>
-                {olderSale && !locked ? null : (sendsHere || reported) && order && !locked ? (
+                {(sendsHere || reported) && order && !locked ? (
                   <Button size="sm" variant="secondary" href={`${tokenHref}/cancel`}>
                     Remove listing
                   </Button>
@@ -404,7 +401,6 @@ export default function ManageAsset(props: ManageAssetProps) {
                   </div>
                 </div>
               ) : null}
-              {olderSale ? <p className="shop-land-page__sub">It&apos;s on sale with an older kind of listing, so it can&apos;t be removed from this account.</p> : null}
             </section>
           )}
 

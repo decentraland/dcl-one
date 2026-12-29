@@ -533,6 +533,14 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         return await actionState(venue.action, {
           signed: (marketplace, trade) => venueState({ kind: "cancel", marketplace, trade }, account, chainId, block, sleep),
           rented: (asset) => rentedAssetAt(asset, chainId, block, sleep),
+          order: async ({ marketplace, token }) => {
+            const [order, owner, time] = await Promise.all([
+              at({ address: marketplace, abi: LEGACY_ORDER_ABI, functionName: "orderByAssetId", args: [token.contract, token.tokenId] }) as Promise<readonly [Hex, string, string, bigint, bigint]>,
+              at({ address: token.contract, abi: ERC721_ABI, functionName: "ownerOf", args: [token.tokenId] }) as Promise<string>,
+              timeOf(),
+            ]);
+            return { id: order[0], seller: order[1], expiresAt: order[4], owner, time };
+          },
           allowed: ({ owner, collection, marketplace }) => at({ address: collection, abi: ERC721_ABI, functionName: "isApprovedForAll", args: [owner, marketplace] }) as Promise<boolean>,
           offer: async ({ marketplace, token, price, trade }) => {
             const mana = (functionName: "balanceOf" | "allowance", args: readonly unknown[]) => at({ address: ethereumMana(chainId), abi: ERC20_ABI, functionName, args }) as Promise<bigint>;

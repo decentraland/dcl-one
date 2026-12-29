@@ -422,7 +422,7 @@ describe("an email account on a LAND for sale", () => {
   it.each([
     ["what it signed, where it can send on Ethereum", "trade", true, true],
     ["nothing while it can't", "trade", false, false],
-    ["not a legacy order, which is a web3 wallet's", "legacy order", true, false],
+    ["an older listing too", "legacy order", true, true],
   ] as const)("takes its own LAND off sale: %s", async (_, kind, on, shown) => {
     capability.on = on;
     listing = kind;

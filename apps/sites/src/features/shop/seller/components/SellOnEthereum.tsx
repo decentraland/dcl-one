@@ -113,7 +113,7 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
     [chainId, seller, collection, marketplace, name, token],
   );
 
-  const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
+  const dead = (id: string) => !liveTradeId(qc, id);
   /** The listing the token has now, by itself or in the account's own. */
   const listingNow = (live: TokenRecord, orders: Parameters<typeof liveOrders>[0]): ListingRef | null => {
     const [order] = liveOrders(orders, dead);
@@ -155,22 +155,20 @@ export function SellOnEthereum({ token, keep, onClose, now = () => Date.now() }:
       ? { text: <>This account isn&apos;t the one that was selling {named}. Open it again.</> }
       : !owner
         ? { text: <>You don&apos;t own {named}, so you can&apos;t sell it.</> }
-        : listed?.kind === "order"
-          ? { text: <>{named} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</> }
-          : listed
-            ? {
-                text: <>{named} is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.</>,
-                action: (
-                  <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
-                    Remove listing
-                  </DialogButton>
-                ),
-              }
-            : !capable
-              ? { text: NOT_NOW }
-              : estate.empty
-                ? { text: estate.empty }
-                : null;
+        : listed
+          ? {
+              text: <>{named} is already on sale. To give it another price, remove its listing first and then sell it again. In between, nobody can buy it.</>,
+              action: (
+                <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
+                  Remove listing
+                </DialogButton>
+              ),
+            }
+          : !capable
+            ? { text: NOT_NOW }
+            : estate.empty
+              ? { text: estate.empty }
+              : null;
 
   /** Holds the token to this account and off sale as it is now, and answers whether the marketplace may move it. */
   async function standing(self: string): Promise<boolean> {
