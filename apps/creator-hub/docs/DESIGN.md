@@ -671,7 +671,7 @@ Read October 28, 2026 from the Icons page (`20450:15495`). Three frames, `Genera
 
 #### The icon library (code)
 
-**Code: not built.** `main` has no icon library: no `@dcl/inspector/icons`, no `createIconSet`, no `Icons/figma` modules and no `pnpm run generate:icons`. Each surface draws its own glyphs (`react-icons`, the Material drawings of `/@/atoms/icons-material` and a few hand-made SVGs), so no surface shows the Figma set as drawn: drift. The rules, the steps and the decisions below are the user's design for a library, and nothing in code follows them yet.
+**Code: not built.** `main` has no icon library: no `@dcl/inspector/icons`, no `createIconSet`, no `Icons/figma` modules and no `pnpm run generate:icons`. The inspector takes some of its icons from `@dcl/one-ui`. Every other glyph is the surface's own (`react-icons`, the Material drawings of `/@/atoms/icons-material` and a few hand-made SVGs), so no surface shows the whole Figma set as drawn: drift. The rules, the steps and the decisions below are the user's design for a library, and nothing in code follows them yet.
 
 The design: one library, exported from `@dcl/inspector` (`packages/inspector/src/components/Icons/figma/`, entry `src/icons.ts`); The package exports a builder, `createIconSet(createSvgIcon)` (`@dcl/inspector/icons`); each world binds it with its own factory in its own module, and call sites import from that module: `packages/inspector/src/components/Icons/figma` in the inspector, `/@/components/Icons/figma` (`packages/creator-hub/renderer/src/components/Icons/figma/`) in Creator Hub. It follows MUI's icon API, with Figma's values.
 
