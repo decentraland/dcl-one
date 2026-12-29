@@ -78,13 +78,21 @@
 }
 
 .viewport {
-  overflow: clip;
+  overflow-x: clip;
   margin-inline: calc(-1 * var(--dcl-space-16));
 }
 
 .track {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+}
+
+.track[data-dragging] {
+  transform: translateX(var(--day-drag));
+}
+
+.slide[inert] {
+  transform: translateX(var(--day-offset, 0%));
 }
 
 /* Both days share one row during motion. Only the active day sets its height at rest. */

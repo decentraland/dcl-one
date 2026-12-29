@@ -21835,11 +21835,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "d09c72065b4b8780230f4809cc4ab6e42900a9750f070f0b857d5b9d98c3e6b1"
+      "sha256": "e83c90c2f87d6288c1416b84deb7ceb06ab26528c7926be717e4a356fa1fd890"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "8ab07b38a450597d6b33765a0fe6c665eee5a3b7623e5f0dacc509562bd67a3c"
+      "sha256": "962041b8727d08bb4c53bab7648826bd55cf0d2c6fd8507ad6ca5088d8aa6fca"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",

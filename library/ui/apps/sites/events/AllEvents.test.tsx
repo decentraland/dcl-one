@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AllEvents, type AllEventsProps } from './AllEvents'
@@ -370,24 +370,15 @@ describe('swiping a single day', () => {
     expect(onNext).not.toHaveBeenCalled()
   })
 
-  it('keeps keyboard and later assistive activations when a swipe produces no click', async () => {
+  it('keeps keyboard and assistive activations after a swipe', () => {
     const { onNext } = setup({ canGoBack: false })
     const next = screen.getByRole('button', { name: 'Navigate to next dates' })
     swipe(next, 80)
     fireEvent.click(next, { detail: 0 })
     expect(onNext).toHaveBeenCalledOnce()
     swipe(next, 80)
-    await new Promise((resolve) => setTimeout(resolve, 0))
     fireEvent.click(next, { detail: 1 })
     expect(onNext).toHaveBeenCalledTimes(2)
-  })
-
-  it('does not let a swipe at the limit click the opposite arrow', () => {
-    const { onNext } = setup({ canGoBack: false })
-    const next = screen.getByRole('button', { name: 'Navigate to next dates' })
-    swipe(next, 80)
-    fireEvent.click(next, { detail: 1 })
-    expect(onNext).not.toHaveBeenCalled()
   })
 
   it('cancels a swipe if zoom starts before release', () => {
@@ -429,6 +420,44 @@ describe('swiping a single day', () => {
     fullLabel: 'Tomorrow',
     cards: [{ ...card(), live: false }]
   }
+  it.each(['back', 'no navigation'])(
+    'centres the list after %s without another gesture',
+    (action) => {
+      vi.useFakeTimers()
+      try {
+        const props = {
+          layout: 'list' as const,
+          days: [{ ...DAY, cards: [] }],
+          nextDay: next,
+          canGoBack: false,
+          onPrevious: vi.fn(),
+          onNext: vi.fn()
+        }
+        const { rerender } = mount(props)
+        const track = screen.getByText('No events this day.').parentElement!.parentElement!
+        const animation = { cancel: vi.fn(), onfinish: null }
+        Object.defineProperty(track, 'animate', { value: () => animation })
+        swipe(bar(), -90)
+        expect(props.onNext).toHaveBeenCalledOnce()
+        if (action === 'back') {
+          rerender(<AllEvents {...props} days={[next]} canGoBack />)
+          expect(animation.onfinish).toBeTypeOf('function')
+          rerender(<AllEvents {...props} />)
+          expect(animation.cancel).toHaveBeenCalledOnce()
+          expect(animation.onfinish).toBeNull()
+        } else {
+          act(() => vi.advanceTimersByTime(500))
+        }
+        expect(track.querySelector('[inert]')).toBeNull()
+        expect(track.style.getPropertyValue('--day-drag')).toBe('')
+        expect(track.style.transform).toBe('')
+        expect(screen.getByText('No events this day.')).toBeVisible()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it.each(['release', 'pointercancel', 'second touch'] as const)(
     'follows a short drag and returns on %s',
     (reason) => {
@@ -438,7 +467,8 @@ describe('swiping a single day', () => {
       touch(bar(), 'pointermove', 159)
       const preview = screen.getByText('Poker Night').closest('[inert]')
       expect(preview).toHaveAttribute('aria-hidden', 'true')
-      expect(preview?.parentElement?.style.transform).toBe('translateX(-41px)')
+      expect(preview?.parentElement?.style.getPropertyValue('--day-drag')).toBe('-41px')
+      expect((preview as HTMLElement).style.getPropertyValue('--day-offset')).toBe('100%')
       if (reason === 'second touch') touch(bar(), 'pointerdown', 100, 0, 2)
       else touch(bar(), reason === 'release' ? 'pointerup' : 'pointercancel', 159)
       expect(screen.queryByText('Poker Night')).toBeNull()
@@ -476,14 +506,14 @@ describe('swiping a single day', () => {
     }
   )
 
-  it('blocks a compatibility click after a short horizontal drag', () => {
+  it('honours a native click after a short horizontal movement', () => {
     const { onNext } = setup({ nextDay: next })
     const target = screen.getByRole('button', { name: 'Navigate to next dates' })
     touch(target, 'pointerdown', 200)
     touch(target, 'pointermove', 194)
     touch(target, 'pointerup', 194)
     fireEvent.click(target, { detail: 1 })
-    expect(onNext).not.toHaveBeenCalled()
+    expect(onNext).toHaveBeenCalledOnce()
   })
 
   it('ignores vertical movement and a pull beyond the first day', () => {
@@ -534,32 +564,28 @@ describe('swiping a single day', () => {
     expect(open).toHaveBeenCalledOnce()
   })
 
-  it.each(['link', 'button'])(
-    'blocks the click from a swipe on a card %s but allows a tap',
-    (role) => {
-      const activate = vi.fn()
-      const event = {
-        ...card(),
-        live: false,
-        onOpen: (e: React.MouseEvent) => {
-          e.preventDefault()
-          activate()
-        },
-        remind: { active: false, pending: false, onToggle: activate }
-      }
-      const { onNext } = setup({ days: [{ ...DAY, cards: [event] }] })
-      const target = screen.getByRole(role, { name: role === 'link' ? /Poker Night/ : /Remind me/ })
-      swipe(target, -90)
-      expect(onNext).toHaveBeenCalledOnce()
-      expect(screen.getByRole('list', { name: /^Events for/ })).toHaveAttribute(
-        'data-direction',
-        'next'
-      )
-      expect(fireEvent.click(target, { detail: 1 })).toBe(false)
-      expect(activate).not.toHaveBeenCalled()
-      swipe(target, 0)
-      fireEvent.click(target, { detail: 1 })
-      expect(activate).toHaveBeenCalledOnce()
+  it.each(['link', 'button'])('pages from a card %s and honours a later tap', (role) => {
+    const activate = vi.fn()
+    const event = {
+      ...card(),
+      live: false,
+      onOpen: (e: React.MouseEvent) => {
+        e.preventDefault()
+        activate()
+      },
+      remind: { active: false, pending: false, onToggle: activate }
     }
-  )
+    const { onNext } = setup({ days: [{ ...DAY, cards: [event] }] })
+    const target = screen.getByRole(role, { name: role === 'link' ? /Poker Night/ : /Remind me/ })
+    swipe(target, -90)
+    expect(onNext).toHaveBeenCalledOnce()
+    expect(screen.getByRole('list', { name: /^Events for/ })).toHaveAttribute(
+      'data-direction',
+      'next'
+    )
+    expect(activate).not.toHaveBeenCalled()
+    swipe(target, 0)
+    fireEvent.click(target, { detail: 1 })
+    expect(activate).toHaveBeenCalledOnce()
+  })
 })

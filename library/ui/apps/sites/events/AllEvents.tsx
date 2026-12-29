@@ -157,12 +157,17 @@ function DayList({
   )
 }
 
+const SLIDE_MS = 400
+
 type Slide = {
   from: AllEventsDay
   step: 1 | -1
   dx: number
-  phase: 'drag' | 'return' | 'page'
-}
+} & (
+  | { phase: 'drag' | 'return' }
+  | { phase: 'waiting'; preview?: AllEventsDay }
+  | { phase: 'page'; destination: string; preview?: AllEventsDay }
+)
 
 function zoomed() {
   return (window.visualViewport?.scale ?? 1) > 1
@@ -201,10 +206,7 @@ function AllEvents({
   const track = useRef<HTMLDivElement>(null)
   const [slide, setSlide] = useState<Slide | null>(null)
   const [panning, setPanning] = useState(false)
-  const start = useRef<{ id: number; x: number; y: number; dragged: boolean } | null>(null)
-  const swiped = useRef(false)
-  const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(clickReset.current), [])
+  const start = useRef<{ id: number; x: number; y: number } | null>(null)
   useEffect(() => {
     if (!list) return
     const viewport = window.visualViewport
@@ -222,10 +224,32 @@ function AllEvents({
 
   // The URL owns the active day. Rebase the track when it changes so a second
   // gesture starts on that day, even if the first animation has not finished.
-  const paged = slide?.phase === 'page' && current?.key !== slide.from.key
-  const adjacent = slide && (paged ? slide.from : slide.step === 1 ? nextDay : previousDay)
+  const paged = slide?.phase === 'page'
+  const preview = paged && status !== 'ready' ? slide.preview : undefined
+  const neighbour = slide?.step === 1 ? nextDay : previousDay
+  const adjacent = paged ? slide.from : slide?.phase === 'waiting' ? slide.preview : neighbour
+  const dragging = slide?.phase === 'drag' || slide?.phase === 'waiting'
   useLayoutEffect(() => {
-    if (!slide || (!paged && slide.phase !== 'return')) return
+    if (!slide) return
+    const key = current?.key
+    if (slide.phase === 'waiting') {
+      if (key !== slide.from.key) {
+        setSlide(
+          key && (!slide.preview || key === slide.preview.key)
+            ? { ...slide, phase: 'page', destination: key }
+            : null
+        )
+        return
+      }
+      // A cancelled navigation never supplies a destination. Bound the wait to one slide.
+      const timer = setTimeout(() => setSlide(null), SLIDE_MS)
+      return () => clearTimeout(timer)
+    }
+    if (key !== (paged ? slide.destination : slide.from.key)) {
+      setSlide(null)
+      return
+    }
+    if (slide.phase === 'drag') return
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     const element = track.current
     if (reduce?.matches || !element?.animate) {
@@ -235,7 +259,7 @@ function AllEvents({
     const startX = slide.dx + (paged ? slide.step * element.offsetWidth : 0)
     const animation = element.animate(
       [{ transform: `translateX(${startX}px)` }, { transform: 'translateX(0)' }],
-      { duration: 400, easing: 'ease' }
+      { duration: SLIDE_MS, easing: 'ease' }
     )
     const settle = () => setSlide(null)
     animation.onfinish = settle
@@ -245,13 +269,20 @@ function AllEvents({
       animation.cancel()
       reduce?.removeEventListener?.('change', settle)
     }
-  }, [slide, paged])
+  }, [slide, paged, current?.key])
 
   const allowed = (step: number) => (step === 1 ? canGoForward : canGoBack)
   const page = (side: PageDirection, keyboard: boolean, dx = 0) => {
     const step = side === 'next' ? 1 : -1
     if (!allowed(step)) return
-    if (list && current && status === 'ready') setSlide({ from: current, step, dx, phase: 'page' })
+    if (list && current && status === 'ready')
+      setSlide({
+        from: current,
+        step,
+        dx,
+        phase: 'waiting',
+        preview: step === 1 ? nextDay : previousDay
+      })
     noteArrowFocus(keyboard)
     setDirection(side)
     if (side === 'next') onNext()
@@ -262,7 +293,6 @@ function AllEvents({
     setSlide((value) => (value?.phase === 'drag' ? { ...value, phase: 'return' } : value))
   }
   const begin = (event: PointerEvent<HTMLDivElement>) => {
-    swiped.current = false
     // Card menus render in a portal, but their pointer events still reach this React ancestor.
     if (
       !list ||
@@ -274,7 +304,7 @@ function AllEvents({
       return
     if (!event.isPrimary) return cancel()
     setSlide(null)
-    start.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false }
+    start.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
   }
   const move = (event: PointerEvent<HTMLDivElement>) => {
     const from = start.current
@@ -286,7 +316,6 @@ function AllEvents({
       setSlide(null)
       return
     }
-    if (Math.abs(dx) > 5) from.dragged = true
     setSlide({ from: current, step, dx, phase: 'drag' })
   }
   const finish = (event: PointerEvent<HTMLDivElement>) => {
@@ -295,12 +324,6 @@ function AllEvents({
     start.current = null
     const dx = event.clientX - from.x
     const step = swipeStep(dx, event.clientY - from.y)
-    // A short drag can still dispatch a click on the card when it snaps back.
-    if (from.dragged || step) {
-      swiped.current = true
-      clearTimeout(clickReset.current)
-      clickReset.current = setTimeout(() => (swiped.current = false), 0)
-    }
     if (!step || !allowed(step)) return cancel()
     page(step === 1 ? 'next' : 'previous', false, dx)
   }
@@ -373,12 +396,6 @@ function AllEvents({
           onPointerMoveCapture={move}
           onPointerCancelCapture={cancel}
           onPointerUpCapture={finish}
-          onClickCapture={(event) => {
-            if (!swiped.current || event.detail === 0) return
-            swiped.current = false
-            event.preventDefault()
-            event.stopPropagation()
-          }}
         >
           <nav className={styles.dates} aria-label={text('Event days')}>
             <Button
@@ -425,14 +442,16 @@ function AllEvents({
               <div
                 ref={track}
                 className={styles.track}
-                style={
-                  slide && !paged && slide.phase !== 'return'
-                    ? { transform: `translateX(${slide.dx}px)` }
-                    : undefined
-                }
+                data-dragging={dragging ? '' : undefined}
+                style={dragging ? ({ '--day-drag': `${slide.dx}px` } as CSSProperties) : undefined}
               >
-                <div key={current?.key} className={styles.slide}>
-                  {content}
+                <div
+                  key={current?.key}
+                  className={styles.slide}
+                  inert={preview ? true : undefined}
+                  aria-hidden={preview ? true : undefined}
+                >
+                  {preview ? <DayList days={[preview]} /> : content}
                 </div>
                 {slide && adjacent && adjacent.key !== current?.key && (
                   <div
@@ -440,7 +459,9 @@ function AllEvents({
                     className={styles.slide}
                     inert
                     aria-hidden="true"
-                    style={{ transform: `translateX(${(paged ? -1 : 1) * slide.step * 100}%)` }}
+                    style={
+                      { '--day-offset': `${(paged ? -1 : 1) * slide.step * 100}%` } as CSSProperties
+                    }
                   >
                     <DayList days={[adjacent]} />
                   </div>

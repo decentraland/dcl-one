@@ -1090,6 +1090,38 @@ describe("when /events is opened with a legacy calendar link", () => {
     expect(calendarReads()).toHaveLength(reads);
   });
 
+  it("keeps the preview inert until the slide ends while the next block is pending", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    calendar = [onDay("last", 9), onDay("across", 10)];
+    const { router } = setup("/events?date=2026-11-28");
+    await screen.findByRole("link", { name: "last" });
+    const dates = screen.getByRole("navigation", { name: "Event days" });
+    const touch = (type: string, x: number) =>
+      fireEvent(dates, new PointerEvent(type, { pointerType: "touch", isPrimary: true, pointerId: 2, clientX: x, bubbles: true }));
+    const track = screen.getByText("last").closest("ul")!.parentElement!.parentElement!;
+    const animation: { onfinish: (() => void) | null; cancel: () => void } = { onfinish: null, cancel: vi.fn() };
+    Object.defineProperty(track, "animate", { value: () => animation });
+    let fail!: () => void;
+    const pending = new Promise<never>((_, reject) => { fail = () => reject(new Error("offline")); });
+    vi.mocked(fetchEvents).mockReturnValue(pending);
+    const reads = calendarReads().length;
+    touch("pointerdown", 200);
+    touch("pointermove", 120);
+    expect(screen.getByText("across").closest("[inert]")).toBeTruthy();
+    expect(calendarReads()).toHaveLength(reads);
+    touch("pointerup", 100);
+    await waitFor(() => expect(router.state.location.search).toBe("?date=2026-11-29"));
+    await waitFor(() => expect(calendarReads()).toHaveLength(reads + 2));
+    expect(animation.onfinish).toBeTypeOf("function");
+    expect(screen.getByText("across").closest("[inert]")).toBeTruthy();
+    expect(screen.queryByText("Loading events…")).toBeNull();
+    act(() => animation.onfinish?.());
+    expect(screen.queryByText("across")).toBeNull();
+    expect(screen.getByText("Loading events…")).toBeTruthy();
+    fail();
+    await screen.findByText(/Events are temporarily unavailable/);
+  });
+
   it("uses the current block for a preview and only reads the next block on release", async () => {
     vi.stubGlobal("innerWidth", 390);
     calendar = [onDay("last", 9), onDay("across", 10)];

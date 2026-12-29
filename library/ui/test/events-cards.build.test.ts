@@ -1268,6 +1268,92 @@ describe('when the Events cards page opens on a touch screen', () => {
     await session.send('Emulation.clearDeviceMetricsOverride')
   })
 
+  it('honours native taps in both directions on a 390px phone', async () => {
+    const errors = session.runtimeErrors.length
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true
+    })
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await session.navigate(server.resolvedUrls!.local[0]!)
+    await session.send('Page.bringToFront')
+    const date = () =>
+      evaluate(`document.querySelector('[data-calendar] nav li span')?.textContent`)
+    await expect.poll(date).toBe('Today')
+    await evaluate(`document.fonts.ready`)
+    await evaluate(`(() => {
+      const calendar = document.querySelector('[data-calendar]')
+      calendar.scrollIntoView({block:'start'})
+      document.addEventListener('click', e=>{
+        if(e.isTrusted && e.target.closest('[data-calendar] nav button, [data-calendar] article a')) calendar.dataset.sent++
+      },true)
+      calendar.addEventListener('click', e=>{
+        if(!e.isTrusted) return
+        if(e.target.closest('a')) e.preventDefault()
+        calendar.dataset.acted++
+      })
+    })()`)
+    const results = []
+    for (const day of ['Today', 'Tomorrow']) {
+      for (const target of ['article a', 'nav button:last-child']) {
+        for (const dx of [-6, 6, -12, 12, -30, 30]) {
+          const point = await evaluate<{ x: number; y: number }>(`(() => {
+            const calendar=document.querySelector('[data-calendar]')
+            calendar.dataset.sent=calendar.dataset.acted='0'
+            const rect=calendar.querySelector('${target}').getBoundingClientRect()
+            return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}
+          })()`)
+          await session.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [point]
+          })
+          await session.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ ...point, x: point.x + dx }]
+          })
+          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          await evaluate(
+            'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))'
+          )
+          const counts = await evaluate<{ sent: string; acted: string }>(
+            `({...document.querySelector('[data-calendar]').dataset})`
+          )
+          const current = await date()
+          results.push({ day, target, dx, ...counts, current })
+          if (current !== day)
+            await evaluate(`document.querySelector('[data-calendar] nav button').click()`)
+          await expect
+            .poll(() => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`))
+            .toBe(0)
+        }
+      }
+      if (day === 'Today') {
+        await evaluate(`document.querySelector('[data-calendar] nav button:last-child').click()`)
+        await expect.poll(date).toBe('Tomorrow')
+        await expect
+          .poll(() => evaluate(`document.querySelectorAll('[data-calendar] [inert]').length`))
+          .toBe(0)
+      }
+    }
+    for (const result of results) {
+      const { day, target, dx, sent, acted, current } = result
+      const label = [day, target, dx].join(' ')
+      expect(['0', '1'], label).toContain(sent)
+      expect(acted, label).toBe(sent)
+      expect(current, label).toBe(
+        target.startsWith('nav') && sent === '1' ? (day === 'Today' ? 'Tomorrow' : 'Friday') : day
+      )
+      const opposite = results.find(
+        (other) => other.day === day && other.target === target && other.dx === -dx
+      )
+      expect(sent, label).toBe(opposite?.sent)
+      if (Math.abs(dx) === 6) expect(sent, label).toBe('1')
+    }
+    expect(session.runtimeErrors.slice(errors)).toEqual([])
+  }, 30000)
+
   it('tracks touch, settles and scrolls between days on a 390px phone', async () => {
     const errors = session.runtimeErrors.length
     await session.send('Emulation.setDeviceMetricsOverride', {
@@ -1285,6 +1371,12 @@ describe('when the Events cards page opens on a touch screen', () => {
     await evaluate(`document.fonts.ready`)
     const list = '[data-calendar] ul[aria-label="Events for Today"]'
     await evaluate(`document.querySelector('${list}').scrollIntoView({block:'start'})`)
+    // Keep the first and last card's keyboard outline outside the vertical bounds.
+    expect(
+      await evaluate(
+        `getComputedStyle(document.querySelector('${list}').parentElement.parentElement.parentElement).overflow`
+      )
+    ).toBe('clip visible')
     const position = async () => (await rect(list)).x
     const origin = await position()
     const drag = async (dx: number, dy = 0) => {
