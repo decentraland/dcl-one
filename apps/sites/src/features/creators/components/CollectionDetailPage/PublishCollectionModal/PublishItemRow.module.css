@@ -10,8 +10,9 @@
 .row {
   display: grid;
   align-items: center;
-  gap: 12px;
-  padding: 12px;
+  gap: 16px;
+  /* 14px inside the 2px border lines the columns up with the header's 16px. */
+  padding: 12px 14px;
   border: 2px solid transparent;
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-transparencies-black-40);
