@@ -43,3 +43,27 @@ describe('when the SearchField has a value', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
   });
 });
+
+describe('when the SearchField is pressed outside its input', () => {
+  it('should focus the input and not let the press take the focus away', () => {
+    const { container } = render(
+      <SearchField
+        value=""
+        onChange={vi.fn()}
+      />,
+    );
+    const notCancelled = fireEvent.mouseDown(container.querySelector('svg')!);
+    expect(notCancelled).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  });
+
+  it('should leave a press on the input to the browser, which places the cursor', () => {
+    render(
+      <SearchField
+        value="mesh"
+        onChange={vi.fn()}
+      />,
+    );
+    expect(fireEvent.mouseDown(screen.getByRole('textbox'))).toBe(true);
+  });
+});

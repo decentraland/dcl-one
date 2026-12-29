@@ -14,6 +14,11 @@
   user-select: none;
 }
 
+/* A full list never squeezes the header: only the rows give way, below. */
+.menu > * {
+  flex: none;
+}
+
 /* The rows scroll under the header. The scrollbar takes a 6px lane of its own, 4px from the rows
    and 4px from the panel's edge, so it never covers a row. */
 .items {

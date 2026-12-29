@@ -3,6 +3,8 @@ import type React from 'react';
 export type MenuProps = React.HTMLAttributes<HTMLDivElement> & {
   /** Stays above the rows while they scroll, such as a SearchField. */
   header?: React.ReactNode;
+  /** For the rows' own container, such as a `listbox` role that must not own the header. */
+  itemsProps?: React.HTMLAttributes<HTMLDivElement>;
 };
 
 export type MenuItemProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> & {

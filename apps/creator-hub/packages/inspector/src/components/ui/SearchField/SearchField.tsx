@@ -23,9 +23,18 @@ const SearchField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
     inputRef.current?.focus();
   }, [onChange]);
 
+  // A press on the icon, the padding or the clear button keeps the focus in the input, so typing
+  // goes on and a popup that closes on blur stays open.
+  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target === inputRef.current) return;
+    e.preventDefault();
+    inputRef.current?.focus();
+  }, []);
+
   return (
     <div
       className={cx(styles.root, className)}
+      onMouseDown={handleMouseDown}
       onClick={onClick}
     >
       <GeneralSearch
@@ -51,8 +60,6 @@ const SearchField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
           type="button"
           className={styles.clear}
           aria-label="Clear search"
-          // Keeps the focus in the input, so a popup that closes on blur stays open.
-          onMouseDown={e => e.preventDefault()}
           onClick={handleClear}
         >
           <GeneralClose

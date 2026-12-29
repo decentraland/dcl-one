@@ -1,8 +1,6 @@
-import React, { useCallback, useMemo } from 'react';
-import { VscSearch as SearchIcon } from 'react-icons/vsc';
+import React, { useCallback, useMemo, useRef } from 'react';
 import { IoAlertCircleOutline as AlertIcon } from 'react-icons/io5';
 import { cx } from '../../../../lib/utils/cx';
-import { TextField } from '../../TextField';
 import { InfoTooltip } from '../../InfoTooltip';
 import { Menu, MenuItem } from '../../Menu';
 import { SearchField } from '../../SearchField';
@@ -34,13 +32,13 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     multiple,
     options,
     searchable,
-    menu,
     selectedValue,
     isField,
     className,
     style,
     scope,
     id,
+    'aria-label': ariaLabel,
     activeIndex,
     activeSource,
     search,
@@ -68,13 +66,6 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
         : isOptionSelected((selectedValue as OptionProp)?.value, option.value);
     },
     [selectedValue, multiple],
-  );
-
-  const handleSearchChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      onSearchChange(e.target.value);
-    },
-    [onSearchChange],
   );
 
   const handleSearchClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -108,6 +99,22 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     [selectedValue, multiple, onChange],
   );
 
+  // The browser also sends hover events when typing or scrolling moves the rows under a pointer at
+  // rest. Those must not take the current row from the keyboard, so only a new position counts.
+  const pointerPosition = useRef<{ x: number; y: number } | null>(null);
+  const hasPointerMoved = useCallback((e: React.MouseEvent) => {
+    const last = pointerPosition.current;
+    pointerPosition.current = { x: e.clientX, y: e.clientY };
+    return !last || last.x !== e.clientX || last.y !== e.clientY;
+  }, []);
+
+  const handleMouseLeave = useCallback(
+    (e: React.MouseEvent) => {
+      if (hasPointerMoved(e)) onActiveChange(-1);
+    },
+    [hasPointerMoved, onActiveChange],
+  );
+
   const renderEmptyMessage = useCallback(() => {
     if (options.length > 0 && filteredOptions.length === 0) {
       return 'There are no results for this search.';
@@ -128,9 +135,13 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
 
   const renderOption = useCallback(
     (index: number, optionProps: OptionProp) => {
-      const onMouseEnter = isNavigable(optionProps) ? () => onActiveChange(index) : undefined;
+      const onHover = isNavigable(optionProps)
+        ? (e: React.MouseEvent) => {
+            if (hasPointerMoved(e)) onActiveChange(index);
+          }
+        : undefined;
       const onClick = optionProps.onClick ?? handleSelectOption;
-      if (menu) {
+      if (searchable) {
         if (optionProps.header) {
           return (
             <MenuItem
@@ -140,7 +151,7 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
             />
           );
         }
-        const selected = isSelected(optionProps);
+        const selected = !!isSelected(optionProps);
         return (
           <MenuItem
             key={index}
@@ -154,7 +165,8 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
             trailing={renderMenuTrailing(optionProps)}
             active={index === activeIndex}
             disabled={optionProps.disabled}
-            onMouseEnter={onMouseEnter}
+            onMouseEnter={onHover}
+            onMouseMove={onHover}
             onClick={e => onClick(e, optionProps)}
           />
         );
@@ -165,7 +177,8 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
           {...optionProps}
           id={optionId(id, index)}
           active={index === activeIndex}
-          onMouseEnter={onMouseEnter}
+          onMouseEnter={onHover}
+          onMouseMove={onHover}
           onClick={onClick}
           selected={isSelected(optionProps)}
           isField={isField}
@@ -173,7 +186,17 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
         />
       );
     },
-    [id, activeIndex, minWidth, isField, menu, isSelected, handleSelectOption, onActiveChange],
+    [
+      id,
+      activeIndex,
+      minWidth,
+      isField,
+      searchable,
+      isSelected,
+      handleSelectOption,
+      onActiveChange,
+      hasPointerMoved,
+    ],
   );
 
   const renderOptions = () =>
@@ -190,20 +213,18 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
       ),
     );
 
-  if (menu) {
+  if (searchable) {
     return (
       <Menu
         ref={ref}
-        id={id}
-        role="listbox"
-        aria-multiselectable={multiple || undefined}
         className={cx('OptionListMenu', className)}
         style={style}
         data-dropdown-scope={scope}
         data-active-source={activeSource}
-        onMouseLeave={() => onActiveChange(-1)}
+        onMouseMove={hasPointerMoved}
+        onMouseLeave={handleMouseLeave}
         header={
-          searchable && options.length > 0 ? (
+          options.length > 0 ? (
             <SearchField
               value={search}
               onChange={onSearchChange}
@@ -213,6 +234,12 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
             />
           ) : null
         }
+        itemsProps={{
+          id,
+          role: 'listbox',
+          'aria-label': ariaLabel,
+          'aria-multiselectable': multiple || undefined,
+        }}
       >
         {filteredOptions.length > 0 ? (
           renderOptions()
@@ -231,25 +258,15 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
       ref={ref}
       id={id}
       role="listbox"
+      aria-label={ariaLabel}
       aria-multiselectable={multiple || undefined}
-      className={cx('OptionList', className, { searchable })}
+      className={cx('OptionList', className)}
       style={style}
       data-dropdown-scope={scope}
       data-active-source={activeSource}
-      onMouseLeave={() => onActiveChange(-1)}
+      onMouseMove={hasPointerMoved}
+      onMouseLeave={handleMouseLeave}
     >
-      {searchable && options.length > 0 ? (
-        <TextField
-          className="OptionListSearch"
-          placeholder="Search"
-          leftIcon={<SearchIcon />}
-          onChange={handleSearchChange}
-          onClick={handleSearchClick}
-          autoSelect
-          autoFocus
-          {...searchInputProps}
-        />
-      ) : null}
       {filteredOptions.length > 0 ? (
         renderOptions()
       ) : (

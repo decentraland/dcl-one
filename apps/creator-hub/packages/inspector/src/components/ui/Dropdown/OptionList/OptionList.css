@@ -17,30 +17,6 @@
   box-shadow: 0px 3px 5px -1px rgba(0, 0, 0, 0.4);
 }
 
-.OptionList.searchable {
-  gap: unset;
-  /* The sticky search field's height (its paddings and a dense input), so an option scrolled
-     into view stops below the field, not under it. */
-  scroll-padding-top: 36px;
-}
-
-/* The search field stays in view while the options scroll under it. It sticks to the list's top
-   edge, over the list's own padding, so no option shows above it. */
-.OptionList.searchable > .OptionListSearch.Text.Field {
-  position: sticky;
-  top: calc(-1 * var(--uid-space-1));
-  z-index: 1;
-  margin-top: calc(-1 * var(--uid-space-1));
-  padding: var(--uid-space-1) 7px 6px 7px;
-  background: var(--ui-designer-control-bg);
-}
-
-.OptionList.searchable
-  > .OptionListSearch.Text.Field
-  > .InputContainer:not(.hovered):not(.focused) {
-  border-color: var(--base-12);
-}
-
 .OptionList > .OptionListEmpty.OptionContainer > .OptionContent > .Option {
   text-wrap: pretty;
 }

@@ -39,7 +39,6 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     label,
     options,
     searchable,
-    menu,
     value,
     multiple,
     trigger,
@@ -177,6 +176,8 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (disabled) return;
+      // An Enter, arrow or Escape that an input method is using to compose text is not for the list.
+      if (e.nativeEvent.isComposing) return;
       const fromList = !!optionListRef.current?.contains(e.target as Node);
       if (e.target !== e.currentTarget && !fromList) return;
 
@@ -228,6 +229,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     document.getElementById(optionId(listId, activeIndex))?.scrollIntoView({ block: 'nearest' });
   }, [showOptions, activeIndex, listId]);
 
+  const ariaLabel = props['aria-label'] ?? (typeof label === 'string' ? label : undefined);
   const activeId = showOptions && activeIndex >= 0 ? optionId(listId, activeIndex) : undefined;
 
   const searchInputProps = useMemo<SearchInputProps>(
@@ -340,7 +342,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
         aria-haspopup="listbox"
         aria-controls={showOptions && !searchFocused ? listId : undefined}
         aria-activedescendant={searchFocused ? undefined : activeId}
-        aria-label={props['aria-label'] ?? (typeof label === 'string' ? label : undefined)}
+        aria-label={ariaLabel}
       >
         {isField ? renderPlaceholder() : trigger}
         {showOptions
@@ -348,6 +350,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
               <OptionList
                 ref={optionListRef}
                 id={listId}
+                aria-label={ariaLabel}
                 activeIndex={activeIndex}
                 activeSource={activeSource}
                 search={search}
@@ -366,7 +369,6 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
                 }}
                 options={options}
                 searchable={searchable}
-                menu={menu}
                 selectedValue={selectedValue}
                 multiple={multiple}
                 onChange={onChange}

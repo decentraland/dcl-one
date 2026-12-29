@@ -8,9 +8,8 @@ export interface Props {
   options: Option[];
   empty?: string;
   multiple?: boolean;
-  searchable?: boolean;
   /** Draws the list as the design system's menu panel, with its search bar. */
-  menu?: boolean;
+  searchable?: boolean;
   selectedValue?: Option | Option[];
   minWidth?: number;
   isField?: boolean;
@@ -20,6 +19,8 @@ export interface Props {
   scope?: string;
   /** Listbox id; each option's id derives from it. */
   id: string;
+  /** Listbox accessible name. */
+  'aria-label'?: string;
   /** Index into `options` of the active option, or -1. */
   activeIndex: number;
   /** Whether the keyboard or the pointer last set the active option. */

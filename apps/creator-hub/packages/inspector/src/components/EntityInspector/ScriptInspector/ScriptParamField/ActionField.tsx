@@ -68,7 +68,6 @@ const ActionField: React.FC<WithSdkProps & Props> = ({ sdk, label, value, disabl
           options={availableActions}
           value={value.action}
           searchable
-          menu
           onChange={handleActionChange}
         />
       </div>

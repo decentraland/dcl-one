@@ -127,7 +127,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           value={lookAtValue}
           {...lookAtEntityProps}
           searchable
-          menu
         />
       </Block>
     </Container>

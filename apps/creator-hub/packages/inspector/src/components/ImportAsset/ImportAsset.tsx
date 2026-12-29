@@ -249,7 +249,6 @@ const FieldMode: React.FC<
             options={dropdownOptions}
             value={currentValueStr}
             searchable
-            menu
             onChange={handleDropdownChange}
           />
 

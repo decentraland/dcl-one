@@ -1,14 +1,9 @@
 import React from 'react';
 import { GeneralCheck } from '@dcl/one-ui';
 import { cx } from '../../../lib/utils/cx';
+import { showFullTextWhenCut } from '../utils';
 import type { MenuItemProps } from './types';
 import styles from './Menu.module.css';
-
-// Only a label cut off by its box gets a hover tooltip with its full text.
-function showFullTextWhenCut(e: React.MouseEvent<HTMLElement>) {
-  const el = e.currentTarget;
-  el.title = el.scrollWidth > el.clientWidth ? (el.textContent ?? '') : '';
-}
 
 /** One row of a Menu, at the design system's 26px size. */
 const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((props, ref) => {
@@ -71,6 +66,7 @@ const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((props, ref) =>
       {icon ? <span className={styles.icon}>{icon}</span> : null}
       <span
         className={styles.label}
+        data-menu-label
         onMouseEnter={showFullTextWhenCut}
       >
         {label}

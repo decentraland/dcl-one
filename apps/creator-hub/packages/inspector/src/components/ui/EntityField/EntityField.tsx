@@ -115,7 +115,6 @@ const EntityField: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
       disabled={disabled}
       error={error}
       searchable={true}
-      menu
       onChange={onChange}
     />
   );

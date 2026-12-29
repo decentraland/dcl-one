@@ -8,7 +8,7 @@ import styles from './Menu.module.css';
  * scrollbar in its own lane beside the rows.
  */
 const Menu = React.forwardRef<HTMLDivElement, MenuProps>((props, ref) => {
-  const { header, className, children, ...rest } = props;
+  const { header, itemsProps, className, children, ...rest } = props;
   return (
     <div
       ref={ref}
@@ -16,7 +16,12 @@ const Menu = React.forwardRef<HTMLDivElement, MenuProps>((props, ref) => {
       {...rest}
     >
       {header}
-      <div className={styles.items}>{children}</div>
+      <div
+        {...itemsProps}
+        className={cx(styles.items, itemsProps?.className)}
+      >
+        {children}
+      </div>
     </div>
   );
 });

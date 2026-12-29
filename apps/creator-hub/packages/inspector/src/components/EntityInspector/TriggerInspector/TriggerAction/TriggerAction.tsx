@@ -100,7 +100,6 @@ const TriggerActionContainer: React.FC<WithSdkProps & Props> = ({ sdk, ...props 
                 options={actions}
                 value={action.name}
                 searchable
-                menu
                 onChange={e => handleChangeAction(e, idx)}
               />
             </div>

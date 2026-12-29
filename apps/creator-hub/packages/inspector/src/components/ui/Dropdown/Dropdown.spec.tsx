@@ -403,7 +403,7 @@ describe('when the pointer enters an option label', () => {
   });
 });
 
-describe('when the list is drawn as a menu', () => {
+describe('when a searchable list is drawn as a menu', () => {
   const menuOptions = [
     { header: 'Shapes' },
     { value: 'a', label: 'Alpha' },
@@ -412,7 +412,7 @@ describe('when the list is drawn as a menu', () => {
   ];
 
   function openMenu() {
-    const rendered = renderDropdown({ menu: true, searchable: true, options: menuOptions });
+    const rendered = renderDropdown({ searchable: true, options: menuOptions });
     fireEvent.click(rendered.trigger);
     return { ...rendered, search: screen.getByPlaceholderText('Search') };
   }
@@ -454,6 +454,93 @@ describe('when the list is drawn as a menu', () => {
     expect(screen.getByRole('listbox')).toBeTruthy();
   });
 
+  // The browser reports a hover, at the same position, when the rows move under a resting pointer.
+  describe('and the pointer rests on the list while the keyboard is used', () => {
+    const at = { clientX: 40, clientY: 120 };
+
+    function typeWithPointerAtRest() {
+      const rendered = openMenu();
+      fireEvent.mouseEnter(screen.getByRole('option', { name: 'Gamma' }), at);
+      expect(activeOption(rendered.search)?.textContent).toBe('Gamma');
+      fireEvent.change(rendered.search, { target: { value: 'a' } });
+      return rendered;
+    }
+
+    it('should keep the first match active when another row comes under the pointer', () => {
+      const { search, onChange } = typeWithPointerAtRest();
+      fireEvent.mouseEnter(screen.getByRole('option', { name: 'Gamma' }), at);
+      expect(activeOption(search)?.textContent).toBe('Alpha');
+      fireEvent.keyDown(search, { key: 'Enter' });
+      expect(onChange.mock.calls[0][0].target.value).toBe('a');
+    });
+
+    it('should keep the first match active when the list shrinks away from the pointer', () => {
+      const { search } = typeWithPointerAtRest();
+      fireEvent.mouseLeave(document.querySelector('.OptionListMenu')!, at);
+      expect(activeOption(search)?.textContent).toBe('Alpha');
+    });
+
+    it('should remember where the pointer rests on the search bar too', () => {
+      const { search } = openMenu();
+      fireEvent.mouseMove(search, at);
+      fireEvent.change(search, { target: { value: 'a' } });
+      fireEvent.mouseEnter(screen.getByRole('option', { name: 'Gamma' }), at);
+      expect(activeOption(search)?.textContent).toBe('Alpha');
+    });
+
+    it('should follow the pointer again once it moves, within the same row too', () => {
+      const { search } = typeWithPointerAtRest();
+      const gamma = screen.getByRole('option', { name: 'Gamma' });
+      fireEvent.mouseEnter(gamma, at);
+      fireEvent.mouseMove(gamma, { clientX: 41, clientY: 120 });
+      expect(activeOption(search)?.textContent).toBe('Gamma');
+      fireEvent.mouseLeave(document.querySelector('.OptionListMenu')!, {
+        clientX: 41,
+        clientY: 900,
+      });
+      expect(activeOption(search)).toBeNull();
+    });
+  });
+
+  it('should name the listbox and keep the search field and its clear button out of it', () => {
+    const { search } = openMenu();
+    fireEvent.change(search, { target: { value: 'a' } });
+    const listbox = screen.getByRole('listbox', { name: 'Shape' });
+    expect(search.getAttribute('aria-controls')).toBe(listbox.id);
+    expect(listbox.contains(search)).toBe(false);
+    expect(listbox.contains(screen.getByRole('button', { name: 'Clear search' }))).toBe(false);
+    expect(within(listbox).getAllByRole('option')).toHaveLength(3);
+  });
+
+  it('should leave an Enter that confirms composed text to the input method', () => {
+    const { trigger, search, onChange } = openMenu();
+    fireEvent.change(search, { target: { value: 'gam' } });
+
+    const notCancelled = fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+
+    expect(notCancelled).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(onChange.mock.calls[0][0].target.value).toBe('c');
+  });
+
+  it('should say whether each option of a multiple list is selected', () => {
+    const { trigger } = renderDropdown({ searchable: true, multiple: true, value: ['c'] });
+    fireEvent.click(trigger);
+    const listbox = screen.getByRole('listbox');
+    expect(listbox.getAttribute('aria-multiselectable')).toBe('true');
+    const options = within(listbox).getAllByRole('option');
+    expect(options.map(option => option.getAttribute('aria-selected'))).toEqual([
+      'false',
+      'false',
+      'true',
+    ]);
+    // Each row has the check's slot, empty or not, so the labels line up.
+    expect(options.map(option => option.children.length)).toEqual([2, 2, 2]);
+  });
+
   it('should say when nothing matches the search', () => {
     const { search } = openMenu();
     fireEvent.change(search, { target: { value: 'zzz' } });
@@ -462,7 +549,7 @@ describe('when the list is drawn as a menu', () => {
 
   it("should show an option's secondary text after its label", () => {
     const { trigger } = renderDropdown({
-      menu: true,
+      searchable: true,
       options: [{ value: 'a', label: 'Alpha', secondaryText: 'alpha.ts' }],
     });
     fireEvent.click(trigger);
