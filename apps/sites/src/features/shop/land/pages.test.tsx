@@ -1127,6 +1127,21 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(screen.getByRole("button", { name: "List for rent" })).toBeDisabled();
   });
 
+  it("asks one nobody knows how it signed in to sign in again while the wallet here isn't its own, with nothing of a wallet", async () => {
+    const signIn = vi.fn();
+    render(
+      <ShopHarness session="web3" account={OWNER} provider={fakeWallet({ account: TENANT, chainId: 137 })} host={{ web3Usable: false, onSignIn: signIn }} path={`/shop/token/${NET.land}/${parcelResult().nft.tokenId}/manage`} route={route}>
+        <ManageAsset client={stubClient({ "GET /shop-api/v1/nfts": nfts([parcelResult()]) })} loadTiles={tiles} timing={timing} />
+      </ShopHarness>,
+    );
+    const note = await screen.findByRole("note");
+    expect(note).toHaveTextContent(/^Sign in again to continue\.Sign in$/);
+    expect(document.body).not.toHaveTextContent(/wallet/i);
+    expect(screen.getByRole("button", { name: "List for rent" })).toBeDisabled();
+    fireEvent.click(within(note).getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
   it("lists the LAND for rent: approval check, form, confirmation, signed post", async () => {
     const wallet = fakeWallet({
       account: OWNER,

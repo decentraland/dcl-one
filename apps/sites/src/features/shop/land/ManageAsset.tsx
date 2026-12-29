@@ -112,7 +112,9 @@ export default function ManageAsset(props: ManageAssetProps) {
   // The node refuses to sell or rent out a reported token; taking a listing down, claiming it back and transferring it stay.
   const reported = useReportedToken(asset.data?.nft ?? null);
   const now = (props.now ?? Date.now)();
-  const canTransact = !!wallet.provider && !!wallet.signer;
+  // Nobody recorded how it signed in, and the wallet here isn't its own: it may be an email account.
+  const signsInAgain = wallet.signInUnknown && wallet.walletAccount !== wallet.account;
+  const canTransact = !!wallet.provider && !!wallet.signer && !signsInAgain;
   const byEmailAccount = wallet.session.kind === "web2";
   // A dialog goes with its wallet, and doesn't come back by itself: a new one wouldn't know what that one sent.
   useEffect(() => {
@@ -301,6 +303,20 @@ export default function ManageAsset(props: ManageAssetProps) {
       ) : byEmailAccount ? (
         <Alert tone="info" role="note">
           Managing this {assetWord.toLowerCase()} isn&apos;t available from this account right now.
+        </Alert>
+      ) : signsInAgain ? (
+        <Alert
+          tone="warning"
+          role="note"
+          actions={
+            wallet.host?.onSignIn ? (
+              <Button size="sm" onClick={() => wallet.host?.onSignIn?.()}>
+                Sign in
+              </Button>
+            ) : undefined
+          }
+        >
+          Sign in again to continue.
         </Alert>
       ) : !canTransact ? (
         <Alert

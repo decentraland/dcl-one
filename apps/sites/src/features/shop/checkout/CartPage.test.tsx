@@ -2921,6 +2921,16 @@ describe("the cart page", () => {
     expect(demo.relay.posts).toHaveLength(0);
   });
 
+  it("asks one nobody knows how it signed in to sign in again, and says nothing of the wallet here, which isn't its own", async () => {
+    const signIn = vi.fn();
+    renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], walletAccount: BOOK.reseller }, (d) => void Object.assign(d.host, { web3Usable: false, onSignIn: signIn }));
+    await screen.findByText("Sign in again to continue");
+    expect(drawn("Sign in again to continue")).toEqual(["warning", "alert"]);
+    expect(document.body).not.toHaveTextContent(/your wallet|this wallet/i);
+    fireEvent.click(within(screen.getByText("Sign in again to continue").closest<HTMLElement>("[role=alert]")!).getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
   it("confirming over a group left authorizing cancels its reserved credit before authorizing a new one", async () => {
     const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], checkout: seeded("authorizing", ["0xold"]) });
     await clickWhenEnabled(confirmButton);
