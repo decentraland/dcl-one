@@ -1,16 +1,16 @@
 // "Assign to avatar", after a NAME is bought: the account's avatar takes the NAME, in place of the purchase's last screen.
 // Its session publishes the profile (data/lib/catalyst/assign-name.ts): nothing is asked of a wallet and nothing is paid.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
-import { ShopNameCardArt } from "@dcl/one-ui";
+import { Alert, ShopNameCardArt } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { nameLabel } from "./offer";
 import { getIdentity } from "@/data/lib/auth/session";
 import { assignName, claimedName, type AssignNameResult } from "@/data/lib/catalyst/assign-name";
 import { activeProfileQuery } from "@/data/lib/profile/active-profile";
 import { profileKeys } from "@/data/lib/profile/queries";
-import { DialogButton, DialogCtas, DialogShell, ErrorBody, LoadingBody, PendingBody, ProcessingBody } from "../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogShell, LoadingBody, PendingBody, ProcessingBody } from "../checkout/components/CheckoutDialog";
 
 const TITLE = "Assign to avatar";
 
@@ -32,15 +32,19 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
   const queries = useQueryClient();
   const profile = useQuery(activeProfileQuery(account));
   const [phase, setPhase] = useState<Phase>({ kind: "confirm" });
+  // One send per press, whatever is drawn between two of them.
+  const sending = useRef(false);
   const row = profile.data;
   const current = row?.metadata.avatars[0].name?.trim();
 
   const assign = async () => {
-    if (!row || phase.kind === "saving") return;
+    if (!row || sending.current) return;
+    sending.current = true;
     setPhase({ kind: "saving" });
     const identity = getIdentity();
     const result = identity ? await assignName(identity, account, name, row.id).catch(() => "failed" as const) : "session";
     if (result === "assigned") void queries.invalidateQueries({ queryKey: profileKeys.profile(account) });
+    sending.current = false;
     setPhase({ kind: "ended", result });
   };
   // Back to the question, over the profile as it is now.
@@ -55,6 +59,8 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
       <ShopNameCardArt name={name} size="regular" />
     </div>
   );
+  // Whatever became of the change, the purchase stands.
+  const owned = `${name} is already yours.`;
   const saving = "Changing your avatar's name…";
   const assigned = `Your avatar's name is now ${name}.`;
   const body = (): ReactNode => {
@@ -71,20 +77,37 @@ function AssignNameDialog({ name, account, onBack, onClose }: { name: string; ac
       );
     if (phase.kind === "ended" && phase.result === "unconfirmed")
       return (
-        <PendingBody testId="assign-name-unconfirmed" text="We couldn't confirm the change. It may already be done: check your avatar's name in a few minutes.">
+        <DialogBody testId="assign-name-unconfirmed">
+          <Alert tone="warning" title="We couldn't confirm the change.">
+            It may already be done: check your avatar&apos;s name in a few minutes. {owned}
+          </Alert>
           <DialogCtas>
             <DialogButton variant="primary" onClick={onClose}>
               Close
             </DialogButton>
           </DialogCtas>
-        </PendingBody>
+        </DialogBody>
       );
     if (phase.kind === "confirm" && profile.isFetching) return <LoadingBody />;
     const problem = phase.kind === "ended" ? (phase.result as keyof typeof PROBLEM) : !row ? "unread" : null;
     if (problem) {
       const [headline, message] = PROBLEM[problem];
       const signIn = problem === "session" ? wallet.host?.onSignIn : undefined;
-      return <ErrorBody headline={headline} message={message} onClose={onBack} onRetry={signIn ? () => signIn() : again} retryLabel={signIn ? "Sign in" : undefined} />;
+      return (
+        <DialogBody testId="assign-name-failed">
+          <Alert tone="error" title={headline}>
+            {message} {owned}
+          </Alert>
+          <DialogCtas>
+            <DialogButton variant="secondary" onClick={onBack}>
+              Cancel
+            </DialogButton>
+            <DialogButton variant="primary" onClick={signIn ? () => signIn() : again}>
+              {signIn ? "Sign in" : "Try again"}
+            </DialogButton>
+          </DialogCtas>
+        </DialogBody>
+      );
     }
     return (
       <PendingBody

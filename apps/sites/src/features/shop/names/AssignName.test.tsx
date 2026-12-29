@@ -3,7 +3,7 @@
 import "../test-setup";
 import type { ComponentProps } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AssignNameResult } from "@/data/lib/catalyst/assign-name";
@@ -90,7 +90,7 @@ describe("the Assign to avatar button", () => {
     did.read.mockRejectedValue(new Error("offline"));
     show();
     await press("Assign to avatar");
-    expect(await screen.findByRole("alert")).toHaveTextContent(/^We couldn't load your avatar\.$/);
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't load your avatar. Nacho is already yours.");
     did.read.mockResolvedValue(profile());
     await press("Try again");
     expect(await screen.findByText(/will change/)).toBeInTheDocument();
@@ -121,14 +121,23 @@ describe("the Assign to avatar dialog", () => {
     expect(await screen.findByTestId("assign-name-done")).toBeInTheDocument();
   });
 
-  it.each<[AssignNameResult, string]>([
-    ["changed", "Your avatar changed while you were here. Check the name and try again."],
-    ["not-ready", "Your NAME isn't ready to use yet. Try again in a few minutes."],
-    ["worn", "Your avatar is wearing an item you no longer own. Change it in your backpack, then try again."],
-    ["failed", "We couldn't change your avatar's name."],
-  ])("says why it ended %s, and asks again over the avatar as it is now", async (result, text) => {
+  it("never mentions a wallet", async () => {
+    for (const result of ["changed", "not-ready", "worn", "failed", "session", "unconfirmed"] as const) {
+      await assign(result);
+      await screen.findByTestId(result === "unconfirmed" ? "assign-name-unconfirmed" : "assign-name-failed");
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(/wallet|sign(ature|ing)\b/i);
+      cleanup();
+    }
+  });
+
+  it.each<[AssignNameResult, string, string]>([
+    ["changed", "Your avatar changed while you were here.", "Check the name and try again."],
+    ["not-ready", "Your NAME isn't ready to use yet.", "Try again in a few minutes."],
+    ["worn", "Your avatar is wearing an item you no longer own.", "Change it in your backpack, then try again."],
+    ["failed", "We couldn't change your avatar's name.", ""],
+  ])("says why it ended %s, and asks again over the avatar as it is now", async (result, title, text) => {
     await assign(result);
-    expect((await screen.findByRole("alert")).textContent?.trim()).toBe(text);
+    expect(await screen.findByRole("alert")).toHaveTextContent(`${title}${text} Nacho is already yours.`);
     did.read.mockResolvedValue(profile({ name: "Bea#1234" }, "p2"));
     await press("Try again");
     expect(await screen.findByText(/will change/)).toHaveTextContent("from Bea#1234 to Nacho.");
@@ -143,7 +152,7 @@ describe("the Assign to avatar dialog", () => {
     show();
     await press("Assign to avatar");
     await press("Assign");
-    expect((await screen.findByRole("alert")).textContent?.trim()).toBe("Sign in again with the account that bought this NAME.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again with the account that bought this NAME. Nacho is already yours.");
     expect(did.assign).not.toHaveBeenCalled();
     await press("Sign in");
     expect(onSignIn).toHaveBeenCalledOnce();
@@ -151,7 +160,7 @@ describe("the Assign to avatar dialog", () => {
 
   it("never offers to repeat a change that may have been made", async () => {
     await assign("unconfirmed");
-    expect(await screen.findByTestId("assign-name-unconfirmed")).toHaveTextContent("We couldn't confirm the change. It may already be done: check your avatar's name in a few minutes.");
+    expect(await screen.findByTestId("assign-name-unconfirmed")).toHaveTextContent("We couldn't confirm the change.It may already be done: check your avatar's name in a few minutes. Nacho is already yours.");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(onClose).toHaveBeenCalledOnce();
