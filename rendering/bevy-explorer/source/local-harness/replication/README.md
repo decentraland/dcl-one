@@ -273,7 +273,9 @@ stopped early; a run whose player stopped moving early while the recording ran o
 motion it has (only the window's length is compared); corrections and band changes a minute count
 standing time too, so a longer stand dilutes them; and outside the pauses a freeze of several seconds
 in a minority of runs passes where the reference has holes of its own (a hole over 0.3 s counts once,
-however long, and the number of holds is not compared).
+however long, and the number of holds is not compared). Nor is a speed ripple that repeats with the states
+(every 0.1 s, or a whole fraction of it): it cancels in the velocity change and the jumps, which are read
+over 0.1 s. M3 of the self-replica table's `--perception` shows it, from a recording or a live pair.
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:
@@ -353,7 +355,7 @@ run.
 
 When each client records its own player and the other player as it draws it, in the self replica's
 format with the wall clock (`wz`, `wallAtZero`) and the wallets (`wallet`, `peer`, `ghost.wallet`)
-that `self-replica-table.py --help` lists, the table measures A as B draws it. Its tests split a self
+that `replication_metrics.py --help` lists, the table measures A as B draws it. Its tests split a self
 replica's recording into such a pair. `replication_metrics.py` reads the same two files from a dir.
 
 ```sh
