@@ -494,7 +494,7 @@ pub(super) async fn mirrored_thumbnail(
                     }
                     hash_bytes_v1(&bytes)
                 };
-                if detect_image_format(&bytes).is_none() {
+                if crate::shared::image_type::image_type(&bytes).is_none() {
                     tracing::debug!(world = %name, thumbnail = %key, "{url} is not an image");
                     return Ok(None);
                 }

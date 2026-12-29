@@ -156,7 +156,7 @@ export async function fetchAuthIdentity(baseUrl: string, id: string, verifier: s
   const url = new URL(baseUrl);
   const path = url.pathname.replace(/\/+$/, '');
   const relayHost = /^auth-api\.decentraland\.(org|zone|today)$/.test(url.hostname) && !path;
-  const oneGateway = url.hostname === 'dcl.dev' && path === '/auth-api';
+  const oneGateway = ['dcl.dev', 'dcl2.dev'].includes(url.hostname) && path === '/auth-api';
   if (
     url.protocol !== 'https:' ||
     url.port ||

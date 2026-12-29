@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { magicApiKey } from "@/data/lib/auth/magic-config";
-import { magicClient } from "@/data/lib/auth/magic-session";
+import { magicAccountState, magicClient } from "@/data/lib/auth/magic-session";
 import { getIdentity } from "@/data/lib/auth/session";
 import { signRequest } from "@/data/lib/auth/signer";
 
@@ -53,9 +53,11 @@ export function useMagicAccountDeletion({ address, onDeleted }: { address: strin
         throw new Error(copy.signInAgain);
       }
       const magic = await magicClient(magicApiKey());
-      if (!(await magic.user.isLoggedIn())) {
-        throw new Error(copy.magicSignIn);
-      }
+      // Its token authorizes the deletion: asked only while Magic is plainly logged in as this account (`magicAccountState`).
+      // Logged in as another, it would be that account's token, which the relay refuses as a mismatch, so it is said here.
+      const state = await magicAccountState(magic, address);
+      if (state === "another") throw new Error(copy.walletMismatch);
+      if (state !== "current") throw new Error(copy.magicSignIn);
       const didToken = await magic.user.getIdToken({ lifespan: 120 });
       const url = "/auth-api/accounts";
       const { headers } = await signRequest(identity, "DELETE", url, { didToken });

@@ -7,10 +7,6 @@
     "primitives": 0,
     "tokens": 38
   },
-  "apps/sites/src/features/account/CreditsSettings.module.css": {
-    "primitives": 0,
-    "tokens": 14
-  },
   "apps/sites/src/features/account/DeleteAccount.module.css": {
     "primitives": 0,
     "tokens": 11
@@ -431,10 +427,6 @@
     "primitives": 0,
     "tokens": 5
   },
-  "apps/sites/src/features/shop/checkout/components/checkoutgroups.css": {
-    "primitives": 0,
-    "tokens": 7
-  },
   "apps/sites/src/features/shop/detail/itemdetail.css": {
     "primitives": 0,
     "tokens": 5
@@ -469,7 +461,7 @@
   },
   "apps/sites/src/features/shop/land/land.css": {
     "primitives": 0,
-    "tokens": 54
+    "tokens": 52
   },
   "apps/sites/src/features/shop/market/frames/assetactionlayout.css": {
     "primitives": 0,

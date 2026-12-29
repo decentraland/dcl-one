@@ -30,13 +30,14 @@
 //!   the row so a change to it is a new generation), behind the same gate
 //!   ([`gate_fallback`], [`map_offers_sql`]), and marks them with the
 //!   generation and the next clock, floor and publication transitions
-//!   ([`map_marks_sql`]).
+//!   ([`MAP_MARKS`]).
 
 use chrono::NaiveDateTime;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::chain_walk::{MAX_CLOCK_SKEW, READY_WINDOW};
+use super::moderation::{Position, shown};
 use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA, LandNetwork};
 
 /// The version of the decision the offers are built by: a reader of
@@ -62,6 +63,24 @@ pub(super) fn land_network() -> LandNetwork {
         LAND_SEPOLIA
     } else {
         LAND_MAINNET
+    }
+}
+
+/// A new listing can put the map on the live path before the offers refresh
+/// runs. Wake only for the registries it reads, including during a stalled refresh.
+pub(super) fn hint_map_trade<'a>(
+    pool: &PgPool,
+    chain: i64,
+    mut contracts: impl Iterator<Item = &'a str>,
+) {
+    let land = land_network();
+    if chain == super::catalog::served_chains().0
+        && contracts.any(|address| {
+            address.eq_ignore_ascii_case(land.land_registry)
+                || address.eq_ignore_ascii_case(land.estate_registry)
+        })
+    {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
     }
 }
 
@@ -332,7 +351,8 @@ pub(super) fn map_offers_sql(land: LandNetwork, now_p: &str, since_p: &str) -> S
          SELECT l.trade_id::text AS id, l.token_address::text AS contract_address_sent, \
                 l.token_id::text AS token_id, l.owner::text AS signer, l.amount::text AS price, l.map_usd AS usd, \
                 (EXTRACT(EPOCH FROM l.created_at) * 1000)::bigint AS created_at_ms \
-         FROM shop.land_listing l WHERE l.kind = 'v3' AND l.map_mana AND {served}",
+         FROM {offers} l WHERE l.kind = 'v3' AND l.map_mana AND {served}",
+        offers = shown(Position::LandListing),
         publication = publication_ctes_sql(land, now_p),
         served = served_v3_sql(now_p, since_p),
     )
@@ -355,24 +375,24 @@ pub(super) fn map_offers_sql(land: LandNetwork, now_p: &str, since_p: &str) -> S
 ///
 /// Each minimum is one seek of its partial index
 /// (`land_listing_map_*_idx`). With no state row it is NULL.
-pub(super) fn map_marks_sql(now_p: &str, since_p: &str) -> String {
-    format!(
-        "(SELECT concat_ws('.', 'L', s.generation, s.base_generation, \
-            coalesce((SELECT min(l.expires_at) FROM shop.land_listing l \
-                      WHERE l.kind = 'v3' AND l.map_mana AND l.expires_at > {now_p})::text, '-'), \
-            coalesce((SELECT min(l.effective_since) FROM shop.land_listing l \
-                      WHERE l.kind = 'v3' AND l.map_mana AND l.effective_since > {now_p})::text, '-'), \
-            CASE WHEN {since_p}::timestamp IS NULL THEN 'all' \
-                 ELSE coalesce((SELECT min(l.mirrored_at) FROM shop.land_listing l \
-                                WHERE l.kind = 'v3' AND l.map_mana AND l.mirrored_from IS NOT NULL \
-                                  AND l.mirrored_at >= {since_p}::timestamp)::text, '-') END, \
+pub(super) const MAP_MARKS: &str = "(SELECT concat_ws('.', 'L', s.generation, s.base_generation, \
+            coalesce(b.expires::text, '-'), coalesce(b.starts::text, '-'), \
+            CASE WHEN $4::timestamp IS NULL THEN 'all' ELSE coalesce(b.mirrored::text, '-') END, \
             coalesce((SELECT min(l.verdict_block) FROM shop.land_listing l \
                       WHERE l.kind = 'v3' AND l.map_mana \
                         AND l.verdict_block > (SELECT max(c.folded_block) FROM land_listing_trade_cursor c))::text, '-'), \
             EXISTS (SELECT 1 FROM land_listing_fresh)) \
-          FROM shop.land_listing_state s WHERE s.network = 'ethereum')"
-    )
-}
+          FROM shop.land_listing_state s CROSS JOIN map_boundaries b WHERE s.network = 'ethereum')";
+
+/// Read each indexed minimum once for both the digest and the next check.
+pub(super) const MAP_BOUNDARIES: &str = "map_boundaries AS MATERIALIZED (SELECT \
+        (SELECT min(l.expires_at) FROM shop.land_listing l \
+            WHERE l.kind = 'v3' AND l.map_mana AND l.expires_at > $1) AS expires, \
+        (SELECT min(l.effective_since) FROM shop.land_listing l \
+            WHERE l.kind = 'v3' AND l.map_mana AND l.effective_since > $1) AS starts, \
+        (SELECT min(l.mirrored_at) FROM shop.land_listing l \
+            WHERE l.kind = 'v3' AND l.map_mana AND l.mirrored_from IS NOT NULL \
+              AND l.mirrored_at >= $4::timestamp) AS mirrored)";
 
 /// The CTE items of a gated read at the bound clock `now_p` (a timestamp),
 /// `now_ms_p` (its milliseconds) and trades floor `since_p`, ending with
@@ -403,14 +423,14 @@ pub(super) fn qualified_ctes_sql(
          land_listing_v3 AS MATERIALIZED ( \
            SELECT DISTINCT ON (l.token_address, l.token_id) l.token_address, l.token_id, l.category, l.estate_size, \
                   l.distance_to_plaza, l.adjacent_to_road, l.minted_at, l.amount, l.created_at \
-           FROM shop.land_listing l \
+           FROM {offers} l \
            WHERE l.kind = 'v3' AND {served} \
            ORDER BY l.token_address, l.token_id, {latest}), \
          land_listing_legacy AS MATERIALIZED ( \
            SELECT l.token_address, l.token_id, l.category, l.estate_size, l.distance_to_plaza, l.adjacent_to_road, \
                   l.minted_at, l.order_id, l.marketplace_address, l.legacy_price, l.legacy_expires_at, l.legacy_created_at, \
                   l.legacy_updated_at \
-           FROM shop.land_listing l WHERE l.kind = 'legacy' AND l.legacy_expires_at > {now_ms_p}), \
+           FROM {offers} l WHERE l.kind = 'legacy' AND l.legacy_expires_at > {now_ms_p}), \
          land_listing_qualified AS MATERIALIZED ( \
            SELECT 'ethereum'::text AS network, k.token_address AS contract_address, k.token_id, k.category, k.estate_size, \
                   k.distance_to_plaza::int AS distance_to_plaza, k.adjacent_to_road, k.minted_at AS created_at, \
@@ -425,6 +445,7 @@ pub(super) fn qualified_ctes_sql(
            LEFT JOIN land_listing_legacy lo ON lo.token_address = k.token_address AND lo.token_id = k.token_id \
            LEFT JOIN land_listing_v3 v ON v.token_address = k.token_address AND v.token_id = k.token_id)",
         publication = publication_ctes_sql(land, now_p),
+        offers = shown(Position::LandListing),
         served = served_v3_sql(now_p, since_p),
     )
 }
@@ -565,7 +586,11 @@ pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
     let cutoff = chrono::DateTime::from_timestamp_millis(now)
         .unwrap_or_default()
         .naive_utc();
-    refresh_at(&mut *conn, cutoff, AfterStaging::Publish).await
+    let result = refresh_at(&mut *conn, cutoff, AfterStaging::Publish).await?;
+    if matches!(result, Refreshed::Built { .. } | Refreshed::Cleared) {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
+    Ok(result)
 }
 
 /// How often the refresh job runs: as often as the legs drain whose copies

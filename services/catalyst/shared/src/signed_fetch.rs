@@ -24,7 +24,11 @@
 //! the route. A request a scene
 //! runtime signed on a visiting player's behalf (`{"signer":
 //! "decentraland-kernel-scene"}`) is refused rather than served as that player,
-//! as upstream decentraland-gatsby does on every authed route.
+//! as upstream decentraland-gatsby does on every authed route. A request an
+//! explorer signed as a comms handshake ([`carries_handshake_intent`]) is
+//! refused the same way under every profile: the explorer signs one for the
+//! endpoint a realm names, and none of this module's routes mints a comms
+//! credential.
 //!
 //! EIP-1654 (contract wallet) links verify through the [`Eip1654Validator`]
 //! the caller passes; with `None` they fail closed and the optional path reads
@@ -52,7 +56,8 @@ use crate::auth::{AuthChain, AuthError, MAX_AUTH_CHAIN_LINKS};
 pub use crate::auth::signed_fetch::{
     AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER, AUTH_TIMESTAMP_HEADER, ORIGINAL_PATH_HEADER,
     SCENE_SIGNER, SIGNED_FETCH_WINDOW_SECS, SignedPath, build_legacy_payload, build_payload_v6,
-    candidate_paths, field_is_canonical, header_str, is_refused_signer, names_scene_signer,
+    candidate_paths, carries_handshake_intent, field_is_canonical, header_str, is_refused_signer,
+    names_scene_signer,
 };
 
 /// dcl-crypto-middleware-rs's default expiration: a signature older than
@@ -106,7 +111,8 @@ impl SignedFetchError {
     }
 
     /// Whether the chain was refused for its metadata before any signature
-    /// check: a scene-signed request where the route refuses one, or a legacy
+    /// check: a scene-signed request where the route refuses one, a comms
+    /// handshake, or a legacy
     /// payload whose `signer` key is not canonical. Routes that answer these
     /// differently from an authentication failure ask here instead of
     /// matching the detail text.
@@ -412,8 +418,9 @@ pub async fn require_signer_at(
 }
 
 /// Stage order matches upstream `verify()`: chain extraction, timestamp,
-/// expiration, metadata, scene gate, signature (6.x first, then the legacy
-/// one as `profile` allows) over the [`candidate_paths`] of `path`.
+/// expiration, metadata, the scene and comms-handshake gates, signature (6.x
+/// first, then the legacy one as `profile` allows) over the
+/// [`candidate_paths`] of `path`.
 pub async fn require_signer_with(
     headers: &HeaderMap,
     method: &str,
@@ -492,7 +499,7 @@ pub async fn require_signer_with(
         }
         SceneSignerRule::Allowed => false,
     };
-    if scene {
+    if scene || carries_handshake_intent(metadata_raw) {
         return Err(SignedFetchError::MalformedChain {
             detail: format!(
                 "invalid metadata content: \"{}\"",
@@ -752,6 +759,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_comms_handshake_is_refused_and_reads_as_anonymous() {
+        for metadata in [
+            r#"{"intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer","isGuest":false,"origin":"https://realm.example"}"#,
+            r#"{"Intent":"dcl:explorer:comms-handshake","signer":"dcl:explorer"}"#,
+            r#"{"INTENT":" DCL:Explorer:Comms-Handshake","signer":"dcl:explorer"}"#,
+        ] {
+            for v6 in [true, false] {
+                let headers = signed_headers("post", PATH, metadata, v6).await;
+                for profile in [
+                    VerificationProfile::node(PayloadPolicy::V6ThenLegacy),
+                    VerificationProfile::builder(),
+                    VerificationProfile::camera_reel_read(),
+                    VerificationProfile::camera_reel_write(),
+                ] {
+                    let err = require_signer_with(
+                        &headers,
+                        "post",
+                        &SignedPath::local(PATH),
+                        &profile,
+                        None,
+                    )
+                    .await
+                    .expect_err("a comms handshake must not be served here");
+                    assert_eq!(err.http_status_and_message().0, 400, "v6={v6}: {err}");
+                    assert!(err.is_metadata_refusal(), "v6={v6}: {err}");
+                }
+                assert!(
+                    optional_signer(&headers, "post", PATH, PayloadPolicy::V6ThenLegacy, None)
+                        .await
+                        .is_none()
+                );
+            }
+        }
+        // The same wallet's ordinary request to the same route still verifies.
+        let headers = signed_headers("post", PATH, r#"{"signer":"dcl:explorer"}"#, true).await;
+        require_signer(&headers, "post", PATH, PayloadPolicy::V6ThenLegacy, None)
+            .await
+            .expect("an ordinary request verifies");
     }
 
     #[tokio::test]

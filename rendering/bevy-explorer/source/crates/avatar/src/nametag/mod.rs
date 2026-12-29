@@ -29,7 +29,8 @@ use common::{
     feature_flags::{FeatureFlags, FlagsSource},
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        AppConfig, AttachPoints, CameraView, MicState, PrimaryCamera, PrimaryPlayerRes, PrimaryUser,
+        AppConfig, AttachPoints, AudioSettings, CameraView, MicState, PrimaryCamera,
+        PrimaryPlayerRes, PrimaryUser,
     },
     text::{capped, one_line},
     util::AsH160,
@@ -903,15 +904,15 @@ fn despawn_unplated_tag(
 
 /// The voice badge of a player: bars while they speak, a hushed mark instead when the local
 /// user muted their nearby voice, and dots on the local user while their microphone is open.
-/// A scene that turns nearby voice off silences nearby speakers, so they show none; a call's
-/// speakers still do.
+/// Nearby voice that is off, by a scene or by the player's Hear others, silences nearby
+/// speakers, so they show none; a call's speakers still do.
 fn voice_badge(
     speaking: Option<Speaking>,
     muted: bool,
     local_mic_open: bool,
-    nearby_blocked: bool,
+    nearby_off: bool,
 ) -> Voice {
-    match speaking.filter(|speaking| speaking.in_call || !nearby_blocked) {
+    match speaking.filter(|speaking| speaking.in_call || !nearby_off) {
         Some(Speaking { in_call: false }) if muted => Voice::Hushed,
         Some(_) => Voice::Speaking,
         None if local_mic_open => Voice::Idle,
@@ -921,6 +922,7 @@ fn voice_badge(
 
 fn resolve_voice(
     mic: Res<MicState>,
+    audio: Res<AudioSettings>,
     mutes: Res<NearbyMutes>,
     mut players: Query<(
         &mut NametagVoice,
@@ -934,7 +936,7 @@ fn resolve_voice(
             speaking.copied(),
             foreign.is_some_and(|player| mutes.is_muted(player.address)),
             is_local && mic.enabled,
-            mic.scene_blocked(),
+            mic.nearby_off(&audio),
         );
         voice.set_if_neq(NametagVoice(badge));
     }

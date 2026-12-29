@@ -91,7 +91,7 @@ describe('when a profile tab is loading', () => {
     )
     expect(screen.getByRole('status').textContent).toBe('\u00a0Loading communities')
     const grid = container.querySelector('ul[aria-hidden="true"]') as HTMLElement
-    expect(grid.querySelectorAll('[aria-busy="true"]')).toHaveLength(5)
+    expect(grid.querySelectorAll('[aria-busy="true"]')).toHaveLength(6)
   })
 
   it('draws no community skeleton once the read failed', () => {
@@ -226,7 +226,9 @@ describe('when the Overview, Places and Photos load', () => {
     )
     expect(container.querySelectorAll('ul[aria-hidden="true"] [aria-busy="true"]')).toHaveLength(5)
     expect(screen.getByRole('status').textContent).toBe('\u00a0Loading places')
-    expect(screen.getAllByRole('progressbar', { hidden: true, name: 'Loading' })).toHaveLength(5)
+    expect(
+      screen.getAllByRole('progressbar', { hidden: true, name: 'Loading places' })
+    ).toHaveLength(5)
   })
 
   it('draws photo frames, not item cards, for a loading gallery', () => {

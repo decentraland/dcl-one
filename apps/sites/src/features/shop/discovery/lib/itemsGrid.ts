@@ -12,6 +12,8 @@ export {
   itemsFilterDefaults,
   itemsGrid,
   itemsQuery,
+  networkFor,
+  networkRequestedIn,
   type EmoteFilterState,
   type ItemsFilterState,
   type ItemsGridScope,

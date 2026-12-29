@@ -808,6 +808,13 @@ mod tests {
         async fn community_members(&self, _: CommunityId) -> Result<Vec<Address>, sqlx::Error> {
             Ok(vec![])
         }
+        async fn community_role(
+            &self,
+            c: CommunityId,
+            wallet: &Address,
+        ) -> Result<String, sqlx::Error> {
+            self.stub.community_role(c, wallet).await
+        }
         async fn private_messages_privacy(&self, a: &Address) -> Result<String, sqlx::Error> {
             self.stub.private_messages_privacy(a).await
         }

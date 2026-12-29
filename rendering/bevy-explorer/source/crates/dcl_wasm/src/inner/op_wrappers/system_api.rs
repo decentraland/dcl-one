@@ -246,6 +246,11 @@ pub async fn op_get_satellite_view(state: &WorkerContext) -> Result<JsValue, Was
 }
 
 #[wasm_bindgen]
+pub async fn op_get_realm_kind(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_realm_kind(state.rc()).await)
+}
+
+#[wasm_bindgen]
 pub fn op_set_lobby_stage(state: &WorkerContext, stage: JsValue) -> Result<(), WasmError> {
     // map_err rather than serde_parse!'s unwrap: a malformed stage throws in JS, as on Deno.
     let stage = serde_wasm_bindgen::from_value(stage)
@@ -805,6 +810,26 @@ pub async fn op_read_texture_optimization_stream(
 ) -> Result<JsValue, WasmError> {
     // json_compatible: a closed stream must end as null, not undefined, for the scene's loop
     dcl_js::system_api::op_read_texture_optimization_stream(state.rc(), rid)
+        .await
+        .map(|v| {
+            v.serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+                .unwrap()
+        })
+        .map_err(WasmError::from)
+}
+
+#[wasm_bindgen]
+pub async fn op_get_performance_issue_stream(state: &WorkerContext) -> u32 {
+    dcl_js::system_api::op_get_performance_issue_stream(state.rc()).await
+}
+
+#[wasm_bindgen]
+pub async fn op_read_performance_issue_stream(
+    state: &WorkerContext,
+    rid: u32,
+) -> Result<JsValue, WasmError> {
+    // json_compatible: a closed stream must end as null, not undefined, for the scene's loop
+    dcl_js::system_api::op_read_performance_issue_stream(state.rc(), rid)
         .await
         .map(|v| {
             v.serialize(&serde_wasm_bindgen::Serializer::json_compatible())

@@ -236,6 +236,14 @@ class Comparison(unittest.TestCase):
             for suffix in suffixes:
                 self.assertIn(f"{prefix}/{suffix}", driven)
 
+    def test_realm_provider_has_probes_and_both_hot_scenes_requests(self):
+        requests = [(path, headers.get("Origin")) for _, method, path, headers in psd.HTTP_SURFACES
+                    if method == "GET"]
+        for probe in ("live", "ready", "startup"):
+            self.assertIn((f"/realm-provider-ea/health/{probe}", None), requests)
+        for origin in (None, "https://example.com"):
+            self.assertIn(("/realm-provider-ea/hot-scenes", origin), requests)
+
     def test_every_route_of_the_presence_routers_is_driven(self):
         driven = {path.split("?")[0] for _, _, path, _ in psd.HTTP_SURFACES}
         for router, mounts in (("services/catalyst/src/presence/mod.rs", ("/presence",)),

@@ -271,10 +271,10 @@ export function PaymentStep({
               {t('publish_collection_modal.payment_step.items_count', { count: items.length })}
             </span>
             <span data-testid="publish-summary-fee-per-item">
-              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.perItem.credits)}</CurrencyAmount> : '—'}
+              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.perItem.credits, intl.locale)}</CurrencyAmount> : '—'}
             </span>
             <span className={publishModal.summaryTotal} data-testid="publish-summary-total">
-              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.total.credits)}</CurrencyAmount> : '—'}
+              {fee ? <CurrencyAmount currency="credits">{formatCredits(fee.total.credits, intl.locale)}</CurrencyAmount> : '—'}
             </span>
           </div>
         </div>
@@ -298,12 +298,12 @@ export function PaymentStep({
                 <PaymentMethodCard
                   key={method}
                   method={method}
-                  price={method === 'credits' ? formatCredits(fee.total.credits) : formatMana(fee.total.manaWei)}
-                  balance={method === 'credits' ? formatCredits(balances.credits) : formatMana(balances.manaWei)}
+                  price={method === 'credits' ? formatCredits(fee.total.credits, intl.locale) : formatMana(fee.total.manaWei, intl.locale)}
+                  balance={method === 'credits' ? formatCredits(balances.credits, intl.locale) : formatMana(balances.manaWei, intl.locale)}
                   note={
                     method === 'mana'
                       ? t('publish_collection_modal.payment_step.rate', {
-                          mana: formatMana(fee.manaPerCredit)
+                          mana: formatMana(fee.manaPerCredit, intl.locale)
                         })
                       : undefined
                   }

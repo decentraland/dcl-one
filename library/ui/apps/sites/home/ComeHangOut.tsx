@@ -2,6 +2,7 @@ import { useId, type ReactNode } from 'react'
 import background from '../assets/come_hang_out_background.webp'
 import {
   DownloadActions,
+  MobileDownloadCount,
   StoreBadge,
   type DownloadActionsProps,
   type StoreBadgeProps
@@ -12,7 +13,7 @@ type ComeHangOutProps = {
   title: string
   /** Decorative background supplied by the owning route. */
   background?: ReactNode
-  /** Desktop: the download actions. */
+  /** Desktop actions and the download count shared with phones. */
   actions?: DownloadActionsProps
   /** Phones: one store badge instead. */
   store?: StoreBadgeProps
@@ -42,6 +43,7 @@ function ComeHangOut({ title, background: decoration, actions, store }: ComeHang
         {store ? (
           <div className={styles.narrowOffer}>
             <StoreBadge {...store} appearance="source" />
+            <MobileDownloadCount downloads={actions?.downloads} />
           </div>
         ) : null}
       </div>

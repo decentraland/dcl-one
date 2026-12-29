@@ -1,5 +1,5 @@
 import type { PayloadAction } from '@reduxjs/toolkit';
-import { createSlice, isFulfilled, isPending } from '@reduxjs/toolkit';
+import { createSlice, isAnyOf, isFulfilled, isPending } from '@reduxjs/toolkit';
 
 import { isProjectError } from '/shared/types/projects';
 import { t } from '/@/modules/store/translation/utils';
@@ -13,7 +13,7 @@ import { actions as landActions } from '../land';
 import { actions as managementActions } from '../management';
 import { actions as placeAnalyticsActions } from '../placeAnalytics';
 import { actions as workspaceActions } from '../workspace';
-import { shouldNotifyUpdates } from '../workspace/utils';
+import { describeSdkUpdate, shouldNotifyUpdates } from '../workspace/utils';
 import { settleRequest } from '../requests';
 import {
   SUCCESS_DURATION_IN_MS,
@@ -128,6 +128,8 @@ const accountRequests = [
   ensActions.fetchENSList,
   landActions.fetchLandList,
   managementActions.fetchManagedProjectsFiltered,
+  managementActions.addToAccessList,
+  managementActions.removeFromAccessList,
 ] as const;
 
 // slice
@@ -339,11 +341,12 @@ export const slice = createSlice({
         // update_sdk RPC). Otherwise it lingers through install and past the success toast (#1474).
         state.notifications = state.notifications.filter($ => $.type !== 'new-dependency-version');
       })
-      .addCase(workspaceActions.updatePackages.fulfilled, (state, { meta }) => {
+      .addCase(workspaceActions.updatePackages.fulfilled, (state, { meta, payload }) => {
         state.notifications = state.notifications.filter($ => $.requestId !== 'updatePackages');
         state.notifications.push(
           createGenericNotification('success', t('snackbar.generic.dependencies_updated'), {
             requestId: 'updatePackages',
+            note: describeSdkUpdate(payload),
             duration: SUCCESS_DURATION_IN_MS,
             scene: meta.arg.path,
           }),
@@ -623,6 +626,31 @@ export const slice = createSlice({
           ),
         );
       })
+      .addMatcher(
+        isAnyOf(
+          managementActions.addToAccessList.rejected,
+          managementActions.removeFromAccessList.rejected,
+        ),
+        (state, action) => {
+          if (!settleRequest(state.accountRequestIds, action.meta.requestId)) return;
+          const refused = action.payload;
+          const text = refused
+            ? t('snackbar.generic.invites_refused', {
+                count: refused.invites.length,
+                invites:
+                  refused.invites.slice(0, 3).join(', ') + (refused.invites.length > 3 ? '…' : ''),
+                reason: refused.reason ? ` (${refused.reason})` : '',
+              })
+            : t('snackbar.generic.update_invites_failed');
+          state.notifications = state.notifications.filter($ => $.requestId !== 'updateInvites');
+          state.notifications.push(
+            createGenericNotification('error', text, {
+              duration: refused ? 15_000 : 5000,
+              requestId: 'updateInvites',
+            }),
+          );
+        },
+      )
       .addMatcher(isPending(...accountRequests), (state, action) => {
         state.accountRequestIds.push(action.meta.requestId);
       })

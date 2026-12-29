@@ -135,11 +135,13 @@ pub fn parse_filters(
                 RankingsSortBy::MostVolume
             }
         });
+    // An empty value is no filter, as upstream reads it.
+    let value = |key: &str| p.get_string(key, None).filter(|v| !v.is_empty());
     Ok(RankingsFilters {
         from,
         first: p.get_integer("first"),
-        rarity: p.get_string("rarity", None),
-        category: p.get_string("category", None),
+        rarity: value("rarity"),
+        category: value("category"),
         sort_by,
     })
 }

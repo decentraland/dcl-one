@@ -11,7 +11,7 @@ import { THIRDWEB_SESSION_KEY } from "@/data/lib/auth/thirdweb";
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
 import { COLLECTION_ABI, MANA_ABI } from "../lib/auth-relay-abis";
 import { forgetSubmissionOwners } from "../lib/auth-relayed-owner";
-import { readRelayedSubmission } from "../lib/auth-relayed-submissions";
+import { claimRelayedSubmission, readRelayedSubmission } from "../lib/auth-relayed-submissions";
 import { relayFollowTiming } from "../lib/auth-request-relay";
 import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
@@ -455,6 +455,62 @@ describe("a gift from the Explorer: a transfer on a collection", () => {
     factories = TRUE_WORD;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Confirm Gift for")).toBeTruthy();
+  });
+
+  it("redelivers the recorded wallet hash after a failed report and reload, without another send", async () => {
+    const wallet = browserWallet();
+    const request = { method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: COLLECTION, data: gift }] };
+    const failed = serve(request);
+    const fetchFirst = fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fetchFirst(input, init);
+      return String(input).endsWith("/outcome") ? new Response(null, { status: 503 }) : response;
+    });
+    open();
+    await approve("Approve in wallet");
+    await waitFor(() => expect(failed.some((c) => c.url.endsWith("/outcome"))).toBe(true));
+    cleanup();
+    forgetSubmissionOwners();
+    const calls = serve(request);
+    open();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    expect(wallet.mock.calls.filter(([{ method }]) => method === "eth_sendTransaction")).toHaveLength(1);
+  });
+
+  it("follows the wallet prompt across a remount and delivers its late hash only once", async () => {
+    const wallet = browserWallet();
+    let resolve!: (hash: string) => void;
+    const promise = new Promise<string>((done) => { resolve = done; });
+    const original = wallet.getMockImplementation()!;
+    wallet.mockImplementation(async (args) => args.method === "eth_sendTransaction" ? promise : original(args));
+    const calls = serve({ method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: COLLECTION, data: gift }] });
+    open();
+    await approve("Approve in wallet");
+    await waitFor(() => expect(wallet.mock.calls.some(([{ method }]) => method === "eth_sendTransaction")).toBe(true));
+    expect(readRelayedSubmission(REQUEST_ID)).not.toBeNull();
+    cleanup();
+    open();
+    expect(await screen.findByText(/Another tab is waiting for your wallet/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve in wallet" })).toBeNull();
+    resolve(TX_HASH);
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(calls.filter((c) => c.url.endsWith("/outcome")).map((c) => c.body)).toEqual([{ sender: ACCOUNT, result: TX_HASH }]);
+  });
+
+  it("reports an interrupted wallet send as unknown after reload without prompting again", async () => {
+    const wallet = browserWallet();
+    const calls = serve({ method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: COLLECTION, data: gift }] });
+    const claim = await claimRelayedSubmission(REQUEST_ID, ACCOUNT, Date.now() + 120_000);
+    if (typeof claim === "string") throw new Error(claim);
+    claim.release();
+    open();
+    expect(await screen.findByText(/Your wallet may have sent/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve in wallet" })).toBeNull();
+    expect(wallet).not.toHaveBeenCalled();
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({
+      sender: ACCOUNT, error: { message: expect.stringContaining("may still go through") }
+    }));
   });
 
   it("goes to the wallet, as before, when no factory deployed the contract", async () => {

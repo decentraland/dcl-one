@@ -4,7 +4,7 @@
 import { Button, InputExplorerNames } from '@dcl/one-ui'
 import { useState } from 'react'
 import { Modal, ModalActions, ModalTitle, openPopup } from '../../design'
-import { LINK_TITLE_MAX, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
+import { LINK_TITLE_MAX, LINK_URL_MAX, linkUrlToStore } from '@explorer-core/features/profile/profileFields'
 import dialog from '../../design/ExplorerDialog.module.css'
 import styles from './AddLinkModal.module.css'
 
@@ -16,13 +16,19 @@ export interface ProfileLink {
 function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; onClose: () => void }): React.JSX.Element {
   const [title, setTitle] = useState('')
   const [url, setUrl] = useState('')
-  const link = { title: title.trim(), url: url.trim() }
-  // The passport draws a link as a real anchor, so only an address that opens can be added.
-  const canAdd = link.title !== '' && isValidLinkUrl(link.url)
+  // The passport draws a link as a real anchor and the content service checks its form, so only an
+  // address that opens and can be stored is added.
+  const address = linkUrlToStore(url)
+  const refusal =
+    address == null ? 'Enter a full address that starts with http:// or https://'
+    : address.length > LINK_URL_MAX ? `This address is too long: the limit is ${LINK_URL_MAX.toLocaleString('en-US')} characters`
+    : null
+  const link = { title: title.trim(), url: address ?? '' }
+  const canAdd = link.title !== '' && refusal == null
   // Half an address is not wrong yet: the mark and its reason wait until the field is left, or Enter
   // asks for a link that cannot be added, and then stay until the address is one.
   const [urlLeft, setUrlLeft] = useState(false)
-  const urlRefused = urlLeft && link.url !== '' && !isValidLinkUrl(link.url)
+  const urlRefused = urlLeft && url.trim() !== '' && refusal != null
   // Enter in a field is this dialog's key, taken whether or not the link can be added yet, so nothing
   // behind the dialog acts on the same press.
   const addOnEnter = (e: React.KeyboardEvent): void => {
@@ -59,7 +65,7 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={addOnEnter}
             onBlur={() => setUrlLeft(true)}
-            error={urlRefused ? 'Enter a full address that starts with http:// or https://' : undefined}
+            error={urlRefused ? refusal : undefined}
             placeholder="Enter URL"
           />
         </div>

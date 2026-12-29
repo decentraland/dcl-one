@@ -1,6 +1,23 @@
 //! Rich-text tag scanning shared by every reader of user-authored text:
 //! Explore's description sanitizer builds on these primitives, and
 //! [`strip_all_markup`] is the plain-text rule for names and titles.
+//! [`escape_html`] is for text that goes into an HTML page or email.
+
+/// Escapes the five characters HTML reads, in `html-escaper`'s spellings.
+pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 /// Passes a strip runs to reach a fixed point before it fails closed.
 pub const MAX_SANITIZE_PASSES: usize = 5;
@@ -239,6 +256,15 @@ pub fn strip_all_markup_opt(text: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_text_keeps_no_character_html_reads() {
+        assert_eq!(
+            escape_html("<a href=\"x\">Tom & Ann's</a>"),
+            "&lt;a href=&quot;x&quot;&gt;Tom &amp; Ann&#39;s&lt;/a&gt;"
+        );
+        assert_eq!(escape_html("Café `=`"), "Café `=`");
+    }
 
     #[test]
     fn strip_all_markup_is_idempotent() {

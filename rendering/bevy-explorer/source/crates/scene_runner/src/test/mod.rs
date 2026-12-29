@@ -616,7 +616,7 @@ fn join(app: &mut App, context: Entity, address_byte: u8) -> (Entity, Entity, Sc
         .query::<(Entity, &ForeignPlayer)>()
         .iter(app.world())
         .find(|(_, player)| player.address == address)
-        .map(|(entity, player)| (entity, player.scene_id))
+        .map(|(entity, player)| (entity, player.scene_id.unwrap()))
         .unwrap();
     (transport, player, id)
 }

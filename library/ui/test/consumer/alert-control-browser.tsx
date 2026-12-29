@@ -6,6 +6,15 @@ const message = 'You need more ETH for the new fee.'
 const long =
   'You need more ETH for the new fee. Buy some and come back: the purchase waits for you here.'
 
+const twoButtons = (
+  <>
+    <Button size="sm" variant="secondary">
+      Back to cart
+    </Button>
+    <Button size="sm">Try again</Button>
+  </>
+)
+
 function Fixture() {
   return (
     <main
@@ -42,6 +51,34 @@ function Fixture() {
             {long}
           </Alert>
         </div>
+        {(['warning', 'error', 'info', 'success'] as const).map((tone) => (
+          <div key={tone} data-case={tone}>
+            <Alert tone={tone}>{message}</Alert>
+          </div>
+        ))}
+        <div data-case="actions-one-line">
+          <Alert tone="warning" actions={<Button size="sm">Try again</Button>}>
+            {message}
+          </Alert>
+        </div>
+      </div>
+      {/* The cart's column, with room for both buttons beside the message. */}
+      <div style={{ width: 'min(640px, 100%)' }} data-case="actions">
+        <Alert tone="warning" actions={twoButtons}>
+          {long}
+        </Alert>
+      </div>
+      {/* A narrow dialog, on a screen of any width. */}
+      <div style={{ width: 'min(340px, 100%)' }} data-case="actions-narrow">
+        <Alert tone="warning" actions={twoButtons}>
+          {long}
+        </Alert>
+      </div>
+      {/* The notice a purchase ends on, with buttons. */}
+      <div style={{ width: 'min(640px, 100%)' }} data-case="actions-lg">
+        <Alert tone="warning" size="lg" actions={twoButtons}>
+          {long}
+        </Alert>
       </div>
     </main>
   )

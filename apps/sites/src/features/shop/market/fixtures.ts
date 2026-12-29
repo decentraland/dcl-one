@@ -83,7 +83,7 @@ export function nftRow(opts: {
           network,
           chainId,
           issuedId: "12",
-          tradeId: opts.onSale.tradeId ?? `trade-${opts.tokenId}`,
+          tradeId: opts.onSale.tradeId === undefined ? `trade-${opts.tokenId}` : opts.onSale.tradeId,
         }
       : null,
     rental: null,

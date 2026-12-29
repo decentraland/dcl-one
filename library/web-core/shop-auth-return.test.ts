@@ -13,10 +13,17 @@ describe("an existing sign-in return intent", () => {
   });
 
   it("discards an expired checkout or unsafe item path", () => {
-    sessionStorage.setItem(key, '{"type":"cart-checkout","at":1000}');
+    sessionStorage.setItem(key, '{"type":"cart-checkout","cart":"a x1","at":1000}');
     expect(takeResumeIntent("cart-checkout", 901_001)).toBeNull();
     sessionStorage.setItem(key, '{"type":"item-buy","path":"//external.example","at":1000}');
     expect(takeResumeIntent("item-buy", 1000)).toBeNull();
+  });
+
+  it("resumes a checkout with the cart it was pressed on, and discards one that doesn't say", () => {
+    stashResumeIntent({ type: "cart-checkout", cart: "a x1" }, 1000);
+    expect(takeResumeIntent("cart-checkout", 1000)).toEqual({ type: "cart-checkout", cart: "a x1" });
+    sessionStorage.setItem(key, '{"type":"cart-checkout","at":1000}');
+    expect(takeResumeIntent("cart-checkout", 1000)).toBeNull();
   });
 
   describe("when a stored path hides a second slash behind a tab or newline", () => {

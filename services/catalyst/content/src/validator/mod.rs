@@ -71,9 +71,11 @@ pub use error::{ValidationError, ValidationResponse, ValidatorError};
 pub use helpers::{is_relative_thumbnail_path, navmap_thumbnail_error};
 pub use metadata_schema::validate_scene_metadata;
 pub use rules::{ContentValidator, ExternalCalls};
+pub use scene_parcels::validate_scene_parcels_match_pointers;
 pub use spring_bones::validate_spring_bones_metadata;
 pub use synced::{SyncedContent, validate_synced};
 pub use types::{Deployment, Entity, EntityType};
+pub use urn::parse_urn;
 
 /// The validator's configuration, under the old environment names.
 #[derive(Clone, Default)]
