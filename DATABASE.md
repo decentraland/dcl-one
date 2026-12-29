@@ -13339,11 +13339,13 @@ The reader counts all qualifying items before pagination and fetches
 complete legacy listing values for the page keys. The `recently_sold`
 rank uses the item's sale time.
 
-All v2 catalogue pages sorted by `newest` use the later of the first
-off-chain mint listing and the item's first listing. Ties, including items
-without either date, use `shop.items.created_at` descending, then contract,
-item ID and network ascending. The candidate and final sorts use the same
-keys so a page boundary preserves that order. The on-sale ranking carries
+For v2 `newest` searches with an item ID list, the order in that list
+takes priority. The next sort key, or the first key for other `newest`
+requests, is the later of the first off-chain mint listing and the item's
+first listing. Ties, including items without either date, use
+`shop.items.created_at` descending, then contract, item ID and network ascending.
+The candidate and final sorts use the same keys so a page boundary
+preserves that order. The on-sale ranking carries
 the creation time from the item row it already reads.
 
 **Legacy listings from the Account listing rows.** On mainnet, while the

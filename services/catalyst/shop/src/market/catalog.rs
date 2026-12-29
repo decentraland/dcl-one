@@ -5024,6 +5024,7 @@ mod tests {
         for (scope, sale, sort, v2, expected) in [
             (&eth, None, "newest", true, "7654321"),
             (&eth, Some(false), "newest", true, "76543"),
+            (&both, Some(false), "newest", true, "76543"),
             (&eth, Some(true), "newest", true, "21"),
             (&both, Some(true), "newest", true, "21"),
             (&eth, None, "suggested", true, "7561234"),
@@ -5049,19 +5050,17 @@ mod tests {
                 "v2={v2}, {sort}, sale={sale:?}, nets={:?}",
                 scope.nets
             );
-            if sale == Some(true) {
-                for (offset, item) in (0_i64..).zip(&page) {
-                    let one = CatalogFilters {
-                        first: Some(1),
-                        skip: Some(offset),
-                        ..f.clone()
-                    };
-                    let (rows, count) = fetch_page(&state, &mut read, &one, v2, Some(scope))
-                        .await
-                        .unwrap();
-                    assert_eq!(count, total);
-                    assert_eq!(rows.as_slice(), std::slice::from_ref(item));
-                }
+            for (offset, item) in (0_i64..).zip(&page) {
+                let one = CatalogFilters {
+                    first: Some(1),
+                    skip: Some(offset),
+                    ..f.clone()
+                };
+                let (rows, count) = fetch_page(&state, &mut read, &one, v2, Some(scope))
+                    .await
+                    .unwrap();
+                assert_eq!(count, total);
+                assert_eq!(rows.as_slice(), std::slice::from_ref(item));
             }
         }
         drop(read);
