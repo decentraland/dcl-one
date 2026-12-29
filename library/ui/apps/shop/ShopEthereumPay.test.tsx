@@ -305,7 +305,7 @@ describe('ShopEthereumReview', () => {
     expect(box).not.toHaveTextContent('After this purchase')
     expect(box).toHaveTextContent('Authorize MANA: lets the Marketplace spend the 120 MANA.')
     expect(box).toHaveTextContent('Buy: the LAND comes to your account.')
-    expect(box).toHaveTextContent('confirming here sends both from your email account.')
+    expect(box).toHaveTextContent('Confirming here sends both from your email account.')
     expect(box).not.toHaveTextContent('≈')
   })
 
@@ -351,7 +351,7 @@ describe('ShopEthereumReview', () => {
     const onConfirm = vi.fn()
     render(review({ steps: ['buy'], item: { name: 'Cap', kind: 'Wearable' }, onConfirm }))
     expect(screen.queryByRole('list')).toBeNull()
-    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('confirming here sends it from your email account.')
+    expect(screen.getByTestId('ethereum-review')).toHaveTextContent('Confirming here sends it from your email account.')
     fireEvent.click(screen.getByRole('button', { name: 'Buy' }))
     expect(onConfirm).toHaveBeenCalledOnce()
   })
@@ -758,6 +758,18 @@ describe('ShopEthereumSend', () => {
     expect(screen.getByTestId('name-card-art').textContent).toBe('nachoDCL.ETH')
   })
 
+  it.each([
+    [['buy'], 'up to 0.0038', 'it'],
+    [['approve', 'buy'], 'up to 0.0038 · Authorize MANA + Buy', 'both'],
+    [['approve', 'buy', 'take-record'], 'up to 0.0038 ETH', 'them']
+  ] as const)('should name the transactions of %j once, and say what confirming sends without naming a wallet', (steps, most, what) => {
+    render(<ShopEthereumReview item={{ name: 'nacho.dcl.eth', kind: 'NAME' }} spender="the Marketplace" price={MANA} fee={{ likely: micro(1200), max: micro(3800) }} steps={steps} onConfirm={noop} onClose={noop} />)
+    const review = screen.getByTestId('ethereum-review')
+    expect(screen.getByText(/^up to/).textContent).toBe(most)
+    expect(review).toHaveTextContent(`Confirming here sends ${what} from your email account.`)
+    expect(review.textContent).not.toMatch(/wallet/i)
+  })
+
   describe('when a used NAME was bought', () => {
     const bought = { kind: 'complete', item: { name: 'nacho.dcl.eth', kind: 'NAME' }, steps: [{ step: 'buy', state: 'confirmed' }] } as const
     const said = () => screen.getByTestId('ethereum-send').textContent
@@ -770,15 +782,17 @@ describe('ShopEthereumSend', () => {
     })
 
     it.each([
-      ['Take over ENS record', undefined, false],
-      ['Try again', { step: 'take-record', state: 'waiting' } as const, false],
-      ['Try again', { step: 'take-record', state: 'failed' } as const, true]
-    ])('should leave it to do while another account has it: %s', (label, recordStep, paid) => {
+      ['Take over ENS record', undefined, null],
+      ['Try again', { step: 'take-record', state: 'waiting' } as const, null],
+      ['Try again', { step: 'take-record', state: 'failed', fee: micro(200) } as const, 'ENS record not taken overfee spent · 0.0002 ETH']
+    ])('should leave it to do while another account has it: %s', (label, recordStep, spent) => {
       const onTakeRecord = vi.fn()
       render(<ShopEthereumSend state={bought} record="open" recordStep={recordStep} onTakeRecord={onTakeRecord} onMyItems={noop} onClose={noop} />)
       expect(said()).toContain('nacho.dcl.eth is yours.')
       expect(said()).toContain('Another account still decides where it points. Take over its ENS record to decide it yourself.')
-      expect(said()?.includes('On Ethereum the fee is paid even when a step fails.')).toBe(paid)
+      // Its own row says what a failed one cost: nothing repeats it.
+      if (spent) expect(said()).toContain(spent)
+      expect(said()).not.toContain('On Ethereum the fee is paid even when a step fails.')
       fireEvent.click(screen.getByRole('button', { name: label }))
       expect(onTakeRecord).toHaveBeenCalledOnce()
     })

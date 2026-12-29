@@ -1220,7 +1220,7 @@ export default function ItemDetail() {
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
                   {reportedNotice}
                   {ensRecord === "open" ? (
-                    <Alert tone="warning" control={<Button size="sm" variant="secondary" onClick={() => account && setTakingRecord({ account, byWallet: walletAccount })} data-testid="owner-take-record">Take over ENS record</Button>}>
+                    <Alert tone="warning" actions={<Button size="sm" variant="secondary" onClick={() => account && setTakingRecord({ account, byWallet: walletAccount })} data-testid="owner-take-record">Take over ENS record</Button>}>
                       Another account decides where this NAME points.
                     </Alert>
                   ) : null}

@@ -195,7 +195,7 @@ describe("when taking its record over didn't go through", () => {
     show({ review: null, send: FAILED });
     const { again } = mount({ confirmed: null, pressedWith: { current: null } });
     expect(screen.getByRole("dialog", { name: /Purchase complete!/ })).toBeInTheDocument();
-    expect(screenNow()).toHaveTextContent(/nacho\.dcl\.eth is yours\..*ENS record turned down.*Another account still decides.*On Ethereum the fee is paid even when a step fails\./);
+    expect(screenNow()).toHaveTextContent(/nacho\.dcl\.eth is yours\..*ENS record not taken over.*Another account still decides/);
     expect(check).toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(did.refresh).toHaveBeenCalledOnce();

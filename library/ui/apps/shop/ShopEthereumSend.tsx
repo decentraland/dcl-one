@@ -314,7 +314,7 @@ const THING = { purchase: 'your purchase', offer: 'the authorization', approval:
 
 const DONE = { approve: 'MANA authorized', buy: 'Bought', register: 'Registered', cancel: 'Offer cancelled', transfer: 'Transferred', record: 'ENS record handed over', unlist: 'Listing removed', allow: 'Marketplace authorized', 'allow-rentals': 'Rentals contract authorized', accept: 'Offer accepted', 'take-back': 'Claimed back', rent: 'Rented', 'take-record': 'ENS record taken over' } as const
 const DOING = { approve: 'Authorizing MANA', buy: 'Buying', register: 'Registering', cancel: 'Cancelling the offer', transfer: 'Transferring', record: 'Handing over its ENS record', unlist: 'Removing the listing', allow: 'Authorizing the marketplace', 'allow-rentals': 'Authorizing the Rentals contract', accept: 'Accepting the offer', 'take-back': 'Claiming it back', rent: 'Renting', 'take-record': 'Taking over its ENS record' } as const
-const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down', rent: 'Rental turned down', 'take-record': 'ENS record turned down' } as const
+const TURNED_DOWN = { approve: 'Authorization turned down', buy: 'Buy turned down', register: 'Registration turned down', cancel: 'Cancel turned down', transfer: 'Transfer turned down', record: 'ENS record turned down', unlist: 'Removal turned down', allow: 'Authorization turned down', 'allow-rentals': 'Authorization turned down', accept: 'Acceptance turned down', 'take-back': 'Claim turned down', rent: 'Rental turned down', 'take-record': 'ENS record not taken over' } as const
 
 function stepLabel(sent: ShopEthereumSentStep): string {
   const { step, state } = sent
@@ -852,7 +852,6 @@ function Body({
             {RECORD_STAYS.unread}
           </Alert>
         ) : null}
-        {recordStep?.state === 'failed' ? <p className={dialog.footnote}>{FEE_ANYWAY}</p> : null}
         {txUrl ? (
           <div className={dialog.action}>
             <ShopEthereumExplorer txUrl={txUrl} />
@@ -946,7 +945,7 @@ export function ShopEthereumSend({ state, onClose, returnFocusRef, onTakeRecord,
         : { actions: shopping }
   return (
     <Modal layout="titled" title={TITLE[body.purpose ?? 'purchase'][state.kind]} onClose={onClose} returnFocusRef={returnFocusRef} {...actions}>
-      <div className={dialog.column} data-testid="ethereum-send" data-state={state.kind}>
+      <div className={record && state.kind === 'complete' ? `${dialog.column} ${styles.fits}` : dialog.column} data-testid="ethereum-send" data-state={state.kind}>
         <Body state={state} onClose={onClose} {...body} />
       </div>
     </Modal>

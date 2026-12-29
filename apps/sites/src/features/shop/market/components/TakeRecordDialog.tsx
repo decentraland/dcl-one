@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { GeneralVerified, ShopEthereumNotice, type ShopEthereumItem, type ShopEthereumNameRecord } from "@dcl/one-ui";
+import { Alert, GeneralVerified, ShopEthereumNotice, type ShopEthereumItem, type ShopEthereumNameRecord } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
@@ -13,7 +13,7 @@ import { nameRegistrarOn } from "@shop/land/contracts";
 import { isEthereumChain } from "@shop/market/lib/sendIntent";
 import { chainLabel, type ChainId } from "@shop/model/chain";
 import { registrarAbi } from "@shop/names/name";
-import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
+import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogNote, DialogShell, ErrorBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useNameRecord } from "../../detail/lib/useNameRecord";
 import { useEthereumByEmail } from "../ethereum/capability";
 import type { EthereumPurchaseEnv } from "../ethereum/useEthereumPurchase";
@@ -53,12 +53,13 @@ function Shell({ item, busy = false, phase, status = "", title, onClose, childre
   );
 }
 
-function Review({ item, fee, ready, onConfirm, onClose, busy = false }: { item: ShopEthereumItem; fee: ReactNode; ready: boolean; onConfirm(): void; onClose(): void; busy?: boolean }) {
+/** `byWallet`: it is sent from a wallet, which shows the fee itself. */
+function Review({ item, fee, byWallet = false, ready, onConfirm, onClose, busy = false }: { item: ShopEthereumItem; fee?: ReactNode; byWallet?: boolean; ready: boolean; onConfirm(): void; onClose(): void; busy?: boolean }) {
   return (
     <Shell item={item} phase="review" busy={busy} onClose={onClose}>
       <DialogBody testId={`${TEST_ID}-confirm`}>
         {card(item)}
-        <DialogNote>You&apos;ll decide where the NAME points. It takes one transaction on Ethereum.</DialogNote>
+        <DialogNote>You&apos;ll decide where the NAME points. It takes one transaction on Ethereum{byWallet ? ", and your wallet pays the network fee" : ""}.</DialogNote>
         {fee}
         <DialogCtas stack>
           <DialogButton variant="secondary" onClick={onClose} disabled={busy}>
@@ -173,7 +174,7 @@ function TakeRecordByWallet({ token, item, account, onClose, wait }: DialogProps
       if (sent !== null || isTxPending(e)) return setPhase({ kind: "pending", txHash: sent ?? (e as { txHash: string }).txHash });
       if (e instanceof OutcomeUnknownError) return setPhase({ kind: "unknown" });
       const why = declined(e)
-        ? "You cancelled the request in your wallet."
+        ? "The request was cancelled."
         : e instanceof WalletAccountChangedError
           ? "Your wallet switched to another account, so nothing was sent. Switch back and try again."
           : noFundsForFee(e)
@@ -197,7 +198,11 @@ function TakeRecordByWallet({ token, item, account, onClose, wait }: DialogProps
     const text = phase.kind === "pending" ? `The transaction was sent, and ${network} hasn't confirmed it yet. Check it before you try again.` : "We couldn't tell whether the transaction went out. Check your wallet's activity before you try again.";
     return (
       <Shell item={item} phase={phase.kind} title={phase.kind === "pending" ? "Still confirming" : "Check your wallet"} status={text} onClose={onClose}>
-        <PendingBody testId={`${TEST_ID}-${phase.kind}`} text={text}>
+        <DialogBody testId={`${TEST_ID}-${phase.kind}`}>
+          {/* The dialog's own status says it aloud. */}
+          <Alert tone="warning" role="note">
+            {text}
+          </Alert>
           <DialogCtas stack>
             {url ? (
               <DialogLinkButton variant="secondary" href={url} target="_blank" rel="noreferrer">
@@ -208,7 +213,7 @@ function TakeRecordByWallet({ token, item, account, onClose, wait }: DialogProps
               Close
             </DialogButton>
           </DialogCtas>
-        </PendingBody>
+        </DialogBody>
       </Shell>
     );
   }
@@ -219,7 +224,7 @@ function TakeRecordByWallet({ token, item, account, onClose, wait }: DialogProps
       </Shell>
     );
   if (block) return <Blocked item={item} block={block} onClose={onClose} />;
-  return <Review item={item} fee={<DialogNote>{`Your wallet pays the network fee on ${network}.`}</DialogNote>} ready onConfirm={() => void confirm()} onClose={onClose} />;
+  return <Review item={item} byWallet ready onConfirm={() => void confirm()} onClose={onClose} />;
 }
 
 /** Who opened it. */

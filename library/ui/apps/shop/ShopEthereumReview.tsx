@@ -1,6 +1,6 @@
 // The confirmation of a purchase an account pays on Ethereum from its own address: the item, its price, the network fee
 // (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
-// Confirming here is what sends them: there is no wallet pop-up after it. On the web modal with its title bar, in the
+// Confirming here is what sends them: nothing else is asked after it. On the web modal with its title bar, in the
 // Buy MANA dialog's look.
 import { useState, type ReactNode, type RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
@@ -178,8 +178,9 @@ export function ShopEthereumReview({
                 {feeUsd ? <span className={styles.usd}>{feeUsd}</span> : null}
               </span>
               <span className={styles.valueNote}>
+                {/* Two are named beside it; more wouldn't fit on its line, and the list under it names them. */}
                 up to {formatEth(fee.max, 'up')}
-                {several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}
+                {steps.length > 2 ? ' ETH' : several ? ` · ${steps.map((step) => STEP_NAME[step]).join(' + ')}` : null}
               </span>
             </dd>
           </div>
@@ -226,7 +227,7 @@ export function ShopEthereumReview({
                 {action}
               </Button>
               <p className={dialog.footnote}>
-                No wallet pop-up: confirming here sends {steps.length === 2 ? 'both' : several ? 'them' : 'it'} from your email account.
+                Confirming here sends {steps.length === 2 ? 'both' : several ? 'them' : 'it'} from your email account.
               </p>
             </>
           )}

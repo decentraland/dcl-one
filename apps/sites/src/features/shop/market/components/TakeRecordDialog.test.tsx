@@ -62,7 +62,7 @@ beforeEach(() => {
 describe("from the owner's wallet", () => {
   it("should ask the registrar for it, for the owner itself, and say so once it is confirmed", async () => {
     const { wallet, onClose } = mount();
-    expect(screen.getByRole("dialog", { name: /Take over the ENS record of pepin\.dcl\.eth/ })).toHaveTextContent("You'll decide where the NAME points. It takes one transaction on Ethereum.");
+    expect(screen.getByRole("dialog", { name: /Take over the ENS record of pepin\.dcl\.eth/ })).toHaveTextContent("You'll decide where the NAME points. It takes one transaction on Ethereum, and your wallet pays the network fee.");
     await confirm();
     const done = await screen.findByTestId("shop-take-record-done");
     expect(done).toHaveTextContent("You now decide where pepin.dcl.eth points.");
@@ -78,7 +78,7 @@ describe("from the owner's wallet", () => {
     const { wallet } = mount();
     wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await confirm();
-    expect(await screen.findByRole("alert")).toHaveTextContent(`The ENS record wasn't taken over. ${ELSEWHERE} You cancelled the request in your wallet.`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(`The ENS record wasn't taken over. ${ELSEWHERE} The request was cancelled.`);
     expect(check).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await confirm();
