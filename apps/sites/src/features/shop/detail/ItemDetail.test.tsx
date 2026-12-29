@@ -996,6 +996,19 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(await screen.findByTestId("buy-resale")).not.toHaveAttribute("aria-disabled");
     });
 
+    it.each([
+      ["Ethereum", ETHEREUM],
+      ["Polygon", MATIC],
+    ] as const)("should offer someone else's copy as soon as one list has it, without waiting for the other, on %s", async (_, chain) => {
+      let answer = () => {};
+      show(chain, true, "web3", new Promise<void>((resolve) => (answer = resolve)), [ME], [OTHER]);
+      const button = await screen.findByTestId("buy-resale");
+      expect(button).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByTestId("resales-loading")).toBeNull();
+      await act(async () => answer());
+      expect(screen.getByTestId("buy-resale")).toBe(button);
+    });
+
     it("should still lead to the list while part of it couldn't be read: someone else's copy may be there", async () => {
       show(ETHEREUM, "unread", "web3", undefined, [], [ME]);
       const button = await screen.findByTestId("buy-resale");
