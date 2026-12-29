@@ -2103,19 +2103,19 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
         expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
         return;
       }
-      await screen.findByText(/so nothing was rented yet/);
+      await screen.findByText(/Once it does, you can finish your rental here\./);
       expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
       // Going back and on again asks for no second approval: the first one is still on its way.
       fireEvent.click(screen.getByRole("button", { name: "Back" }));
       fireEvent.click(await enabledButton("Continue"));
-      expect(await screen.findByText(/so nothing was rented yet/)).toBeInTheDocument();
+      expect(await screen.findByText(/Once it does, you can finish your rental here\./)).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
     it("an approval that confirms moves on to the rental, which is the tenant's to press", async () => {
       looks("confirmed");
       const wallet = await confirm(0n, 0);
-      expect(await screen.findByText(/so nothing was rented yet/)).toBeInTheDocument();
+      expect(await screen.findByText(/Once it does, you can finish your rental here\./)).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "View transaction" })).toHaveAttribute("href", `https://etherscan.io/tx/0x${"1".padStart(64, "0")}`);
       expect(await screen.findByText("Your MANA approval confirmed. Continue to pay the rent.")).toBeInTheDocument();
       fireEvent.click(await enabledButton("Continue"));
@@ -2206,7 +2206,7 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
       it("tells only the account that sent it that its MANA approval confirmed", async () => {
         const end = ends();
         const signIn = await confirmAs(0n);
-        await screen.findByText(/so nothing was rented yet/);
+        await screen.findByText(/Once it does, you can finish your rental here\./);
         signIn(OTHER);
         end.now = "confirmed";
         await waitFor(() => expect(end.seen).toBe(true));

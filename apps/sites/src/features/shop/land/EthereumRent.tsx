@@ -150,6 +150,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
     // ETH short of the fee, with the card that sells it: said on the step, with Buy ETH. Any other balance short, or one
     // that couldn't be read, on the checks' screen, with what gets more or where to send it.
     const rows = view.funds === "checking" || purchase === null ? null : shopEthereumChecks(view.funds, { ethUsd: view.usd.eth });
+    const fees = view.funds === "checking" ? null : view.funds.eth;
     const ethShort = !!rows && rows.mana.state === "ready" && rows.eth.state === "short" && !!funding.onBuyEth;
     if (rows && !rows.ready && !ethShort) return null;
     const ready = !!review && !!rows?.ready && !view.historyBlocked && !view.busy;
@@ -158,7 +159,7 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
       ethShort && rows ? (
         <>
           <Alert
-            tone="error"
+            tone="warning"
             role="alert"
             data-testid="shop-rent-eth-short"
             control={
@@ -167,8 +168,8 @@ export function EthereumRent({ rent, item, shown, onRented, onClose, onBack, env
               </Button>
             }
           >
-            You need more ETH on Ethereum to pay the network fee. <br />
-            <DetailLines text={rows.eth.detail} />
+            You need more ETH on Ethereum to pay the network fee.
+            {fees && ethWei !== null ? ` It can cost up to ${formatEth(fees.maxFee, "up")} ETH, and you have ${formatEth(ethWei, "down")} ETH.` : null}
           </Alert>
           {operatorRead}
         </>
@@ -326,24 +327,11 @@ const CHECKING_AGAIN = "Checking the rental again before it is sent…";
 /** The ETH unit the fee is shown to (four decimals), which its dollars are worked out from. */
 const FEE_UNIT = 10n ** 14n;
 
-/** A check's detail on two lines, as the balances screen draws it: about the fee, then the most and the balance. A space
- * before the break keeps the two apart when read out. */
-function DetailLines({ text }: { text: string }) {
-  const [first, second] = text.split("\n");
-  if (second === undefined) return <>{text}</>;
-  return (
-    <>
-      {first} <br />
-      {second}
-    </>
-  );
-}
-
 /** The network fee of the rent's steps together: about it, in dollars when there is a rate, and at most. */
 function RentFee({ fee, usd }: { fee: { likely: bigint; max: bigint }; usd: ShopEthereumUsd }) {
   // From the figure as it reads (rounded up), so the two never read cents apart.
   const dollars = formatUsdAbout(((fee.likely + FEE_UNIT - 1n) / FEE_UNIT) * FEE_UNIT, usd.eth);
-  const most = `up to ${formatEth(fee.max, "up")}`;
+  const most = `up to ${formatEth(fee.max, "up")} ETH`;
   return (
     <>
       About {formatEth(fee.likely, "up")} ETH ({dollars ? `${dollars}, ${most}` : most})

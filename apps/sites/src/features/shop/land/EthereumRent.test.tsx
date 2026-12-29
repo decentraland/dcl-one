@@ -97,7 +97,7 @@ describe("an email account's rent on Ethereum", () => {
     expect(lastPurchase()).toMatchObject({ kind: "rent", index: 1, days: 30, operator: TENANT.toLowerCase(), item: { kind: "LAND" } });
     const details = await screen.findByTestId("rent-details");
     expect(details).toHaveTextContent(`OperatorYou · ${shortAddress(TENANT)} Change`);
-    expect(details).toHaveTextContent("Network feeAbout 0.001 ETH (up to 0.003)");
+    expect(details).toHaveTextContent("Network feeAbout 0.001 ETH (up to 0.003 ETH)");
     // It pays the fee in ETH from its own address: its ETH shows beside its MANA.
     expect(screen.getByRole("dialog", { name: "Rent LAND" })).toHaveTextContent("MANA balance: 100 MANA on Ethereum · ETH balance: 1");
     // The balances cover it: no screen of their own.
@@ -126,7 +126,7 @@ describe("an email account's rent on Ethereum", () => {
     await confirm();
     show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "sent" }, { step: "rent", state: "waiting" }] }, mustStayOpen: true });
     page.rerender();
-    expect(await screen.findByText("Your MANA approval is still confirming, so nothing was rented yet. Your rental is sent as soon as it confirms.")).toBeInTheDocument();
+    expect(await screen.findByText("Your MANA approval is still confirming. Your rental is sent as soon as it does.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
     show({ review: null, send: { kind: "sending", steps: [{ step: "approve", state: "confirmed" }, { step: "rent", state: "sent" }] }, mustStayOpen: true });
     page.rerender();
@@ -140,9 +140,7 @@ describe("an email account's rent on Ethereum", () => {
     open();
     await rent();
     const short = await screen.findByTestId("shop-rent-eth-short");
-    expect(short).toHaveTextContent("You need more ETH on Ethereum to pay the network fee.");
-    // Its detail keeps its two lines: about the fee, then the most and the balance.
-    expect(short.querySelector("br")).not.toBeNull();
+    expect(short).toHaveTextContent("You need more ETH on Ethereum to pay the network fee. It can cost up to 0.003 ETH, and you have 0 ETH.");
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     fireEvent.click(within(short).getByRole("button", { name: "Buy ETH" }));
     expect(await screen.findByRole("dialog", { name: "Buy ETH" })).toBeInTheDocument();

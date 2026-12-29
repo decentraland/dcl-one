@@ -51,7 +51,7 @@ export type ShopRentDetails = {
   operator: string
   /** Review only: another operator can be chosen, with Change beside it. */
   onChangeOperator?: () => void
-  /** An email account's network fee, such as "About 0.0021 ETH (≈ $7.15, up to 0.0064)". */
+  /** An email account's network fee, such as "About 0.0021 ETH (≈ $7.15, up to 0.0064 ETH)". */
   fee?: ReactNode
 }
 
@@ -384,10 +384,10 @@ export function ShopRentDialog({ item, step, balance, ethBalance, notice, onClos
                 Your MANA approval confirmed. Continue to pay the rent.
               </Alert>
             ) : (
-              <Alert tone="warning" role="status" icon={<Spinner variant="light" size={20} aria-hidden />}>
+              <Alert tone="info" role="status" icon={<Spinner variant="light" size={20} aria-hidden />}>
                 {step.locked
-                  ? 'Your MANA approval is still confirming, so nothing was rented yet. Your rental is sent as soon as it confirms.'
-                  : 'Your MANA approval is still confirming, so nothing was rented yet. We’ll keep checking here, and you can finish your rental once it confirms.'}
+                  ? 'Your MANA approval is still confirming. Your rental is sent as soon as it does.'
+                  : 'Your MANA approval is still confirming. Once it does, you can finish your rental here.'}
               </Alert>
             )}
             {step.txHref ? (

@@ -90,13 +90,13 @@ describe('when the rent dialog shows the review', () => {
     const onChangeOperator = vi.fn()
     const step: ShopRentStep = {
       kind: 'review',
-      details: { ...DETAILS, onChangeOperator, fee: 'About 0.0021 ETH (≈ $7.15, up to 0.0064)' },
+      details: { ...DETAILS, onChangeOperator, fee: 'About 0.0021 ETH (≈ $7.15, up to 0.0064 ETH)' },
       canContinue: true,
       onContinue: vi.fn(),
       onBack: vi.fn()
     }
     render(<ShopRentDialog item={ITEM} step={step} onClose={() => {}} />)
-    expect(screen.getByTestId('rent-details')).toHaveTextContent('Network feeAbout 0.0021 ETH (≈ $7.15, up to 0.0064)')
+    expect(screen.getByTestId('rent-details')).toHaveTextContent('Network feeAbout 0.0021 ETH (≈ $7.15, up to 0.0064 ETH)')
     fireEvent.click(screen.getByRole('button', { name: 'Change' }))
     expect(onChangeOperator).toHaveBeenCalled()
   })
@@ -155,7 +155,7 @@ describe('when the rent dialog shows the MANA approval', () => {
     const pay = screen.getByRole('region', { name: 'Pay with MANA' })
     expect(pay).toHaveTextContent('Total14')
     expect(pay).toHaveTextContent('Your balance on Ethereum200')
-    expect(within(pay).getByRole('status')).toHaveTextContent('Your MANA approval is still confirming, so nothing was rented yet.')
+    expect(within(pay).getByRole('status')).toHaveTextContent('Your MANA approval is still confirming. Once it does, you can finish your rental here.')
     expect(within(pay).getByRole('link', { name: 'View transaction' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xabc')
     expect(stepNow()).toContain('Confirm')
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
@@ -177,7 +177,7 @@ describe('when the rent dialog shows an approval the rent goes on from by itself
     expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
-    expect(screen.getByRole('status')).toHaveTextContent('Your MANA approval is still confirming, so nothing was rented yet. Your rental is sent as soon as it confirms.')
+    expect(screen.getByRole('status')).toHaveTextContent('Your MANA approval is still confirming. Your rental is sent as soon as it does.')
   })
 })
 
