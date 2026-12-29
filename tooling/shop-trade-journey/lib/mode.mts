@@ -63,6 +63,17 @@ type Turn<T> = {
   /** How many transactions the batch has sent on its testnet. */
   sent: () => number;
 };
+/** Runs what names the same line one after another, in the order it comes, and the rest at once. */
+export function lines(): <T>(line: string | undefined, run: () => Promise<T>) => Promise<T> {
+  const last = new Map<string, Promise<unknown>>();
+  return (line, run) => {
+    if (line === undefined) return run();
+    const mine = (last.get(line) ?? Promise.resolve()).then(run, run);
+    last.set(line, mine);
+    return mine;
+  };
+}
+
 /** Runs each use case of a batch at its turn, or says why it doesn't start. The one before may have just freed what it waits
  * for, and the Shop takes up to `lag` to see that: until then it is asked again. */
 export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }): (on: Place["name"], turn: Turn<T>) => Promise<T> {

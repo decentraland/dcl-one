@@ -233,8 +233,15 @@ stopped before sending, or that it wasn't reached.
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
 - A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
-  some from the site's mock card first, at no charge. That and the new accounts of some cases are all that a run without
-  gas leaves behind.
+  some from the site's mock card first, at no charge.
+- The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
+  (`lib/card.mts`). They charge nobody. A window opens the test page of the one order that the site gave it. A request
+  for any other page to pay on is cut, also in a frame or a new window. A redirect to one can't be cut: it ends the visit at
+  once, and nothing is typed, pressed or pictured there. Stripe's page shows the address of the receipts, so these use cases
+  leave no video or trace, and no picture of it. When Stripe asks for a person, the use case is blocked: nothing here gets
+  around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
+- A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
+  the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
@@ -242,7 +249,8 @@ stopped before sending, or that it wasn't reached.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
-They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most. Those that buy a pack
+of Credits for the email account go one by one.
 
 ### Accounts that sign in by email
 
