@@ -100,14 +100,9 @@
     --button-color: var(--dcl-neutrals-snow);
     --button-hover: transparent;
     --button-pressed: var(--dcl-transparencies-white-10);
-    box-shadow: inset 0 0 0 1.5px var(--dcl-transparencies-white-40);
-  }
-  /* Its line is the shadow, drawn inside the border: with one, it reads smaller than the button beside it. Forced
-   * colours drop the shadow, and paint that border. */
-  @media (forced-colors: none) {
-    .root[data-variant='outline'] {
-      border-width: 0;
-    }
+    /* A 1.5px line, from the button's edge: its border, and the rest inside. */
+    --button-border: var(--dcl-transparencies-white-40);
+    box-shadow: inset 0 0 0 0.5px var(--dcl-transparencies-white-40);
   }
   .root[data-variant='outlineOnLight'] {
     --button-background: transparent;
@@ -125,7 +120,6 @@
     --button-color: var(--dcl-feedback-error-subtle);
     --button-border: currentColor;
     --button-hover: var(--dcl-transparencies-white-10);
-    border-width: 1px;
     box-shadow: none;
   }
   .root[data-variant='text'] {
@@ -200,7 +194,8 @@
       [data-force-state='hover'],
       [data-force-state='pressed']
     ):not([aria-disabled='true']) {
-    box-shadow: inset 0 0 0 1.5px var(--dcl-neutrals-snow);
+    --button-border: var(--dcl-neutrals-snow);
+    box-shadow: inset 0 0 0 0.5px var(--dcl-neutrals-snow);
   }
   .root:focus-visible,
   .root[data-force-state='focus'] {
@@ -280,11 +275,9 @@
   }
   .root[data-icon-only='true'][data-round][data-variant='outline'] {
     --button-background: var(--dcl-bg-surface);
-    --button-border: var(--dcl-border-default);
     --button-color: var(--dcl-text-primary);
     --button-hover: var(--dcl-bg-surface-raised);
     --button-pressed: var(--dcl-bg-surface-raised);
-    border-width: 1px;
   }
   .root[data-icon-only='true'][data-round][data-variant='outline'],
   .root[data-icon-only='true'][data-round][data-variant='outline']:is(
@@ -293,6 +286,7 @@
       [data-force-state='hover'],
       [data-force-state='pressed']
     ) {
+    --button-border: var(--dcl-border-default);
     box-shadow: none;
   }
   .root[data-icon-only='true'][data-round][data-variant='dark'] {
