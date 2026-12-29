@@ -344,6 +344,9 @@ describe("when an email account sells its wearable on the web Shop", () => {
       expect(permissionNote()).toBe(STAYS);
       fails = false;
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+      // The sale goes on in the form: it says nothing of it.
+      await screen.findByRole("textbox", { name: "Price" });
+      expect(permissionNote()).toBeNull();
       press(await review("3"));
       expect(await dialog().findByRole("alert")).toHaveTextContent("The Shop didn't accept the listing. Nothing was listed.");
       expect(permissionNote()).toBe(STAYS);
