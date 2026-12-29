@@ -898,6 +898,15 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(await screen.findByTestId("order-complete")).toBeInTheDocument();
   });
 
+  it("says, once bought, that it shows in My Items in a few minutes", async () => {
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(3n * 10n ** 15n));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    expect(await screen.findByTestId("order-complete")).toHaveTextContent("Your purchase was successful! Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
+    expect(screen.getByTestId("land-trade-buy-status")).toHaveTextContent("Purchase complete. Parcel 1,2 is on its way to your wallet and shows in My Items in a few minutes.");
+  });
+
   it.each([
     ["a fee that couldn't be worked out", null],
     ["an ETH balance that couldn't be read", fee(null)],

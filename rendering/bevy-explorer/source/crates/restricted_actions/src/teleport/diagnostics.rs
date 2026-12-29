@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use common::structs::PrimaryUser;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
-use ipfs::RealmInitialLocation;
+use ipfs::{InFlightRealmChange, RealmInitialLocation};
 use scene_runner::OutOfWorld;
 
 use super::LastNamedLanding;
@@ -37,15 +37,19 @@ fn teleport_state(
     mut input: ConsoleCommand<TeleportState>,
     player: Query<(Option<&OutOfWorld>, Option<&LastNamedLanding>), With<PrimaryUser>>,
     realm_target: Res<RealmInitialLocation>,
+    change: Option<Res<InFlightRealmChange>>,
 ) {
     if input.take().is_none() {
         return;
     }
     let (out_of_world, last) = player.single().unwrap_or_default();
     // of the landing under way, else of the realm change that has yet to start one
+    let target = change
+        .as_deref()
+        .map_or(&*realm_target, InFlightRealmChange::target);
     let pending = out_of_world
         .and_then(|out_of_world| out_of_world.spawn_point().cloned())
-        .or_else(|| match &*realm_target {
+        .or_else(|| match target {
             RealmInitialLocation::Base { spawn_point }
             | RealmInitialLocation::Parcel { spawn_point, .. } => spawn_point.clone(),
             RealmInitialLocation::None => None,
