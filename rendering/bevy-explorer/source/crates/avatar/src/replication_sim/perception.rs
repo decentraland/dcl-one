@@ -128,6 +128,13 @@ pub struct Row {
     worst: Worst,
 }
 
+impl Row {
+    /// Whether the measure's least is its worst, so a bar on it is a floor.
+    pub fn least_is_worst(&self) -> bool {
+        self.worst == Worst::Least
+    }
+}
+
 const fn most(key: &'static str, label: &'static str, decimals: usize) -> Row {
     Row {
         key,
@@ -1456,13 +1463,14 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
             })
             .collect();
         // the first rise past half; an avatar still climbing from the take-off before falls under
-        // half before it. One already past half from the first pair and never under it again rose
-        // before the search: walk back to where it passed half, or to the frame after its
-        // playhead skipped over it. Never past half: the lag is at least the search.
+        // half before it. One already past half from the first pair, with no rise past half after
+        // it, may have risen before the search: walk back to where it passed half, or to the
+        // frame after its playhead skipped over the take-off. A climb that goes back to the take-off
+        // before is that one's, not this one's. Never past half: the lag is at least the search.
         let risen = rise_past(&rises).or_else(|| {
             let past = rises.first().copied().filter(|(_, rise)| *rise > 0.0)?;
             let first = near.windows(2).find(|w| w[1] == w[0] + 1)?[0];
-            Some(risen_before(frames, observer, first, half, risen_at, past))
+            risen_before(frames, observer, first, half, risen_at, t_to, past)
         });
         match risen {
             Some(risen) => {
@@ -1525,35 +1533,38 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
 }
 
 /// Where the avatar's climb passed `half` before frame `first`, on the playhead, its pair from
-/// `first` already past it (`past`: that pair's middle and its climb over half). Walks back over
-/// the frames after `risen_at` while the climb stays past half; at a skip of the playhead, more
-/// than twice the frame's own time, the frame after the skip; at the run's start or `risen_at`,
-/// the earliest pair past half.
+/// `first` already past it (`past`: that pair's middle and its climb over half). Walks back while
+/// the climb stays past half; at a skip of the playhead, more than twice the frame's own time, the
+/// frame after the skip; at the run's start, the earliest pair past half. `None` when it reaches
+/// `risen_at`, where the take-off before rose, unless the playhead skipped there over the
+/// take-off at `t_to`: the climb is that take-off's, and this one is never shown.
 fn risen_before(
     frames: &[Frame],
     observer: &[Sample],
     first: usize,
     half: f64,
     risen_at: f64,
+    t_to: f64,
     past: (f64, f64),
-) -> f64 {
+) -> Option<f64> {
     let mut later = past;
     for b in (1..=first).rev() {
         let a = b - 1;
-        if frames[a].tau <= risen_at {
-            break;
+        let skipped = frames[b].tau - frames[a].tau > 2.0 * (frames[b].t - frames[a].t);
+        if frames[a].tau <= risen_at && !(skipped && frames[b].tau >= t_to) {
+            return None;
         }
-        if frames[b].tau - frames[a].tau > 2.0 * (frames[b].t - frames[a].t) {
-            return frames[b].tau;
+        if skipped {
+            return Some(frames[b].tau);
         }
         let x = (frames[a].tau + frames[b].tau) / 2.0;
         let rise = f64::from(climb(&observer[a], &observer[b])) - half;
         if rise <= 0.0 {
-            return crossing(x, later.0, rise, later.1);
+            return Some(crossing(x, later.0, rise, later.1));
         }
         later = (x, rise);
     }
-    later.0
+    Some(later.0)
 }
 
 /// M8's backward and freeze, and M9: the avatar's direction against the source's, its facing
@@ -2263,6 +2274,19 @@ mod tests {
         let late = perceived(air_jump, 3.0, |t| air_jump_late(t, 0.08) - air_jump(t));
         assert_eq!(late.get("m7_jumps"), 2.0, "{late:?}");
         assert!(within(late.get("m7_lag_ms"), 70.0, 90.0), "{late:?}");
+    }
+
+    /// M7: an air jump the avatar never shows lags by the whole search, though the avatar, its
+    /// jump shown 100 ms late, is still climbing past half the air jump's climb when the search
+    /// starts: that rise is the jump's, not the air jump's
+    #[test]
+    fn an_air_jump_never_shown_lags_by_the_search() {
+        let jump_only = perceived(air_jump, 3.0, |t| jump(t - 0.1) - air_jump(t));
+        assert_eq!(jump_only.get("m7_jumps"), 2.0, "{jump_only:?}");
+        assert!(
+            jump_only.get("m7_lag_ms") >= LAG_SEARCH * 1000.0,
+            "{jump_only:?}"
+        );
     }
 
     /// M7: a take-off the avatar shows before the search starts still lags by how early it is,
