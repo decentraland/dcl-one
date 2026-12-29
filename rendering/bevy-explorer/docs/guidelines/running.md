@@ -1034,14 +1034,18 @@ of the contract.
   whole filter, in `RUST_LOG` syntax (`/log_filter info,comms=debug,scene_runner=trace`): start
   with a bare level, or targets no directive names log nothing. `/log_filter` alone replies with
   the startup and current filter, and `/log_filter startup` restores the startup filter. An
-  invalid directive rejects the whole string. The debug panel's Log levels section shows both
-  filters, applies directives and resets. The filter applies to every layer, so a filter that
-  drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
-  the profiler's spans, and one that drops `autopilot`, `perf_summary`, `scene_timing` or `perf`
-  drops benchmark log lines.
+  invalid directive rejects the whole string. On the web a span or field directive
+  (`target[span{field}]=level`) does too: `EnvFilter` tracks its spans behind blocking locks,
+  which can trap the page's main thread. Nothing checks the compiled-in startup filter for them,
+  so keep them out of it. The debug panel's Log levels section shows both filters, applies
+  directives and resets. The filter applies to every layer, so a filter that drops `bevy`
+  or `webgpu_build` during a profiling session also drops Tracy's frame marks and the profiler's
+  spans, and one that drops `autopilot`, `perf_summary`, `scene_timing` or `perf` drops benchmark
+  log lines.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
-  the scene runner's info lines vanish.
+  the scene runner's info lines vanish. With no valid directive in it, the default filter
+  applies.
 - **Regression hunts start with the dependency bumps.** Diff `package.json`, both lockfiles
   and SDK channel moves before the code; a regression that lives in `node_modules` is invisible
   to a code-path sweep. Get the exact appearance of the reported symptom (misaligned, wrong

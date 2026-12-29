@@ -11,11 +11,16 @@ use super::LogFilter;
 /// The argument that restores the startup filter.
 const STARTUP_ARGUMENT: &str = "startup";
 
-pub(crate) struct LogLevelsDebugPanelPlugin;
+/// Owns the [`LogFilter`] resource and what drives it.
+pub(crate) struct LogLevelsDebugPanelPlugin {
+    /// the handle [`super::Logging::install`] returned
+    pub(crate) filter: LogFilter,
+}
 
 impl Plugin for LogLevelsDebugPanelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_console_command::<LogFilterCommand, _>(log_filter)
+        app.insert_resource(self.filter.clone())
+            .add_console_command::<LogFilterCommand, _>(log_filter)
             .add_debug_section(DebugSection {
                 title: "Log levels",
                 query: "/log_filter",
