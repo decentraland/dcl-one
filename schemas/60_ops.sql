@@ -1549,9 +1549,11 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
 -- and a rebake only when none is due. A rebake is queued while fewer than
 -- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm in its version
 -- are queued or baking, a tile never baked while fewer than that many such
--- rows are no rebakes, so at most twice the depth is open for a realm and
--- version and rebakes never keep a tile never baked out; both counts read the partial index
--- under an advisory lock of the realm. A bake takes minutes, so writes are a
+-- rows are first bakes. Each count excludes one running bake of this tile
+-- so its replacement can wait. This bounds open first bakes at depth + 1
+-- and all open rows at 2 * (depth + 1) per realm and version. Both counts
+-- read the partial index under an advisory lock of the realm.
+-- A bake takes minutes, so writes are a
 -- few a minute at most. The hourly sweep scans the table: rested rows of the
 -- last hour plus the failed tiles of the last 7 days. Times are UTC. No FK: a
 -- tile is no row of any other table.

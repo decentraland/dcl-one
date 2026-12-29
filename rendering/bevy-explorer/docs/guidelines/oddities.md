@@ -44,8 +44,9 @@ than once. Check here before correcting something surprising.
 - **The imposter store is shared by all realms by design.** An archive is named by its bake
   version, tile and a 128-bit key of the scenes on the tile, so realms with the same scenes there
   share it; the fetch URL carries the realm's about URL only for the bake that a miss queues. A
-  key with no archive after a publish falls back to an empty imposter on purpose; that is
-  staleness handling, not silent breakage.
+  visible tile can be empty while its archive is missing. The client retries after 10–20 seconds
+  and doubles the wait up to 80–160 seconds. The wait ends when the tile is removed. Retries
+  pause while the current scene loads. A new key can wake a waiting tile sooner.
 
 ## Collision and movement
 

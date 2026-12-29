@@ -497,13 +497,14 @@ renderer has ended, the baker publishes what it wrote and records the bake
 before it stops. A tile with no published archive is baked before any
 rebake (a request for another key of a tile already published), whatever
 the request names: the replica reads which it is from the publications.
-`BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) bounds the never-baked tiles of a
-realm queued or baking across the fleet, and the rebakes only while all
-open rows stay under it, so rebakes never keep a never-baked tile out; it
-must be the same on every replica. A miss of an archive that is queued, baking,
-resting or refused does not hold back the others; only a full queue or
-an unreachable database makes a replica stop asking that class, for 5
-seconds. The rows also hold
+Set `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) alike on every replica.
+For each realm address and version, a rebake counts all queued and baking
+rows against that limit. A first bake counts only other first bakes.
+Both counts exclude one running bake of the requested tile so its latest
+replacement can wait even at depth 1. At most `depth + 1` first bakes
+and `2 × (depth + 1)` rows in total can be open. A full queue pauses
+that class for the requesting realm for 5 seconds. A database error
+pauses the class for all realms on that replica. The rows also hold
 each archive's failure count, its 10-minute cooldown after a bake and its
 refusal after `BVIMPOSTERS_BAKE_MAX_FAILURES` failures, which therefore
 survive a restart and a change of lease holder. `IMPOSTER_BAKES_DIR` then
