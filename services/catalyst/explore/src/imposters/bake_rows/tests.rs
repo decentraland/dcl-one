@@ -366,17 +366,17 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     let beside = ImposterKey::new(1, 0, 4, 4, KEY).unwrap();
     assert!(b.enqueue(REALM, beside, false, 2).await.unwrap().queued());
     let redeployed = ImposterKey::new(1, 2, 0, 4, KEY ^ 3).unwrap();
-    assert_eq!(
-        b.enqueue(REALM, redeployed, false, 2).await.unwrap(),
-        Enqueued::Full,
-        "the running bake counts"
-    );
     assert!(
-        b.enqueue(REALM, redeployed, false, 3)
+        b.enqueue(REALM, redeployed, false, 2)
             .await
             .unwrap()
             .queued(),
-        "the running bake makes the tile's older key"
+        "the running bake makes only the older key"
+    );
+    assert_eq!(
+        b.enqueue(REALM, archive(7), false, 2).await.unwrap(),
+        Enqueued::Full,
+        "the replacement makes no room for another tile"
     );
     let snapshot = a.snapshot(2).await.unwrap();
     assert_eq!(
@@ -384,6 +384,46 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
         vec![below.tile, beside.tile, redeployed.tile]
     );
     assert_eq!(snapshot.baking, vec![above.tile]);
+}
+
+/// A redeployment during a bake keeps one successor without another miss.
+/// A child can be asked for again when the parent has finished.
+async fn redeployment_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
+    let lease = Duration::from_secs(600);
+    for (x, rebake) in [(0, false), (4, true)] {
+        let first = ImposterKey::new(1, 2, x, 4, KEY).unwrap();
+        let second = ImposterKey {
+            key: KEY ^ 1,
+            ..first
+        };
+        let latest = ImposterKey {
+            key: KEY ^ 2,
+            ..first
+        };
+        let child = ImposterKey::new(1, 1, x, 4, KEY ^ 3).unwrap();
+        assert!(ask(a, first, rebake, 1).await.queued());
+        let running = a.claim(lease).await.unwrap().unwrap();
+        assert_eq!(running.archive, first);
+        assert_eq!(ask(b, child, false, 1).await, Enqueued::Present);
+        assert!(ask(b, second, rebake, 1).await.queued());
+        assert_eq!(ask(a, second, rebake, 1).await, Enqueued::Present);
+        assert!(ask(a, latest, rebake, 1).await.queued());
+        assert_eq!(ask(b, archive(8), rebake, 1).await, Enqueued::Full);
+        assert_eq!(b.snapshot(2).await.unwrap().queued, [first.tile]);
+        if rebake {
+            assert!(a.release(&running, Duration::ZERO).await.unwrap());
+        } else {
+            assert!(a.rest(&running, 0, lease, None).await.unwrap());
+        }
+        let next = b.claim(lease).await.unwrap().unwrap();
+        assert_eq!(next.archive, latest);
+        assert!(b.rest(&next, 0, lease, None).await.unwrap());
+        assert!(a.claim(lease).await.unwrap().is_none());
+        assert!(ask(b, child, false, 1).await.queued());
+        let retried = a.claim(lease).await.unwrap().unwrap();
+        assert_eq!(retried.archive, child);
+        assert!(a.rest(&retried, 0, lease, None).await.unwrap());
+    }
 }
 
 /// Rows of another version are another build's: they take no place of this
@@ -511,6 +551,8 @@ async fn class_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
 #[tokio::test]
 async fn the_memory_rows_keep_the_queue_contracts() {
     let rows = MemoryBakeRows::shared();
+    redeployment_contract(&*rows, &*rows).await;
+    let rows = MemoryBakeRows::shared();
     archive_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
     version_contract(&*rows, &*rows).await;
@@ -572,6 +614,7 @@ async fn the_postgres_rows_keep_the_queue_contracts_across_two_pools() {
     let Some((pool, a, b)) = two_replicas().await else {
         return;
     };
+    redeployment_contract(&a, &b).await;
     version_contract(&a, &b).await;
     sqlx::query("DELETE FROM ops.imposter_bakes")
         .execute(&pool)

@@ -390,6 +390,7 @@ pub struct ImpostersConfig {
     /// The bake queue's depth, clamped to 1..=2. With `IMPOSTERS_DIR`, each
     /// realm address has this many queued or baking tiles in each class
     /// (first bakes and rebakes), shared by the replicas through `ops.imposter_bakes`.
+    /// One running tile may share its slot with a newer key for that tile.
     #[arg(long, env = "BVIMPOSTERS_BAKE_QUEUE_DEPTH", default_value_t = 1)]
     pub bvimposters_bake_queue_depth: u64,
 

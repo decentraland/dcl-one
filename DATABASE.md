@@ -1831,9 +1831,10 @@ Workload (expected, not measured):
   comes only from that read, never from the request, and is stored in the
   row's `rebake`. The pause, the asked archives and the 2 enqueue slots above
   are kept per class, so rebake asks spend none of a never-baked tile's.
-- **Rows.** At most `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows (1 or 2) of a realm
-  that are not rebakes are `queued` or `baking`, and at most twice that
-  many open rows in all. A bake takes minutes, so the `resting` rows are
+- **Rows.** Each realm address and version has a depth of 1 or 2
+  (`BVIMPOSTERS_BAKE_QUEUE_DEPTH`). A running tile can share its slot
+  with one replacement. This bounds open first bakes at `depth + 1`
+  and all open rows at `2 × (depth + 1)`. A bake takes minutes, so the `resting` rows are
   the archives baked in the last hour (tens) and those whose bakes failed in
   the last 7 days. Hundreds of rows at most.
 - **The baker.** The process that holds the `imposters-bake` lease runs one
@@ -1875,10 +1876,10 @@ Invariants:
 - **One queued row per realm and tile.** A realm's scenes give a tile one key
   at a time, so an enqueue deletes the `queued` row its realm has for another
   key of the tile and gives the new row that one's `queued_at`. The realm's
-  advisory lock keeps two enqueues of one realm apart; no constraint holds
-  this, and a second such row would only end as stale. A redeployed scene is
-  therefore baked under its new key without waiting out the old key's
-  cooldown, at most one bake at a time.
+  advisory lock serializes enqueues and claim releases. When a newer key
+  is already queued for the same tile, releasing the old claim puts it
+  in `resting` and leaves the newer key queued. The claim number still
+  fences the update. The old archive's cooldown applies only to its key.
 - **Only this build's version.** A miss queues an archive only in the version
   the node's own renderer writes (`BAKE_VERSION` of
   `library/dcl-imposter-tiles`, compiled into both); one of another version is
@@ -1909,12 +1910,15 @@ Invariants:
   counts the realm's `queued` and `baking` rows of the version (through
   `imposter_bakes_claim_idx`, whose few rows it filters by realm): all of
   them for a rebake, only those that are not rebakes for a tile never baked
-  (`AND ($2 OR NOT rebake)`), and stops at the depth, so queued rebakes
-  never keep a never-baked tile out. Then it inserts the row with its
+  (`AND ($2 OR NOT rebake)`). It subtracts at most one counted `baking`
+  row for the exact tile being requested, so a verified replacement can
+  queue even at depth one. Requests for other tiles count the running
+  bake and its replacement separately. If the adjusted count reaches
+  the depth the transaction rolls back. Otherwise it inserts the row with its
   class, or sets a `resting` row whose `not_before` has passed back to
-  `queued` with the realm and class of this ask and its `failures` kept; that
-  write repeats the row's conditions, because a claim and an outcome take no
-  lock, and another realm's enqueue of the same archive holds another one.
+  `queued` with the realm and class of this ask and its `failures` kept.
+  The write repeats the row's conditions because claims and completed
+  bakes can change it concurrently, as can an enqueue from another realm.
   Without the lock two replicas would both count below the depth and
   both insert. Each realm has its own depth; the claim takes the oldest due
   row of any realm, never-baked rows first.
@@ -1995,8 +1999,8 @@ Invariants:
   written once more without its error text, and when that is refused too
   the baker logs an error, leaves the row `baking` for the reclaim at its
   expiry and goes on to the next tile. Until that expiry the row still
-  counts toward the realm's depth, so with a depth of 1 no other tile of
-  its class, nor any rebake, is queued meanwhile. The stored error text is cut to 500
+  counts toward the realm's depth for other tiles. A replacement for the
+  same tile can still queue at depth one. The stored error text is cut to 500
   characters and each control character in it (a NUL, which `text` refuses,
   included) is stored as a space. A baker that stops with the outcome
   unwritten tries once more; if that fails too the row stays `baking` and
@@ -2017,8 +2021,8 @@ Invariants:
   hour old without failures or 7 days old with them. A `baking` row is
   never deleted. The table stays bounded: an enqueue counts a realm's
   `queued` and `baking` rows against its depth, so the `queued` rows kept up
-  to 7 days are at most twice `BVIMPOSTERS_BAKE_QUEUE_DEPTH` per realm
-  address, and the addresses are the table's spellings (at most 16 realms of
+  to 7 days are bounded by `2 × (depth + 1)` per realm
+  address and version. The addresses are the table's spellings (at most 16 realms of
   16 spellings).
 - **Time.** Every comparison uses the database clock, `timezone('UTC', now())`
   against `timestamp without time zone` columns; no process clock is stored.

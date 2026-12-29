@@ -59,8 +59,8 @@
 //! counting a failed bake, once no process holds its lock or it is older
 //! than the bake timeout plus a grace; a marker without a record goes by its
 //! age alone. A lease that ends while the renderer runs kills it, and the
-//! tile goes back to the queue unless another holder took its marker
-//! meanwhile; a harvest that has started runs to its end and counts. Either
+//! tile goes back to the queue unless another holder took its marker or a
+//! newer key is waiting. A harvest that has started runs to its end and counts. Either
 //! way the bake's staging directory is removed. A renderer that fails or
 //! outlives the timeout has the archives it finished harvested too. Failures
 //! feed the bake quarantine (`quarantine`), but not a timeout that placed an
@@ -530,6 +530,9 @@ pub struct BakeQueue {
     wanted: PathBuf,
     inflight: PathBuf,
     notify: Notify,
+    /// Keep the local worker and concurrent misses from moving or replacing
+    /// a marker between a scan of the queue and its write.
+    markers_lock: parking_lot::Mutex<()>,
     /// Deadline for each recently baked or stale archive, independent of other keys.
     recent: parking_lot::Mutex<std::collections::HashMap<ImposterKey, std::time::Instant>>,
     /// Names this queue as the holder in the markers it takes.
@@ -665,6 +668,7 @@ impl BakeQueue {
             wanted,
             inflight,
             notify: Notify::new(),
+            markers_lock: parking_lot::Mutex::new(()),
             recent: parking_lot::Mutex::new(std::collections::HashMap::new()),
             token: uuid::Uuid::new_v4().simple().to_string(),
         })
@@ -676,6 +680,7 @@ impl BakeQueue {
     /// left for the next pass. The record is best effort (a full disk fails
     /// it): a marker without one goes by its age.
     fn claim(&self, archive: &ImposterKey, wanted: &Path) -> std::io::Result<Claim> {
+        let _guard = self.markers_lock.lock();
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -735,11 +740,20 @@ impl BakeQueue {
     }
 
     /// Puts a claimed marker back in the queue with the age it was queued
-    /// at, so it keeps its oldest-first place; a marker another holder took
-    /// is left to it. Answers whether it went back.
+    /// at, unless a newer key is queued for the tile. A marker another holder
+    /// took is left to it. Answers whether it went back.
     fn requeue(&self, archive: &ImposterKey, wanted: &Path, claim: &Claim) -> bool {
+        let _guard = self.markers_lock.lock();
         if !self.still_ours(claim) {
             tracing::warn!(archive = %archive.rel(), "bake marker taken by another holder, not requeued");
+            return false;
+        }
+        let realm = realm_of(&claim.held);
+        if markers(&self.wanted)
+            .iter()
+            .any(|(queued, path)| queued.tile == archive.tile && realm_of(path) == realm)
+        {
+            let _ = std::fs::remove_file(&claim.held);
             return false;
         }
         if let Some(queued) = claim.queued {
@@ -811,14 +825,15 @@ impl BakeQueue {
 
     /// Queues `archive` for a bake that loads `realm`, unless it was baked
     /// within the cooldown, is queued or held already, a held marker of
-    /// `realm` has a tile above it (that bake makes it, and the
-    /// renderer's own downloads of the tiles below miss), or the queue is
+    /// `realm` has a tile above it (the renderer also asks for missing
+    /// children, which can be requested again after it finishes), or the queue is
     /// full. The marker `realm` has for another key of the tile is replaced:
     /// the latest key it asked for is the one baked.
     pub fn enqueue(&self, archive: ImposterKey, realm: &str) -> bool {
         if self.recently_baked(&archive) {
             return false;
         }
+        let _guard = self.markers_lock.lock();
         let of_realm = |marker: &Path| realm_of(marker).as_deref() == Some(realm);
         if markers(&self.inflight).iter().any(|(held, marker)| {
             *held == archive
@@ -3628,6 +3643,54 @@ exit 1"#,
         let queued: std::collections::HashSet<_> =
             markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
         assert_eq!(queued, [newer, redeployed].into());
+    }
+
+    #[test]
+    fn concurrent_redeployments_leave_one_wanted_marker() {
+        let dir = tempdir("bake-concurrent-replacement");
+        let (queue, _quarantine) = queue(&dir, 1);
+        let first = asked(TileKey::new(0, 1, 1).unwrap());
+        assert!(queue.enqueue(first, TEST_REALM));
+        let (_, _, _claim) = queue.claim_next().unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for key in [k(2), k(3)] {
+                let start = &start;
+                let queue = &queue;
+                scope.spawn(move || {
+                    start.wait();
+                    assert!(queue.enqueue(ImposterKey { key, ..first }, TEST_REALM));
+                });
+            }
+        });
+        assert_eq!(markers(&queue.wanted).len(), 1);
+    }
+
+    #[test]
+    fn a_running_bake_keeps_only_the_latest_replacement_at_depth_one() {
+        let dir = tempdir("bake-running-replacement");
+        let (queue, _quarantine) = queue(&dir, 1);
+        let first = asked(TileKey::new(2, 0, 0).unwrap());
+        let second = ImposterKey { key: k(2), ..first };
+        let latest = ImposterKey { key: k(3), ..first };
+        let child = asked(TileKey::new(1, 0, 0).unwrap());
+        assert!(queue.enqueue(first, TEST_REALM));
+        let (_, wanted, claim) = queue.claim_next().unwrap();
+        assert!(!queue.enqueue(child, TEST_REALM));
+        assert!(queue.enqueue(second, TEST_REALM));
+        assert!(!queue.enqueue(second, TEST_REALM));
+        assert!(queue.enqueue(latest, TEST_REALM));
+        assert!(!queue.enqueue(asked(TileKey::new(2, 4, 0).unwrap()), TEST_REALM));
+        assert!(!queue.requeue(&first, &wanted, &claim));
+        assert!(!claim.held.exists());
+        assert_eq!(markers(&queue.wanted).len(), 1);
+        let (next, _, replacement) = queue.claim_next().unwrap();
+        assert_eq!(next, latest);
+        std::fs::remove_file(&replacement.held).unwrap();
+        assert!(
+            queue.enqueue(child, TEST_REALM),
+            "retry after the parent finished"
+        );
     }
 
     /// A marker of another version is another build's: it takes no place of

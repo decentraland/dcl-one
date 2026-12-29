@@ -14,15 +14,16 @@
 //!
 //! Any replica queues a missed archive ([`RowBakes::enqueue`]): detached
 //! from the request, which never waits on the enqueue. Nothing is queued
-//! while a `baking` row of the realm has a tile above it: that bake makes it,
-//! and the renderer's own downloads of the tiles below it miss. A row is of
+//! while a `baking` row of the realm has a tile above it: its renderer also
+//! asks for missing children. A later miss can ask again after it finishes. A row is of
 //! one of two classes, decided by the asking replica from the publications
 //! and stored in `rebake`: a tile with no published archive in its version,
 //! or a rebake of a tile that has one under another key. Tiles never baked come first: a rebake is
 //! queued only while fewer than `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows of the
 //! realm in its version are `queued` or `baking`, a never-baked tile while
-//! fewer than that many never-baked rows are, so queued rebakes never keep one
-//! out (at most twice the depth is open for a realm and version), and each class has its own
+//! fewer than that many never-baked rows are. Each count discounts one running
+//! bake of the requested tile so its replacement can wait even at depth one.
+//! Other tiles get no discount. Each class has its own
 //! pause, asked tiles and enqueue slots on a replica. The process holding
 //! the `imposters-bake` lease claims the never-baked rows of every realm
 //! before the rebakes, oldest first within each ([`BakeRows::claim`], `FOR
@@ -226,7 +227,8 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// queued, baking or resting before its time, a `baking` row of `realm`
     /// has a tile above it, or its class is full: for a `rebake`, `depth` rows of
     /// `realm` already queued or baking; for a tile never baked, `depth` such
-    /// rows that are no rebakes. The archive's own row is looked at first. A
+    /// rows that are no rebakes. Both counts exclude one running bake of
+    /// this tile in this realm and version. The archive's own row is looked at first. A
     /// row `realm` has queued for another key of the tile is replaced, and
     /// `archive` takes its place. Rows of other versions count for nothing.
     async fn enqueue(
@@ -253,9 +255,9 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
         rest: Duration,
         error: Option<&str>,
     ) -> Result<bool>;
-    /// Gives the claimed row back to the queue, claimable after `after`,
-    /// its failures and its place kept; `false` when the claim is no longer
-    /// the row's.
+    /// Gives the claimed row back to the queue after `after`, keeping its
+    /// failures and its place, or rests it if another key is waiting for
+    /// the tile. Returns `false` when the claim is no longer the row's.
     async fn release(&self, claim: &Claim, after: Duration) -> Result<bool>;
     /// Deletes rested rows without failures, failed rows
     /// [`FAILURE_RETENTION`] past their time, queued rows without failures
@@ -406,7 +408,7 @@ impl PgBakeRows {
         .fetch_one(&mut **tx)
         .await
         .with_context(|| format!("asking for {} instead", archive.rel()))?;
-        // A bake of a tile above makes this one too.
+        // A running parent requests its own children. Let it finish first.
         let covered: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM ops.imposter_bakes \
               WHERE status = 'baking' AND realm = $1 AND level > $2 \
@@ -425,22 +427,29 @@ impl PgBakeRows {
         if covered {
             return Ok(Enqueued::Present);
         }
-        // A rebake counts every open row; a tile never baked, no rebake.
+        // A rebake counts every open row, a tile never baked counts no rebake.
+        // Share one slot with the running key of this tile. Even overlapping
+        // claims can add at most one row beyond this count's depth.
         let open: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM ops.imposter_bakes \
+            "SELECT count(*) - least(1, count(*) FILTER (WHERE status = 'baking' \
+                       AND level = $4 AND x = $5 AND y = $6)) \
+               FROM ops.imposter_bakes \
               WHERE status IN ('queued', 'baking') AND realm = $1 \
                 AND ($2 OR NOT rebake) AND version = $3",
         )
         .bind(realm)
         .bind(rebake)
         .bind(version_of(&archive))
+        .bind(level_of(&tile))
+        .bind(tile.x)
+        .bind(tile.y)
         .fetch_one(&mut **tx)
         .await
         .context("counting the open bakes")?;
         if open >= i64::try_from(depth).unwrap_or(i64::MAX) {
             return Ok(Enqueued::Full);
         }
-        // A claim or an outcome takes no lock: the row is written only as read.
+        // A claim or a completed bake can race this write. Recheck the row.
         let queued = sqlx::query(
             "INSERT INTO ops.imposter_bakes (version, level, x, y, key, realm, rebake, queued_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, timezone('UTC', now()))) \
@@ -599,9 +608,23 @@ impl BakeRows for PgBakeRows {
     }
 
     async fn release(&self, claim: &Claim, after: Duration) -> Result<bool> {
+        // A release is another enqueue. Serialize it with replacements so it
+        // cannot restore the old key beside a newer queued one.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(\
+               hashtextextended('ops.imposter_bakes:enqueue:' || $1, 0))",
+        )
+        .bind(&claim.realm)
+        .execute(&mut *tx)
+        .await?;
         let released = sqlx::query(
-            "UPDATE ops.imposter_bakes \
-                SET status = 'queued', \
+            "UPDATE ops.imposter_bakes b \
+                SET status = CASE WHEN EXISTS (\
+                        SELECT 1 FROM ops.imposter_bakes q \
+                         WHERE q.status = 'queued' AND q.realm = b.realm AND q.version = b.version \
+                           AND q.level = b.level AND q.x = b.x AND q.y = b.y\
+                    ) THEN 'resting' ELSE 'queued' END, \
                     not_before = timezone('UTC', now()) + make_interval(secs => $7), \
                     updated_at = timezone('UTC', now()) \
               WHERE version = $1 AND level = $2 AND x = $3 AND y = $4 AND key = $5 \
@@ -614,10 +637,11 @@ impl BakeRows for PgBakeRows {
         .bind(claim.archive.hex())
         .bind(claim.claims)
         .bind(after.as_secs_f64())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("giving back the bake of {}", claim.archive.rel()))?
         .rows_affected();
+        tx.commit().await?;
         Ok(released > 0)
     }
 
@@ -1371,7 +1395,7 @@ mod memory {
             }) {
                 return Ok(Enqueued::Present);
             }
-            let open = rows
+            let (open, running) = rows
                 .iter()
                 .filter(|(held, row)| {
                     row.realm == realm
@@ -1379,8 +1403,13 @@ mod memory {
                         && row.status != Status::Resting
                         && (rebake || !row.rebake)
                 })
-                .count();
-            if open >= depth {
+                .fold((0usize, false), |(count, running), (held, row)| {
+                    (
+                        count + 1,
+                        running || (row.status == Status::Baking && held.tile == archive.tile),
+                    )
+                });
+            if open - usize::from(running) >= depth {
                 rows.extend(replaced);
                 return Ok(Enqueued::Full);
             }
@@ -1475,9 +1504,19 @@ mod memory {
         async fn release(&self, claim: &Claim, after: Duration) -> Result<bool> {
             self.writable()?;
             let mut guard = self.rows.lock();
+            let replaced = guard.0.iter().any(|(held, row)| {
+                row.status == Status::Queued
+                    && row.realm == claim.realm
+                    && held.version == claim.archive.version
+                    && held.tile == claim.archive.tile
+            });
             match guard.0.get_mut(&claim.archive) {
                 Some(row) if row.status == Status::Baking && row.claims == claim.claims => {
-                    row.status = Status::Queued;
+                    row.status = if replaced {
+                        Status::Resting
+                    } else {
+                        Status::Queued
+                    };
                     row.deferred = after > Duration::ZERO;
                     row.not_before = self.now() + after;
                     Ok(true)
