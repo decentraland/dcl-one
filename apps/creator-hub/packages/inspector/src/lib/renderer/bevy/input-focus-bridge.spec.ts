@@ -85,9 +85,11 @@ describe('createInputFocusBridge', () => {
   let disconnect: () => void;
   /** Stands in for the numeric-transform modal's armed flag. */
   let armed: boolean;
+  let toolActive: boolean;
 
   beforeEach(() => {
     armed = false;
+    toolActive = false;
     engineWindow = fakeWindow();
     hostWindow = fakeWindow(true);
     iframe = {
@@ -101,6 +103,7 @@ describe('createInputFocusBridge', () => {
       hostWindow: hostWindow as unknown as Window,
       iframe: iframe as unknown as HTMLIFrameElement,
       isTransformInputArmed: () => armed,
+      isToolActive: () => toolActive,
     });
   });
 
@@ -175,6 +178,28 @@ describe('createInputFocusBridge', () => {
     expect(hostWindow.document!.body.dispatched).toHaveLength(0);
   });
 
+  describe('when an editor tool is open', () => {
+    const forwarded = () =>
+      hostWindow.document!.body.dispatched.map((e: any) => `${e.key} ${e.type}`);
+
+    beforeEach(() => {
+      toolActive = true;
+    });
+
+    it('should forward Escape, and no other key it leaves to the scene', () => {
+      for (const k of ['Escape', '1', 'Enter', 'w']) engineWindow.emit('keydown', keyEvent(k));
+      expect(forwarded()).toEqual(['Escape keydown']);
+    });
+
+    it('should forward the release of the Escape that closed the tool', () => {
+      engineWindow.emit('keydown', keyEvent('Escape'));
+      toolActive = false;
+      engineWindow.emit('keyup', keyEvent('Escape', { type: 'keyup' }));
+      engineWindow.emit('keyup', keyEvent('Escape', { type: 'keyup' }));
+      expect(forwarded()).toEqual(['Escape keydown', 'Escape keyup']);
+    });
+  });
+
   it('should forward Shift+C, the camera toggle', () => {
     engineWindow.emit('keydown', keyEvent('C', { code: 'KeyC', shiftKey: true }));
     expect(hostWindow.document!.body.dispatched).toHaveLength(1);
@@ -199,6 +224,7 @@ describe('createInputFocusBridge', () => {
         engineWindow: interactEngine as unknown as Window,
         hostWindow: interactHost as unknown as Window,
         isEditingEnabled: () => false,
+        isToolActive: () => true,
       });
     });
 
@@ -209,8 +235,9 @@ describe('createInputFocusBridge', () => {
       expect(interactHost.document!.body.dispatched).toHaveLength(1);
     });
 
-    it('should not forward a bare editor shortcut', () => {
+    it('should not forward a bare editor shortcut, nor Escape with a tool open', () => {
       interactEngine.emit('keydown', keyEvent('f'));
+      interactEngine.emit('keydown', keyEvent('Escape'));
       expect(interactHost.document!.body.dispatched).toHaveLength(0);
     });
   });

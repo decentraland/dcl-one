@@ -48,7 +48,7 @@ import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
-import { hasSceneFile } from '../../tools/active';
+import { getActiveTool, hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -333,6 +333,7 @@ export function registerBevyRenderer(): void {
           // Axis letters and digits are ordinary scene input until numeric
           // transform entry is armed (#1087).
           isTransformInputArmed,
+          isToolActive: () => getActiveTool() !== null,
         });
 
         // Fly-camera keys: while the free camera is active the host owns WASD /

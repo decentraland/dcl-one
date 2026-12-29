@@ -77,11 +77,17 @@ function isCameraToggle(e: KeyboardEvent): boolean {
   return e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyC';
 }
 
-function isForwardedKey(e: KeyboardEvent, isTransformInputArmed: () => boolean): boolean {
+function isForwardedKey(
+  e: KeyboardEvent,
+  isTransformInputArmed: () => boolean,
+  isToolActive: () => boolean,
+): boolean {
   if (isCameraToggle(e)) return true;
   // Modifier combos are always editor shortcuts (undo/redo/copy/paste/save/dup).
   if (e.metaKey || e.ctrlKey) return true;
   if (BARE_SHORTCUT_KEYS.has(e.key) || BARE_SHORTCUT_KEYS.has(e.key.toLowerCase())) return true;
+  // Leaves the open editor tool; ordinary scene input the rest of the time.
+  if (e.key === 'Escape' && isToolActive()) return true;
   return (
     isTransformInputArmed() &&
     (TRANSFORM_INPUT_KEYS.has(e.key) || TRANSFORM_INPUT_KEYS.has(e.key.toLowerCase()))
@@ -104,6 +110,9 @@ export interface InputFocusBridgeOptions {
    * Injected rather than imported so the bridge stays a pure function of its
    * options. Defaults to never-armed. */
   isTransformInputArmed?: () => boolean;
+  /** True while an editor tool (Blocks, Terrain) is open: Escape is then forwarded, unless
+   * the tool used the press itself. Defaults to no tool. */
+  isToolActive?: () => boolean;
 }
 
 /**
@@ -115,16 +124,23 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
   const iframe = options.iframe;
   const isEditingEnabled = options.isEditingEnabled ?? (() => true);
   const isTransformInputArmed = options.isTransformInputArmed ?? (() => false);
+  const isToolActive = options.isToolActive ?? (() => false);
+  // Keys whose press was forwarded. Their release must follow even when the press ended the
+  // state that allowed it (Escape closes the tool): hotkeys-js counts a key without a release
+  // as still held, and then matches no other shortcut.
+  const forwardedDown = new Set<string>();
 
   const onKey = (e: KeyboardEvent) => {
     if (usedByTool(e)) return;
-    if (!isForwardedKey(e, isTransformInputArmed)) return;
+    const isOwedRelease = e.type === 'keyup' && forwardedDown.delete(e.code);
+    if (!isOwedRelease && !isForwardedKey(e, isTransformInputArmed, isToolActive)) return;
     const isModifierCombo = e.metaKey || e.ctrlKey;
     // In Interact mode (editing off), a BARE editor-shortcut key (F, Delete…)
     // must reach only the running scene, not fire the editor action — don't forward
     // it. Modifier combos (undo/save/copy) don't map to scene input, so keep
     // forwarding those regardless. The engine always receives the raw event.
-    if (!isEditingEnabled() && !isModifierCombo && !isCameraToggle(e)) return;
+    if (!isOwedRelease && !isEditingEnabled() && !isModifierCombo && !isCameraToggle(e)) return;
+    if (e.type === 'keydown') forwardedDown.add(e.code);
     // The re-dispatched host event can't cancel the real engine event, so cancel
     // the BROWSER default here for modifier combos (e.g. Cmd+D = bookmark).
     if (isModifierCombo) e.preventDefault();
