@@ -31,7 +31,9 @@ describe('createSceneRunBridge', () => {
     expect(posted).toEqual([{ to: 'scene', msg: { kind: 'set-scene-frozen', frozen: false } }]);
   });
 
-  it('should post frozen:true when freezing the scene', () => {
+  it('should post frozen:true when pausing the scene', () => {
+    bridge.setRunning(true);
+    posted.length = 0;
     bridge.setRunning(false);
     expect(posted).toEqual([{ to: 'scene', msg: { kind: 'set-scene-frozen', frozen: true } }]);
   });
@@ -66,6 +68,19 @@ describe('createSceneRunBridge', () => {
       bridge.setRunning(true);
       bridge.markRestarted();
       expect(bridge.isStopped()).toBe(false);
+    });
+  });
+
+  describe('when the engine restarts a paused scene and the freeze is sent again', () => {
+    it('should tell the agent the scene is stopped, not paused', () => {
+      bridge.setRunning(true);
+      bridge.setRunning(false);
+      bridge.markRestarted();
+      posted.length = 0;
+      bridge.setRunning(bridge.isRunning());
+      expect(posted).toEqual([
+        { to: 'scene', msg: { kind: 'set-scene-frozen', frozen: true, stopped: true } },
+      ]);
     });
   });
 

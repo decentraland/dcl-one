@@ -614,11 +614,13 @@ export function registerBevyRenderer(): void {
           // The new instance runs from its initial state and froze itself, as after a reboot.
           sceneRunBridge.markRestarted();
           forwardBridge?.releaseHeldEdits();
-          forwardBridge?.reconcileAfterReload();
+          forwardBridge?.reconcileAfterReplacement();
           // The live meshes and copies were drawn on the instance that is gone.
           toolSurface.resend();
           entityHulls.clear();
           sceneRunBridge.setRunning(sceneRunBridge.isRunning());
+          // A paused scene is stopped now, which no run change reports.
+          syncEditCameraVisibility();
         },
         onFailed: () => {
           void getSceneClient()?.pushNotification({

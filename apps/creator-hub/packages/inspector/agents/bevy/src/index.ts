@@ -32,7 +32,7 @@ import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
 import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
-import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
+import { createSceneUiVisibility, freezeEvent, sceneUiVisibleAfter } from './scene-ui-visibility';
 import { cleanErrorMessage, isDevWarning } from './scene-errors';
 import {
   isEngineFailure,
@@ -195,7 +195,7 @@ export function main(): void {
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
     if (msg.kind === 'set-scene-frozen') {
       setActivitySceneFrozen(msg.frozen);
-      void setSceneFrozen(msg.frozen);
+      void setSceneFrozen(msg.frozen, msg.stopped);
       return;
     }
     // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
@@ -423,11 +423,16 @@ function highlightEntities(entities: number[]): void {
  * over the editor viewport (above picking) while you edit. Play shows it; a Pause
  * keeps the scene as it was, UI included (see sceneUiVisibleAfter).
  */
-async function setSceneFrozen(frozen: boolean): Promise<void> {
+async function setSceneFrozen(frozen: boolean, stopped = false): Promise<void> {
   const api = getBevyApi();
   if (!api) return;
+  // First, in the order the messages came: a freeze can retry for seconds, and a stop that
+  // hid the UI only then could hide it under a later Play.
+  const uiSent = sceneUi.set(
+    sceneUiVisibleAfter(sceneUi.isVisible(), freezeEvent({ frozen, stopped })),
+  );
   await applyFreeze(frozen);
-  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), frozen ? 'pause' : 'play'));
+  await uiSent;
 }
 
 /**

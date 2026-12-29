@@ -403,7 +403,8 @@ export type PageToScene =
   // subject to edit; the editor agent keeps running regardless. Editor default is
   // frozen; the toolbar toggle sends this. Enacted via the engine's
   // `/freeze_scene` / `/unfreeze_scene` console commands on the pinned scene.
-  | { kind: 'set-scene-frozen'; frozen: boolean }
+  // `stopped`: frozen at its initial state, not paused, so its UI is hidden.
+  | { kind: 'set-scene-frozen'; frozen: boolean; stopped?: boolean }
   // Stop/reset the inspected scene to its authored initial state (the toolbar's
   // Stop button, #1376). The agent restarts the scene in place via the engine's
   // `reload <hash>` console command on the pinned scene — fast, scene-scoped

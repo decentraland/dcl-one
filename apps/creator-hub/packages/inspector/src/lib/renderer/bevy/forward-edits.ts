@@ -264,6 +264,11 @@ export interface ForwardEditBridge {
    * animation overrides so they survive the reload. `id`: the reload that landed;
    * without one, the oldest reload still running. */
   reconcileAfterReload(id?: number): void;
+  /** The same replay after the engine replaced the scene on its own (`onSceneLost`). No
+   * reload was asked for, so nothing tells which edits the new instance started from: a
+   * deleted entity still needs a reload to come back, and an edited root lighting
+   * component still shows the editor's value on Play. */
+  reconcileAfterReplacement(): void;
   /** Send the edits held since the scene was lost: a live one is pinned and has started.
    * One that was playing resumes at once, so waiting to see it frozen could miss that. */
   releaseHeldEdits(): void;
@@ -1340,6 +1345,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   //  - the fresh entities lost the forwarded overrides (placeholder GLTF, editor
   //    visibility, pointer-pickable mask, animation pause) — replay them.
   const reconcileAfterReload = (id?: number) => {
+    const lightingUpTo = reloadStartSerial ?? lightingEditSerial;
+    reloadStartSerial = null;
+    reconcile(takeReloadDeleteSerial(id), lightingUpTo);
+  };
+
+  // `deletedUpTo` and `lightingUpTo`: the last delete and the last root lighting edit
+  // made before the reload started. Serials start at 1, so 0 keeps every mark.
+  const reconcile = (deletedUpTo: number, lightingUpTo: number) => {
     runtimeVisibility.clear();
     // The reload re-ran the scene's code: what it made before is gone, and what
     // it makes now is found by the scan at the end of the reconcile.
@@ -1347,15 +1360,12 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     // Root lighting edits made before the reload started were saved, so the
     // reloaded scene starts from them and its code may set its own on top: the
     // next scan holds the scene's values. Later edits keep their marks.
-    const clearUpTo = reloadStartSerial ?? lightingEditSerial;
-    reloadStartSerial = null;
     for (const [name, serial] of editedRootLighting) {
-      if (serial <= clearUpTo) editedRootLighting.delete(name);
+      if (serial <= lightingUpTo) editedRootLighting.delete(name);
     }
     for (const entity of hiddenCameraAttachments) {
       if (!isEditorEntity(entity)) hiddenCameraAttachments.delete(entity);
     }
-    const deletedUpTo = takeReloadDeleteSerial(id);
     for (const [entity, serial] of deletedInEngine) {
       if (serial <= deletedUpTo) deletedInEngine.delete(entity);
     }
@@ -1420,6 +1430,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       else reloadDeleteSerials.delete(id);
     },
     reconcileAfterReload,
+    reconcileAfterReplacement: () => reconcile(0, 0),
     releaseHeldEdits: () => releaseHeld(),
     setGltfOverride: (entity, src) => {
       if (src === null) {

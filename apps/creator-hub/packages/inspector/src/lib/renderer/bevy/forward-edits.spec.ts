@@ -143,6 +143,7 @@ describe('createForwardEditBridge', () => {
     let accepted: Array<{ cmd: string; args: string[] }>;
     let lost: string[];
     let errors: string[];
+    let reloads: string[];
     let losing: ReturnType<typeof createForwardEditBridge>;
     let ground: Entity;
 
@@ -165,6 +166,7 @@ describe('createForwardEditBridge', () => {
       accepted = [];
       lost = [];
       errors = [];
+      reloads = [];
       ground = ctx.engine.addEntity();
       losing = createForwardEditBridge({
         context: ctx,
@@ -179,6 +181,7 @@ describe('createForwardEditBridge', () => {
           return '';
         },
         onSceneLost: cmd => lost.push(cmd),
+        requestReload: reason => reloads.push(reason),
         onError: label => errors.push(label),
       });
       await paint('ground.1.glb');
@@ -228,6 +231,58 @@ describe('createForwardEditBridge', () => {
       pinned = true;
       await vi.advanceTimersByTimeAsync(1000);
       expect(shownModels().at(-1)).toBe('ground.3.glb');
+    });
+
+    describe('and an entity is deleted while it is gone', () => {
+      let crate: Entity;
+
+      const recover = async () => {
+        pinned = true;
+        losing.releaseHeldEdits();
+        losing.reconcileAfterReplacement();
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+      const restore = async () => {
+        ctx.Name.create(crate, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      const sentFor = (cmd: string) =>
+        accepted.filter(s => s.cmd === cmd && s.args.includes(String(crate)));
+
+      beforeEach(async () => {
+        pinned = true;
+        crate = ctx.engine.addEntity();
+        await restore();
+        accepted.length = 0;
+        pinned = false;
+        // The delete is the command that notices the loss.
+        ctx.Name.deleteFrom(crate);
+        await ctx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(300);
+      });
+
+      it('should ask for a reload when it is restored after the recovery', async () => {
+        expect(lost).toEqual(['delete_entity']);
+        await recover();
+        expect(sentFor('delete_entity')).toHaveLength(1);
+
+        await restore();
+        expect(reloads).toHaveLength(1);
+        expect(sentFor('new_entity')).toEqual([]);
+      });
+
+      it('should leave it to the reload when it is restored before the recovery', async () => {
+        await restore();
+        await recover();
+        expect(reloads.length).toBeGreaterThan(0);
+        expect(sentFor('new_entity')).toEqual([]);
+
+        losing.noteReloadStarted(1);
+        losing.reconcileAfterReload(1);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(sentFor('new_entity')).toHaveLength(1);
+      });
     });
   });
 
@@ -2264,6 +2319,26 @@ describe('createForwardEditBridge', () => {
           await drain();
 
           expect(rootSets().LightSource).toMatchObject({ active: true, intensity: 7 });
+        });
+      });
+
+      describe('and the engine then replaces the scene with one that predates the edit', () => {
+        it('should show the edited value on the next Play', async () => {
+          bridge.refreshEngineScene();
+          await drain();
+          const LightSource = components.LightSource(ctx.engine);
+          LightSource.create(ctx.engine.RootEntity, { active: true, intensity: 3 });
+          await ctx.engine.update(1);
+          await drain();
+
+          snapshot = { '0': { LightSource: { active: true, intensity: 1 } } };
+          bridge.reconcileAfterReplacement();
+          await drain();
+          sent.length = 0;
+          play();
+          await drain();
+
+          expect(rootSets().LightSource).toMatchObject({ active: true, intensity: 3 });
         });
       });
 

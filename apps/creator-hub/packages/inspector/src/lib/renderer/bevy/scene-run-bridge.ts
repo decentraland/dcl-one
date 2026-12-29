@@ -124,7 +124,10 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
 
   const setRunning = (next: boolean): void => {
     running = next;
-    const msg: PageToScene = { kind: 'set-scene-frozen', frozen: !next };
+    const msg: PageToScene =
+      !next && stopped
+        ? { kind: 'set-scene-frozen', frozen: true, stopped: true }
+        : { kind: 'set-scene-frozen', frozen: !next };
     const envelope: BusEnvelope = { to: 'scene', msg };
     channel.postMessage(envelope);
     if (next) setStopped(false);
