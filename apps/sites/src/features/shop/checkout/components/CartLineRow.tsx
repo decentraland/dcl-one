@@ -184,11 +184,15 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
   const unavailable = changes.some((c) => c.kind === "unavailable");
   const soldOut = changes.some((c) => c.kind === "insufficientStock" && c.available === 0);
   const namedOutage = (method: PaymentMethod | null) => !!view?.options.some((o) => o.method === (method ?? "credits") && o.state.kind === "unavailable");
-  const shownChanges = changes.filter((c) => c.kind !== "unavailable" && (c.kind !== "quoteUnavailable" || !namedOutage(c.method)));
+  // A line that can't be bought at all says only that.
+  const over = unavailable || soldOut;
+  const shownChanges = over ? [] : changes.filter((c) => c.kind !== "quoteUnavailable" || !namedOutage(c.method));
   const gone = changes.find((c) => c.kind === "unavailable");
   const quoteChangeShown = shownChanges.some((c) => c.kind === "quoteUnavailable");
-  const shownRefusal =
-    refusal && refusal.code !== "offerUnavailable" && !(refusal.code === "quoteUnavailable" && (namedOutage(refusal.method) || quoteChangeShown)) ? refusal : null;
+  const stockChangeShown = shownChanges.some((c) => c.kind === "insufficientStock");
+  const alreadySaid =
+    (refusal?.code === "quoteUnavailable" && (namedOutage(refusal.method) || quoteChangeShown)) || (refusal?.code === "insufficientStock" && stockChangeShown);
+  const shownRefusal = refusal && !over && refusal.code !== "offerUnavailable" && !alreadySaid ? refusal : null;
 
   const current = view ? (line.method ?? view.primary) : null;
   const option = view?.options.find((o) => o.method === current) ?? null;
@@ -254,7 +258,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             <Alert tone="info" className="shop-cartline__off-market">
               <OffMarketNote href={href} rollout={rollout} unsold={isEthereumItemLine(line)} />
             </Alert>
-          ) : unavailable || soldOut ? (
+          ) : over ? (
             <span className="shop-cartline__unavailable">
               <Icon name="warning-fill" size={24} className="shop-cartline__warn" />
               {gone ? changeText(gone) : "Out of stock"}
@@ -286,8 +290,8 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             </>
           )}
         </div>
-        {view && !unavailable && !offMarket ? <PaymentNote view={view} option={option} chainId={manaChain} disabled={disabled} onRetry={onRetry} /> : null}
-        {max !== null && isMint && !unavailable && max > 0 && max <= 10 ? <span className="shop-cartline__stock">{max} left</span> : null}
+        {view && !over && !offMarket ? <PaymentNote view={view} option={option} chainId={manaChain} disabled={disabled} onRetry={onRetry} /> : null}
+        {max !== null && isMint && !over && !stockChangeShown && max > 0 && max <= 10 ? <span className="shop-cartline__stock">{max} left</span> : null}
         {shownChanges.map((c, i) => (
           <Alert key={`${c.kind}-${i}`} tone="warning" className="shop-cartline__note">
             {changeText(c)}
@@ -303,7 +307,7 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
             {refusalText(shownRefusal)}
           </Alert>
         ) : null}
-        {fallback && !unavailable ? (
+        {fallback && !over ? (
           <Button variant="text" size="sm" className="shop-cartline__toggle" onClick={() => onMethod(fallback)} disabled={disabled}>
             {fallback === "credits" ? "Pay with Credits" : "Pay with MANA"}
           </Button>
