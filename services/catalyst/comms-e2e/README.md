@@ -346,7 +346,7 @@ what is wrong.
 | `reorder_pct`, `reorder_ms` | The share held back that much longer, so later packets overtake them. |
 | `duplicate_pct` | The share that crosses twice, each copy with a delay of its own. |
 | `tail` | `pct` of the packets take a further exponential delay of `mean_ms`, cut at `max_ms`. |
-| `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`. |
+| `stall` | The path is blocked for `ms`, first at `at_ms` (without it, at a drawn point of the first period), again every `every_ms` give or take `spread_ms`, for up to a day or 144,000 stalls after the profile is set. |
 | `rate_kbps`, `queue_ms` | A bottleneck that passes packets one after another at this rate, IP and UDP headers counted. A packet that would wait longer than `queue_ms` for it is lost. |
 
 A stall and a `hold` lose nothing. A packet sent meanwhile, or still waiting for the bottleneck,
