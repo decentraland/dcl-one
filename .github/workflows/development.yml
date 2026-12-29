@@ -213,6 +213,24 @@ jobs:
             echo "CATALYST_TEST_ROLLOUT_REQUIRED=1" >> "$GITHUB_ENV"
             echo "CATALYST_TEST_ROLLOUT_BASE=$RUNNER_TEMP/rollout-base" >> "$GITHUB_ENV"
           fi
+      - name: Prepare memory storage for disposable PostgreSQL
+        if: github.event_name == 'pull_request' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+        run: |
+          # Cloning and dropping the scratch databases touches thousands of files per test.
+          # Leave existing clusters alone, including a link left by a repeated setup.
+          data=.cache/dev/postgres
+          if [[ "$FOUNDATION_DEV_DISPOSABLE_POSTGRES" == 1 && ! -e "$data" && ! -L "$data" &&
+                -d /dev/shm && -w /dev/shm && "$(stat -f -c %T /dev/shm)" == tmpfs ]] &&
+             df -Pk /dev/shm | awk 'NR == 2 { ok = $4 >= 6*1024*1024 } END { exit !ok }' &&
+             awk '$1 == "MemAvailable:" { ok = $2 >= 10*1024*1024 } END { exit !ok }' /proc/meminfo &&
+             mkdir -p .cache/dev && scratch=$(mktemp -d /dev/shm/dcl-postgres.XXXXXXXX); then
+            if ln -sT "$scratch" "$data"; then
+              echo "Disposable PostgreSQL storage is on tmpfs"
+              exit 0
+            fi
+            rmdir "$scratch"
+          fi
+          echo "Using the default PostgreSQL storage"
       - name: Run backend tests with PostgreSQL and isolated NATS
         timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
