@@ -16,7 +16,8 @@ use chrono::NaiveDateTime;
 use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
-use crate::policy::{Access, AccessGrant, Ban};
+use crate::comms::interfaces::AccessPolicy;
+use crate::policy::{Access, AccessGrant, Ban, WorldAdmission};
 use crate::shared::identity::{Address, AuthorityNotEstablished};
 
 use super::auth::{candidate_paths, verify_auth_frame};
@@ -90,6 +91,8 @@ pub enum AdmissionRefused {
     Banned(Ban),
     InvalidSecret,
     NotAllowed,
+    /// The world is unknown, on the name deny list or blocked.
+    WorldClosed,
     /// The policy could not answer (a store fault): refused, fail closed.
     Undetermined(String),
 }
@@ -100,6 +103,7 @@ impl std::fmt::Display for AdmissionRefused {
             Self::Banned(b) => write!(f, "banned ({b:?})"),
             Self::InvalidSecret => f.write_str("shared secret missing or invalid"),
             Self::NotAllowed => f.write_str("not allowed by the world's access setting"),
+            Self::WorldClosed => f.write_str("the world is not open"),
             Self::Undetermined(why) => write!(f, "permission undetermined: {why}"),
         }
     }
@@ -109,13 +113,14 @@ fn undetermined(e: AuthorityNotEstablished) -> AdmissionRefused {
     AdmissionRefused::Undetermined(e.to_string())
 }
 
-/// May `address` be in `scene` at `now`? A world scene asks
-/// `Policy::readmit` (bans, owner, the access setting; `secret` from the
-/// signed metadata), a Genesis scene `Policy::is_banned`, the local
-/// development scene nobody. `prior` is how the client was admitted before
-/// (a re-check without the secret): a shared-secret world keeps a client it
-/// admitted by secret until a ban or an access-type change refuses it, and
-/// an authority fault leaves a client admitted as owner undetermined.
+/// May `address` be in `scene` at `now`? A world scene asks whether its world
+/// is open (`Policy::world_admission`), then `Policy::readmit` (bans, owner,
+/// the access setting; `secret` from the signed metadata), a Genesis scene
+/// `Policy::is_banned`, the local development scene nobody. `prior` is how the
+/// client was admitted before (a re-check without the secret): a shared-secret
+/// world keeps a client it admitted by secret until a ban or an access-type
+/// change refuses it, and an authority fault leaves a client admitted as owner
+/// undetermined.
 pub async fn admit(
     state: &SceneHostState,
     scene: &SceneIdentity,
@@ -127,22 +132,32 @@ pub async fn admit(
     let scene_id = scene.scene_id();
     match &scene.key {
         SceneKey::Local => Ok(None),
-        SceneKey::World(world) => match state
-            .policy
-            .readmit(world, address, secret, scene_id, None, prior, now)
-            .await
-            .map_err(undetermined)?
-        {
-            Access::Allowed(grant) => Ok(Some(grant)),
-            Access::Banned(ban) => Err(AdmissionRefused::Banned(ban)),
-            Access::InvalidSecret
-                if secret.is_none() && prior == Some(AccessGrant::SharedSecret) =>
+        SceneKey::World(world) => {
+            let WorldAdmission::Open(_) = state
+                .policy
+                .world_admission(world, now)
+                .await
+                .map_err(undetermined)?
+            else {
+                return Err(AdmissionRefused::WorldClosed);
+            };
+            match state
+                .policy
+                .readmit(world, address, secret, scene_id, None, prior, now)
+                .await
+                .map_err(undetermined)?
             {
-                Ok(prior)
+                Access::Allowed(grant) => Ok(Some(grant)),
+                Access::Banned(ban) => Err(AdmissionRefused::Banned(ban)),
+                Access::InvalidSecret
+                    if secret.is_none() && prior == Some(AccessGrant::SharedSecret) =>
+                {
+                    Ok(prior)
+                }
+                Access::InvalidSecret => Err(AdmissionRefused::InvalidSecret),
+                Access::NotAllowed => Err(AdmissionRefused::NotAllowed),
             }
-            Access::InvalidSecret => Err(AdmissionRefused::InvalidSecret),
-            Access::NotAllowed => Err(AdmissionRefused::NotAllowed),
-        },
+        }
         // A Genesis scene's bans are on its place, which a redeploy keeps.
         SceneKey::Genesis(_) | SceneKey::GenesisParcel(_) => match state
             .policy

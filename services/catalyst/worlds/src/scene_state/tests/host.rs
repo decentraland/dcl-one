@@ -1149,6 +1149,36 @@ async fn seed_community(pool: &PgPool, world: &WorldName, members: &[&Address]) 
     id
 }
 
+/// A blocked world admits nobody, whatever its access setting, and lets go of who is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_world_admits_nobody_and_lets_go_of_who_is_in() {
+    let Some(h) = host(false).await else { return };
+    let world = world_name();
+    seed_world(&h.state.pool, &world, None, AccessType::Unrestricted).await;
+    seed_scene(&h.state, &world, "bafyB", "", None, "0,0", &["0,0"], false).await;
+    let addr = serve(h.state.clone()).await;
+    let (mut visitor, _) = join(addr, &world, &fresh_key().0, "{}")
+        .await
+        .expect("an open world admits everybody");
+    let block = async |since: Option<chrono::NaiveDateTime>| {
+        sqlx::query("UPDATE worlds.worlds SET blocked_since = $2 WHERE name = $1")
+            .bind(world.key())
+            .bind(since)
+            .execute(&h.state.pool)
+            .await
+            .unwrap();
+    };
+    block(Some(
+        chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1),
+    ))
+    .await;
+    assert!(join(addr, &world, &fresh_key().0, "{}").await.is_none());
+    assert_eq!(h.state.recheck_authority().await.kicked, 1);
+    assert!(closed(&mut visitor).await);
+    block(None).await;
+    assert!(join(addr, &world, &fresh_key().0, "{}").await.is_some());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn community_members_are_admitted_and_kicked_once_no_longer_admitted() {
     let Some(h) = host(false).await else { return };
