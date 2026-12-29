@@ -968,7 +968,8 @@ describe("when an email account takes its listing down on the web Shop", () => {
   const remove = async () => fireEvent.click(within(await screen.findByTestId("shop-remove-confirm")).getByRole("button", { name: "Remove listing" }));
   let m: Mounted;
 
-  it("should cancel it through the relay, with no fee and no wallet prompt", async () => {
+  it.each([["", {}], [", also when the account can send on Ethereum", { "dapps-shop-ethereum-by-email": true }]])("should cancel it through the relay, with no fee and no wallet prompt%s", async (_, flags) => {
+    primeRemoteFlags({ [FLAG]: true, ...flags });
     const { wallet, host } = emailAccount();
     m = mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();

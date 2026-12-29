@@ -22,8 +22,8 @@ import { manaNetworkOf } from "../market/components/kit";
 import { manaChainOf } from "@shop/payment/rule";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import AuthorizeStep from "./components/AuthorizeStep";
 import CartCheckoutModal, { paymentUnderWay, type CartCheckoutPhase, type CheckoutLine } from "./components/CartCheckoutModal";
+import { authorizationOf, paymentSent, usePurchaseSteps } from "./components/PurchaseSteps";
 import CartLineRow from "./components/CartLineRow";
 import { LeaveHoldReleased } from "./components/CheckoutDialog";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
@@ -33,6 +33,7 @@ import type { CartLine } from "@shop/model/purchase";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
 import { EnsureQueryClient, useShopServices } from "./services";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { groupInFlight } from "@shop/cart/machine";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { CHECKOUT_SIGN_IN_HASH, useCheckout } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
@@ -189,6 +190,12 @@ function CartScreen() {
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);
   const units = co.lines.reduce((n, l) => n + lineUnitsOf(l), 0);
+  // The payment that waits for its MANA to be authorized, by what it buys, then the same one until it ends.
+  const steps = usePurchaseSteps(
+    co.approval && authorizationOf(co.approval, co.partition?.groups ?? [], (id) => co.lines.find((l) => l.id === id)?.display.name),
+    (given) => co.running && !!co.checkout?.groups.some((g) => g.keyId === given.payment && (g.status === "authorizing" || groupInFlight(g))),
+    co.session.kind === "web2",
+  );
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
   // The count is what the total prices: a line held back while access is pending counts in neither.
   const buyableUnits = co.lines.reduce((n, l) => n + (isGone(l.id) || co.heldBack.includes(l.id) ? 0 : lineUnitsOf(l)), 0);
@@ -300,11 +307,18 @@ function CartScreen() {
   // With Credits to pay with, a short MANA balance doesn't hold the purchase: it is said, and asks nothing.
   const manaAlone = manaReason !== null && reasons.length === 1 && summaryRails.rails.length > 0 && !rails.notice;
 
-  // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
-  // its own step), the failure once it stops, the packs when the Credits fall short.
+  // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (with the steps of a
+  // payment whose MANA has to be authorized), the failure once it stops, the packs when the Credits fall short.
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
-  const dialogPhase: CartCheckoutPhase | null =
-    co.running && !co.approval
+  const dialogPhase: CartCheckoutPhase | null = steps
+    ? {
+        kind: "steps",
+        steps,
+        sent: !!co.checkout?.groups.some((g) => g.keyId === steps.asked.payment && paymentSent(g)),
+        managed: co.session.kind === "web2",
+        mana: co.railManaBalance as ManaWei | null,
+      }
+    : co.running
       ? { kind: "processing", stage: sent ? "completing" : "preparing", payment: paymentUnderWay(co.checkout?.groups ?? []) }
       : failure
         ? { kind: "error", message: failure.message }
@@ -498,18 +512,6 @@ function CartScreen() {
             if (s.url) services.openExternal(s.url);
             else navigate(`/shop/credits?order=${encodeURIComponent(s.orderId)}`);
           }}
-        />
-      ) : null}
-
-      {co.approval ? (
-        <AuthorizeStep
-          auth={co.approval.request.auth}
-          step={{ index: co.approval.request.index, total: co.approval.request.total }}
-          requiredWei={co.approval.request.requiredWei}
-          direct={co.approval.request.direct}
-          grant={co.approval.grant}
-          onAuthorized={() => co.approval?.resolve(true)}
-          onCancel={() => co.approval?.resolve(false)}
         />
       ) : null}
     </main>

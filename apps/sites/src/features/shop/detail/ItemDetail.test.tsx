@@ -2030,6 +2030,22 @@ describe("the token route (one existing copy)", () => {
       expect(within(manage).queryByTestId("owner-resell")).toBeNull();
     });
 
+    it.each([
+      ["takes a NAME it has on sale off it, and can't give it another price", true, "a NAME"],
+      ["has no way to take a NAME it has on sale off it with the switch off", false, "a NAME"],
+      ["has none from Ethereum's switch to take off sale what it lists on Polygon", true, "a wearable on Polygon"],
+    ])("an email account %s", async (_, on, token) => {
+      capability.on = on;
+      onTestFinished(() => void (capability.on = false));
+      const contract = token === "a NAME" ? BOOK.registrar.contract.toLowerCase() : COLLECTION;
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), contract, overrides: owned(true, token === "a NAME" ? { chainId: 1, network: "ETHEREUM", category: "ens", contractAddress: contract } : undefined) });
+      const manage = await screen.findByTestId("manage-actions");
+      await within(manage).findByTestId("owner-price");
+      if (on && token === "a NAME") expect(await within(manage).findByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${contract}/${TOKEN_ID}/cancel`);
+      else expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+    });
+
     it("with the switch on, still transfers a wearable on Ethereum that was reported as stolen, and can't resell it", async () => {
       capability.on = true;
       onTestFinished(() => void (capability.on = false));
@@ -2068,7 +2084,7 @@ describe("the token route (one existing copy)", () => {
       expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
     });
 
-    it("leaves an older kind of listing on Ethereum to a web3 wallet", async () => {
+    it("takes an older listing on Ethereum off sale too, without editing its price", async () => {
       capability.on = true;
       onTestFinished(() => void (capability.on = false));
       const row = catalogFixtures.tokenNft(RESELLER, true);
@@ -2077,7 +2093,8 @@ describe("the token route (one existing copy)", () => {
       tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [legacy], total: 1 } : nfts(url)) } });
       const manage = await screen.findByTestId("manage-actions");
       expect(within(manage).getByTestId("owner-price")).toBeInTheDocument();
-      expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+      expect(await within(manage).findByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
     });
 
     describe("while the web Shop lets email accounts trade their resales (dapps-shop-email-trading)", () => {

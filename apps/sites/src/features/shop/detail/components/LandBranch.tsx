@@ -909,16 +909,16 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
             Manage
           </LinkButton>
         ) : null}
-        {isOwner && !web3 && offersHere && order?.tradeId ? (
-          // An email account takes down what it signed, from its own address. The item page's own button is hidden on a LAND.
-          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="secondary">
+        {isOwner && !web3 && offersHere && order ? (
+          // An email account takes its listing down from its own address. The item page's own button is hidden on a LAND.
+          <LinkButton to={shopPath("tokenCancel", params)} testId="land-remove" variant="text">
             Remove listing
           </LinkButton>
         ) : null}
         {/* Not while it is on sale or the Rentals contract holds it: the transfer dialog refuses it then. Nor for an Estate with
             no parcels, which its registry doesn't transfer. */}
         {isOwner && !web3 && byEmail && nft.chainId === landChainId() && !order && !noLand && !isHeldByRentals(asset) ? (
-          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="secondary">
+          <LinkButton to={shopPath("tokenTransfer", params)} testId="land-transfer" variant="dark">
             Transfer
           </LinkButton>
         ) : null}
@@ -1054,7 +1054,7 @@ function ParcelCoordinates({ parcels: unsorted, total }: { parcels: { x: number;
 const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit" });
 
 /** A full-width Button that goes to a page of the Shop; `unavailable` keeps it in reach, with its reason, going nowhere. */
-function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
+function LinkButton({ to, testId, variant = "primary", icon, unavailable = false, title, children }: { to: string; testId: string; variant?: "primary" | "secondary" | "dark" | "text"; icon?: ReactNode; unavailable?: boolean; title?: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
   return (

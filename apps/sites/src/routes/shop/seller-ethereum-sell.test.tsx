@@ -358,11 +358,12 @@ describe("when an email account sells its token on Ethereum", () => {
     expect(screen.queryByLabelText("Price")).toBeNull();
   });
 
-  it("should not send one on sale with an older kind of listing to a removal this account can't do", async () => {
+  it("should send one on sale with an older listing to its removal too", async () => {
     [onSale, older] = [true, true];
-    mount();
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("is on sale with an older kind of listing, so it can't be removed from this account.");
-    expect(within(screen.getByTestId("shop-sell-blocked")).queryByRole("button", { name: "Remove listing" })).toBeNull();
+    const { router } = mount();
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("is already on sale. To give it another price, remove its listing first");
+    fireEvent.click(within(screen.getByTestId("shop-sell-blocked")).getByRole("button", { name: "Remove listing" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/shop/token/${LAND}/${ID}/cancel`));
   });
 
   it("should offer to remove a listing the page didn't know of, once it finds it", async () => {
