@@ -84,7 +84,10 @@ describe("a purchase that starts while an older one is on hold", () => {
 describe("the switch for Credits and MANA together", () => {
   it("is on only when the site says so, and one that can't be read isn't off", async (t) => {
     let answer: () => Response;
-    t.mock.method(globalThis, "fetch", async () => answer());
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      assert.equal(url, "https://testnet.example.com/internal/feature-flags?variants=1");
+      return answer();
+    });
     const read = (flags: unknown) => ((answer = () => Response.json({ flags })), splitOff("https://testnet.example.com"));
     assert.equal(await read({ "dapps-shop-credits-mana-split": true }), null);
     for (const flags of [{}, { "dapps-shop-credits-mana-split": false }]) assert.match((await read(flags)) ?? "", /which is off there/);

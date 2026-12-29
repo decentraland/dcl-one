@@ -86,8 +86,10 @@ export const released = (before: Cents, now: Cents, price: number, spent: boolea
 export const SPLIT_OFF = "the switch that lets Credits and MANA pay for one item, which is off there";
 /** Why a site doesn't let Credits and MANA pay for one item, or null when it does. */
 export async function splitOff(sites: string): Promise<string | null> {
-  const res = await fetch(`${sites}/feature-flags/dapps.json`, { headers: { Referer: `${sites}/` }, signal: AbortSignal.timeout(20_000) });
+  // The Shop's own reading: the node's /feature-flags/<app>.json answers with the Explorer's switches for any app.
+  const res = await fetch(`${sites}/internal/feature-flags?variants=1`, { signal: AbortSignal.timeout(20_000) });
   const { flags } = res.ok ? ((await res.json()) as { flags?: Record<string, unknown> }) : {};
+  if (!res.ok) await res.body?.cancel();
   if (!flags) throw new Error(`the site's switches could not be read: it answered ${res.status}`);
   return flags["dapps-shop-credits-mana-split"] === true ? null : SPLIT_OFF;
 }
