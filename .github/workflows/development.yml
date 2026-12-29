@@ -606,6 +606,8 @@ jobs:
         run: nix develop .#web --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
+        env:
+          CI_SITES_VM: "1"
         if: matrix.app == 'sites' || matrix.app == 'sites-unit-2'
         timeout-minutes: 20
         run: nix develop .#web --command pnpm --dir apps/sites test ${{ needs.changes.outputs.split-web == 'true' && format('--maxWorkers=3 --shard={0}/2', matrix.app == 'sites' && 1 || 2) || '' }}
