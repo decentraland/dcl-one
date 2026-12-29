@@ -2,6 +2,8 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -89,6 +91,41 @@ class PublicationTests(unittest.TestCase):
                 publication.current()
         with patch.object(publication, 'api', side_effect=RuntimeError('unavailable')), self.assertRaises(RuntimeError):
             publication.current()
+
+
+class ImageSourceTests(unittest.TestCase):
+    def test_image_callback_only_accepts_the_independent_main_workflow(self):
+        run = dict(workflow_id=2, run_number=42, head_sha='a' * 40, event='push', head_branch='main',
+                   status='completed', conclusion='success', run_attempt=1,
+                   head_repository={'full_name': 'example/repo'})
+        env = dict(GITHUB_EVENT_NAME='workflow_run', GITHUB_REF='refs/heads/main', GITHUB_REPOSITORY='example/repo',
+                   SOURCE_RUN='42', SOURCE_SHA='a' * 40, SOURCE_ATTEMPT='1', SOURCE_CONSUMER='images')
+        with patch.dict(os.environ, env):
+            for workflow in ('bevy-explorer-ci.yml', 'apis-sites-main.yml'):
+                source = dict(run, path='.github/workflows/' + workflow)
+                with patch.object(publication, 'api', side_effect=[source, {'workflow_runs': [source]}]):
+                    if workflow == 'apis-sites-main.yml':
+                        self.assertTrue(publication.current())
+                    else:
+                        with self.assertRaises(ValueError):
+                            publication.current()
+
+
+class DevNotificationTests(unittest.TestCase):
+    def test_dispatch_after_publication_only_and_fall_back_to_the_timer(self):
+        workflow = Path(__file__).parents[2] / '.github/workflows/apis-sites-images.yml'
+        job = workflow.read_text().split('  notify-dev:', 1)[1]
+        self.assertIn("github.event_name == 'workflow_run' && needs.publish.result == 'success'", job)
+        self.assertIn("needs.publish.outputs.published == 'true' && vars.DEV_RELEASE_REPOSITORY != ''", job)
+        script = textwrap.dedent(job.split('run: |', 1)[1])
+        for token, status in [('', '0'), ('test', '0'), ('test', '1')]:
+            with self.subTest(token=token, status=status):
+                result = subprocess.run(['bash', '-ec', 'gh() { echo "$*"; return "$STATUS"; }\n' + script],
+                                        env=dict(GH_TOKEN=token, STATUS=status, TARGET='sample/receiver'),
+                                        capture_output=True, check=True, text=True)
+                command = 'workflow run release-dev.yml --repo sample/receiver --ref main -f action=published'
+                self.assertEqual(command in result.stdout, bool(token))
+                self.assertEqual('::warning::' in result.stdout, not token or status != '0')
 
 
 if __name__ == '__main__':

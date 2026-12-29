@@ -94,15 +94,16 @@ events carry `deployment=dcl_dev` and retain `environment=dev`.
 
 | Root workflow | Work | Outputs |
 | --- | --- | --- |
-| `bevy-explorer-ci.yml` | Selected engine checks and consumer build dependencies | Web app, tested Linux headless package, platform packages and APIs/Sites images, the `benchmark` runner for each *Test Suite* platform (Windows, macOS, Linux) |
+| `bevy-explorer-ci.yml` | Selected engine checks and consumer build dependencies | Web app, tested Linux headless package, platform packages and PR APIs/Sites images, the `benchmark` runner for each *Test Suite* platform (Windows, macOS, Linux) |
 | `bevy-explorer-benchmark-dispatch.yml` | After successful PR CI, rechecks the current head and web artifact ID, then automatically dispatches the PR-versus-main benchmark through `dcl-perf-dispatch` | Link to the private run in the hosted job summary. See the [benchmark guide](../../rendering/bevy-explorer/docs/guidelines/benchmark.md). |
 | `bevy-explorer-ci-status.yml` | After each `bevy-explorer-ci.yml` run of a PR that selected an explorer job | The *Build* and *Tests* sections of the PR's [CI status comment](#bevy-explorer-ci-status) |
 | `bevy-explorer-scenes.yml` | Graphical scene tests (main pushes, nightly 03:17 UTC, manual) | Verdict, logs, screenshots |
 | `bevy-explorer-desktop.yml` | Manual Linux/Windows AMD64 packaging | Desktop archives |
 | `bevy-explorer-headless-build.yml` | Reusable platform compilation; Windows, macOS and Linux ARM64 run beside Linux smoke | Engine + sidecar archives; platform npm tarballs |
 | `bevy-explorer-headless.yml` | Publish the four required platform packages after CI, plus Linux ARM64 when it passed; explicit manual builds include Linux | Headless npm packages; manual prerelease |
+| `apis-sites-main.yml` | Separate main push queue for APIs and Sites | Tested image archives and web receipts |
 | `apis-sites-compile.yml` | Reusable compilation of the APIs and the Sites apps beside the web producer | Cache entries that the image builds restore |
-| `apis-sites-images.yml` | Reusable image builds after the web producer; publish after complete CI | Tested AMD64/ARM64 APIs and Sites images |
+| `apis-sites-images.yml` | Reusable builds and publication after successful web producer verification | Tested AMD64/ARM64 APIs and Sites images |
 | `bevy-explorer-images.yml` | Images from a successful main CI run | Web and headless (Linux AMD64/ARM64) |
 | `bevy-explorer-rollout-manual.yml` | Roll out a CDN version at `decentraland.zone/play` or `decentraland.org/play` by hand | Rollout records |
 | `bevy-explorer-upstream.yml` | Daily upstream check and drift report | Run summary; drift artifact |
@@ -126,10 +127,12 @@ The build jobs (*Test Suite*, *Headless Smoke*, *Clippy*, *Relay wake in the bro
 format checks. When one of those checks fails on a pull request from this repository, the *Stop the build jobs*
 job cancels the run; a pull request from a fork runs to the end, because its token cannot cancel a run.
 
-The *APIs + Sites compile* job starts beside the web producer. It compiles the APIs and the Sites
-apps and saves them to the Actions cache; it reads nothing from the web build. Image builds use
-`needs` to start after that job and after the selected web producer completes. GitHub holds the
-job without allocating a runner; imports and publication receipts use `--wait 0`. The image build
+On main, *APIs + Sites / Main* runs one push at a time and keeps the latest pending push.
+It compares image inputs with the last successful pair of image builds. Compilation runs
+independently of Explorer CI. The image jobs can import an existing matching web artifact
+or wait up to 75 minutes for an upload. The publisher allows up to 90 minutes for the
+producer to pass and checks both receipts again before writing to Quay. PRs keep the
+compile and web dependencies in Explorer CI and import immediately. The image build
 restores the compiled packages, so it imports the web build and assembles the images. When the
 compile job saved no entry (a rerun, or a `main` that moved before the save), the image build
 compiles the packages itself. Manual/tag image builds require an already available matching producer.
@@ -176,9 +179,7 @@ On main, a new push does not cancel a running CI run: it waits, replacing any ru
 so each completed run tests every earlier commit. A manual dispatch or re-run on main also waits
 and can replace a waiting push; to re-test main, push or dispatch rather than re-running an older
 run. To publish after the newest main run failed, use "re-run failed jobs" on it within 3 days,
-the retention of its image artifacts: the APIs + Sites images publish once the run passes,
-including image builds kept from an earlier attempt while the web artifact they imported is still
-the run's. After the web package is published, any retry that re-runs the web jobs, "re-run all
+the retention of its image artifacts. If a web producer fails, retry it before retrying the image publisher. After the web package is published, any retry that re-runs the web jobs, "re-run all
 jobs" included, fails, because npm refuses the version again. Otherwise push, or dispatch: a
 dispatched run on main publishes nothing (no web package, rollout, headless packages or images);
 once it passes, run `apis-sites-images.yml` on main with `publish` for the images. A pull request
@@ -239,7 +240,7 @@ Before rolling back to an engine without `--scene-host-sandbox`, set
 out. Otherwise the older engine rejects the flag and new pods can crash-loop. Disabling the
 flag removes the confinement requirement for new pods. Let existing rooms drain.
 
-For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
+For timing queries, image jobs appear under `APIs + Sites / Main` (push) or `Bevy Explorer / CI` (PR) as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the
 `Headless Smoke` job; count it once rather than adding a second compilation series.
 Graphical tests do not run automatically on PRs or block builds; check their verdict and

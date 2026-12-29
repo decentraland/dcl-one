@@ -1893,6 +1893,25 @@ class SceneSuiteTest(unittest.TestCase):
 
 
 class PublicationTest(unittest.TestCase):
+    def test_images_require_main_push_and_both_architectures_with_receipts(self):
+        run = source_run(path=ci.IMAGES_WORKFLOW, run_attempt=1)
+        jobs = [dict(name=name, status='completed', conclusion='success') for name in ci.IMAGES_JOBS]
+        artifacts = [dict(name=f'apis-sites-{kind}-{arch}', expired=False)
+                     for arch in ('amd64', 'arm64') for kind in ('producer', 'images')]
+        with patch.dict(ci.os.environ, GH_REPO='example/project', SOURCE_RUN='42'), \
+                patch.object(ci.sys, 'argv', ['bevy-ci.py', 'source', '--consumer', 'images']), \
+                patch.object(ci, 'run_jobs', return_value=jobs), patch.object(ci, 'write_outputs') as write:
+            for invalid in (source_run(), dict(run, event='workflow_dispatch')):
+                with patch.object(ci, 'api', return_value=invalid), self.assertRaises(ValueError):
+                    ci.main()
+            with patch.object(ci, 'api', side_effect=[run, dict(total_count=3, artifacts=artifacts[:-1])]), \
+                    self.assertRaises(ValueError):
+                ci.main()
+            write.assert_not_called()
+            with patch.object(ci, 'api', side_effect=[run, dict(total_count=4, artifacts=artifacts)]):
+                ci.main()
+            self.assertTrue(write.call_args.args[0]['build'])
+
     def test_only_successful_same_repository_main_ci_is_trusted(self):
         self.assertTrue(ci.trusted_run(source_run(), 'example/project'))
         for changed in ({'status': 'in_progress'}, {'conclusion': 'failure'}, {'event': 'pull_request'},

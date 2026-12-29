@@ -32,8 +32,10 @@ def current():
     if (run['event'] != 'push' or run['head_branch'] != 'main'
             or run['head_sha'] != revision):
         raise ValueError('Publication run does not match this checkout')
+    workflow = ('.github/workflows/apis-sites-main.yml' if os.environ.get('SOURCE_CONSUMER') == 'images'
+                else '.github/workflows/bevy-explorer-ci.yml')
     if event == 'workflow_run' and (run.get('status') != 'completed' or run.get('conclusion') != 'success'
-            or run.get('path') != '.github/workflows/bevy-explorer-ci.yml'
+            or run.get('path') != workflow
             or run.get('head_repository', {}).get('full_name') != os.environ['GITHUB_REPOSITORY']):
         raise ValueError('Publication source is no longer a successful trusted CI run')
     if event == 'workflow_run' and run.get('run_attempt') != int(os.environ['SOURCE_ATTEMPT']):

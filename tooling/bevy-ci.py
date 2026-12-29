@@ -11,6 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = '.github/workflows/bevy-explorer-ci.yml'
+IMAGES_WORKFLOW = '.github/workflows/apis-sites-main.yml'
 SOURCE = 'rendering/bevy-explorer/source/'
 SCENES_WORKFLOW = '.github/workflows/bevy-explorer-scenes.yml'
 SCENE_SUITE = 'apps/bevy-explorer/scene-tests.txt'
@@ -106,7 +107,7 @@ IMAGES_INPUTS = (
     'tooling/tests/test_ci_publication.py',
     'tooling/tests/test_image_publish.py',
     '.github/workflows/apis-sites-images.yml',
-    '.github/workflows/apis-sites-compile.yml',
+    '.github/workflows/apis-sites-compile.yml', IMAGES_WORKFLOW,
 )
 # How the images are built and published, and what the fixed dependency hashes in infra/packages
 # follow (manifests, lockfiles, toolchain). A PR builds the images only for these; main builds
@@ -130,7 +131,7 @@ IMAGES_PACKAGING = (
     'tooling/tests/check_hud_manifest_nix.py',
     'tooling/tests/test_ci_publication.py', 'tooling/tests/test_image_publish.py',
     '.github/workflows/bevy-explorer-ci.yml', '.github/workflows/apis-sites-images.yml',
-    '.github/workflows/apis-sites-compile.yml',
+    '.github/workflows/apis-sites-compile.yml', IMAGES_WORKFLOW,
 )
 IMAGES_JOBS = {'APIs + Sites / build (amd64, ubuntu-26.04)',
                'APIs + Sites / build (arm64, ubuntu-26.04-arm)'}
@@ -238,10 +239,10 @@ def api(path):
     return json.loads(subprocess.check_output(['gh', 'api', path], text=True, timeout=60))
 
 
-def trusted_run(run, repo):
+def trusted_run(run, repo, workflow=WORKFLOW):
     return (run['status'] == 'completed' and run['conclusion'] == 'success'
             and run['head_branch'] == 'main' and run['event'] in ('push', 'workflow_dispatch')
-            and run['head_repository']['full_name'] == repo and run['path'] == WORKFLOW
+            and run['head_repository']['full_name'] == repo and run['path'] == workflow
             and re.fullmatch(r'[0-9a-f]{40}', run['head_sha']))
 
 
@@ -662,10 +663,10 @@ def consumer_plan(event, base, head, repo):
             # whose changes have not been validated. Pre-migration runs contain
             # no image jobs, so the first coordinated push builds both images.
             base = None
-            runs = api(f'repos/{repo}/actions/workflows/bevy-explorer-ci.yml/runs'
+            runs = api(f'repos/{repo}/actions/workflows/apis-sites-main.yml/runs'
                        '?branch=main&status=success&per_page=20')['workflow_runs']
             for run in runs:
-                if trusted_run(run, repo) and consumer_ready(run_jobs(repo, run['id']), 'images'):
+                if trusted_run(run, repo, IMAGES_WORKFLOW) and consumer_ready(run_jobs(repo, run['id']), 'images'):
                     base = run['head_sha']
                     break
         elif event not in ('pull_request', 'local'):
@@ -752,8 +753,9 @@ def main():
         if not re.fullmatch(r'[0-9]+', run_id):
             raise ValueError('Invalid run ID')
         run = api(f'repos/{repo}/actions/runs/{run_id}')
-        if not trusted_run(run, repo):
-            raise ValueError('Source must be a successful main Explorer CI run in this repository')
+        workflow = IMAGES_WORKFLOW if args.consumer == 'images' else WORKFLOW
+        if not trusted_run(run, repo, workflow) or (args.consumer == 'images' and run['event'] != 'push'):
+            raise ValueError(f'Source must be a successful main run of {workflow} in this repository')
         if args.consumer:
             write_outputs(consumer_source(run, repo, args.consumer))
             return

@@ -689,6 +689,13 @@ docker load --input .cache/images/apis && docker load --input .cache/images/site
 python3 tooling/image-smoke.py
 ```
 
+After publishing a main push, the optional DEV notification dispatches `release-dev.yml`
+on the receiver's main branch with `action=published`. Configure the receiver first,
+restrict the `dev-release-dispatch` environment to main and provide its
+`DEV_RELEASE_DISPATCH_TOKEN` with Actions write on the receiver only. Set the repository
+variable `DEV_RELEASE_REPOSITORY` last. A failed dispatch warns and leaves the scheduled
+release check in place. Remove the variable to stop sending notifications.
+
 ## Build and transfer reuse
 
 - PRs build and smoke-test AMD64 only unless they change an
@@ -710,8 +717,8 @@ python3 tooling/image-smoke.py
   package's dependency restore, import and toolchain build: nothing is left to compile.
   Container revision labels are still rebuilt for each commit. `cast-bot` has no
   dependency cache: when the APIs entry misses, it compiles whole beside `catalyst`.
-- In Bevy CI the compile job (`apis-sites-compile.yml`) runs beside the web build, and
-  the image build starts after both. The compile job looks for the three compiled closures
+- Main pushes compile in `apis-sites-main.yml` independently of the web queue.
+  PRs compile in Bevy CI and start image builds after compilation and the selected web job. The compile job looks for the three compiled closures
   under their exact keys without a download. When one is missing and this run can save it
   (the first attempt of a main push or of a PR), the job compiles the packages and saves
   the five cache groups, with the keys, the export checks and the save gate of the image
