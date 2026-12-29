@@ -10486,6 +10486,10 @@
         {
           "name": "NOTICE",
           "kind": "regular"
+        },
+        {
+          "name": "TwemojiCountryFlags.woff2",
+          "kind": "regular"
         }
       ]
     },
@@ -19297,7 +19301,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "6ca780d0fd83ee2012eafb61d150f36269a3bcefa86fa71c6994c0d75282f523"
+      "sha256": "f342f97e5d5bc3121360d0a2557e365e7a36e30931fbeebd9d6353054fc77262"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19349,7 +19353,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
-      "sha256": "8c87939f8ae8b555fe1a503a1d1961fe54f5659347b4f44141642b006ef1ff71"
+      "sha256": "7a3b408c5216e42956381a4ea2fd569d56c372a04f687931db78d57e45996375"
     },
     {
       "path": "library/ui/apps/hud/test/browser/place-card-share.tsx",
@@ -22492,6 +22496,10 @@
       "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
     },
     {
+      "path": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "sha256": "9f04f14429bb6a9f415c7a4dd902a918d7e81a4f7526c415496fdb063954e3b8"
+    },
+    {
       "path": "library/ui/assets/general-alert.svg",
       "sha256": "bc515195adcf33202efd517a061ecdaf64706ae981dce2dc0fe4ef53d6990851"
     },
@@ -22797,7 +22805,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "ba19dd2ef562844f7f5e3af4b9515fdc5b3b37b5b8191a8ca378c6e5f0de43ec"
+      "sha256": "5661e4a05882266e23355e5b87b065532be46e1ece719937b1d58599786dfba8"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
@@ -23105,7 +23113,7 @@
     },
     {
       "path": "library/ui/components/MenuPanel/MenuPanel.module.css",
-      "sha256": "0e25bd2d9a825a4ee367d0eb1ee5dae17e5450d1bcdc26a5833bc6be8a11e0a0"
+      "sha256": "000c375bedb9d0eecb6f7d86949cd39eb13fd3b5dde7547530af21071db9ae61"
     },
     {
       "path": "library/ui/components/MenuPanel/MenuPanel.tsx",
@@ -23385,7 +23393,7 @@
     },
     {
       "path": "library/ui/components/RailButton/RailButton.module.css",
-      "sha256": "9204621f001a8ca2fa7cf7acde8d4fccef867e7ada2c413ed842e21fcd6eaa76"
+      "sha256": "8a7e09e26d8a1edfa344d3aab3ff848983d1dec4d5b789fa4d0aa0bfdeccf4d6"
     },
     {
       "path": "library/ui/components/RailButton/RailButton.tsx",
@@ -23609,7 +23617,7 @@
     },
     {
       "path": "library/ui/components/Toast/Toast.module.css",
-      "sha256": "e2c8f3c1c90597a72ec159daac0a6c52ab3febd93fbd7a108115cb388b94b451"
+      "sha256": "328a80f7b183b8dcae4a7a5a2175b758e9ae86453d24f7ebfa99e977ad95bad1"
     },
     {
       "path": "library/ui/components/Toast/Toast.tsx",
@@ -112055,6 +112063,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/TwemojiCountryFlags.woff2",
       "kind": "test:asset"
     },
     {
