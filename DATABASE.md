@@ -9478,11 +9478,18 @@ coupon reads (`/v3/catalog/unified?contractAddress=&itemId=`), and
 `/v3/catalog/shop?contractAddress=`, run on each item view and each purchase
 confirmation; and a creator's items on sale (`creator=` on both feeds), run on
 each store page and each item page. Each read builds the `unified_trades` CTE
-(`catalog::unified_trades_cte_of`). When two UNION branches reference it
-(`/v3/catalog/unified` without `source`), PostgreSQL materializes it before
-the branches filter by contract; with one reference (`source=native`,
-`source=legacy`) it inlines the CTE. Materialized without a scope, the CTE
-reads every open trade.
+(`catalog::unified_trades_cte_of`). The feed without `source` shares it
+across the native and legacy branches. Materialized without a scope, the
+CTE reads every open trade.
+
+For one source, a resale can reference the CTE twice, once for the
+Ethereum Issue join and once for the other trades. On reads that permit
+inlining the CTE uses `NOT MATERIALIZED` so the seller on
+`/v3/catalog/importable`, a creator's secondary listings and a shop
+contract can still restrict each branch before verification. An explicit
+request to verify once or a creator scope inside the CTE takes precedence.
+The plan check covers all three reads and checks that the two-source
+feed still shares its trade rows.
 
 `/v3/catalog/shop` reads only the trades of its `listingType`, and
 materializes them. Inlined, one kind lets PostgreSQL start from the items and
@@ -18485,7 +18492,26 @@ A read with `includeLegacySecondary=true` reads MANA resales, which the offers d
 
 The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
 
-The read is the same statement as today's grouped read, with every key's rows taken from one of two sources, disjoint by key:
+**Ethereum resales.** The unified catalogue, related items, seller imports
+and grouped reads resolve a sequential NFT token by its network, contract
+and token ID in `shop.nft`. The collection URN and the Issue's wearable
+name identify `shop.items` on the served chain. The Issue also supplies
+the serial. An unresolved token contributes no listing. A resolved item
+zero is eligible like any other item. Primary orders carry a direct item
+ID and Polygon NFT orders encode one in the token.
+
+A stored offer's decoded item key cannot identify an Ethereum NFT. The
+grouped reader excludes those rows from both stored offers and dirty
+item keys. It reads Ethereum's USD-pegged NFT orders once from current
+listing legs and the trades in the legs journal, at the same clock and
+snapshot. The gate already requires both networks' legs to be current.
+This read depends on the number of eligible Ethereum orders. An Issue or
+catalogue correction takes effect without an offer refresh. A keyed
+live read keeps the keys' contracts for these legs and applies the item
+keys after resolution. A request for legacy secondary orders takes the
+live path for both payment types.
+
+The grouped read takes the remaining rows from two sources, disjoint by key.
 - **The keys the gate named:** read live, as the lookup by key reads them (`build_items_by_keys_sql`). They use the listing legs' composition whatever `TRADE_LISTING_LEGS_READS` says, since the gate proved both networks' legs current, and the legs arm repeats the accepted legs' index predicate verbatim.
 - **Every other key:** its stored offers, through the clauses the decision leaves to the reader:
   - expiry and `effective_since` at the read's clock;

@@ -147,8 +147,8 @@ function useListedPurchase({ open, item, token, listing, manaQuote, loadTrade = 
   if (estate && now.data && !now.data.asShown) return { purchase: null, fault: "estate-changed" };
   if ((tradeId !== null && !trade.data) || (estate && !now.data)) return { purchase: null, fault: null };
   if (trade.data) return { purchase: { kind: "trade", trade: trade.data, manaQuote: manaQuote ?? null, item }, fault: null };
-  const { chainId, contractAddress, tokenId, price, marketplaceAddress } = listing;
-  const order = { contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
+  const { chainId, contractAddress, tokenId, orderId, price, marketplaceAddress } = listing;
+  const order = { id: orderId, contractAddress, tokenId, price: price.toString(), chainId, marketplaceAddress };
   return { purchase: { kind: "legacy", order, fingerprint: now.data?.fingerprint ?? null, item }, fault: null };
 }
 

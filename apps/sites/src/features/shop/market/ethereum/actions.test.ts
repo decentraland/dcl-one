@@ -1169,6 +1169,23 @@ describe("an account's NAME, whose ENS record it takes over", () => {
     expect(s.snapshot()).toMatchObject({ send: null, done: { kind: "record-taken", steps: [{ step: "take-record", state: "confirmed", fee: 40_000n }] } });
   });
 
+  it("should take it whatever the NAME's marketplace may take, which it never asks", async () => {
+    let asked = 0;
+    const allows = parseAbi(["function isApprovedForAll(address,address) view returns (bool)", "function getApproved(uint256) view returns (address)"]);
+    const none = (functionName: "isApprovedForAll" | "getApproved", result: unknown) =>
+      chain.calls.set(`${REGISTRAR}:${toFunctionSelector(allows.find((f) => f.name === functionName)!)}`, () => {
+        asked += 1;
+        return encodeFunctionResult({ abi: allows, functionName, result } as never);
+      });
+    none("isApprovedForAll", false);
+    none("getApproved", `0x${"0".repeat(40)}`);
+    const s = store();
+    await s.refresh();
+    expect(await s.confirm()).toBe(true);
+    expect(mined).toEqual([[REGISTRAR, "reclaim", 9n, account.toLowerCase(), 0n]]);
+    expect(asked).toBe(0);
+  });
+
   it("should send nothing when it is the account's already", async () => {
     now.controller = account;
     const s = store();

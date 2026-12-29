@@ -730,7 +730,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
   const reviewer = useReviewer();
   const [openedBy, setOpenedBy] = useState<string | undefined>(undefined);
   // One at a time: a purchase another sign-in sent from here is followed to its end first, and Buy waits for it.
-  const buyWaits = buying && openedBy !== reviewer;
+  const buyWaits = web3 && !!account && buying && openedBy !== reviewer;
   const openBuy = () => {
     if (buying) return;
     setOpenedBy(reviewer);
@@ -775,6 +775,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
     onMyItems: () => navigate(myItemsRouteFor([nft.category ?? undefined])),
   });
 
+  // An email account whose signer is gone would buy it here once it signs in again.
+  const signsInFirst = buyable && !web3 && !onEthereum.offered && sendsLater && !!onSignIn;
   // An email account whose signer is gone would rent it from there once it signs in again. Never an Estate with no
   // parcels, which nobody can rent.
   const signsInToRent = sendsLater && !web3 && !byEmail && !reported && !partOfEstate && !noLand && !!onSignIn;
@@ -916,13 +918,28 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
                       </Button>
                     ) : null}
                     <div className="shop-landtoken__sale-buttons">
+                      {signsInFirst ? (
+                        <Alert tone="warning" role="alert" data-testid="land-sign-in-again">
+                          {pdpText("itemDetail.signInAgain")}
+                        </Alert>
+                      ) : null}
+                      {buyable && buyWaits ? (
+                        <Alert tone="info" role="status" data-testid="land-buy-waits">
+                          {pdpText("itemDetail.buyWaits")}
+                        </Alert>
+                      ) : null}
+                      {signsInFirst ? (
+                        <Button className="shop-landtoken__wide" contentLayout="center" onClick={onSignIn} data-testid="land-sign-in">
+                          Sign in
+                        </Button>
+                      ) : null}
                       {(buyable && web3) || onEthereum.offered ? (
                         <Button
                           className="shop-landtoken__wide"
                           contentLayout="center"
                           startIcon={<ShopManaMark size={24} network="ethereum" />}
                           onClick={!web3 ? onEthereum.open : () => (account ? openBuy() : onSignIn?.())}
-                          loading={web3 && buyWaits}
+                          loading={buyWaits}
                           data-testid="land-buy"
                         >
                           {onEthereum.underWay ? "View purchase" : "Buy with MANA"}

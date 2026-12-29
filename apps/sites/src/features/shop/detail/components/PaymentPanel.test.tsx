@@ -392,6 +392,16 @@ describe("a MANA-only purchase", () => {
     expect(signIn).toHaveBeenCalledOnce();
   });
 
+  it("an email account that signs in again before it buys on Ethereum: the price, why, and Sign in in the place of Buy", () => {
+    const signIn = vi.fn();
+    show(parcelResale(web2()), web2(), { wallet: { signsInFirst: true, onSignIn: signIn, onConnectWallet: vi.fn() } });
+    expect(screen.getByTestId("item-price")).toHaveTextContent(/\d/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Sign in again to continue\.$/);
+    expect(screen.queryByText(/wallet/i)).toBeNull();
+    fireEvent.click(screen.getByTestId("cta-sign-in"));
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
   it("a wallet on another account than the session: explicit switch before a MANA purchase", () => {
     const switchAccount = vi.fn();
     show(wearableResale(web3()), web3(), { wallet: { accountMismatch: true, walletAccount: BOOK.reseller, onSwitchAccount: switchAccount } });

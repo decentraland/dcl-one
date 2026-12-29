@@ -33,8 +33,9 @@ import { deadline, type ManaEvidence } from "../chain/manaEvidence";
 import { isGaslessUnavailable, isSignatureDeclined, readMetaTxNonce, relaySignedMetaTransaction, type SignedCall } from "../chain/metatx";
 import { assertSender, isNoSender, offRelayChain, relayRuns } from "../chain/sender";
 import { accountCodeKind, isPendingTxError, isRevertedTxError, isWalletRefusal, wasRefusedBeforeWallet } from "../chain/wallet";
-import { AuthorizationKind, needsApprovalStep, ensureAuthorization, type ShopAuthorization } from "../lib/authorizations";
+import { AuthorizationKind, needsApprovalStep, ensureAuthorization, type AuthorizationContext, type ShopAuthorization } from "../lib/authorizations";
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
+import { readSellerPermission } from "../lib/sellerPermission";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { ERROR_COPY, friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
@@ -48,6 +49,7 @@ import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasles
 import { acceptPayingMana, ApprovalNotGivenError, manaSpenderFor, mintPayingMana, NOT_APPROVED, purchaseFor, relayedAllowanceCovers, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
 import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
+import { sellerCheck, SellerStoppedError, tokensOfCall, type AlreadySent } from "./sellerCheck";
 import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
@@ -66,9 +68,10 @@ export type DirectApproval = { usdPegged: boolean; replaces?: bigint; heldCleari
 
 /**
  * `inEffect`: for a sale the relay carries, settles once the approval given shows on the chain, or after about 15 s without
- * it. The step stays on screen until then; the purchase itself reads how that ended.
+ * it. The step stays on screen until then; the purchase itself reads how that ended. `check`: what its grant awaits before
+ * each of its requests (`AuthorizationContext`).
  */
-export type ApprovalRequest = { auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
+export type ApprovalRequest = { check?: AuthorizationContext["check"]; auth: ShopAuthorization; index: number; total: number; requiredWei: bigint; keyId: string; direct?: DirectApproval; inEffect?(): Promise<void> };
 
 /**
  * Paying ONE unit with Credits and MANA together: a credit for the Credits part (`creditsCents` of the line's whole quote),
@@ -248,6 +251,8 @@ function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): Gr
   if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
   // The purchase stopped being its caller's (`RailContext.review` ended) before anything of it was sent.
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
+  // The seller's token can't be sold, or that couldn't be read: nothing was signed for or sent.
+  if (e instanceof SellerStoppedError) return { kind: "refused", message: e.message, ...(e.stop === "unread" ? {} : { final: true }) };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
   if (isNoSender(e)) return { kind: "refused", message: e.message };
   // Short of allowance with no step to ask for it: told as a step the buyer declined, and the next try asks.
@@ -786,7 +791,11 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
 
 /** The group's allowance (explicit for a self-custody wallet), then accept or mint. `keep`: before the relayed call goes. */
 async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[], keep?: (call: SignedCall) => void): Promise<GroupResult> {
-  const { ctx, store } = deps;
+  const { store } = deps;
+  let authorized = false;
+  const sellable = sellerCheck(deps.ctx, group.key.chainId, lines.flatMap((l) => (l.acquisition === "trade" ? [l.trade] : [])));
+  const check = sellable && ((sent?: AlreadySent) => sellable(sent ?? (authorized ? "authorized" : undefined)));
+  const ctx: RailContext = check ? { ...deps.ctx, check } : deps.ctx;
   const keyId = group.keyId;
   // The relay would refuse this sale after the buyer signed it: the wallet sends it instead, or no approval is asked for.
   const ownFee = belowMinimum(lines);
@@ -828,13 +837,15 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     for (const [i, { auth, requiredWei, direct }] of pending.entries()) {
       // Each approval starts only while the purchase is still its caller's: the one before may have waited on the wallet.
       if (!ctx.review.live()) throw new SaleCancelledError();
+      // No step asks for an approval that can buy nothing.
+      await check?.();
       if (deps.approvalStepAlways === true || needsApprovalStep(ctx.walletKind, false)) {
         // Asked once, by the step or else here: a node a few blocks behind doesn't show the approval yet.
         let shows: Promise<boolean | null> | undefined;
         const inEffect = () => (shows ??= relayedAllowanceCovers(ctx, auth, requiredWei, "covered"));
         const waits = !direct;
         const granted = deps.requestApproval
-          ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
+          ? await deps.requestApproval({ auth, index: i + 1, total: pending.length, requiredWei, keyId, ...(check ? { check } : {}), ...(direct ? { direct } : {}), ...(waits ? { inEffect: async () => void (await inEffect().catch(() => null)) } : {}) })
           : false;
         if (!granted) {
           // Its page went before the step answered: the approval itself may have been given.
@@ -843,13 +854,15 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
           dispatchSafe(store, keyId, { type: "failed", failure });
           return { status: "failed", failure, released: [] };
         }
+        authorized = true;
         if (waits) {
           const covered = await inEffect();
           if (!covered) throw covered === null ? new SaleAllowanceUnreadError() : new AllowanceShortError();
         }
       } else {
         // A managed wallet signs it without a step of ours: the review is read before the signature and once it is back.
-        await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review });
+        await ensureAuthorization({ auth, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, gasless: ctx.gasless, relayOnly: ctx.relayOnly, requiredWei, review: ctx.review, check });
+        authorized = true;
       }
     }
     // The approvals waited on the wallet: a purchase no longer its caller's by now sends nothing.
@@ -1063,6 +1076,22 @@ function stillKept(store: CartStore): boolean {
   return store.checkoutKept();
 }
 
+const STOPPED_AGAIN = {
+  off: "The seller isn't selling this item right now",
+  moved: "This item is no longer available",
+  unread: "We couldn't check this listing",
+} as const;
+
+/** Why the kept payment isn't sent again, when what it buys can't be sold now or that can't be read. */
+async function stoppedAgain(ctx: RailContext, { venue, call, chainId }: UnansweredPayment): Promise<string | null> {
+  if (venue.metaTx !== "functionData") return null;
+  const tokens = tokensOfCall(venue.address, call);
+  if (tokens?.length === 0) return null;
+  const answer = tokens ? await readSellerPermission(chainId, tokens, ctx.reader, ctx.wait?.sleep ? { sleep: ctx.wait.sleep } : {}) : "unread";
+  if (answer === "on") return null;
+  return `${STOPPED_AGAIN[answer]}, so your payment wasn't sent again. The one sent before may still go through.`;
+}
+
 /**
  * Sends the kept payment again: its transaction, a refusal that ends it, or neither while its outcome stays unknown.
  * `held.txHash`: the transaction the relay sent it in before, when it answered one. Then its answer is news only when it
@@ -1071,6 +1100,9 @@ function stillKept(store: CartStore): boolean {
  */
 async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment, held: { txHash: string | null; reverted: boolean }): Promise<{ txHash: Hex } | { failure: GroupFailure } | { wait?: string }> {
   const { ctx, store } = deps;
+  // A token its seller doesn't sell now isn't paid for again. The payment sent before may still go through, so it stays pending.
+  const stopped = await stoppedAgain(ctx, p);
+  if (stopped) return { wait: stopped };
   const again = { ...kept, unansweredAt: Date.now() };
   try {
     keepPayment(store, keyId, again);

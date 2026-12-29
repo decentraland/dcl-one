@@ -15957,7 +15957,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "8ec87f94d0e1ef7a887068707674abd0ea533e4aad63074be20680882fba28fc"
+      "sha256": "67fb30f84530027c91b6d689609cfe232b185c015e3c4d532652e53e8304b630"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -20541,7 +20541,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
-      "sha256": "1e1e110fa4f5fe5b40c2c336746ff8ccb5f907e28c7e65a19220d37062378c43"
+      "sha256": "c5e5043c82381e351318577d730906792b3270e1edbef01eed8831311eed5178"
     },
     {
       "path": "library/ui/apps/shop/ShopFavoriteDialogs.module.css",
