@@ -922,6 +922,14 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       expect(!!within(section).queryByTestId("buy-resale")).toBe(copies);
     });
 
+    it("should keep no place for them on Ethereum for an email account, which isn't shown resales", async () => {
+      show(ETHEREUM, true, "web2");
+      const section = await screen.findByTestId("detail-not-for-sale");
+      expect(within(section).queryByTestId("resales-loading")).toBeNull();
+      expect(section).not.toHaveAttribute("aria-busy");
+      expect(within(section).queryByTestId("buy-resale")).toBeNull();
+    });
+
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
     it.each([
       ["the only copy listed is theirs", ETHEREUM, [ME], [], "View listings", "secondary", "No new copies are for sale."],
