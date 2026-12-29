@@ -195,7 +195,7 @@ export default function SitesTopBar({
   balances,
   onNavigate,
   manaReader = shopChainReader(),
-}: ChromeTopBarProps & { shadeOnScroll?: boolean; manaReader?: Pick<ChainReader, "call"> }) {
+}: ChromeTopBarProps & { shadeOnScroll?: boolean; manaReader?: Pick<ChainReader, "call" | "callAt" | "blockNumber"> }) {
   const NavigationLink = useMemo(
     () =>
       function NavigationLink(props: NavBarLinkProps) {

@@ -226,11 +226,6 @@ export function fetchCreatorPeggedPrimaryPrices(creator: string, opts: Opts): Pr
   return peggedPrices({ creator: creator.toLowerCase() }, (l) => `${l.contractAddress.toLowerCase()}-${l.itemId}`, opts);
 }
 
-export async function fetchListings({ first = 100, ...filters }: ShopListingFilters = {}, opts: Opts): Promise<ItemsPage> {
-  const { listings, total, meta } = await fetchShopListingsRaw({ ...filters, first }, opts);
-  return { items: listings.map((l) => shopListingToItem(l, opts.creatorSales())), total, meta };
-}
-
 function unifiedQuery(first: number, filters: ShopListingFilters, groupBy?: "item"): QueryParams {
   return { ...shopQuery({ ...filters, first }), ...(groupBy ? { groupBy } : {}) };
 }

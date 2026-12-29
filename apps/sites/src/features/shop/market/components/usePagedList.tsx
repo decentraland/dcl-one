@@ -74,7 +74,8 @@ export function usePagedList<Page extends { total: number }>(queryKey: QueryKey,
   const incomplete = rows !== undefined && has !== undefined && rows < has && (query.isError || query.fetchStatus !== "idle");
   // With none of its cards left it is no empty list: it is one that hasn't been read.
   const bare = incomplete && rows === 0;
-  const failed = query.isError && (!query.data || beyond || bare);
+  // With an answer from before, the error stays while the page is read again: only `isFetching` tells that it is.
+  const failed = query.isError && !query.isFetching && (!query.data || beyond || bare);
   const short = query.isError && incomplete && !bare && !query.isFetching;
   return {
     query,

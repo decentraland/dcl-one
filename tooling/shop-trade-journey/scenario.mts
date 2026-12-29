@@ -14,11 +14,13 @@ import { fileURLToPath } from "node:url";
 import { formatEther, parseEther, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { allSent, leaked, openActor, relayFull, signIn } from "./lib/actor.mts";
+import { mailFor, type EmailAccount, type Mail } from "./lib/email.mts";
 import { launchWithGraphics } from "./lib/browser.mts";
 import { journeyEnv, parseItem, parseTopup } from "./lib/env.mts";
 import { COVER_ADDRESSES, Evidence, newFolder, runFolder } from "./lib/evidence.mts";
 import { TWO_OF_EACH, amountFrom, clientAt, fundsOf, planTopUps, readFees, relayBalance, targetFunds, topUp, treasuryShortfall, type ChainClient, type Funds } from "./lib/funding.mts";
 import { CASES } from "./lib/cases.mts";
+import { inboxFrom } from "./lib/inbox.mts";
 import { cancelLeftOpen, LATE_MS, permissionsNow, putBack } from "./lib/direct.mts";
 import { ledger, nothingSent, type Account } from "./lib/ledger.mts";
 import { inbox } from "./lib/notifications.mts";
@@ -27,7 +29,7 @@ import { maskAddresses, outcome, plainError, renderIndex, spendOf, totalGas, typ
 import { INDEXED_MS, nothingElse, permissionsAtStart, permissionsOff, SCENARIOS, startsBlocked, useCaseOf, type Context, type Person, type Scenario, type Step } from "./lib/scenarios.mts";
 import { batchRecord } from "./lib/history.mts";
 import { capAmoy } from "./lib/fees.mts";
-import { forecast, forecastText, type Asked } from "./lib/forecast.mts";
+import { forecast, forecastText, leavesOut, type Asked } from "./lib/forecast.mts";
 import { pickedBy, type Picks } from "./lib/levels.mts";
 import { PRICE } from "./lib/plan.mts";
 import { dearNow, modeOf, turns, whyStop, type Mode } from "./lib/mode.mts";
@@ -35,6 +37,7 @@ import { checkSite, remoteOrigin, type Site } from "./lib/target.mts";
 import { keyFrom, testnetWallet } from "./lib/wallet.mts";
 
 const IDLE_MS = 5_000;
+const NO_INBOX = "an inbox for the codes of the account that signs in by email: the E2E_INBOX_ settings";
 const PREFLIGHT: Scenario = { id: "preflight", uc: "Preflight", title: "Site, sign-ins and balances", roles: { a: "seller", b: "buyer" }, steps: () => [] };
 
 /** What the runs on one testnet work with. `maxGas`, `maxBatchGas`: the gas past which a run starts no further step, and a
@@ -44,13 +47,35 @@ type Setup = Pick<Context, "item" | "price" | "topup"> & {
   site: Site;
   at: Record<Place["name"], There>;
   keys: { treasury: Hex; a: Hex; b: Hex };
+  /** The account that signs in by email, and where its codes are mailed; null with no inbox. It signs in once for all the runs. */
+  email: { mail: Mail; account(): Promise<EmailAccount> } | null;
   runs: string;
 } & Pick<Mode, "gas" | "holds">;
 const placeFor = (scenario: Scenario) => scenario.on ?? AMOY;
 
 const amount = (f: Partial<Funds>, { coin }: Place) => [f.gas && `${Number(formatEther(f.gas)).toFixed(3)} ${coin}`, f.mana && `${Number(formatEther(f.mana)).toFixed(2)} MANA`].filter(Boolean).join(" and ") || "nothing";
 
-const signsIn = (o: Setup, x: Person): Step => ({ name: `${x.name} signs in`, part: "given", actor: x.name, run: (s) => signIn(x, o.site.origin, IDLE_MS, s) });
+const signsIn = (o: Setup, x: Person): Step =>
+  x.mail
+    ? { name: `${x.name} is signed in with an email account`, part: "given", actor: x.name, run: () => x.page.getByRole("button", { name: /^Account: / }).first().waitFor({ timeout: 60_000 }) }
+    : { name: `${x.name} signs in`, part: "given", actor: x.name, run: (s) => signIn(x, o.site.origin, IDLE_MS, s) };
+
+/** Signs in by email in a window of its own, the first time that it is asked, and keeps what the browser kept. */
+function signsInOnce(mail: Mail, sites: string): () => Promise<EmailAccount> {
+  let once: Promise<EmailAccount> | undefined;
+  return () => (once ??= (async () => {
+    const browser = await launchWithGraphics();
+    try {
+      const a = await openActor(browser, { name: "A", mail, allowedTo: [], sites, holds: true });
+      await signIn(a, sites, IDLE_MS);
+      return { address: a.wallet.address, storage: await a.context.storageState() };
+    } finally {
+      await browser.close();
+    }
+  })());
+}
+/** What takes the place of its key, which only the site has. */
+const noKey = (x: Omit<Person, "key">): Person => Object.defineProperty(x, "key", { get: () => { throw new Error(`the key of ${x.name}'s email account isn't here`); } }) as Person;
 
 function setupSteps(o: Setup, scenario: Scenario, a: Person, b: Person): Step[] {
   return (scenario === PREFLIGHT ? [AMOY, SEPOLIA] : [placeFor(scenario)]).map((on) => {
@@ -115,10 +140,12 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
   const names = (["a", "b"] as const).filter((x) => roles[x]);
   const keys = { a: scenario.newcomer ? generatePrivateKey() : o.keys.a, b: o.keys.b };
   const address = (key: Hex) => privateKeyToAccount(key).address;
+  const email = scenario.email ? { mail: o.email!.mail, account: await o.email!.account() } : null;
+  const addresses = { a: email?.account.address ?? address(keys.a), b: address(keys.b) };
   const accounts: Account[] = [
     { who: "The treasury", address: address(o.keys.treasury) },
-    { who: "A", address: address(keys.a) },
-    { who: "B", address: address(keys.b) },
+    { who: "A", address: addresses.a },
+    { who: "B", address: addresses.b },
     ...(relay ? [{ who: "The relay", address: relay, shared: true }] : []),
   ];
   const [relayAround, balances] = await Promise.all([relayBalance(chain, relay), o.gas ? null : ledger(chain, accounts)]);
@@ -126,10 +153,11 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
   const opened: Person[] = [];
   try {
     const open = async (x: "a" | "b"): Promise<Person> => {
-      const [name, key] = [x.toUpperCase(), keys[x]];
-      const person = { name, key, address: address(key) };
-      if (!names.includes(x)) return person as Person;
-      const actor = { ...(await openActor(browser, { name, key, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds })), ...person };
+      const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
+      if (!names.includes(x)) return { name, key, address } as Person;
+      const by = x === "a" && email ? { ...email, signedIn: !scenario.signedOut?.includes(x) } : { key };
+      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds });
+      const actor: Person = "key" in by ? { ...window, address, key } : noKey({ ...window, address });
       opened.push(actor);
       return actor;
     };
@@ -233,7 +261,7 @@ async function tellsPlan(asked: Asked, scenarios: Scenario[], runs: string): Pro
   for (const s of scenarios) {
     if (s === PREFLIGHT) throw new Error("--plan is for use cases");
     if (isJourney(s)) continue;
-    const why = s.sends ? await s.pending?.(asked.origin, { gas: true, a: asked.wallets.A, b: asked.wallets.B }) : s.blocked ? `it waits for ${s.blocked}` : "it sends nothing";
+    const why = await leavesOut(s, asked);
     if (why) skipped.push({ id: s.id, title: s.title, why });
     else would.push(s);
   }
@@ -255,8 +283,12 @@ async function main(): Promise<boolean> {
   if (new Set(Object.values(keys).map((key) => privateKeyToAccount(key).address)).size !== 3) throw new Error("the treasury, A and B must be three different wallets");
   const there = (place: Place, rpc: string | undefined) => ({ chain: clientAt(place, rpc), rpc, target: targetFunds(env, place) });
   const gasLimit = (name: string, fallback: string, most: number) => Number(formatEther(amountFrom(env, name, fallback, most)));
+  const site = await checkSite(remoteOrigin(env.E2E_REMOTE_ORIGIN));
+  const mail = inboxFrom(env);
+  const mailed = mail && mailFor(mail, "buyer");
   const setup: Setup = {
     keys,
+    email: mailed && { mail: mailed, account: signsInOnce(mailed, site.origin) },
     item: parseItem(env.E2E_ITEM),
     price: formatEther(amountFrom(env, "E2E_PRICE", "1", 10)),
     topup: parseTopup(env.E2E_TOPUP),
@@ -267,7 +299,7 @@ async function main(): Promise<boolean> {
     gas,
     holds,
     runs: env.E2E_RUNS_DIR ?? fileURLToPath(new URL("../../state/shop-trade-journey/runs", import.meta.url)),
-    site: await checkSite(remoteOrigin(env.E2E_REMOTE_ORIGIN)),
+    site,
   };
   const { origin, commit } = setup.site;
   const here = { a: privateKeyToAccount(keys.a).address, b: privateKeyToAccount(keys.b).address };
@@ -282,7 +314,7 @@ async function main(): Promise<boolean> {
   const brokeRow = (scenario: Scenario, e: unknown): BatchRow => ({ of: useCaseOf(scenario, gas), broke: maskAddresses(plainError(e)) });
   const waits = async (scenario: Scenario): Promise<BatchRow | null> => {
     try {
-      const why = startsBlocked(scenario, gas) ? scenario.blocked : await scenario.pending?.(origin, { gas, ...here });
+      const why = startsBlocked(scenario, gas) ? scenario.blocked : scenario.email && !setup.email ? NO_INBOX : await scenario.pending?.(origin, { gas, ...here });
       return why ? { of: useCaseOf(scenario, gas), pending: why } : null;
     } catch (e) {
       return brokeRow(scenario, e);

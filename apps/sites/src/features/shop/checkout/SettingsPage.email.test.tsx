@@ -238,7 +238,7 @@ describe("the settings page of an email account", () => {
         market.sales = reads.watch(market.sales.bind(market)) as typeof market.sales;
       },
     });
-    expect(await sellingButton(SOLD)).toBeEnabled();
+    expect(await sellingButton(SOLD)).not.toHaveAttribute("aria-disabled");
     expect([reads.count, reads.most]).toEqual([14, 1]);
   });
 
@@ -253,7 +253,7 @@ describe("the settings page of an email account", () => {
         reader.call = calls.watch(reader.call.bind(reader));
       },
     });
-    expect(await sellingButton(SOLD)).toBeEnabled();
+    expect(await sellingButton(SOLD)).not.toHaveAttribute("aria-disabled");
     expect(calls.count).toBeGreaterThan(60);
     // The page's own few permissions are asked beside them.
     expect(calls.most).toBeLessThan(30);
@@ -324,7 +324,7 @@ describe("the settings page of an email account", () => {
     ["it sold more than the page reads", { sales: () => ({ data: [sale(SOLD, "order")], total: 5000 }) }, /more items or sales than this page checks/],
   ] as [string, DemoScenario["handlers"], RegExp][])("says that a permission may be missing when %s, and still lists the rest", async (_case, handlers, text) => {
     settings({ handlers });
-    expect(await sellingButton()).toBeEnabled();
+    expect(await sellingButton()).not.toHaveAttribute("aria-disabled");
     expect(await screen.findByText(text)).toBeInTheDocument();
   });
 
@@ -376,7 +376,7 @@ describe("the settings page of an email account", () => {
     expect(alert).not.toHaveTextContent("still on");
     expect(demo.methods).not.toContain("eth_sendTransaction");
     // One whose hash is known is looked for again before another is sent.
-    expect(await sellingButton()).toHaveProperty("disabled", how === "unconfirmed");
+    expect((await sellingButton()).getAttribute("aria-disabled")).toBe(how === "unconfirmed" ? "true" : null);
     expect(screen.queryAllByRole("link", { name: /^View transaction/ })).toHaveLength(how === "unconfirmed" ? 1 : 0);
   });
 
@@ -467,7 +467,7 @@ describe("the settings page of an email account", () => {
     // The next press stops before anything is signed.
     end(demo);
     await press();
-    await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^Turn off All your items in ${HELD.slice(0, 6)}`, "i") })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: new RegExp(`^Turn off All your items in ${HELD.slice(0, 6)}`, "i") })).not.toHaveAttribute("aria-disabled"));
     expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
     expect([signed, demo.relay.posts.length]).toEqual([1, 1]);
   });
@@ -499,7 +499,7 @@ describe("the settings page of an email account", () => {
       });
       expect(screen.getByText(LOOKING)).toHaveAttribute("role", "status");
       expect(screen.queryByText(NOTHING)).toBeNull();
-      expect(await sellingButton(SOLD)).toBeEnabled();
+      expect(await sellingButton(SOLD)).not.toHaveAttribute("aria-disabled");
       expect(screen.getByText(LOOKING)).toBeInTheDocument();
       await act(async () => end());
       await waitFor(() => expect(screen.queryByText(LOOKING)).toBeNull());
