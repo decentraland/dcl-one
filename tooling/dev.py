@@ -1091,8 +1091,12 @@ def postgres(config):
         raise RuntimeError('PostgreSQL major version changed. Data preserved; migrate it before restarting.')
     durability = []
     if disposable and (data / DISPOSABLE_MARKER).exists():
-        print('Disposable test cluster: ' + ', '.join(DISPOSABLE_POSTGRES_SETTINGS), flush=True)
-        durability = [arg for setting in DISPOSABLE_POSTGRES_SETTINGS for arg in ('-c', setting)]
+        settings = DISPOSABLE_POSTGRES_SETTINGS
+        # PostgreSQL 18 can ask the kernel to copy each file of a scratch template.
+        if version == '18' and sys.platform == 'linux' and os.environ.get('CATALYST_TEST_BATCHES') == '1':
+            settings += ('file_copy_method=clone',)
+        print('Disposable test cluster: ' + ', '.join(settings), flush=True)
+        durability = [arg for setting in settings for arg in ('-c', setting)]
     elif disposable:
         print('FOUNDATION_DEV_DISPOSABLE_POSTGRES ignored: this cluster was not created as disposable; '
               'it keeps full durability.', file=sys.stderr, flush=True)
