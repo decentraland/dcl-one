@@ -799,7 +799,8 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
               </div>
             </div>
             {rental ? <PeriodPicker periods={rental.periods} value={period} onChange={setPeriod} /> : null}
-            {!isOwner && web3 && !reported ? (
+            {/* An email account that can send on Ethereum rents it from its own address, on the rent page. */}
+            {!isOwner && (web3 || byEmail) && !reported ? (
               <LinkButton
                 to={`${shopPath("tokenRent", params)}${period !== null ? `?period=${period}` : ""}`}
                 testId="land-rent"

@@ -45,7 +45,7 @@ static REPEATING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64)
 impl super::State {
     /// A leave or kick takes the seat in a private community. Anyone may
     /// listen to a public one, so there a moderator stops moderating and speaking.
-    pub(super) async fn call_follows_exit(&self, community: CommunityId, wallet: &Address) {
+    pub(crate) async fn call_follows_exit(&self, community: CommunityId, wallet: &Address) {
         if let Some(call) = self.live_call(community) {
             let left = call.follow(Step::Exit(wallet.clone()), false).await;
             call.repeat(left);

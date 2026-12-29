@@ -40,7 +40,7 @@ import { SendLockUnavailableError, type SendLock } from "./lock";
 import { feeFloor, minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
 import { SignInEndedError, type SignerFactory } from "./thirdweb";
-import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, rivals, venueState, whyItFailed } from "./venue";
+import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordRent, recordToken, rentFactsOf, rivals, venueState, whyItFailed } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
 export const SIGNER_DEADLINE_MS = 60_000;
@@ -185,7 +185,7 @@ export function createEthereumSender(deps: SenderDeps) {
       // A transfer is read before each of its steps (`transferHolds`).
       if (intent.venue.kind === "transfer") await transferHolds(intent, step, self, chainId, block, deps.sleep);
       else if (step === order[0] && (step !== "buy" || intent.venue.kind === "cancel" || intent.venue.kind === "action")) {
-        const state = await venueState(intent.venue, self, chainId, block, deps.sleep);
+        const state = await venueState(intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         if (state.kind === "over") throw new SendRefusedError("simulation");
         if (state.kind === "unknown") throw new SendRefusedError("unreadable");
@@ -206,7 +206,7 @@ export function createEthereumSender(deps: SenderDeps) {
       try {
         estimate = await onceBlockIsThere(() => estimateGasAt(chainId, call, block), deps.sleep);
       } catch (e) {
-        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep) : venueState(intent.venue, self, chainId, block, deps.sleep));
+        const state = await (step === "buy" ? whyItFailed(e, intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase)) : venueState(intent.venue, self, chainId, block, deps.sleep, rentFactsOf(all, purchase)));
         if (state.kind === "ended") throw new SendRefusedError("simulation", pairedCause(state.cause, intent.venue));
         // Only a revert says the step wouldn't go through: a node that didn't answer says nothing of it.
         throw new SendRefusedError(isRevert(e) ? "simulation" : "unreadable");
@@ -256,7 +256,7 @@ export function createEthereumSender(deps: SenderDeps) {
       const hash = keccak256(raw);
       // The same nonce, call and fees can sign to the same bytes: then it is the same transaction, kept as one record.
       const same = all.find((r) => r.hash === hash);
-      const record: SendRecord = { purchase, ...recordToken(intent.venue), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
+      const record: SendRecord = { purchase, ...recordToken(intent.venue), ...recordRent(intent), step, attempt, hash, nonce, maxFee: (tx.gas * tx.maxFeePerGas).toString(), feePerGas: tx.maxFeePerGas.toString(), tipPerGas: tx.maxPriorityFeePerGas.toString(), sentAt: deps.now() };
       const others = all.filter((r) => r !== same);
       try {
         deps.records.write(self, [...others, record]);
@@ -312,8 +312,15 @@ async function transferHolds(intent: EthereumPurchaseIntent, step: SendStep, acc
   if (gas > intent.fee.gas.buy) throw new SendRefusedError("fee");
 }
 
-/** Whether the intent's signed trade has run out by now, by the chain's clock: the one part of an intent that stops holding on its own. */
-const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => venue.kind === "trade" && clock !== null && venue.trade.checks.expiration <= chainTime(clock, now);
+/**
+ * Whether the intent's signed trade or rental listing has run out by now, by the chain's clock: the one part of an intent
+ * that stops holding on its own. Both expirations are in seconds.
+ */
+const expired = ({ venue, clock }: EthereumPurchaseIntent, now: number): boolean => {
+  if (clock === null) return false;
+  const expiration = venue.kind === "trade" ? venue.trade.checks.expiration : venue.kind === "rent" ? venue.listing.expiration : null;
+  return expiration !== null && expiration <= chainTime(clock, now);
+};
 
 /** `read`'s answer; a failed read refuses the step, and a refusal of its own goes through. */
 async function readable<T>(read: () => Promise<T>): Promise<T> {

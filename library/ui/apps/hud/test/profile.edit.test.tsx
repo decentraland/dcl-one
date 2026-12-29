@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProfilePassport, type PassportEditing } from '../features/profile/ProfilePassport'
-import { isValidLinkUrl, isValidName } from '@explorer-core/features/profile/profileFields'
+import { LINK_URL_MAX, isValidLinkUrl, isValidName, linkUrlToStore } from '@explorer-core/features/profile/profileFields'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { FIELD_OPTIONS } from '@explorer-core/features/profile/profileFieldOptions'
 import type { Profile, ProfileEdit } from '@explorer-core/engine/protocol'
@@ -633,9 +633,51 @@ describe('editing the links', () => {
     expect(edit.save).toHaveBeenCalledWith({
       links: [
         { title: 'x', url: 'https://x.com/mojito' },
-        { title: 'Docs', url: 'https://docs.decentraland.org' }
+        { title: 'Docs', url: 'https://docs.decentraland.org/' }
       ]
     } satisfies ProfileEdit)
+    act(() => resetPopups())
+  })
+
+  it.each([
+    ['HTTPS://Example.com', 'https://example.com/'],
+    ['https:example.com', 'https://example.com/'],
+    ['https://example.com/my page', 'https://example.com/my%20page']
+  ])('stores %s as %s', async (typed, stored) => {
+    act(() => resetPopups())
+    const edit = editing()
+    await openLinks(edit)
+    await addLink('Mine', typed)
+    await userEvent.click(save(linksEditor()))
+    expect(edit.save).toHaveBeenCalledWith({ links: [{ title: 'x', url: 'https://x.com/mojito' }, { title: 'Mine', url: stored }] })
+    act(() => resetPopups())
+  })
+
+  it('refuses an address longer than the content service stores, and says so', async () => {
+    act(() => resetPopups())
+    await openLinks(editing())
+    await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
+    const url = within(dialog).getByLabelText('Link URL')
+    await userEvent.type(within(dialog).getByLabelText('Link title'), 'Long')
+    const longest = 'https://example.com/'.padEnd(LINK_URL_MAX, 'a')
+    fireEvent.change(url, { target: { value: longest } })
+    expect(within(dialog).getByRole('button', { name: 'SAVE' })).toBeEnabled()
+    fireEvent.change(url, { target: { value: `${longest}a` } })
+    fireEvent.blur(url)
+    expect(within(dialog).getByRole('button', { name: 'SAVE' })).toBeDisabled()
+    expect(url).toHaveAccessibleDescription('This address is too long: the limit is 2,083 characters')
+    act(() => resetPopups())
+  })
+
+  it('leaves the stored links as they are when one is added', async () => {
+    act(() => resetPopups())
+    const stored = { title: 'old', url: 'HTTPS://Example.com/my page' }
+    const edit = editing()
+    await openLinks(edit, { ...profile, links: [stored] })
+    await addLink('Docs', 'https://docs.decentraland.org')
+    await userEvent.click(save(linksEditor()))
+    expect(edit.save).toHaveBeenCalledWith({ links: [stored, { title: 'Docs', url: 'https://docs.decentraland.org/' }] })
     act(() => resetPopups())
   })
 
@@ -716,6 +758,15 @@ describe('profile edit helpers', () => {
     expect(isValidLinkUrl('http://decentraland.org')).toBe(true)
     expect(isValidLinkUrl('javascript:alert(1)')).toBe(false)
     expect(isValidLinkUrl('decentraland.org')).toBe(false)
+  })
+
+  it('gives a typed address the form the content service takes, or none', () => {
+    expect(linkUrlToStore(' https://decentraland.org/a?b=c#d ')).toBe('https://decentraland.org/a?b=c#d')
+    expect(linkUrlToStore('\u00a0https://example.com/a\u00a0')).toBe('https://example.com/a')
+    expect(linkUrlToStore('https://例え.jp/ü')).toBe('https://xn--r8jz45g.jp/%C3%BC')
+    for (const text of ['', 'decentraland.org', 'javascript:alert(1)', 'https://my site.com', 'https://$a.com', 'http://.example.com']) {
+      expect(linkUrlToStore(text)).toBeNull()
+    }
   })
 
   it('accepts alphanumeric names up to 15 characters', () => {

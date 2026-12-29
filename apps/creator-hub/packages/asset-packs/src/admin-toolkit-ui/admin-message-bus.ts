@@ -94,8 +94,8 @@ const MAX_REQUEST_ATTEMPTS = 10;
 // A change waits this long before it goes to the server, so a dragged slider is one write.
 const STORE_WRITE_DELAY_SECONDS = 0.5;
 const MAX_STORE_WRITE_ATTEMPTS = 3;
-// The waits before each new read of the server's screens after one that got no answer.
-const STORE_READ_RETRY_SECONDS = [2, 4, 8, 16];
+// The waits before each new read of the server's screens, or admins, after one that got no answer.
+export const STORE_READ_RETRY_SECONDS = [2, 4, 8, 16];
 
 // ── Public interface ─────────────────────────────────────────────────────────
 

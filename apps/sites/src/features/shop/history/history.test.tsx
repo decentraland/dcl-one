@@ -1,24 +1,31 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { Link } from "react-router";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
+import { createDemo, demoIdentity, DemoShell, type DemoScenario } from "../checkout/demo";
+import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { BOOK } from "@shop/payment/fixtures";
+import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashCartTopUp, stashTopUpReturn, takePressedCart, takeTopUpReturn } from "../credits/returns";
 import ActivityPage from "./ActivityPage";
 import BuyStatusPage from "./BuyStatusPage";
 import { saveReceipt, type SuccessNavState } from "./receipt";
 import SuccessPage from "./SuccessPage";
 
-function renderAt(node: React.ReactNode, s: Partial<DemoScenario> & { path: string; pattern?: string }) {
+function renderAt(node: React.ReactNode, { openExternal, ...s }: Partial<DemoScenario> & { path: string; pattern?: string; openExternal?: (url: string) => void }) {
   const demo = createDemo({ session: "web3", ...s });
-  render(
-    <DemoShell demo={demo} path={s.path} routes={{ "/shop/items": <p>ITEMS PAGE</p> }}>
+  if (openExternal) demo.services.openExternal = openExternal;
+  const shell = (host: ShopWalletHost) => (
+    <DemoShell demo={{ ...demo, host }} path={s.path} routes={{ "/shop/items": <p>ITEMS PAGE</p> }}>
       {node}
-    </DemoShell>,
+    </DemoShell>
   );
-  return demo;
+  const view = render(shell(demo.host));
+  /** The page as it is, with another account signed in. */
+  const signInAs = (account: string) => view.rerender(shell({ ...demo.host, identity: demoIdentity(account) }));
+  return { ...demo, signInAs };
 }
 
 describe("the activity page", () => {
@@ -391,6 +398,170 @@ describe("the activity page", () => {
     await within(soldCard).findByText("Vintage Jacket");
     expect(within(screen.getByTestId("credit-order")).getByRole("button", { name: "Continue" })).toBeTruthy();
   });
+
+  describe("continuing a Credit purchase nobody paid", () => {
+    /** Continue pressed on that order, up to the hand-off to Stripe. */
+    async function continueOrder() {
+      const openExternal = vi.fn();
+      renderAt(<ActivityPage />, {
+        path: "/shop/activity",
+        openExternal,
+        handlers: {
+          userPurchases: () => ({ purchases: [], total: 0 }),
+          userCreditOrders: () => ({ orders: [{ id: "o-1", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 }], total: 1 }),
+          resumePackOrder: () => ({ url: "https://checkout.stripe.com/c/pay/again" }),
+          sales: () => ({ data: [], total: 0 }),
+        },
+      });
+      const order = await screen.findByTestId("credit-order");
+      expect(order).toHaveTextContent("Unfinished");
+      await act(async () => fireEvent.click(within(order).getByRole("button", { name: "Continue" })));
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://checkout.stripe.com/c/pay/again"));
+    }
+    afterEach(() => sessionStorage.clear());
+
+    it("the browser's Back from Stripe finds it ready to press again", async () => {
+      await continueOrder();
+      const button = () => within(screen.getByTestId("credit-order")).getByRole("button");
+      // The page is still there while the checkout opens.
+      await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })));
+      expect(button()).toBeDisabled();
+      expect(button()).toHaveTextContent("Opening…");
+      await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      expect(button()).toBeEnabled();
+      expect(button()).toHaveTextContent("Continue");
+    });
+
+    it("finishes nothing another top-up left: crediting it doesn't send the buyer to pay the cart", async () => {
+      stashTopUpReturn("/shop/cart");
+      await continueOrder();
+      expect(takeTopUpReturn()).toBeNull();
+    });
+
+    it("the cart's own: the way back stays, and the cart waits for a press", async () => {
+      stashCartTopUp({ cart: "a x1", account: BOOK.buyer });
+      bindTopUpReturn("o-1");
+      await continueOrder();
+      expect(takePressedCart(BOOK.buyer)).toBeNull();
+      expect(takeTopUpReturn(Date.now(), "o-1")).toMatchObject({ path: "/shop/cart", confirmAgain: true });
+    });
+
+    it("Buy now's own: the way back to the item stays, with what the buyer confirmed", async () => {
+      const attempt = stashBuyNowTopUp({ path: "/shop/item/0xc0/7", account: BOOK.buyer, lineId: "line-7", credits: 12 });
+      bindBuyNowTopUp(attempt, "o-1");
+      await continueOrder();
+      expect(takeTopUpReturn(Date.now(), "o-1")?.path).toBe("/shop/item/0xc0/7?buy=resume");
+      expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).not.toBeNull();
+    });
+
+    describe("with two of them", () => {
+      const stripe = (id: string) => `https://checkout.stripe.com/c/pay/${id}`;
+      /** Both orders, each Continue answered when the test says so. */
+      async function twoOrders() {
+        const openExternal = vi.fn();
+        const answers: Record<string, (answer: unknown) => void> = {};
+        const { signInAs } = renderAt(
+          <>
+            <Link to="/shop/items">Leave</Link>
+            <Link to="/shop/activity?section=listings">Listings</Link>
+            <ActivityPage />
+          </>,
+          {
+            path: "/shop/activity",
+            openExternal,
+            handlers: {
+              userPurchases: () => ({ purchases: [], total: 0 }),
+              userCreditOrders: () => ({
+                orders: [
+                  { id: "o-b", credits: 260, usdCents: 2999, status: "initiated", createdAt: 5 },
+                  { id: "o-a", credits: 100, usdCents: 1199, status: "initiated", createdAt: 4 },
+                ],
+                total: 2,
+              }),
+              resumePackOrder: ({ params }) => new Promise((resolve) => (answers[params.orderId!] = resolve)),
+              sales: () => ({ data: [], total: 0 }),
+            },
+          },
+        );
+        expect(await screen.findAllByTestId("credit-order")).toHaveLength(2);
+        const card = (id: "o-a" | "o-b") => screen.getAllByTestId("credit-order")[id === "o-b" ? 0 : 1]!;
+        return {
+          openExternal,
+          signInAs,
+          card,
+          async press(id: "o-a" | "o-b") {
+            await act(async () => fireEvent.click(within(card(id)).getByRole("button", { name: "Continue" })));
+            await waitFor(() => expect(answers[id]).toBeDefined());
+          },
+          async answer(id: "o-a" | "o-b", answer: unknown = { url: stripe(id) }) {
+            await act(async () => answers[id]!(answer));
+            // The answer's own steps, all of them: what must not happen would have by now.
+            await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+          },
+        };
+      }
+      /** Buy now's top-up left order b behind: its way back to the item. */
+      function leaveB() {
+        const attempt = stashBuyNowTopUp({ path: "/shop/item/0xc0/7", account: BOOK.buyer, lineId: "line-7", credits: 12 });
+        bindBuyNowTopUp(attempt, "o-b");
+      }
+      const backOfB = () => takeTopUpReturn(Date.now(), "o-b")?.path;
+      const ITEM = "/shop/item/0xc0/7?buy=resume";
+
+      it("one that doesn't open takes nobody's way back: the other still returns to its item", async () => {
+        leaveB();
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.answer("o-a", { status: 502, body: { error: "stripe" } });
+        expect(page.card("o-a")).toHaveTextContent("Couldn't reopen it right now.");
+        await page.press("o-b");
+        await page.answer("o-b");
+        expect(page.openExternal.mock.calls).toEqual([[stripe("o-b")]]);
+        expect(backOfB()).toBe(ITEM);
+      });
+
+      it("one that opens drops the other's way back", async () => {
+        leaveB();
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.answer("o-a");
+        expect(page.openExternal.mock.calls).toEqual([[stripe("o-a")]]);
+        expect(sessionStorage.getItem("dcl-shop-buynow-return:v1")).toBeNull();
+        expect(backOfB()).toBeUndefined();
+      });
+
+      it.each([
+        ["first", ["o-b", "o-a"]],
+        ["last", ["o-a", "o-b"]],
+      ] as const)("the last one pressed opens, answered %s", async (_, order) => {
+        leaveB();
+        const page = await twoOrders();
+        await page.press("o-a");
+        await page.press("o-b");
+        // The first one waits no longer: it can be pressed again.
+        expect(within(page.card("o-a")).getByRole("button", { name: "Continue" })).toBeEnabled();
+        expect(within(page.card("o-b")).getByRole("button", { name: "Opening…" })).toBeDisabled();
+        for (const id of order) await page.answer(id);
+        expect(page.openExternal.mock.calls).toEqual([[stripe("o-b")]]);
+        expect(backOfB()).toBe(ITEM);
+      });
+
+      it.each<[string, (page: Awaited<ReturnType<typeof twoOrders>>) => unknown]>([
+        ["leaving Activity", () => fireEvent.click(screen.getByRole("link", { name: "Leave" }))],
+        ["opening the listings", () => fireEvent.click(screen.getByRole("link", { name: "Listings" }))],
+        ["signing in with another account", (page) => page.signInAs("0x00000000000000000000000000000000000000c4")],
+        ["the browser's Back to it", () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))],
+      ])("an answer after %s opens nothing and drops nothing", async (_, leave) => {
+        leaveB();
+        const page = await twoOrders();
+        await page.press("o-a");
+        await act(async () => void leave(page));
+        await page.answer("o-a");
+        expect(page.openExternal).not.toHaveBeenCalled();
+        expect(backOfB()).toBe(ITEM);
+      });
+    });
+  });
 });
 
 const RECEIPT: SuccessNavState = {
@@ -451,12 +622,33 @@ describe("the success page (receipt)", () => {
     expect(credits).toHaveTextContent("100 Credits Added to your account");
     expect(within(fox!).getByRole("link", { name: "Asian Fox" })).toHaveAttribute("href", "/shop/item/0xabc/1");
     expect(fox!.querySelector("[data-rarity]")).toHaveAttribute("data-rarity", "epic");
-    expect(fox!.querySelector('[data-size="lg"]')).not.toBeNull();
+    // The card's own size: its amount has one too.
+    expect(fox!.querySelector("[data-size]")).toHaveAttribute("data-size", "lg");
     await waitFor(() => expect(fox!.querySelector(`a[href="/shop/items/creator/${BOOK.reseller}"]`)?.parentElement).toHaveTextContent(/^by \S/));
     expect(fox).toHaveTextContent("50");
     // A receipt stored before the page kept the rarity and category still shows.
     expect(old).toHaveTextContent("Old Receipt");
     expect(old).toHaveTextContent("24");
+  });
+
+  it("links an item's creator once their name is known: a link with no name says nothing", async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const read = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      await answered;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    });
+    onTestFinished(() => read.mockRestore());
+    saveReceipt({ ...RECEIPT, items: [{ name: "Asian Fox", quantity: 1, method: "credits", credits: 50, creator: `0x${"c7".repeat(20)}` }] });
+    renderAt(<SuccessPage />, { path: "/shop/success" });
+    await act(async () => {});
+    const done = screen.getByTestId("success-done");
+    const links = () => within(done).queryAllByRole("link").filter((a) => a.getAttribute("href")!.startsWith("/shop/items/creator/"));
+    expect(done).toHaveTextContent("Asian Fox");
+    expect(links()).toEqual([]);
+    await act(async () => answer());
+    await waitFor(() => expect(links()).toHaveLength(1));
+    expect(links()[0]).toHaveAccessibleName(/\S/);
   });
 
   it("a managed wallet sees no explorer jargon", () => {

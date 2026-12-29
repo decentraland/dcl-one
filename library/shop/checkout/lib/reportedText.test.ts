@@ -5,14 +5,16 @@ import { describe, expect, it } from "vitest";
 import { ShopApiError } from "../../api/client";
 import { ERROR_COPY, friendlyError } from "./errors";
 
-describe("a refusal of a reported token", () => {
-  it("is the node's own sentence", () => {
-    const source = readFileSync(join(__dirname, "../../../../services/catalyst/shop/src/reported.rs"), "utf8");
-    for (const line of [ERROR_COPY.reported, ERROR_COPY.reportedUnknown]) expect(source).toContain(`#[error("${line}")]`);
+describe("a refusal of a reported token or a flagged item", () => {
+  it.each([
+    ["reported.rs", [ERROR_COPY.reported, ERROR_COPY.reportedUnknown]],
+    ["market/moderation.rs", [ERROR_COPY.unavailable, ERROR_COPY.unavailableUnknown]],
+  ])("is the node's own sentence in %s", (file, lines) => {
+    const source = readFileSync(join(__dirname, "../../../../services/catalyst/shop/src", file), "utf8");
+    for (const line of lines) expect(source).toContain(`#[error("${line}")]`);
   });
 
-  it("is shown whichever envelope brings it", () => {
-    const line = ERROR_COPY.reported;
+  it.each([ERROR_COPY.reported, ERROR_COPY.unavailable])("is shown whichever envelope brings it: %s", (line) => {
     expect(friendlyError(new ShopApiError(line, 403, "/v1/trades", { ok: false, message: line, code: "token_reported" }, "token_reported"), "x")).toBe(line);
     expect(friendlyError(new ShopApiError("Forbidden", 403, "/v1/mana", { error: "Forbidden", message: line }, "Forbidden"), "x")).toBe(line);
     expect(friendlyError(Object.assign(new Error(line), { code: 4100 }), "x")).toBe(line);
