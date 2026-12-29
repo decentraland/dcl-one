@@ -11,7 +11,7 @@ export function KebabDots(): React.JSX.Element {
   )
 }
 
-/** A message's options button. */
+/** A message's or a member row's options button. */
 export function MessageDots(): React.JSX.Element {
   return (
     <svg viewBox="0 0 13 48" width="4" height="14.8" aria-hidden="true" fill="currentColor">
