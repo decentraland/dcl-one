@@ -264,9 +264,9 @@ A use case that sends goes on where it stops without `--spend-gas`:
   item of someone else's collection, and a wallet with no ETH.
 - A LAND that was rented out stays with the Rentals contract until its days are over. The use cases that claim it, or that
   rent it out again, wait for one of A's whose rental is over: run them a day after the ones that rent.
-- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. All of them in
-  one batch need three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a
-  comes after them.
+- The use cases about a LAND take a free one of A's or B's, and say that they wait for one when there is none. Before that
+  they give the Shop five minutes to see what the batch last sent, since it may have freed one. All of them in one batch need
+  three between A and B: UC-29a and UC-29b each leave one with the Rentals contract for a day, and UC-31a comes after them.
 
 Once a batch ends, whatever it ran and even if it stopped early, the permissions of A and B go back to what they were before
 it. It first gives what it sent 30 seconds to be mined. If something may still be on its way then, it says so, and the batch
@@ -400,7 +400,8 @@ there with viem. It names its account only to a page that asked to connect. Only
   primary loop the seller may send only to the CouponManager, and the buyer only to MANA, the
   marketplaces, the collection store and the CreditsManager;
 - a typed-data `chainId` that is not a number, since viem would leave it out of what is signed;
-- a transaction that gives away the chain's coin, or whose `data` and `input` are two different calls;
+- a transaction that gives away the chain's coin, that may take over 2,000,000 gas, or whose `data` and `input` are two
+  different calls;
 - requests for another address, and any method that it doesn't know to be a read, such as `eth_sign` or
   `eth_sendRawTransaction`.
 
