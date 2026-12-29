@@ -3,7 +3,7 @@ import { formatEther, parseEther } from "viem";
 import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, startsFrom, type Cents } from "./credits.mts";
+import { centsOf, creditsOf, creditsOff, endOf, HELD_MS, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, startsFrom, type Cents } from "./credits.mts";
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, buyButton, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
@@ -51,7 +51,6 @@ const buys = (c: Context, has: (got: (credits: number) => void) => Step, relayIs
   ];
 };
 /** A site holds a purchase's Credits for five minutes, and gives them back at its next look. */
-const HELD_MS = 10 * 60_000;
 const opensPurchase = async (c: Context, x: Person, s: Parameters<Step["run"]>[0], shows: string): Promise<void> => {
   await x.page.goto(itemUrl(c.sites, c.item));
   await buyButton(x.page).click({ timeout: PAGE_MS });

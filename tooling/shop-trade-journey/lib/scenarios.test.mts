@@ -7,7 +7,7 @@ import { SEPOLIA_ESTATES, SEPOLIA_LAND } from "./contracts.mts";
 import { LATE_MS } from "./direct.mts";
 import { Held, Waiting } from "./evidence.mts";
 import { SEPOLIA } from "./places.mts";
-import { eachOf, EMOTES, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
+import { eachOf, EMOTES, hasCredits, inMyItems, onPaper, SCENARIOS, shownAsOwner, siteCaughtUp, startsBlocked, useCaseOf, type Context, type Person } from "./scenarios.mts";
 import { idleTokens, type Token } from "./shop.mts";
 
 for (const [name, list] of [["the journeys", SCENARIOS], ["the use cases", CASES]] as const) describe(`${name}, on paper`, () => {
@@ -128,6 +128,36 @@ describe("what a purchase of several items minted", () => {
     assert.throws(() => eachOf(minted(first!, first!), [first!, second!]), /minted items 1, 1, and it was of 1, 2/);
     assert.throws(() => eachOf(minted(first!), [first!, second!]), /minted items 1,/);
     assert.throws(() => eachOf(minted(first!, { ...second!, contract: "0xbb" }), [first!, second!]), /minted items/);
+  });
+});
+
+describe("hasCredits", () => {
+  const key = `0x${"11".repeat(32)}` as const;
+  /** What it starts from, on a site where an older purchase holds 6 of 100 Credits and is spent at the second look. */
+  async function starts(t: TestContext, gas: boolean) {
+    let looks = 0;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const held = looks < 1;
+      if (!url.includes("/users/")) return Response.json({ available: held ? "100" : "94" });
+      looks++;
+      return Response.json({ usd: { balanceCents: 940, ...(held ? { held: { cents: 60 } } : {}) } });
+    });
+    const wait = async (_: string, probe: () => Promise<unknown>) => {
+      for (let n = 0; n < 5; n++) {
+        const got = await probe();
+        if (got !== undefined) return got;
+      }
+      throw new Error("timed out");
+    };
+    const page = { goto: async () => {}, getByTestId: () => ({ first: () => ({ waitFor: async () => {} }) }) };
+    let had = NaN;
+    await hasCredits({ gas, sites: "https://testnet.example.com", topup: "50", item: { contract: "0xaa", itemId: "1" } } as never, { name: "A", key, address: "0xaa", page } as never, (n) => (had = n)).run({ wait, note: () => {} } as never);
+    return had;
+  }
+  it("starts a run that spends once an older purchase holds none, and no other run waits for that", async (t) => {
+    assert.equal(await starts(t, true), 94);
+    t.mock.restoreAll();
+    assert.equal(await starts(t, false), 100);
   });
 });
 

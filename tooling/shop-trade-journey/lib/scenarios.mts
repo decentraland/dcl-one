@@ -4,7 +4,7 @@ import { encodeFunctionData, erc20Abi, erc721Abi, formatEther, parseEther, type 
 import { sentFromNow, type Actor } from "./actor.mts";
 import { issued, manaSpentAt, mintsIn, named, permissionsOn, saleIn, succeeded, type Minted } from "./chain.mts";
 import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES } from "./contracts.mts";
-import { cents, centsDown, creditsOf, creditsOff } from "./credits.mts";
+import { cents, centsDown, centsOf, creditsOf, creditsOff, HELD_MS, startsFrom } from "./credits.mts";
 import { Held, Waiting, type Asks, type OnFailure, type Stops, type StepTools } from "./evidence.mts";
 import type { ChainClient } from "./funding.mts";
 import { inbox, landArrived, linksTo, newNotice, storedAfter, type Expected, type Notice } from "./notifications.mts";
@@ -485,7 +485,8 @@ const resale = (first: boolean): Scenario => ({
   },
 });
 
-/** `x` has Credits to spend: the site's mock card gives it some, at no charge, when it has few. */
+/** `x` has Credits to spend: the site's mock card gives it some, at no charge, when it has few. A run that spends some starts
+ * once none are on hold, or an older purchase that ends meanwhile would count as its own. */
 export const hasCredits = (c: Context, x: Person, got: (credits: number) => void = () => {}): Step => ({
   name: `${x.name} has test Credits`, part: "given",
   actor: x.name,
@@ -497,6 +498,7 @@ export const hasCredits = (c: Context, x: Person, got: (credits: number) => void
       s.note(`The mock card gave ${x.name} ${c.topup} Credits`);
       credits = await balance();
     }
+    if (c.gas) credits = (await s.wait(`no Credits of ${x.name}'s to be on hold`, () => startsFrom(() => centsOf(x.key, x.address, c.sites), balance), HELD_MS)).had;
     got(credits);
     await x.page.goto(itemUrl(c.sites, c.item));
     await x.page.getByTestId("navbar-credits").first().waitFor({ timeout: PAGE_MS });

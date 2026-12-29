@@ -67,6 +67,8 @@ export function centsIn(answer: unknown): Cents {
   return { free: free as number, held: held as number };
 }
 export const centsOf = async (key: Hex, address: string, sites: string): Promise<Cents> => centsIn(await signedGet(key, `${sites}/shop-api/v1/users/${address.toLowerCase()}/credits`));
+/** How long a purchase can keep Credits on hold. */
+export const HELD_MS = 10 * 60_000;
 /** What a wallet starts from, once it has nothing on hold: an older hold that ends later would change both numbers. `had` is
  * read after that, because it still counts what is on hold and drops when it is spent. */
 export async function startsFrom(read: () => Promise<Cents>, balance: () => Promise<number>): Promise<{ before: Cents; had: number } | undefined> {
