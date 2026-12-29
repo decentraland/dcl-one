@@ -307,9 +307,9 @@
   margin-bottom: 12px;
   background: var(--lt-card);
 }
-.shop-landtoken__sale .shop-land-note {
-  margin: 0;
-  border-radius: 12px 12px 0 0;
+.shop-landtoken__sale-note {
+  width: auto;
+  margin: 24px 24px 0;
 }
 .shop-landtoken__actions {
   padding: 24px;

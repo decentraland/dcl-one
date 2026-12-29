@@ -778,7 +778,7 @@ function SaleRentBox({ result, land, reported, account, onSignIn, onChanged }: S
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
-      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} /> : null}
+      {order ? <EstateUpgradeWarning result={result} listingCreatedAt={order.createdAt} isOwnListing={isOwner} className="shop-landtoken__sale-note" /> : null}
       {rentalOpen && maxPrice ? (
         <TabsBar className="shop-landtoken__views" variant="pill" label="Sale or rent">
           <Tabs variant="pill" id={`${viewsId}-sale`} aria-controls={viewsId} label="Sale" selected={view === "sale"} onClick={() => setView("sale")} />

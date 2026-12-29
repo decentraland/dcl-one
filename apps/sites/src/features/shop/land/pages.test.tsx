@@ -60,6 +60,8 @@ function noCredits() {
 }
 
 /** The notice that tells a session without a web3 wallet what LAND needs (the MANA notice is a note too). */
+/** The tone of the notice that says this. */
+const tone = (text: string | RegExp) => screen.getByText(text).closest("[data-tone]")?.getAttribute("data-tone");
 const walletNote = () => screen.queryAllByRole("note").find((n) => /web3 wallet/.test(n.textContent ?? "")) ?? null;
 
 /** jsdom has no canvas: gives the LAND map a 2D context and returns the count of parcels its last paint marked as on sale or for rent. */
@@ -588,12 +590,14 @@ describe("/shop/lands", () => {
   it("says the index is catching up instead of showing an empty market", async () => {
     renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([], 503) });
     expect(await screen.findByText(/nft-indexer is catching up.*not an empty market/)).toBeInTheDocument();
+    expect(tone(/not an empty market/)).toBe("warning");
     expect(screen.queryByText("No LAND matches these filters")).toBeNull();
   });
 
   it("shows a load failure with a retry", async () => {
     renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": { status: 500, body: { error: "boom" } } });
     expect(await screen.findByText("The LAND listings could not be loaded.")).toBeInTheDocument();
+    expect(tone("The LAND listings could not be loaded.")).toBe("error");
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
@@ -1042,6 +1046,8 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
   it("refuses a visitor who does not own the LAND", async () => {
     renderManage("web3", parcelResult(), {}, fakeWallet({ account: TENANT, chainId: 1 }), TENANT);
     expect(await screen.findByText(/You are not the owner of Parcel 12,-4/)).toBeInTheDocument();
+    expect(tone(/You are not the owner/)).toBe("warning");
+    expect(within(screen.getByRole("alert")).getByRole("link", { name: "View Parcel 12,-4" })).toHaveAttribute("href", expect.stringContaining(`/shop/token/${NET.land}/`));
   });
 
   it("asks a signed-out visitor to sign in", async () => {
@@ -1064,11 +1070,13 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       </ShopHarness>,
     );
     expect(await screen.findByText("This asset cannot be shown right now: nft-indexer is catching up")).toBeInTheDocument();
+    expect(tone(/cannot be shown right now/)).toBe("warning");
   });
 
   it("tells a web2 owner that LAND transactions need a web3 wallet and disables them", async () => {
     renderManage("web2", parcelResult());
     expect(await screen.findByRole("note")).toHaveTextContent("need a web3 wallet");
+    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "warning");
     expect(screen.getByRole("button", { name: "List for rent" })).toBeDisabled();
   });
 
@@ -1565,11 +1573,13 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
       wallet,
     );
     expect(await screen.findByText(/Rented period over!/)).toBeInTheDocument();
+    expect(tone(/Rented period over!/)).toBe("info");
     expect(screen.getByRole("button", { name: "Transfer" })).toBeDisabled();
     fireEvent.click(await enabledButton("Claim Parcel"));
     const dialog = await screen.findByRole("dialog", { name: /^Claim Parcel/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await screen.findByText("Parcel 12,-4 is back in your wallet.")).toBeInTheDocument();
+    expect(tone("Parcel 12,-4 is back in your wallet.")).toBe("info");
     expect(wallet.sent[0]).toMatchObject({ fn: "claim" });
     expect(await screen.findByRole("link", { name: "Transfer" })).toBeInTheDocument();
     expect(screen.queryByText(/You are not the owner|still in the Rentals contract/)).toBeNull();
@@ -1580,6 +1590,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     let owner: string = NET.rentals;
     renderManage("web3", parcelResult(), { "GET /shop-api/v1/nfts": () => ({ body: { data: [parcelResult({ owner })], total: 1 } }) }, fakeWallet({ account: OWNER, chainId: 1 }));
     expect(await screen.findByText(/is still in the Rentals contract\. If you just claimed it back/)).toBeInTheDocument();
+    expect(tone(/is still in the Rentals contract/)).toBe("info");
     expect(screen.queryByText(/You are not the owner/)).toBeNull();
     owner = OWNER;
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -1597,6 +1608,7 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Cancel" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("We couldn't update this page, so it may show old details.");
+    expect(alert).toHaveAttribute("data-tone", "warning");
     expect(screen.getByRole("button", { name: "List for rent" })).toBeInTheDocument();
     fails = false;
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
