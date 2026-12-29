@@ -231,6 +231,10 @@ stopped before sending, or that it wasn't reached.
   the chain, theirs and their wallets' (`seesOnChain` in `lib/stage.mts`). The checks of the harness read the chain itself.
 - The site's answers that a case needs to go wrong are staged too, and so are the relay's (`lib/stage.mts`). The wallet signs
   the calls that its step expects for a relay that is a stand-in, since the Shop checks who signed, and they go nowhere.
+- A purchase with Credits ends at the same place as one with MANA. The credit it would spend is staged, with no signature
+  that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
+  some from the site's mock card first, at no charge. That and the new accounts of some cases are all that a run without
+  gas leaves behind.
 - Those signatures are real, so no trace is kept of a window with a staged listing, offer or relay. The report says so in
   every case that stages something.
 - For the use cases about an account that can't sign, the wallet locks, moves to another account or is taken out of the
@@ -238,7 +242,7 @@ stopped before sending, or that it wasn't reached.
 - One that waits for something the site or the tests don't have says what, and goes as far as it can. So does one that only
   a payment can show, such as who paid its gas: it is blocked here, and runs with `--spend-gas`.
 
-They leave nothing behind, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
+They leave nothing that another one trips over, so several run at the same time: `--at-once=<n>`, 3 by default and 6 at most.
 
 ### Accounts that sign in by email
 
@@ -296,7 +300,7 @@ fails: check the permissions by hand.
 
 A batch starts no other scenario once it has spent `E2E_MAX_BATCH_POL` on Amoy, or `E2E_MAX_BATCH_ETH` on Sepolia, when the relay's account is nearly empty, while gas costs over the limit (below), or once
 the relay says that a wallet used all its calls of the last 24 hours (`MAX_TRANSACTIONS_PER_DAY` on the site). All the use cases
-together take about 26 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
+together take about 29 from A and 10 from B. With the journeys it is over 30 from A, so a site that allows 30 needs two days
 for `all`.
 
 Each checks its result on chain and in the Shop, and that A and B get the notifications it should cause, and no other up to

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeFunctionData, erc20Abi, erc721Abi, parseAbi, parseEther } from "viem";
-import { asSigned, askedToSend as sends, askedToSign, type Asked } from "./asked.mts";
-import { AMOY_MANA } from "./contracts.mts";
-import { accepts, buysNew, cancels, letsSell, letsSpendMana, MARKETPLACE, once, signs, STORE, stopsMana, transfers } from "./stops.mts";
+import { asSigned, askedToSend as sends, askedToSign, CALLS, type Asked } from "./asked.mts";
+import { AMOY_CREDITS_MANAGER, AMOY_MANA } from "./contracts.mts";
+import { accepts, buysNew, buysWithCredits, cancels, letsSell, letsSpendMana, MARKETPLACE, once, signs, STORE, stopsMana, transfers } from "./stops.mts";
 
 const COLLECTION = `0x${"c0".repeat(20)}` as const;
 const [ME, YOU] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
@@ -75,6 +75,30 @@ describe("where a run that sends nothing ends", () => {
     refuses(buysNew(ME, [{ item, price: "1" }], true), relayed(STORE, buy), /pay the gas/);
     passes(buysNew(ME, [{ item, price: "1" }], true), askedToSend({ to: STORE, data: buy }));
     refuses(buysNew(YOU, [{ item, price: "1" }]), relayed(STORE, buy), /the buyer's own account/);
+  });
+  it("takes a purchase with Credits only for the items on the screen, with one credit and no more MANA than was said", () => {
+    const pays = ({ inside = buy, target = STORE as string, credits = 1, own = "0" } = {}) => encodeFunctionData({ abi: CALLS, functionName: "useCredits", args: [{
+      credits: Array.from({ length: credits }, () => ({ value: parseEther("1"), expiresAt: 1n, salt: word })), creditsSignatures: Array.from({ length: credits }, () => "0x12" as const),
+      externalCall: { target: target as `0x${string}`, selector: inside.slice(0, 10) as `0x${string}`, data: `0x${inside.slice(10)}`, expiresAt: 1n, salt: word },
+      customExternalCallSignature: "0x", maxUncreditedValue: parseEther(own), maxCreditedValue: parseEther("1"),
+    }] });
+    const [alone, both] = [buysWithCredits(ME, [{ item, price: "1" }]), buysWithCredits(ME, [{ item, price: "1" }], { mana: "0.7" })];
+    const asked = (o?: Parameters<typeof pays>[0]) => relayed(AMOY_CREDITS_MANAGER, pays(o));
+    passes(alone, asked());
+    refuses(alone, asked({ own: "0.1" }), /none of its MANA/);
+    refuses(alone, asked({ credits: 2 }), /one credit/);
+    refuses(alone, asked({ target: MARKETPLACE }), /the Collection Store/);
+    refuses(alone, asked({ inside: "0xdeadbeef" }), /the Collection Store/);
+    refuses(buysWithCredits(ME, [{ item, price: "2" }]), asked(), /each at its price/);
+    refuses(buysWithCredits(YOU, [{ item, price: "1" }]), asked(), /the buyer's own account/);
+    refuses(alone, relayed(STORE, buy), /to pay with Credits/);
+    refuses(alone, relayed(STORE, pays()), /to pay with Credits/);
+    passes(both, asked({ own: "0.7" }));
+    refuses(both, asked(), /at most 0.7 MANA/);
+    refuses(both, asked({ own: "0.71" }), /at most 0.7 MANA/);
+    const gas = buysWithCredits(ME, [{ item, price: "1" }], { gas: true });
+    passes(gas, askedToSend({ to: AMOY_CREDITS_MANAGER, data: pays() }));
+    refuses(gas, asked(), /pay the gas/);
   });
   it("takes a signed trade only for its token and its price, whichever side accepts", () => {
     const accept = (t: object) => encodeFunctionData({ abi: TRADES, functionName: "accept", args: [[t as typeof listing]] });

@@ -37,7 +37,16 @@ export async function mockCardProblem(sites: string): Promise<string | null> {
   return res.status === 501 ? "the site's mock card, which gives a wallet its test Credits, is off" : null;
 }
 
+/** Why no wallet of the tests can pay with Credits there, or null. */
+export const creditsOff = async (sites: string): Promise<string | null> => (await readCreditsProblem(sites)) ?? (await mockCardProblem(sites));
+
 /** The Credits a wallet can spend. */
 export async function creditsOf(key: Hex, address: string, sites: string): Promise<number> {
   return Number((await signedGet<{ available: string }>(key, `${sites}/credits/wallet/${address.toLowerCase()}/balance`)).available);
 }
+
+/** `PENDING`: its Credits are on hold. They are spent once it is `SETTLED`, and back once it is `EXPIRED`. */
+export type CreditsPurchase = { id: string; status: "PENDING" | "SETTLED" | "EXPIRED"; txHash?: Hex | null };
+/** The latest purchases that a wallet asked Credits for. */
+export const purchasesOf = async (key: Hex, address: string, sites: string): Promise<CreditsPurchase[]> =>
+  (await signedGet<{ purchases: CreditsPurchase[] }>(key, `${sites}/shop-api/v1/users/${address.toLowerCase()}/purchases?status=all&limit=20`)).purchases;

@@ -96,7 +96,7 @@ export function tokenWords(contract: unknown, tokenId: string | bigint): string 
 }
 const told = (list: Asset[]) => list.map((a) => (a.kind === "MANA" ? `${formatEther(a.value)} MANA` : a.kind === "dollars" ? `$${formatEther(a.value)} in MANA` : a.kind === "token" ? tokenWords(a.contract, a.value) : a.kind === "item" ? `item ${a.value}` : `${formatEther(a.value)} of ${a.contract}`)).join(" and ");
 
-function callIn(data: unknown): Asked["call"] {
+export function callIn(data: unknown): Asked["call"] {
   try {
     const { functionName: name, args } = decodeFunctionData({ abi: CALLS, data: data as Hex });
     return { name, args: args as readonly unknown[] };

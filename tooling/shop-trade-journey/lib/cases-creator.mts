@@ -1,5 +1,5 @@
 // The catalogue's areas about a creator's store, which wait for a creator's wallet, and the bell.
-import { byEmail, CREATOR, INBOX, MOCK_CARD, variants, waits } from "./case.mts";
+import { byEmail, CREATOR, INBOX, variants, waits } from "./case.mts";
 import { inbox, type Notice } from "./notifications.mts";
 import { lower, opensBell, PAGE_MS, panelOf, type Scenario } from "./scenarios.mts";
 
@@ -8,7 +8,7 @@ const STORE = [
   ...variants("UC-22", "Put a new item on sale", [
     waits("a", "the first of a collection", CREATOR, "A has an approved collection, with nothing on sale", "In My store, A enables the Shop, sets a price in Credits and signs", "B can find it and buy it", creator),
     waits("b", "another item", CREATOR, "A's collection already sells in the Shop", "In My store, A sets a price in Credits and signs once", "B can find it and buy it", creator),
-    waits("c", "B buys it with Credits, and A is notified", `${CREATOR}, and ${MOCK_CARD}`, "A has an item on sale", "B buys it with Credits", "B owns it, and A's bell says that it was sold", creator),
+    waits("c", "B buys it with Credits, and A is notified", CREATOR, "A has an item on sale", "B buys it with Credits", "B owns it, and A's bell says that it was sold", creator),
     byEmail("d", "an email account as the creator", `${INBOX}, and ${CREATOR}`, ["A signs in with the code from the email", "A puts an item on sale", "B can find it and buy it"], "sells its collection"),
     waits("e", "give copies of it away", CREATOR, "A's collection has an item with copies left", "In My store, A issues copies to B, and its wallet pays", "B owns them, and the item has fewer left", creator),
     waits("f", "a wearable and an emote at once", CREATOR, "A has two items that aren't on sale", "In My store, A sets both prices and signs", "B can find both", creator),

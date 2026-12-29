@@ -1,8 +1,8 @@
 // What a wallet should be asked for at the point where a run that sends nothing ends. Each checks the request against what
 // the screen promised, and throws when it is another one, or for another price, token or contract.
 import { parseEther } from "viem";
-import { assets, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
-import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
+import { assets, callIn, contractName, onlyAt, tokenWords, type Asked, type Asset } from "./asked.mts";
+import { AMOY_COLLECTION_FACTORY, AMOY_COLLECTION_MANAGER, AMOY_CREDITS_MANAGER, AMOY_FORWARDER, SEPOLIA_RENTALS } from "./contracts.mts";
 import type { Maybe, Stops } from "./evidence.mts";
 import { AMOY, placeOf, SEPOLIA, type Place } from "./places.mts";
 import type { Item, Token } from "./shop.mts";
@@ -42,6 +42,17 @@ export const buysNew = (buyer: string, items: { item: Item; price: string }[], g
   const lines = bought.flatMap((l) => l.ids.map((id, n) => `${l.collection.toLowerCase()}:${id} at ${l.prices[n]}`)).sort();
   const wanted = items.map(({ item, price }) => `${item.contract.toLowerCase()}:${item.itemId} at ${parseEther(price)}`).sort();
   must(lines.join() === wanted.join(), asked, "for the items on the screen, each at its price");
+  return ends(asked);
+};
+
+type UseCredits = { credits: readonly unknown[]; externalCall: { target: string; selector: string; data: string }; maxUncreditedValue: bigint };
+/** The same new items, paid with Credits: with none of the wallet's MANA, or with `mana` of it at most for the rest. */
+export const buysWithCredits = (buyer: string, items: { item: Item; price: string }[], { gas = false, mana }: { gas?: boolean; mana?: string } = {}): Stops => (asked) => {
+  must(called(asked, "useCredits", AMOY_CREDITS_MANAGER) && paidBy(asked, gas), asked, `to pay with Credits, ${how(gas)}`);
+  const { credits, externalCall, maxUncreditedValue } = asked.call!.args[0] as UseCredits;
+  must(credits.length === 1, asked, "to pay with one credit");
+  must(mana === undefined ? !maxUncreditedValue : maxUncreditedValue > 0n && maxUncreditedValue <= parseEther(mana), asked, mana === undefined ? "for none of its MANA" : `for at most ${mana} MANA of its own`);
+  buysNew(buyer, items, gas)({ ...asked, contract: externalCall.target, call: callIn(`${externalCall.selector}${externalCall.data.slice(2)}`) ?? { name: "", args: [] } });
   return ends(asked);
 };
 

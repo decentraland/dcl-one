@@ -93,7 +93,10 @@ export async function buyItem(page: Page, sites: string, item: Item, method: Met
   return amount;
 }
 
-export const payButton = (page: Page) => page.locator('[data-testid="confirm-payment"]:not([disabled])');
+/** The dialog's own Buy, with a way to pay chosen or with only one there. */
+export const payButton = (page: Page) => page.locator('[data-testid="confirm-payment"]:not([disabled]), [data-testid="buy-modal-buy"]:not([disabled])');
+/** The first number of what the Shop shows. */
+export const figure = (shown: string): number => Number(shown.match(/\d[\d.,]*/)?.[0]?.replace(/,/g, ""));
 
 /** Opens an item's purchase from its page, up to the press on Buy, and returns the price as the dialog shows it. */
 export async function reviewItem(page: Page, sites: string, item: Item, method: Method, tools: StepTools): Promise<string> {
@@ -101,12 +104,15 @@ export async function reviewItem(page: Page, sites: string, item: Item, method: 
   await buyButton(page).waitFor({ timeout: PAGE_MS });
   await tools.shot("the item's page");
   await buyButton(page).click();
-  // A wallet with no MANA is offered Credits alone, with no method to choose; the top-up gives this one some.
-  await appears(page, tools, page.getByTestId("pay-with-mana")).catch(() => {
-    throw new Error("the Buy dialog offers no MANA: does the wallet hold any?");
+  // An account with no MANA is offered Credits alone, with no method to choose.
+  const [methods, only] = [page.getByTestId("pay-with-mana"), page.getByTestId("buy-modal-buy")];
+  await appears(page, tools, method === "credits" ? methods.or(only) : methods).catch(() => {
+    throw new Error(`the Buy dialog offers no ${method === "credits" ? "Credits" : "MANA"}: does the wallet hold any?`);
   });
-  if (!(await payOnlyWith(page, method))) throw new Error(`the wallet's ${method === "credits" ? "Credits don't" : "MANA doesn't"} cover the price`);
-  const amount = await text(page, `pay-with-${method}-amount`);
+  // It shows for a moment too before the MANA is read.
+  const alone = (await only.isVisible()) && !(await methods.waitFor({ timeout: 3_000 }).then(() => true, () => false));
+  if (!alone && !(await payOnlyWith(page, method))) throw new Error(`the wallet's ${method === "credits" ? "Credits don't" : "MANA doesn't"} cover the price`);
+  const amount = await text(page, alone ? "item-price" : `pay-with-${method}-amount`);
   await payButton(page).waitFor({ timeout: PAGE_MS });
   await tools.shot("the purchase, before Buy");
   return amount;
@@ -322,13 +328,15 @@ export async function fillCart(page: Page, sites: string, items: Item[], tools: 
   if ((await lines.count()) !== items.length) throw new Error(`the cart holds ${await lines.count()} lines, not ${items.length}`);
 }
 
-/** Pays the open cart in MANA, whole, and ends on the purchase's own page. */
-export async function payCartWithMana(page: Page, tools: StepTools): Promise<void> {
-  const pay = page.locator('[data-testid="pay-with-mana"]:not([disabled])');
+/** Pays the open cart one way, whole, ends on the purchase's own page, and returns the price on the button. */
+export async function payCart(page: Page, method: Method, tools: StepTools): Promise<string> {
+  const pay = page.locator(`[data-testid="pay-with-${method}"]:not([disabled])`);
   await appears(page, tools, pay);
   await tools.shot("the cart, before paying");
+  const amount = await text(page, `pay-with-${method}`);
   await pay.click();
   await followPurchase(page, tools, "success-done");
+  return amount;
 }
 
 /** What the Shop's API answers on `path`, or undefined while it does not answer. */
