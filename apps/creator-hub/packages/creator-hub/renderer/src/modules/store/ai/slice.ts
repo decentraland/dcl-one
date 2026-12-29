@@ -110,11 +110,16 @@ export const send = createAsyncThunk<
   const path = state.editor.project?.path;
   if (path === undefined || path === '')
     throw new Error('Open a scene before using the assistant.');
-  const { provider, model, busy, selection, assetMentions, recording } = state.ai;
+  const { provider, model, busy, aside, selection, assetMentions, recording } = state.ai;
   if (busy) return;
   const trimmed = text.trim();
   const files = attachments ?? [];
   if (trimmed === '' && files.length === 0 && recording === null) return;
+  if (aside !== null) {
+    // One turn at a time. The composer holds a message back meanwhile; this one left it just before.
+    dispatch(actions.setDraftPrompt({ text: trimmed, mode: 'replace' }));
+    return;
+  }
   dispatch(actions.setBusy(true));
   if (await ai.isBusy()) {
     dispatch(actions.setDraftPrompt({ text: trimmed, mode: 'replace' }));
@@ -133,6 +138,8 @@ export const send = createAsyncThunk<
     );
   }
   const timelines = await recordingTimelines(recording);
+  // Another scene was opened meanwhile: the chat on screen is not the one it was written in.
+  if (getState().ai.currentSessionId !== sessionId) return;
   const attachmentMeta: AiAttachmentMeta[] = files.map(f => ({ name: f.name, kind: f.kind }));
   if (recording && recordingLabel !== undefined) {
     attachmentMeta.unshift({ name: recordingLabel, kind: 'audio' });
@@ -163,7 +170,15 @@ export const send = createAsyncThunk<
       share,
     });
   } catch (error) {
-    if (getState().ai.aside?.currentSessionId === sessionId) {
+    if (recording !== null) {
+      const arrivedMeanwhile = getState().ai.recording?.sessions ?? [];
+      dispatch(actions.setRecording(null));
+      for (const one of [...recording.sessions, ...arrivedMeanwhile]) {
+        dispatch(actions.addRecording(one));
+      }
+    }
+    const chats = getState().ai;
+    if (chats.aside?.currentSessionId === sessionId) {
       // Another scene was opened meanwhile: the failure goes to the chat the message is in.
       const turnId = `err-${crypto.randomUUID()}`;
       const message = error instanceof Error ? error.message : String(error);
@@ -173,13 +188,8 @@ export const send = createAsyncThunk<
       void dispatch(persistConversation(turnId));
       return;
     }
-    if (recording !== null) {
-      const arrivedMeanwhile = getState().ai.recording?.sessions ?? [];
-      dispatch(actions.setRecording(null));
-      for (const one of [...recording.sessions, ...arrivedMeanwhile]) {
-        dispatch(actions.addRecording(one));
-      }
-    }
+    // Stopped before it started, and its chat closed since: nothing to report in the one on screen.
+    if (chats.currentSessionId !== sessionId) return;
     if (trimmed !== '') dispatch(actions.setDraftPrompt({ text: trimmed, mode: 'append' }));
     throw error;
   }
@@ -604,6 +614,8 @@ const slice = createSlice({
       switch (payload.kind) {
         case 'started': {
           const aside = state.aside?.currentSessionId === payload.sessionId ? state.aside : null;
+          // Stopped before it started, and its chat closed since: it is not the open chat's.
+          if (aside === null && state.currentSessionId !== payload.sessionId) break;
           if (find() === undefined) {
             (aside ?? state).messages.push({
               id: payload.turnId,
@@ -704,7 +716,7 @@ const slice = createSlice({
     },
     // Show a scene's chat. The one it replaces is put aside while its turn runs, and comes back
     // as it is, instead of as it was saved, when its scene is opened again. One turn runs at a
-    // time, so with a chat already aside the one on screen has none of its own.
+    // time: `send` starts none while a chat is aside, so the one on screen has none of its own.
     openSceneChat: (state, { payload }: PayloadAction<AiSceneChat>) => {
       const { scenePath, sessions, currentSessionId, messages } = state;
       // Busy with nothing sent or streaming is a message that waits for a turn sent elsewhere.

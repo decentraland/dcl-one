@@ -169,8 +169,11 @@ const slice = createSlice({
       .addCase(deleteEverything.pending, state => {
         state.deleteStatus = 'deleting';
         state.deletedCount = null;
-        state.shared.generation += 1;
-        state.digests.generation += 1;
+        for (const list of [state.shared, state.digests]) {
+          list.generation += 1;
+          // The answer still on its way is dropped, so it ends no loading state.
+          if (list.status === 'loading') list.status = 'idle';
+        }
       })
       .addCase(deleteEverything.fulfilled, (state, { payload }) => {
         state.deleteStatus = 'deleted';

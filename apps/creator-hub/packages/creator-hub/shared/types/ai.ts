@@ -308,6 +308,8 @@ export interface AiMirrorState {
   model: string;
   messages: AiMirrorMessage[];
   busy: boolean;
+  /** A turn runs in another scene's chat: no message can be sent until it ends. */
+  busyElsewhere: boolean;
   detecting: boolean;
   selection: { id: number; name: string }[];
   assetMentions: AiAssetMention[];

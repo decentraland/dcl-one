@@ -19,6 +19,13 @@ const C = '/scenes/c';
 
 const TURN = 't-1';
 
+const RECORDING = {
+  dir: '/recordings/1',
+  context: '[Session recording] 00:04.0  SAID: "here"',
+  durationMs: 4000,
+  actionCount: 1,
+};
+
 const text = (parts: AiPart[]) => parts.flatMap(p => (p.kind === 'text' ? [p.text] : []));
 
 function Editor({ scene }: { scene: string }) {
@@ -188,15 +195,18 @@ describe('when another scene is opened while a turn runs', () => {
     expect(app.chat().busy).toBe(false);
   });
 
-  it('should free a message that waits in the open scene once the turn ends', async () => {
+  it('should send no message of the open scene until the turn ends', async () => {
+    vi.mocked(ai.send).mockClear();
     await act(async () => void (await app.store.dispatch(actions.send({ text: 'a gate' }))));
-    expect(app.chat().busy).toBe(true);
+
+    expect(ai.send).not.toHaveBeenCalled();
     expect(app.chat().draftPrompt).toMatchObject({ text: 'a gate' });
+    expect(app.chat().busy).toBe(false);
 
     app.finish();
+    await app.send('a gate');
 
-    expect(app.chat().busy).toBe(false);
-    expect(shown(app)).toEqual(['a fence', 'a fence, done']);
+    expect(shown(app)).toEqual(['a fence', 'a fence, done', 'a gate']);
   });
 });
 
@@ -285,6 +295,60 @@ describe('when another scene is opened before the turn has started', () => {
     expect(text(message.parts)).toEqual(['a window']);
     expect(failure.error).toBe('CLI not found');
   });
+
+  it('should keep its chat when a message is written in the open scene', async () => {
+    await act(async () => void (await app.store.dispatch(actions.send({ text: 'a gate' }))));
+    app.leave();
+    app.open(A);
+
+    expect(shown(app)).toEqual(['a window']);
+    expect(app.chat().busy).toBe(true);
+  });
+});
+
+describe('when a message with a recording could not be sent after another scene was opened', () => {
+  it('should give the recording back', async () => {
+    const app = setup();
+    app.open(A);
+    act(() => void app.store.dispatch(actions.addRecording(RECORDING)));
+    await app.send('a window');
+    app.leave();
+    app.open(B);
+    expect(app.chat().recording).toBeNull();
+
+    await app.refuse('CLI not found');
+
+    expect(app.chat().recording?.sessions).toEqual([RECORDING]);
+  });
+});
+
+describe('when a turn is stopped before it started and another scene is opened', () => {
+  let app: App;
+
+  beforeEach(async () => {
+    app = setup();
+    app.open(A);
+    await app.send('a window');
+    act(() => void app.store.dispatch(actions.stopped()));
+    app.leave();
+    app.open(B);
+  });
+
+  it('should not show it in the open scene if it starts', () => {
+    app.start();
+    app.say('Added a window');
+    app.finish();
+
+    expect(shown(app)).toEqual([]);
+    expect(app.chat().busy).toBe(false);
+  });
+
+  it('should not report there that it could not start', async () => {
+    await app.refuse('CLI not found');
+
+    expect(app.chat().messages).toEqual([]);
+    expect(app.chat().draftPrompt).toBeNull();
+  });
 });
 
 describe('when a turn ends with no scene open', () => {
@@ -365,5 +429,6 @@ describe('when the detached window mirrors a scene while the turn of another one
     const mirror = vi.mocked(ai.pushAiMirrorState).mock.lastCall?.[0] as AiMirrorState;
     expect(mirror.messages.map(m => text(m.parts).join(''))).toEqual(['a fence', 'a fence, done']);
     expect(mirror).not.toHaveProperty('aside');
+    expect(mirror.busyElsewhere).toBe(true);
   });
 });

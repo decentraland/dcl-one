@@ -331,7 +331,7 @@ describe('send.rejected', () => {
   it('attaches the error to an in-progress assistant bubble instead of adding one', () => {
     const started = reducer(undefined, {
       type: 'ai/applyEvent',
-      payload: { kind: 'started', turnId: 't1' },
+      payload: { kind: 'started', turnId: 't1', sessionId: '' },
     });
     const state = reducer(started, { type: send.rejected.type, error: { message: 'boom' } });
     expect(state.messages).toHaveLength(1);
@@ -348,7 +348,7 @@ describe('applyEvent chronological parts', () => {
     apply({ kind: 'text', turnId: 't1', block, text: value });
   const tool = apply({ kind: 'tool', turnId: 't1', tool: 'Read', detail: 'src/index.ts' });
   const partsAfter = (...events: ReturnType<typeof apply>[]) =>
-    [apply({ kind: 'started', turnId: 't1' }), ...events].reduce(
+    [apply({ kind: 'started', turnId: 't1', sessionId: '' }), ...events].reduce(
       (s, e) => reducer(s, e),
       reducer(undefined, { type: 'init' }),
     ).messages[0].parts;
@@ -400,7 +400,7 @@ describe('expirePrompt', () => {
   const withPrompt = () => {
     const started = reducer(undefined, {
       type: 'ai/applyEvent',
-      payload: { kind: 'started', turnId: 't1' },
+      payload: { kind: 'started', turnId: 't1', sessionId: '' },
     });
     return reducer(started, { type: 'ai/pushPrompt', payload: prompt });
   };
@@ -840,9 +840,9 @@ describe('when a stopped turn reports done after the next one started', () => {
   const apply = (payload: unknown) => ({ type: 'ai/applyEvent', payload });
 
   it('should leave the running turn busy', () => {
-    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
+    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1', sessionId: '' }));
     s = reducer(s, { type: 'ai/stopped' });
-    s = reducer(s, apply({ kind: 'started', turnId: 't2' }));
+    s = reducer(s, apply({ kind: 'started', turnId: 't2', sessionId: '' }));
     s = reducer(s, apply({ kind: 'done', turnId: 't1', ok: false, cancelled: true }));
 
     expect(s.busy).toBe(true);
@@ -850,7 +850,7 @@ describe('when a stopped turn reports done after the next one started', () => {
   });
 
   it('should end the turn its own done reports', () => {
-    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1' }));
+    let s = reducer(undefined, apply({ kind: 'started', turnId: 't1', sessionId: '' }));
     s = reducer(s, apply({ kind: 'done', turnId: 't1', ok: true, recordId: 'r1' }));
 
     expect(s.busy).toBe(false);

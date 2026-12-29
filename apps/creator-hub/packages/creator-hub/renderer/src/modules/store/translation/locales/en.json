@@ -132,6 +132,7 @@
       "send": "Send",
       "stop": "Stop",
       "thinking": "Thinking…",
+      "busy_elsewhere": "The assistant is still working in another scene.",
       "open_file_failed": "Couldn't open this file. It may not be in the scene.",
       "empty": "Hi there! I'm here to help. Ask questions about your scene, get help with scripting, or tell me what you'd like to build or change. I can inspect your scene and write the code needed to bring your ideas to life.",
       "billing_title": "About AI usage",

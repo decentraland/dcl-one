@@ -47,6 +47,7 @@ export function AiChatPanel({
     provider,
     messages,
     busy,
+    aside,
     detecting,
     selection,
     assetMentions,
@@ -129,6 +130,7 @@ export function AiChatPanel({
       provider={provider}
       messages={messages}
       busy={busy}
+      busyElsewhere={aside !== null}
       detecting={detecting}
       selection={selection}
       assetMentions={assetMentions}

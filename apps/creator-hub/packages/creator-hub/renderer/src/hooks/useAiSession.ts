@@ -26,7 +26,7 @@ export type AiSessionHandlers = {
 
 /** What the detached window shows: the chat on screen, without the one put aside. */
 function mirrorState({
-  aiState: { aside: _aside, ...shown },
+  aiState: { aside, ...shown },
   projectTitle,
   sharing,
 }: {
@@ -34,7 +34,7 @@ function mirrorState({
   projectTitle?: string;
   sharing: AiSharingView;
 }): AiMirrorState {
-  return { ...shown, projectTitle, sharing };
+  return { ...shown, busyElsewhere: aside !== null, projectTitle, sharing };
 }
 
 // The AI session engine, mounted once in the editor (main window) whenever the assistant

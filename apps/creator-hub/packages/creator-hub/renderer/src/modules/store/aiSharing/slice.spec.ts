@@ -256,7 +256,9 @@ describe('when the chat sends a turn', () => {
       vi.mocked(api.eraseConversation).mockResolvedValue(ok({ deleted: 1 }));
       const store = newChat();
       const { sessionId } = await sendIn(store);
-      store.dispatch(aiActions.applyEvent({ kind: 'started', turnId: 't1' }));
+      store.dispatch(
+        aiActions.applyEvent({ kind: 'started', turnId: 't1', sessionId: sessionId ?? '' }),
+      );
       store.dispatch(
         aiActions.applyEvent({
           kind: 'done',
@@ -1100,6 +1102,20 @@ describe('when a page of shared turns arrives late', () => {
     await loading;
 
     expect(store.getState().aiSharing.shared.turns).toEqual([]);
+  });
+
+  it('should not stay loading if both the page and the deletion fail', async () => {
+    let answer: (value: unknown) => void = () => {};
+    vi.mocked(api.listTurns).mockReturnValue(new Promise(r => (answer = r)) as never);
+    vi.mocked(api.eraseAll).mockResolvedValue(fail(503));
+    const store = setup({ consent: granted });
+
+    const loading = store.dispatch(actions.loadSharedTurns({ reset: true }));
+    await store.dispatch(actions.deleteEverything());
+    answer(fail(503));
+    await loading;
+
+    expect(store.getState().aiSharing.shared.status).toBe('idle');
   });
 });
 
