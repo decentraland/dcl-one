@@ -1608,16 +1608,30 @@ describe("the cart page", () => {
     expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
   });
 
+  it("can be paid in MANA again after its page was left on Authorize", async () => {
+    onTestFinished(marketplaceOn());
+    const { demo, unmount } = renderCart({ session: "web3", lines: [BUNDLE_LINE] });
+    await clickWhenEnabled(confirmButton);
+    await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    unmount();
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    await clickWhenEnabled(confirmButton);
+    expect(await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByText(/Another tab is paying/)).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
+  });
+
   it("MANA the wallet holds but too little of: a disabled MANA button with its reason attached", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, (d) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 1n));
     const disabled = await screen.findByTestId("pay-with-mana-disabled");
+    // The reason is with whatever else holds the purchase, and holds only that button: Credits can still pay, once their
+    // balance is read.
+    await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
     expect(disabled).toBeDisabled();
-    // The reason is with whatever else holds the purchase, and holds only that button: Credits can still pay.
     expect(disabled).toHaveAccessibleDescription("Your MANA balance doesn't cover this cart.");
     expect(drawn("Your MANA balance doesn't cover this cart.")).toEqual(["info", "status"]);
     expect(screen.getByRole("list", { name: "Why you can't pay with MANA" })).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Why you can't confirm yet" })).toBeNull();
-    expect(screen.getByTestId("pay-with-credits")).toBeEnabled();
   });
 
   it("lists a short MANA balance with what else holds the purchase, as reasons it can't be confirmed", async () => {

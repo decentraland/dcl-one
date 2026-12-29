@@ -1158,6 +1158,31 @@ describe("Buy now's dialog", () => {
     expect(await screen.findByTestId("buy-modal-complete", undefined, { timeout: 5000 })).toBeTruthy();
   });
 
+  it("the split's second step asks to confirm in the wallet when the wallet itself sends the sale, until it is sent", async () => {
+    const { demo } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
+    const dialog = await settledDialog();
+    const confirm = within(await within(dialog).findByTestId("payment-method-step")).getByRole("button", { name: "Buy" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await act(async () => fireEvent.click(confirm));
+    const authorize = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    const request = demo.wallet.request.bind(demo.wallet);
+    let signed = 0;
+    demo.wallet.request = (async (args: Parameters<typeof request>[0]) => {
+      // The relay takes the authorization, and refuses the signed sale: the wallet is asked to send it.
+      if (args.method === "eth_signTypedData_v4" && ++signed === 2) demo.relay.state.mode = "refuse";
+      if (args.method === "eth_sendTransaction") demo.wallet.next = "hold";
+      return request(args);
+    }) as typeof demo.wallet.request;
+    await act(async () => fireEvent.click(authorize));
+    await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
+    const buying = within(dialog).getByRole("group", { name: "Buy Rainbow Hat" });
+    expect(buying).toHaveTextContent(/Now confirm the purchase in your wallet: Rainbow Hat for 3 Credits and [\d.]+ MANA\./);
+    expect(buying).not.toHaveTextContent("was sent");
+    await act(async () => demo.wallet.release());
+    await waitFor(() => expect(dialog).toHaveTextContent("Your purchase is still being confirmed."), { timeout: 5000 });
+    expect(demo.wallet.sent).toHaveLength(1);
+  });
+
   it("an approval signed after the dialog is gone is neither recorded nor sent, and nothing is bought", async () => {
     const { demo, unmount } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
     const dialog = await settledDialog();

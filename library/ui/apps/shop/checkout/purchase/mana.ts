@@ -476,7 +476,7 @@ type GapOptions = {
    * are the ones that may leave). The caller keeps their identity with the sale (`splitEnvelope`): only a revert of these
    * very bytes says this sale failed. A throw here stops them unsent.
    */
-  onEnvelope?: (dispatched: Hex) => void;
+  onEnvelope?: (dispatched: Hex, by: "relay" | "wallet") => void;
   onBroadcast?: (info: { txHash: Hex }) => void;
   onReverted?: (info: { txHash: string | null }) => void;
   onUnobservable?: () => void;
@@ -523,7 +523,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
         // Signed, not yet kept or sent: a purchase gone while its wallet prompt was open sends nothing (as its approval).
         onSignedCall: ({ data }) => {
           if (!ctx.review.live()) throw new SaleCancelledError();
-          opts.onEnvelope?.(data);
+          opts.onEnvelope?.(data, "relay");
         },
       });
       opts.onBroadcast?.({ txHash: relayed });
@@ -556,7 +556,7 @@ async function payGapWithManaNow(ctx: RailContext, target: PurchaseTarget, opts:
       onHandoff: (data) => {
         // Right before the wallet is asked to send it: a purchase gone by now isn't handed over.
         if (!ctx.review.live()) throw new SaleCancelledError();
-        opts.onEnvelope?.(data);
+        opts.onEnvelope?.(data, "wallet");
         handedOff = true;
       },
       onBroadcast: opts.onBroadcast,
