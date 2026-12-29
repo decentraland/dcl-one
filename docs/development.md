@@ -474,6 +474,15 @@ binaries. It includes the workflow tests, so the CI gate requires it. The Change
 also runs some of them on every pull request, because they read files outside the path
 list of `development.yml`.
 
+Marking a draft ready still runs Development and Explorer. On the first
+ready event, Development can reuse the previous draft's Web checks for the
+same PR and merge commit. The previous Development run, its gate and every
+expected Web job and test step must have passed on the first attempt. CI gate
+links to that run when Web is skipped. A new merge commit, missing evidence,
+a fork or the `ci:macos` label keeps normal scheduling. Choose **Re-run all
+jobs** to run the checks again. Smoke and the other jobs keep their usual
+selection.
+
 The Rust job sets `FOUNDATION_DEV_DISPOSABLE_POSTGRES=1`. A cluster that
 `foundation-dev` initializes with it set runs without durability (`fsync`,
 `synchronous_commit` and `full_page_writes` off, `wal_level=minimal`), because
