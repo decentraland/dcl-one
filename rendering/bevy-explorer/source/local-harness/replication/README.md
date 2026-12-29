@@ -300,8 +300,9 @@ few runs to decide it, or has too few runs to decide any
 metric, when one reference run holding most of the spread leaves position after the start undecided, when the reference
 lacks a value the layer has or neither side has a lag, when an input gave no window to measure or stopped
 early (under 80 % of the reference runs' length, 40 % on a pause, or fewer repeats of its case than
-the reference's run with the most), or when a case of the reference has no input
-(`--subset` allows that). An input it cannot read exits 2, and so does a reference in
+the reference's run with the most), when the runs' windows fall on both sides of 30 s (position
+leaves out the first 8 s only of a window that long, so it is not compared), or when a case of the
+reference has no input (`--subset` allows that). An input it cannot read exits 2, and so does a reference in
 another format: write that one again from its recordings. It allows no constant lag
 shift unless `--lag-shift` gives one. The docstring describes the file and the other options.
 
@@ -311,7 +312,12 @@ reads that from a recording or a live pair. Nor does the observer's frame rate d
 `hitch_share`, `steady_s` and `b_fps` say how much motion was left out (run the inputs once without
 `--reference` to see them), and `--min-fps` leaves slow observers out of the check as it does of the
 reference. The lag is judged by the runs' median, so fewer than half of them can be drawn later without
-a failure.
+a failure. Not detected yet, since the reference would need to keep more: a run whose player stopped
+moving early while the recording ran on is judged on the motion it has (only the window's length is
+compared); corrections and band changes a minute count standing time too, so a longer stand dilutes
+them; and outside the pauses a freeze of several seconds in a minority of runs passes where the
+reference has holes of its own (a hole over 0.3 s counts once, however long, and the number of holds
+is not compared).
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:

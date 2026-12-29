@@ -1154,6 +1154,37 @@ class ReferenceTest(unittest.TestCase):
                              (3, 'clean__60fps_s4', 'stopped early: 15.0 s of 24.0 s'), name)
             self.assertNotIn(False, [r['ok'] for r in rows.values()])
 
+    def test_windows_on_both_sides_of_the_settling_cut_leave_position_undecided(self):
+        # position leaves out a window's first SETTLE s only in windows of SETTLE_WINDOW s or more: a layer whose
+        # windows fall just under it reads the drawing those seconds leave out of the reference's
+        def at(t):
+            u = max(t, 0.0) % 8.0
+            return 4.0 * (u if u < 4.0 else 8.0 - u), 0.0
+
+        def runs(name, secs, late):
+            directory = self.dir / name
+            directory.mkdir()
+            for seed in range(rm.MIN_RUNS):
+                rows = []
+                for t in (k / FPS for k in range(secs * FPS)):
+                    lag = 0.26 if t < late else 0.2
+                    rows.append((round(t * FPS), t, at(t), {'pos': (at(t - lag)[0], 0.001 * seed), 'extrap': False,
+                                                            'corr': 0.0}))
+                write_recording(directory / f'clean__60fps_s{seed}.jsonl', rows)
+            return directory
+
+        run_cli([str(runs('long', 34, late=8.0)), '--write-reference', str(self.ref), '--sha', 'client=abc'])
+        self.assertGreaterEqual(min(r['window_s'] for r in json.loads(self.ref.read_text(encoding='utf-8'))
+                                    ['cases']['clean']['runs']), rm.SETTLE_WINDOW)
+        self.assertEqual(self.check(runs('same', 34, late=8.0))[0], 0)
+        code, rows = self.check(runs('shorter', 31, late=8.0))
+        self.assertEqual(code, 3, rows)
+        self.assertNotIn(False, [r['ok'] for r in rows.values()])
+        for metric in ('pos_p50_cm', 'pos_p95_cm'):
+            self.assertIsNone(rows['clean', metric]['ok'], metric)
+        self.assertIn('both sides', rows['clean', None]['why'])
+        self.assertTrue(rows['clean', 'lag_ms_med']['ok'])
+
     def test_a_lost_run_or_an_untested_case_is_no_agreement(self):
         both = [str(self.headed), str(self.layer('headed-n3', case='n3'))]
         run_cli([*both, '--write-reference', str(self.ref), '--sha', 'client=abc'])
