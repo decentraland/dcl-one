@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -120,6 +119,11 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
+def cargo_dep_paths(inputs):
+    # Cargo escapes spaces. Other backslashes include Windows path separators.
+    return [item.replace('\\ ', ' ') for item in re.split(r'(?<!\\) ', inputs) if item]
+
+
 def preview_dep_info(module, root=ROOT):
     """Read Cargo's final transitive dep-info, including build-script watches, for one wasm."""
     target, separator, inputs = module.with_suffix('.d').read_text().strip().partition(': ')
@@ -127,17 +131,19 @@ def preview_dep_info(module, root=ROOT):
         raise ValueError('Unexpected avatar preview dep-info target')
     paths = set()
     resolved_root = root.resolve()
-    for item in shlex.split(inputs):
+    for item in cargo_dep_paths(inputs):
         # Accept parent segments in dep-info only when the actual path and the
         # normalized repository path agree.
         source = Path(item)
         path = Path(os.path.normpath(item)).relative_to(root).as_posix()
-        if not source.exists() or source.resolve() != resolved_root / path:
+        # Build scripts and their watched inputs cover generated files. The target
+        # directory itself can be a symlink to a separate build volume.
+        resolved = source.resolve()
+        if path.startswith(PREVIEW + 'target/') and resolved.is_relative_to((root / PREVIEW / 'target').resolve()):
+            continue
+        if not source.exists() or resolved != resolved_root / path:
             raise ValueError(f'Invalid avatar preview dependency: {path}')
-        # Generated outputs vary with the target directory. Their build scripts and watched
-        # source trees are dependencies in the same rule.
-        if not path.startswith(PREVIEW + 'target/'):
-            paths.add(path + ('/' if source.is_dir() else ''))
+        paths.add(path + ('/' if source.is_dir() else ''))
     if PREVIEW + 'src/lib.rs' not in paths:
         raise ValueError('Missing avatar preview crate in dep-info')
     return sorted(paths)

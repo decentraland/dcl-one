@@ -143,6 +143,33 @@ class EngineCacheTests(unittest.TestCase):
                 with self.subTest(watch=watch, revision=revision), self.assertRaisesRegex(ValueError, missing):
                     artifact.preview_inputs(self.root, revision, deps)
 
+    def test_preview_dep_info_preserves_windows_paths_and_escaped_spaces(self):
+        inputs = r"C:\work\preview\src\lib.rs C:\work\preview\assets\blue\ hat.png"
+        self.assertEqual(artifact.cargo_dep_paths(inputs),
+                         [r"C:\work\preview\src\lib.rs", r"C:\work\preview\assets\blue hat.png"])
+
+    def test_preview_skips_generated_files_in_linked_target_but_rejects_linked_sources(self):
+        preview = self.root / artifact.PREVIEW
+        common = self.write(artifact.PREVIEW + 'src/lib.rs', 'shared')
+        with tempfile.TemporaryDirectory() as outside:
+            try:
+                (preview / 'target').symlink_to(outside, target_is_directory=True)
+            except PermissionError:
+                self.skipTest('Creating directory symlinks requires permission')
+            module = preview / 'target/preview.wasm'
+            generated = preview / 'target/generated.rs'
+            generated.write_text('generated')
+            dep_info = module.with_suffix('.d')
+            dep_info.write_text(f'{module}: {common} {generated}\n')
+            self.assertEqual(artifact.preview_dep_info(module, self.root), [artifact.PREVIEW + 'src/lib.rs'])
+
+            for linked, destination in ((common.parent / 'linked.rs', generated),
+                                        (generated.parent / 'linked.rs', common)):
+                linked.symlink_to(destination)
+                dep_info.write_text(f'{module}: {common} {linked}\n')
+                with self.assertRaisesRegex(ValueError, 'Invalid avatar preview dependency'):
+                    artifact.preview_dep_info(module, self.root)
+
     def test_preview_reads_each_backend_before_the_next_cargo_build(self):
         preview = self.root / artifact.PREVIEW
         module = preview / 'target/wasm32-unknown-unknown/release/dcl_avatar_preview.wasm'
