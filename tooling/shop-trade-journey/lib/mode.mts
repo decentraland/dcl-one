@@ -59,7 +59,7 @@ type Turn<T> = {
   /** What it waits for, and why the batch starts nothing else. */
   waits: () => Promise<T | null>; stops: () => Promise<T | null>;
   mayBeFreed?: boolean;
-  /** After one that sent: why nothing else may be sent there. From then on `ended` tells it for each of the rest. */
+  /** After each one: why nothing else may be sent there. From then on `ended` tells it for each of the rest. */
   stuck: () => Promise<string | null>; ended: (why: string) => T;
   run: () => Promise<T>;
   /** How many transactions the batch has sent on its testnet. */
@@ -77,8 +77,9 @@ export function lines(): <T>(line: string | undefined, run: () => Promise<T>) =>
 }
 
 /** Runs each use case of a batch at its turn, or says why it doesn't start. The one before may have just freed what it waits
- * for, and the Shop takes up to `lag` to see that: until then it is asked again. */
-export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }): (on: Place["name"], turn: Turn<T>) => Promise<T> {
+ * for, and the Shop takes up to `lag` to see that: until then it is asked again. `stopped`: told once of each testnet where nothing
+ * else is sent, also when its last one was over: the batch has failed. */
+export function turns<T>(lag: number, stopped: (on: Place["name"], why: string) => void, clock = { now: Date.now, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) }): (on: Place["name"], turn: Turn<T>) => Promise<T> {
   const unseen: Partial<Record<Place["name"], number>> = {};
   const over: Partial<Record<Place["name"], string | null>> = {};
   return async (on, { waits, stops, mayBeFreed, stuck, ended, run, sent }) => {
@@ -97,10 +98,10 @@ export function turns<T>(lag: number, clock = { now: Date.now, sleep: (ms: numbe
     try {
       return await run();
     } finally {
-      if (sent() > before) {
-        over[on] = await stuck();
-        unseen[on] = clock.now() + lag;
-      }
+      // Asked even of one whose windows sent nothing: the treasury may have paid for its start.
+      const why = await stuck();
+      if (why) stopped(on, (over[on] = why));
+      if (sent() > before) unseen[on] = clock.now() + lag;
     }
   };
 }

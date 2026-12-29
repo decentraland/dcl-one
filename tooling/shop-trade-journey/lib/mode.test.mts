@@ -76,7 +76,7 @@ describe("turns, in a run that sends", () => {
   /** A batch whose use cases say in turn what `waits` and `stops` say here, and then the last of each. */
   const batch = () => {
     let now = 1_000_000;
-    const at = turns<string>(30_000, { now: () => now, sleep: async (ms) => void (now += ms) });
+    const at = turns<string>(30_000, () => {}, { now: () => now, sleep: async (ms) => void (now += ms) });
     let sent = 0;
     const next = (answers: (string | null)[], seen: { times: number }) => async () => answers[Math.min(seen.times++, answers.length - 1)]!;
     return async ({ on = "Sepolia", waits = [null], stops = [null], mayBeFreed = true, sends = 0 }: { on?: "Amoy" | "Sepolia"; waits?: (string | null)[]; stops?: (string | null)[]; mayBeFreed?: boolean; sends?: number }) => {
@@ -112,7 +112,7 @@ describe("turns, in a run that sends", () => {
     const batchAfter = async (first: Hex | null, status: string | null) => {
       const chain = { waitForTransactionReceipt: async () => (status ? { status, transactionHash: hash, blockNumber: 9n } : Promise.reject(new Error("Timed out"))) } as never;
       const sent: Record<"Amoy" | "Sepolia", (Hex | null)[]> = { Amoy: [], Sepolia: [] };
-      const at = turns<string>(30_000);
+      const at = turns<string>(30_000, () => {});
       const goes = (on: "Amoy" | "Sepolia", sends: (Hex | null)[]) =>
         at(on, { waits: async () => null, stops: async () => null, stuck: () => stuckAt(chain, sent[on]), ended: (why) => why, sent: () => sent[on].length, run: async () => (sent[on].push(...sends), "ran") });
       const said = [await goes("Amoy", [first]), await goes("Amoy", [hash]), await goes("Sepolia", [])];
@@ -125,6 +125,18 @@ describe("turns, in a run that sends", () => {
     assert.deepEqual(await batchAfter(null, "success"), ["ran", over, "ran", over, 1]);
     // One that failed for sure is known.
     assert.deepEqual(await batchAfter(hash, "reverted"), ["ran", "ran", "ran", "ran", 3]);
+  });
+  it("says that a testnet stopped as soon as it does, also after its last one, and whatever is mined later", async () => {
+    const told: string[] = [];
+    const at = turns<string>(30_000, (on, why) => void told.push(`${on}: ${why}`));
+    let why: string | null = null;
+    // Its windows sent nothing: it was the treasury, before its first step.
+    const goes = (on: "Amoy" | "Sepolia", leaves: string | null) => at(on, { waits: async () => null, stops: async () => null, stuck: async () => why, ended: (x) => `blocked: ${x}`, sent: () => 0, run: async () => ((why = leaves), "passed") });
+    assert.equal(await goes("Sepolia", null), "passed");
+    assert.equal(await goes("Amoy", "no receipt"), "passed");
+    assert.deepEqual(told, ["Amoy: no receipt"]);
+    why = null;
+    assert.deepEqual([await goes("Sepolia", null), await goes("Amoy", null), told], ["passed", "blocked: no receipt", ["Amoy: no receipt"]]);
   });
   it("reads the limits of the batch last, after the wait", async () => {
     const turn = batch();
