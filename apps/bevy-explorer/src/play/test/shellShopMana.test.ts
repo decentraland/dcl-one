@@ -1,7 +1,7 @@
 // The shell purchase paid in Polygon MANA (behind `shop-mana-in-world`) on the web Shop's real rails: the executor's
 // runManaGroup, its relayed and direct paths, the MANA guard, and the attempt kept at each checkpoint
 // (shell/shop/manaPurchase). The Shop server, the chain, the relay and the wallet are the checkout's fakes.
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { decodeFunctionData, keccak256, maxUint256, parseAbi, type Hex } from 'viem'
 import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from '@shop/checkout/chain/abi'
@@ -23,12 +23,18 @@ import { BOOK, cheapMint, cheapResale, ITEM, serverOffer, storeMint, storePrice 
 import { itemAsset } from '@shop/model/asset'
 import { exactGrantLock, getManaSpendingAuthorization } from '@dcl/one-ui/apps/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
-import { noteMined } from '@web-core/shop-rpc'
+import { minedThrough } from '@web-core/shop-rpc'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence, ManaExecution } from '@dcl/one-ui/apps/shop/checkout/chain/manaEvidence'
+
+// The block this page saw mined is the page's own: a test that needs one says it here, so it isn't left for the next.
+vi.mock('@web-core/shop-rpc', async (original) => {
+  const real = await original<typeof import('@web-core/shop-rpc')>()
+  return { ...real, minedThrough: vi.fn(real.minedThrough) }
+})
 
 const BUYER = BOOK.buyer.toLowerCase()
 const CONTRACT = BOOK.collection.toLowerCase()
@@ -2342,7 +2348,8 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('asks for no other allowance when the first node to answer is still behind the one this page saw mined', async () => {
-      noteMined(CHAIN.POLYGON, 1n)
+      vi.mocked(minedThrough).mockReturnValue(1n)
+      onTestFinished(() => void vi.mocked(minedThrough).mockReset())
       const w = world({ allowance: maxUint256 })
       // At latest, a node from before the approval; as of its block, the approval is there.
       const call: typeof w.chain.call = async (chainId, to, data) => (data.startsWith('0xdd62ed3e') ? (`0x${'0'.repeat(64)}` as Hex) : w.chain.call(chainId, to, data))

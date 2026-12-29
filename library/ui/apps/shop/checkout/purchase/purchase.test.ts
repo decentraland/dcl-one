@@ -2346,6 +2346,23 @@ describe("a relayed MANA group's approval", () => {
       expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
     });
 
+    it("waits for what its block says when the read at latest answers first, from a node behind the approval", async () => {
+      const h = await slowly({ latest: 0n, since: PRICE, ms: { block: 1_200, latest: 1_200 } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.ended()).toMatchObject({ status: "confirmed" });
+      expect(h.requestApproval).not.toHaveBeenCalled();
+      expect(h.relay.posts.map(relayedApproval)).toEqual([null]);
+    });
+
+    it("asks for it when it isn't there at latest and the node's newest block never answers", async () => {
+      const h = await slowly({ latest: 0n, since: 0n, ms: { block: null, latest: 0 } });
+      h.requestApproval.mockImplementation(async () => false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.requestApproval).toHaveBeenCalledTimes(1);
+      expect(h.ended()).toMatchObject({ status: "failed", failure: { kind: "rejected", message: "MANA spending was not approved, so nothing was bought." } });
+      expect(h.relay.posts).toEqual([]);
+    });
+
     it("still takes what its block says when that answers before the read at latest beside it", async () => {
       const h = await slowly({ latest: 0n, since: PRICE, ms: { block: 700, latest: 1_000 } });
       await vi.advanceTimersByTimeAsync(4_000);
