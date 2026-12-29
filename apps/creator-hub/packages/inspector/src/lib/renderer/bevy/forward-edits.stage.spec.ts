@@ -59,7 +59,8 @@ describe('the viewport while a blueprint is open', () => {
     const gate = stage();
     const tower = stage();
     await update();
-    expect([house, gate, tower].map(entity => parents.get(entity))).toEqual([0, PARKED, PARKED]);
+    // Nobody looks at a blueprint yet.
+    expect([...parents.keys()]).toEqual([house, door]);
 
     const views = () => sent.filter(command => command.startsWith('editor_isolate'));
     sent.length = 0;
@@ -68,7 +69,8 @@ describe('the viewport while a blueprint is open', () => {
     expect(parents.get(door)).toBe(house);
     expect(views()).toEqual([`editor_isolate ${gate}`]);
     // The scene is not touched, and the blueprint is in place before it is shown.
-    expect(sent).toEqual([`set_component ${gate} Transform`, `editor_isolate ${gate}`]);
+    expect(sent.some(command => command.includes(` ${house}`))).toBe(false);
+    expect(sent.at(-1)).toBe(`editor_isolate ${gate}`);
 
     sent.length = 0;
     await bridge.showStage(tower);
@@ -109,7 +111,7 @@ describe('the viewport while a blueprint is open', () => {
     const { context, bridge, sent, stage, update } = openViewport();
     const gate = stage();
     await update();
-    bridge.showStage(gate);
+    await bridge.showStage(gate);
     context.Name.deleteFrom(gate);
     context.Transform.deleteFrom(gate);
     await update();
@@ -143,5 +145,66 @@ describe('the viewport while a blueprint is open', () => {
     expect(parents.get(gate)).toBe(0);
     expect(sent.at(-1)).toBe(`editor_isolate ${gate}`);
     expect(sent.some(command => command.startsWith(`new_entity`))).toBe(true);
+  });
+
+  describe('and the scene is to run', () => {
+    const openAndLeave = async () => {
+      const viewport = openViewport();
+      const { bridge, sent, add, stage, update } = viewport;
+      add(600 as Entity);
+      const gate = stage();
+      await update();
+      await bridge.showStage(gate);
+      await bridge.showStage(null);
+      const isUsed = bridge.takeStage();
+      sent.length = 0;
+      return { ...viewport, gate, isUsed };
+    };
+    /** Everything the engine was told about a part of a blueprint, or about where they are kept. */
+    const getStaged = (sent: string[]) =>
+      sent.filter(command => command.split(' ').some(arg => Number(arg) >= 0x8000));
+
+    it('should ask for the scene to be loaded again, once', async () => {
+      const { bridge, isUsed } = await openAndLeave();
+      expect(isUsed).toBe(true);
+      expect(bridge.takeStage()).toBe(false);
+    });
+
+    it('should not ask for it when no blueprint was shown', async () => {
+      const { bridge, stage, update } = openViewport();
+      stage();
+      await update();
+      expect(bridge.takeStage()).toBe(false);
+    });
+
+    it('should not ask for it while one is on screen, which would come back with the scene', async () => {
+      const { bridge, gate } = await openAndLeave();
+      await bridge.showStage(gate);
+      expect(bridge.takeStage()).toBe(false);
+    });
+
+    it('should leave the open blueprints out of the scene that was loaded', async () => {
+      const { context, bridge, sent, gate, stage, update } = await openAndLeave();
+      bridge.reconcileAfterReload();
+      bridge.setSceneFrozen(false);
+      await settle();
+      context.Transform.getMutable(gate).position.x = 3;
+      context.engine.removeEntity(stage());
+      await update();
+      expect(getStaged(sent)).toEqual([]);
+      expect(sent.some(command => command.startsWith('new_entity'))).toBe(false);
+      expect(bridge.takeStage()).toBe(false);
+    });
+
+    it('should bring them in as they are now when one is shown again', async () => {
+      const { bridge, parents, sent, gate, stage, update } = await openAndLeave();
+      bridge.reconcileAfterReload();
+      const tower = stage();
+      await update();
+      parents.clear();
+      await bridge.showStage(tower);
+      expect([gate, tower].map(entity => parents.get(entity))).toEqual([PARKED, 0]);
+      expect(sent.at(-1)).toBe(`editor_isolate ${tower}`);
+    });
   });
 });

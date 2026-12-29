@@ -79,7 +79,8 @@ export function useTabs({ documents, isLoaded, run }: Options) {
           await documents.activate(null);
           play();
         };
-        if (active === null) play();
+        // Also from the scene: a blueprint can be on its way to the screen.
+        if (active === null) void run(leave);
         else askToSave(active, leave);
       },
     };

@@ -326,8 +326,8 @@ describe('opening a blueprint with models', () => {
   }
 
   it('should have the place out of view before any part, however many there are', async () => {
-    const { parts, sent, update } = openBlueprint(600, () => '');
-    await update();
+    const { parts, sent, show } = openBlueprint(600, () => '');
+    void show();
     await vi.waitFor(() =>
       expect(sent.filter(({ cmd }) => cmd === 'new_entity')).toHaveLength(parts.length + 2),
     );
@@ -346,6 +346,7 @@ describe('opening a blueprint with models', () => {
       const house = context.engine.addEntity();
       context.Name.create(house, { value: 'House' });
       void context.engine.update(1);
+      void context.bridge.showStage(entity);
       await vi.advanceTimersByTimeAsync(10_000);
       const made = context.sent.filter(({ cmd }) => cmd === 'new_entity');
       expect(made.some(({ args }) => args.includes(String(entity)))).toBe(true);

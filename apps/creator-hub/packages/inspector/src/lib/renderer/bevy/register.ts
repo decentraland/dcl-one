@@ -668,6 +668,7 @@ export function registerBevyRenderer(): void {
         createSceneRunPoster({
           iframe: engine.iframe,
           takeDeferredReload: () => buildReload.takeDeferredReload(),
+          takeStage: () => forwardBridge?.takeStage() ?? false,
           reset: () => void bevy.sceneRun.reload(),
           requestRunning: running => bevy.sceneRun.setRunning(running),
           postRunning: running => sceneRunBridge.setRunning(running),

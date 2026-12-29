@@ -150,5 +150,7 @@ Custom Items keep their own format and behaviour. The blueprint format takes not
   remove entities. They follow the blueprint.
 - A scene without blueprints is saved exactly as before.
 - A scene that already uses entity numbers from 32,768 up can't open a blueprint in a tab.
-- While a blueprint is open the scene is stopped. Running it goes back to the scene first.
+- While a blueprint is on screen the scene is stopped. Running it goes back to the scene first, and
+  loads it again when a blueprint was shown since the last load, so the scene's code never meets the
+  parts of one.
 - Loading and unloading blueprints during play is a separate decision.

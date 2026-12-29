@@ -952,4 +952,66 @@ describe('what is done with a blueprint', () => {
     expect(editor.documents.getState().tabs).toEqual([]);
     expect(namesOf(editor)).toEqual([]);
   });
+
+  describe('while the scene runs', () => {
+    const openRunning = async (motion?: Motion) => {
+      const editor = await openEditor(createStorage(), motion);
+      const gates = await addGates(editor);
+      const run = { isRunning: false, isWaiting: false };
+      const sceneRun = {
+        isRunning: () => run.isRunning,
+        setRunning: vi.fn((isRunning: boolean) => {
+          if (run.isWaiting) run.isWaiting = isRunning;
+          else run.isRunning = isRunning;
+        }),
+        reset: vi.fn(async () => void (run.isRunning = false)),
+      };
+      Object.assign(editor.scene.renderer, { sceneRun });
+      return { ...editor, ...gates, run, sceneRun };
+    };
+
+    it('should stop it before a blueprint is on screen, also one that is open already', async () => {
+      const { documents, showStage, id, run } = await openRunning();
+      const states: boolean[] = [];
+      showStage.mockImplementation(async stage => void (stage && states.push(run.isRunning)));
+      run.isRunning = true;
+      await documents.open(id);
+      await documents.activate(null);
+      run.isRunning = true;
+      await documents.activate(id);
+      expect(states).toEqual([false, false]);
+    });
+
+    it('should not run it once it is loaded, when a blueprint was opened meanwhile', async () => {
+      const { documents, id, run, sceneRun } = await openRunning();
+      run.isWaiting = true;
+      await documents.open(id);
+      expect(run).toEqual({ isRunning: false, isWaiting: false });
+      expect(sceneRun.reset).not.toHaveBeenCalled();
+    });
+
+    it('should go on running when only the tab of a blueprint is closed', async () => {
+      const { documents, id, run } = await openRunning();
+      await documents.open(id);
+      await documents.activate(null);
+      run.isRunning = true;
+      await documents.close(id);
+      expect(run.isRunning).toBe(true);
+    });
+
+    it('should not show a blueprint in it for a picture', async () => {
+      const takePicture = vi.fn(async () => new Uint8Array([1]));
+      const { documents, session, id, run } = await openRunning({
+        present: async (_move, swap) => swap(),
+        takePicture,
+        forget: () => {},
+        showChanged: () => {},
+      });
+      run.isRunning = true;
+      const picture = await documents.takePicture(session.getState().blueprints.get(id)!);
+      expect(picture).toBeNull();
+      expect(takePicture).not.toHaveBeenCalled();
+      expect(run.isRunning).toBe(true);
+    });
+  });
 });

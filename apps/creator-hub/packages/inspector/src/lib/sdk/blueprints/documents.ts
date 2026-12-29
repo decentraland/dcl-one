@@ -155,8 +155,17 @@ export function createDocuments(options: Options) {
     );
   };
 
+  /** The scene's code would see the parts of a blueprint, and act on them. */
+  const stopScene = async () => {
+    const { sceneRun } = scene.renderer;
+    if (sceneRun?.isRunning()) await sceneRun.reset({ paused: true });
+    // One that is to run as soon as it is loaded.
+    else sceneRun?.setRunning(false);
+  };
+
   const activate = async (id: string | null) => {
     if (id === active) return;
+    if (id !== null) await stopScene();
     const before = getSdk();
     const selection = before.operations.getSelectedEntities();
     if (active === null) sceneSelection = selection;
@@ -260,8 +269,7 @@ export function createDocuments(options: Options) {
   };
 
   const open = async (id: string, from: SdkContextValue, top?: Entity) => {
-    const { sceneRun } = scene.renderer;
-    if (sceneRun?.isRunning()) await sceneRun.reset({ paused: true });
+    await stopScene();
     if (!entries.has(id)) {
       await openTab(id, from, top);
       // One that came with a project, such as from git, was never pictured here.
@@ -456,9 +464,10 @@ export function createDocuments(options: Options) {
     refresh();
   };
 
-  /** Shows a blueprint alone for as long as it takes to get a picture of it. */
+  /** Shows a blueprint alone for as long as it takes to get a picture. Null while the scene runs. */
   const takePicture = async (blueprint: Blueprint) => {
-    if (!motion || !canStage(scene.engine)) return null;
+    const isPlaying = scene.renderer.sceneRun?.isRunning();
+    if (!motion || isPlaying || !canStage(scene.engine)) return null;
     const document = await openDocument({
       scene,
       rendererEngine,

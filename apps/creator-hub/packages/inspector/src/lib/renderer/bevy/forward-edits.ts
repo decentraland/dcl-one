@@ -264,6 +264,11 @@ export interface ForwardEditBridge {
    * when the engine refuses or does not answer.
    */
   showStage(root: Entity | null): Promise<void>;
+  /**
+   * True when the engine's scene can have parts of blueprints, none of them on screen, and is to be
+   * loaded again before it runs. No more of them are sent until a blueprint is shown again.
+   */
+  takeStage(): boolean;
   /** Re-read the engine's copy of the scene (entities its code created, its root
    * lighting) while it is stopped. Call when the engine's entity set changes, e.g.
    * once the scene's `main()` has run after load. */
@@ -461,7 +466,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   const queues = new Map<Entity, Promise<unknown>>();
   const enqueue = (entity: Entity, task: () => Promise<void>) => {
     const prev = queues.get(entity) ?? Promise.resolve();
-    const next: Promise<unknown> = prev.then(task).catch(() => {});
+    const run = async () => {
+      if (!isLeftOut(entity)) await task();
+    };
+    const next: Promise<unknown> = prev.then(run).catch(() => {});
     // Prune the entry once this chain settles IF it's still the tail — otherwise
     // `queues` grows one (resolved-Promise) entry per entity ever touched and is
     // never reclaimed over a long editing session.
@@ -691,6 +699,24 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // colliders along, and come back without loading anything.
   type Placed = { parent?: unknown };
   let stageRoot: Entity | null = null;
+  // The scene's code sees whatever is in the engine, and what was once there leaves it only when the
+  // scene is loaded again. So nothing of the stage goes there until a blueprint is shown, nor
+  // after the scene was loaded to run.
+  let hasStage = false;
+  const isLeftOut = (entity: Entity) => isStaged(entity) && !hasStage;
+  const fillStage = () => {
+    if (hasStage) return;
+    hasStage = true;
+    for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
+      if (isStaged(entity)) forwardNewEntity(entity);
+    }
+  };
+  const takeStage = (): boolean => {
+    // Loading the scene again would bring in what is on screen again.
+    if (!hasStage || stageRoot !== null) return false;
+    hasStage = false;
+    return true;
+  };
   let parkingSpot: Promise<void> | null = null;
   const isOutOfView = (entity: Entity, transform: Placed): boolean =>
     !transform.parent && isStaged(entity) && entity !== stageRoot;
@@ -769,6 +795,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     if (root === stageRoot) return;
     const before = stageRoot;
     stageRoot = root;
+    if (root !== null) fillStage();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<never>((_, reject) => {
       const error = new Error(
@@ -975,7 +1002,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     try {
       const isCreated = await createInEngine(async () => {
         const name = context.Name.getOrNull(entity);
-        if (name == null) return false; // Deleted while it waited for its turn.
+        // Deleted while it waited for its turn, or the scene is about to run.
+        if (name == null || isLeftOut(entity)) return false;
         await send('new_entity', newEntityArgs(entity, name));
         return true;
       });
@@ -1086,6 +1114,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     ) => {
       // Suppress the initial load burst; forward only once armed.
       if (!shouldForward()) return;
+      if (isLeftOut(entity)) {
+        if (op === CrdtMessageType.DELETE_ENTITY) forgetEntity(entity);
+        return;
+      }
       if (deletedInEngine.has(entity) || awaitingReload.has(entity)) {
         const deletedAt = deletedInEngine.get(entity);
         if (
@@ -1496,7 +1528,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       if (serial <= deletedUpTo) deletedInEngine.delete(entity);
     }
     const restore = new Set(missingFromBundle);
-    // Nothing on the stage is in the bundle.
+    // Nothing on the stage is in the bundle, and it is needed only while a blueprint is shown.
+    hasStage = stageRoot !== null;
     for (const entity of [...instantiated]) {
       if (!isStaged(entity)) continue;
       instantiated.delete(entity);
@@ -1539,6 +1572,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   return {
     showStage,
+    takeStage,
     disconnect: () => {
       disposed = true;
       attachmentChanges.dispose();
