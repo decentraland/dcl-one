@@ -171,4 +171,31 @@ describe('when reading and writing default values', () => {
     expect(literalForType('string', 'hi')).toBe('"hi"');
     expect(literalForType('string', '')).toBe("''");
   });
+
+  it.each([
+    ['#ff0000', '{ r: 1, g: 0, b: 0, a: 1 }'],
+    ['00ff0080', '{ r: 0, g: 1, b: 0, a: 0.502 }'],
+    ['#f00', '{ r: 1, g: 0, b: 0, a: 1 }'],
+    ['red', '{ r: 1, g: 1, b: 1, a: 1 }'],
+    ['#12345g', '{ r: 1, g: 1, b: 1, a: 1 }'],
+  ])('should write the color %s as an object', (raw, literal) => {
+    expect(literalForType('Color4', raw)).toBe(literal);
+  });
+
+  it.each([
+    ['a, b', '["a", "b"]'],
+    ['a,,', '["a"]'],
+    ['["a, b", "c"]', '["a, b", "c"]'],
+    ['[1]', '["[1]"]'],
+    [' ', '[]'],
+  ])('should write the list %j as an array of strings', (raw, literal) => {
+    expect(literalForType('string[]', raw)).toBe(literal);
+  });
+
+  it('should give a color without alpha no alpha', () => {
+    const src =
+      'interface State { tint: { r: number; g: number; b: number } }\nconst state: State = { tint: { r: 1, g: 1, b: 1 } }';
+    const next = applyEdits(src, setStatePropertyValue(prog(src), 'tint', 'Color4', '#ff0000'));
+    expect(next).toContain('= { tint: { r: 1, g: 0, b: 0 } }');
+  });
 });

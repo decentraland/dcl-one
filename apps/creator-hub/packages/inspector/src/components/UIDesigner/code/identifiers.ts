@@ -15,7 +15,7 @@ export interface NameUse {
   shorthand?: 'property' | 'export';
 }
 
-/** Every place outside the imports where `name` stands for a variable, a type or an element, not for a property key. Scopes are not told apart. */
+/** Every place outside the imports where `name` stands for a variable, a type or an element, not for a property key or a member of an enum or a namespace. The scopes of functions are not told apart. */
 export function usesOfName(program: AstNode | undefined, name: string): NameUse[] {
   const out: NameUse[] = [];
   const visit = (node: any, shorthand?: NameUse['shorthand']): void => {
@@ -36,6 +36,7 @@ export function usesOfName(program: AstNode | undefined, name: string): NameUse[
         let tag = node.name;
         while (tag?.type === 'JSXMemberExpression') tag = tag.object;
         if (tag?.type === 'JSXIdentifier' && tag.name === name) out.push({ node: tag, jsx: true });
+        visit(node.typeArguments);
         visit(node.attributes);
         return;
       }
@@ -48,6 +49,26 @@ export function usesOfName(program: AstNode | undefined, name: string): NameUse[
       case 'MemberExpression':
         visit(node.object);
         if (node.computed) visit(node.property);
+        return;
+      case 'TSQualifiedName':
+        visit(node.left);
+        return;
+      case 'TSImportType':
+        // `import('./x').Name` is a name of the other module.
+        visit(node.typeArguments);
+        return;
+      case 'TSEnumDeclaration': {
+        visit(node.id);
+        const members = (node.body?.members ?? node.members ?? []) as AstNode[];
+        // Inside an enum, the name of one of its members is that member.
+        if (members.some(m => (m.id?.name ?? m.id?.value) === name)) return;
+        for (const m of members) visit(m.initializer);
+        return;
+      }
+      case 'TSModuleDeclaration':
+        visit(node.id);
+        // Inside a namespace, a name it declares is its own.
+        if (!isModuleName(node.body, name)) visit(node.body);
         return;
       case 'Property':
         if (node.shorthand) {
@@ -71,11 +92,15 @@ export function usesOfName(program: AstNode | undefined, name: string): NameUse[
   return out;
 }
 
+/** Where the name itself stands. The parser ends an identifier after its type, as in `name?: string`. */
+export function spanOfName(node: AstNode): { start: number; end: number } {
+  return { start: node.start, end: node.start + (node.name as string).length };
+}
+
 /** Give the module's own `name` another one everywhere, its declaration and exports included. */
 export function renameOwnName(program: AstNode | undefined, name: string, next: string): Edit[] {
   return usesOfName(program, name).map(({ node, shorthand }) => ({
-    start: node.start,
-    end: node.end,
+    ...spanOfName(node),
     text: shorthand === 'property' ? `${name}: ${next}` : next,
   }));
 }
@@ -133,6 +158,7 @@ const NAMED_DECLARATIONS = new Set([
   'TSTypeAliasDeclaration',
   'TSEnumDeclaration',
   'TSModuleDeclaration',
+  'TSImportEqualsDeclaration',
 ]);
 
 function declarationBinds(node: AstNode | null | undefined, name: string): boolean {
@@ -153,6 +179,17 @@ export function isModuleName(program: AstNode | undefined, name: string): boolea
         name,
       ),
     )
+  );
+}
+
+/** Whether the module exports something as `name`, wherever it comes from. */
+export function exportsName(program: AstNode | undefined, name: string): boolean {
+  const isName = (n: AstNode | null | undefined) => (n?.name ?? n?.value) === name;
+  return ((program?.body ?? []) as AstNode[]).some(
+    stmt =>
+      (stmt.type === 'ExportAllDeclaration' && isName(stmt.exported)) ||
+      (stmt.type === 'ExportNamedDeclaration' &&
+        ((stmt.specifiers ?? []) as AstNode[]).some(s => isName(s.exported))),
   );
 }
 

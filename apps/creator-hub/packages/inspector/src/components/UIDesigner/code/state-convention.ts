@@ -1,3 +1,5 @@
+import { parseHexColor } from '@dcl/asset-packs';
+
 import type { Edit } from './emit-adapter';
 
 interface AstNode {
@@ -76,6 +78,33 @@ function evalLiteral(init: AstNode | undefined): string | number | boolean | und
   return undefined;
 }
 
+/** The color a hex text such as `#ff0000` names, as an object literal; anything else is the default color. */
+function colorLiteral(raw: string, alpha: boolean): string {
+  let hex = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(hex)) hex = hex.replace(/./g, '$&$&');
+  const valid = /^([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex);
+  const { r, g, b, a } = parseHexColor(valid ? hex : 'ffffff');
+  const channels = Object.entries(alpha ? { r, g, b, a } : { r, g, b });
+  return `{ ${channels.map(([key, n]) => `${key}: ${Number(n.toFixed(3))}`).join(', ')} }`;
+}
+
+/** A list the user typed, as a JSON array of strings or as texts between commas. */
+function listLiteral(raw: string): string {
+  let items: unknown;
+  try {
+    items = JSON.parse(raw);
+  } catch {
+    // Not JSON: texts between commas.
+  }
+  if (!Array.isArray(items) || !items.every(i => typeof i === 'string')) {
+    items = raw
+      .split(',')
+      .map(i => i.trim())
+      .filter(Boolean);
+  }
+  return `[${(items as string[]).map(i => JSON.stringify(i)).join(', ')}]`;
+}
+
 /** Format a user-entered default as the TS literal to splice into the state object, per the variable's type. */
 export function literalForType(type: string, raw?: string): string {
   if (raw === undefined || raw === '') return STATE_DEFAULT[type] ?? "''";
@@ -84,6 +113,8 @@ export function literalForType(type: string, raw?: string): string {
     return Number.isFinite(n) ? String(n) : '0';
   }
   if (type === 'boolean') return raw === 'true' ? 'true' : 'false';
+  if (type === 'Color4') return colorLiteral(raw, true);
+  if (type === 'string[]') return listLiteral(raw);
   return JSON.stringify(raw);
 }
 
@@ -119,9 +150,20 @@ function openValueType(annotation: AstNode): AstNode | undefined {
     return key?.type === 'TSStringKeyword' ? value : undefined;
   }
   const members = (annotation.members ?? []) as AstNode[];
-  return members.length === 1 && members[0].type === 'TSIndexSignature'
-    ? members[0].typeAnnotation?.typeAnnotation
+  const [index] = members;
+  return members.length === 1 &&
+    index.type === 'TSIndexSignature' &&
+    index.parameters?.[0]?.typeAnnotation?.typeAnnotation?.type === 'TSStringKeyword'
+    ? index.typeAnnotation?.typeAnnotation
     : undefined;
+}
+
+/** Whether the default value of a variable of type `type` fits `annotation`. A color is written with exactly `r`, `g`, `b` and `a`. */
+function fitsAnnotation(annotation: AstNode, type: string): boolean {
+  if (tsAnnotationToType(annotation) !== type) return false;
+  if (type !== 'Color4') return true;
+  const members = annotation.members as AstNode[];
+  return members.length === 4 && members.some(m => m.key?.name === 'a');
 }
 
 /** Whether a variable, of type `type` when it is added or retyped, can change in `state` with its type following: there is no annotation, an interface of this file, or one that takes any key. */
@@ -134,7 +176,7 @@ export function canEditStateType(program: AstNode, type?: string): boolean {
       !type ||
       value.type === 'TSAnyKeyword' ||
       value.type === 'TSUnknownKeyword' ||
-      tsAnnotationToType(value) === type
+      fitsAnnotation(value, type)
     );
   }
   const name = annotation.typeName?.name as string | undefined;
@@ -144,7 +186,7 @@ export function canEditStateType(program: AstNode, type?: string): boolean {
   });
 }
 
-/** Locate the `state` const's object initializer and the interface body that types it. */
+/** Locate the `state` const's object initializer and the interface body that types it: the one it is declared with, or `State` when it has no type of its own. */
 export function findStateNodes(program: AstNode): StateNodes {
   const interfaceByName = new Map<string, AstNode>();
 
@@ -160,9 +202,8 @@ export function findStateNodes(program: AstNode): StateNodes {
   if (!stateDeclarator) return {};
   const init = stateDeclarator.init as AstNode | undefined;
   const object = init && init.type === 'ObjectExpression' ? init : undefined;
-  const typeName = annotationOf(stateDeclarator)?.typeName?.name as string | undefined;
-  const interfaceBody =
-    (typeName && interfaceByName.get(typeName)) || interfaceByName.get('State') || undefined;
+  const annotation = annotationOf(stateDeclarator);
+  const interfaceBody = interfaceByName.get(annotation ? annotation.typeName?.name : 'State');
   return { object, interfaceBody };
 }
 
@@ -321,11 +362,12 @@ export function setStatePropertyValue(
 ): Edit[] {
   const loc = locateProperty(program, name);
   if (!loc.prop) return [];
-  return [
-    {
-      start: loc.prop.value.start,
-      end: loc.prop.value.end,
-      text: literalForType(type, rawDefault),
-    },
-  ];
+  const value = loc.prop.value as AstNode;
+  // A color the file keeps without alpha has a type that takes none.
+  const opaque =
+    type === 'Color4' &&
+    value.type === 'ObjectExpression' &&
+    !(value.properties as AstNode[]).some(p => p.type !== 'Property' || keyNameOf(p) === 'a');
+  const text = opaque ? colorLiteral(rawDefault, false) : literalForType(type, rawDefault);
+  return [{ start: value.start, end: value.end, text }];
 }
