@@ -83,8 +83,16 @@ class EngineCacheTests(unittest.TestCase):
     def preview_outputs(self):
         for name in artifact.PREVIEW_REQUIRED:
             part, _, file = name.partition('/')
-            self.write(artifact.PREVIEW_PARTS[part] + '/' + file,
-                       b'\0asm\x01\0\0\0fixture' if name.endswith('.wasm') else 'fixture')
+            header = b'\0asm\x01\0\0\0' if name.endswith('.wasm') else b''
+            self.write(artifact.PREVIEW_PARTS[part] + '/' + file, header + name.encode())
+
+    def symlink(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:
+                raise
+            self.skipTest('Windows requires the symbolic link privilege')
 
     def pack(self, optimized=True):
         return artifact.pack_engine(self.cache, self.root, optimized=optimized, revision=SHA)
@@ -152,10 +160,7 @@ class EngineCacheTests(unittest.TestCase):
         preview = self.root / artifact.PREVIEW
         common = self.write(artifact.PREVIEW + 'src/lib.rs', 'shared')
         with tempfile.TemporaryDirectory() as outside:
-            try:
-                (preview / 'target').symlink_to(outside, target_is_directory=True)
-            except PermissionError:
-                self.skipTest('Creating directory symlinks requires permission')
+            self.symlink(preview / 'target', Path(outside))
             module = preview / 'target/preview.wasm'
             generated = preview / 'target/generated.rs'
             generated.write_text('generated')
@@ -165,7 +170,7 @@ class EngineCacheTests(unittest.TestCase):
 
             for linked, destination in ((common.parent / 'linked.rs', generated),
                                         (generated.parent / 'linked.rs', common)):
-                linked.symlink_to(destination)
+                self.symlink(linked, destination)
                 dep_info.write_text(f'{module}: {common} {linked}\n')
                 with self.assertRaisesRegex(ValueError, 'Invalid avatar preview dependency'):
                     artifact.preview_dep_info(module, self.root)
@@ -378,7 +383,7 @@ class EngineCacheTests(unittest.TestCase):
                     (self.cache / 'pkg/extra.js').write_text('unexpected')
                 elif change == 'symlink':
                     wasm.unlink()
-                    wasm.symlink_to(self.root / artifact.SOURCE / 'src/lib.rs')
+                    self.symlink(wasm, self.root / artifact.SOURCE / 'src/lib.rs')
                 else:
                     (self.cache / 'bindings/Example.ts').unlink()
                 with self.assertRaises(ValueError):
