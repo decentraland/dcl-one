@@ -571,9 +571,9 @@ export function useCheckout(
       const resales = allLines.some((l) => offMarket.includes(l.id) && needsMarketplace(l));
       add("offMarket", !resales ? NOT_SOLD : rollout ? OWN_PAGE : OFF_MARKET);
     }
-    if (wallet.accountMismatch) add("accountMismatch", "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
+    if (wallet.accountMismatch) add("accountMismatch", wallet.signInUnknown ? "Sign in again to continue." : "Your wallet switched to another account. Sign in again with it, or switch your wallet back.");
     if (review.kind === "outage") add("outage", "Prices can't be checked right now, so nothing can be bought. Try again in a moment.");
-    if (review.kind === "checking" || heldBack.length > offMarket.length) add("checking", CHECKING);
+    if (review.kind === "checking" || heldBack.length > offMarket.length || wallet.walletUnread) add("checking", CHECKING);
     if (reviewChanges.some((c) => c.kind === "priceChanged")) add("priceChanged", "Prices changed since you added these items. Accept the new prices to continue.");
     if (reviewChanges.some((c) => c.kind !== "priceChanged")) add("itemsChanged", "Some items changed since you added them. See the note on each item.");
     for (const method of quoteOutage) add("quoteOutage", outageText(method, null));
@@ -587,14 +587,14 @@ export function useCheckout(
       else add("manaHeld", "Your MANA balance doesn't cover the items paid in MANA.");
     }
     if (session.kind !== "signedOut" && !provider) {
-      add("reconnect", session.kind === "web3" ? "Connect your wallet again to sign the purchase." : "Your sign-in can't confirm purchases right now. Sign in again to continue.");
+      add("reconnect", session.kind === "web3" && !wallet.signInUnknown ? "Connect your wallet again to sign the purchase." : "Your sign-in can't confirm purchases right now. Sign in again to continue.");
     }
     if (inProgress(checkout) && checkout!.groups.some((g) => g.status === "submitted" || g.status === "pending")) {
       add("inFlight", IN_FLIGHT);
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines, offMarket, rollout, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
+  }, [allLines, offMarket, rollout, heldBack.length, session.kind, wallet.accountMismatch, wallet.signInUnknown, wallet.walletUnread, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   // What a fresh confirmation buys: the groups of the lines not yet sent (buyPartition) this buyer can pay now.

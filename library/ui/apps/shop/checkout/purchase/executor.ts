@@ -39,7 +39,7 @@ import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
 import { ERROR_COPY, friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { isWrongNetworkError, requireChain } from "@shop/checkout/chain/wallet-network";
-import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
+import { canPayGasItself, isManagedWallet } from "@shop/checkout/lib/wallet-kind";
 import { belowRelayMinimum } from "@shop/payment/rule";
 import { chainContracts, requireContracts } from "../chain/contracts";
 import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type ResolvedLine } from "./cart";
@@ -222,7 +222,7 @@ export const ACCOUNT_READ_MS = 10_000;
 /** Thrown before the wallet is handed anything when what the buyer's account is couldn't be read: nothing was sent. */
 class AccountUnreadError extends Error {
   constructor() {
-    super("We couldn't check your wallet's account, so nothing was sent and nothing was charged. Try again.");
+    super("We couldn't check your account, so nothing was sent and nothing was charged. Try again.");
     this.name = "AccountUnreadError";
   }
 }
@@ -244,8 +244,8 @@ async function accountKind(ctx: RailContext, chainId: number): Promise<"eoa" | "
   }
 }
 
-function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
-  if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true }) };
+function failureFor(e: unknown, inApp: boolean, kind?: GroupFailure["kind"]): GroupFailure {
+  if (kind) return { kind, message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
   // The purchase stopped being its caller's (`RailContext.review` ended) before anything of it was sent.
   if (e instanceof ReviewEndedError) return { kind: "refused", message: e.message };
   // No one here may send it on its chain (chain/sender): refused before anything was signed or sent.
@@ -257,9 +257,9 @@ function failureFor(e: unknown, kind?: GroupFailure["kind"]): GroupFailure {
   if (e instanceof AllowanceUnreadError || e instanceof AllowanceShortError || e instanceof SaleAllowanceUnreadError || e instanceof DirectSaleHeldError) {
     return { kind: "refused", message: e.message };
   }
-  if (isRejection(e) || isSignatureDeclined(e)) return { kind: "rejected", message: friendlyError(e, FALLBACK) };
-  if (isShopApiError(e)) return { kind: "refused", message: friendlyError(e, FALLBACK, { sale: true }) };
-  return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true }) };
+  if (isRejection(e) || isSignatureDeclined(e)) return { kind: "rejected", message: friendlyError(e, FALLBACK, { inApp }) };
+  if (isShopApiError(e)) return { kind: "refused", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
+  return { kind: "error", message: friendlyError(e, FALLBACK, { sale: true, inApp }) };
 }
 
 async function release(deps: CheckoutDeps, salts: string[]): Promise<string[]> {
@@ -451,13 +451,13 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   try {
     assertSender({ chainId: group.key.chainId, walletKind: ctx.walletKind, relayOnly: ctx.relayOnly });
   } catch (e) {
-    const failure = failureFor(e);
+    const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
   // Still its caller's purchase (`RailContext.review`: the listing the buyer reviewed): else no credit is asked for.
   if (!ctx.review.live()) {
-    const failure = failureFor(new SaleCancelledError());
+    const failure = failureFor(new SaleCancelledError(), isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -475,7 +475,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   const asked = operationId !== undefined ? await authorizeNamed(deps, operationId, { items, ...creditOrigin(surface, deps.shopCheckout) }, split?.session, post) : await authorizeOnce(post);
   if (asked.kind === "unknown") {
     if (named(deps)) return { status: "authUnknown", operationId: deps.operationId! };
-    const failure: GroupFailure = asked.error ? failureFor(asked.error) : { kind: "error", message: NO_CREDIT_ANSWER };
+    const failure: GroupFailure = asked.error ? failureFor(asked.error, isManagedWallet(ctx)) : { kind: "error", message: NO_CREDIT_ANSWER };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -501,7 +501,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
             : refusal === "tooManyLive"
               ? "You have too many purchases in progress. Complete or cancel one first."
               : undefined;
-    const failure = message ? { kind: "refused" as const, message } : failureFor(e);
+    const failure = message ? { kind: "refused" as const, message } : failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [], ...(short ? { topUp: { requiredCents: short.requiredCents, balanceCents: short.balanceCents } } : {}), ...(refusal ? { refusal } : {}) };
   }
@@ -679,7 +679,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
       guard.unobservable(creditId);
       return { status: "pending", txHash: null };
     }
-    const failure = handedOff ? { ...failureFor(e), kind: "rejected" as const } : failureFor(e);
+    const failure = handedOff ? { ...failureFor(e, isManagedWallet(ctx)), kind: "rejected" as const } : failureFor(e, isManagedWallet(ctx));
     if (isWrongNetworkError(e)) {
       failure.message = friendlyError(e, FALLBACK);
       failure.switchTo = e.required;
@@ -857,7 +857,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     // The sale reads its allowance again and sets none: the buyer may have turned it off since, or a node be behind it.
     if (!unread) saleCtx = { ...saleCtx, approvedOnly: pending.length > 0 ? "asked" : "unasked" };
   } catch (e) {
-    const failure = failureFor(e);
+    const failure = failureFor(e, isManagedWallet(ctx));
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
@@ -905,7 +905,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
     }
     if (isMetaTxPending(e) || isPendingTxError(e) || txHash) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null, wait: relayWaitText(e) };
-    const known = e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e);
+    const known = e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e, isManagedWallet(ctx));
     const failure = handedOff ? { ...known, kind: "rejected" as const } : known;
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
@@ -1091,7 +1091,7 @@ async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, k
     if (wait !== undefined || !over) return { wait };
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
     if (nonce?.toString() !== kept.nonce) return { wait };
-    return { failure: held.reverted ? { kind: "reverted", message: REVERTED } : { ...failureFor(e), kind: "rejected" } };
+    return { failure: held.reverted ? { kind: "reverted", message: REVERTED } : { ...failureFor(e, isManagedWallet(ctx)), kind: "rejected" } };
   }
 }
 
