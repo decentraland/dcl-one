@@ -5,15 +5,15 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { passLogin, switchNetwork } from "./actor.mts";
 import { byEmail, INBOX, later, manaPermission, mustSay, TWO_DAYS, variants, waits, type Variant } from "./case.mts";
 import { named } from "./chain.mts";
-import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MASKS, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 import { givenBack, hasLeft, permitMana } from "./direct.mts";
 import type { Asks, Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
-import { allowsMarketplace, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
-import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
+import { allowsMarketplace, COPIES, holds, offered, onSale, sale, sellPermission, type Pages } from "./given.mts";
+import { buyLand, cantBuyLand, canBuyLand, cantRent, canRent, changesRental, claimsLand, ESTATES, holderOf, isLocked, isRentedOut, manages, ON_ESTATE, ON_LAND, opensLand, opensRental, overRentals, ownsEstate, ownsLand, paysOnEthereum, paysRental, picksPeriod, rentButton, rentalsPermission, rentedAfter, rentsItOut, rentsItOutAgain, reviewsRental, seesItsCount, stopsRentingOut, wasRented } from "./land.mts";
 import { AMOY, SEPOLIA } from "./places.mts";
-import { accepted, landReceived, noOffersLeft, notified, ownedAfter, PAGE_MS, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { acceptOffer, appears, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
+import { accepted, landReceived, noOffersLeft, notified, listedAt, notForSale, ownedAfter, PAGE_MS, siteCaughtUp, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
+import { acceptOffer, appears, buyButton, cancelOffer, finishSending, freeToken, idleToken, listToken, makeOffer, ownerAction, removeListing, sendTo, shopApi, text, tokenUrl, type ResaleRow, type Token } from "./shop.mts";
 import { showRental, stagedRental, type StagedRental } from "./staged.mts";
 import { seesAllowance, seesNoCoins, stage } from "./stage.mts";
 import { accepts, cancels, claimsBack, either, letsSell, letsSpendMana, rents, rentsOut, signs, stopsMana, stopsRenting, transfers, type Period } from "./stops.mts";
@@ -1057,12 +1057,140 @@ const firstOf = async (c: Context, query: string, what: string): Promise<Token> 
   if (!row) throw new Error(`the site has no ${what} today`);
   return { contract: row.nft.contractAddress.toLowerCase(), tokenId: row.nft.tokenId };
 };
+/** A wearable on Ethereum has the page of any item's copy. */
+const WORN: Pages = { ...COPIES, at: SEPOLIA, of: SEPOLIA_MASKS };
+const ownsWearable = (c: Context, x: Person, got: (t: Token) => void) => holds(c, x, got, { contract: SEPOLIA_MASKS, called: "a wearable" });
+/** Why nobody can sell or transfer one: neither wallet has a free one. */
+async function noWearable(sites: string, { gas, a, b }: { gas: boolean; a: string; b: string }): Promise<string | null> {
+  for (const owner of [a, b]) if (await (gas ? freeToken : idleToken)(sites, SEPOLIA_MASKS, owner)) return null;
+  return WEARABLE;
+}
+async function opensAtPrice(c: Context, x: Person, token: Token, price: string): Promise<void> {
+  await x.page.goto(tokenUrl(c.sites, token));
+  const shown = x.page.getByTestId("item-price").first();
+  await shown.waitFor({ timeout: PAGE_MS });
+  const said = await text(x.page, "item-price");
+  if (said.match(/\d[\d.,]*/)?.[0] !== price) throw new Error(`the page shows a price of “${said}”, not ${price} MANA`);
+}
+/** `x`, who doesn't own it, sees its price. Whether it can be bought is UC-43b's. */
+const seesPrice = (c: Context, x: Person, token: () => Token, price: string): Step => ({
+  name: `${x.name} sees it on sale for ${price} MANA`, part: "then",
+  actor: x.name,
+  async run(s) {
+    await listedAt(c, s, token(), parseEther(price));
+    await opensAtPrice(c, x, token(), price);
+  },
+});
 const WEARABLES = variants("UC-43", "A wearable on Ethereum", [
   { v: "a", title: "make an offer on one", roles: { b: "makes the offer" }, note: "Goes up to the signature: the wearable is someone else's.", steps: (c) => [offersOn(c, c.b, "B makes an offer on a wearable of someone else's", () => firstOf(c, "category=wearable", "wearable on Ethereum"), { ...ON_LAND, offer: (_c, x, t, price, s) => makeOffer(x.page, c.sites, t, price, s) })] },
-  waits("b", "buy one that is on sale", WEARABLE, "B has a wearable on sale there", "A buys it, and its wallet pays the fee", "A owns it on chain"),
-  waits("c", "put it on sale, change its price and take it down", WEARABLE, "A owns a wearable there", "A puts it on sale, changes its price and takes it down", "It can't be bought any more", { a: "sells it" }),
-  waits("d", "accept an offer on it", WEARABLE, "B has an offer on A's wearable", "A accepts it, and its wallet pays the fee", "B owns it on chain", { a: "sells it" }),
-  waits("e", "transfer it", WEARABLE, "A owns a wearable there", "A transfers it to B, and its wallet pays the fee", "B owns it on chain", { a: "sends it" }),
+  {
+    v: "b", title: "buy one that is on sale", roles: { b: "buys it" }, staged: STAGED_LISTING, sends: "both", pending: noWearable, mayBeFreed: true,
+    steps(c) {
+      let mask!: Token;
+      return [
+        ownsWearable(c, c.a, (t) => (mask = t)),
+        ...onSale(c, c.a, () => mask, c.price, undefined, WORN),
+        allowsMarketplace(c, c.b, false, SEPOLIA),
+        ...sale(c, { from: c.a, to: c.b }, () => mask, {
+          name: "B allows the MANA to be spent, and buys it", by: c.b,
+          stops: paysMarketplace(c),
+          asks: [paysMarketplace(c), (asked) => accepts("listing", [{ asset: mask, price: c.price }], true, SEPOLIA)(asked)],
+          async run(s) {
+            await opensAtPrice(c, c.b, mask, c.price);
+            await buyButton(c.b.page).waitFor({ timeout: PAGE_MS });
+            await s.shot("the wearable on sale, on its page");
+            await buyButton(c.b.page).click();
+            await paysOnEthereum(c.b, s);
+          },
+        }),
+      ];
+    },
+  },
+  {
+    v: "c", title: "put it on sale, change its price and take it down", roles: { a: "sells it" }, sends: "both", pending: noWearable, mayBeFreed: true,
+    steps(c) {
+      let mask!: Token;
+      return [
+        ownsWearable(c, c.a, (t) => (mask = t)),
+        sellPermission(c, c.a, false, WORN),
+        {
+          name: "A lists it for sale: a permission with a fee, and a signature", part: "when",
+          actor: "A",
+          stops: letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA),
+          asks: [letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA), (asked) => signs("listing", mask, c.price, SEPOLIA)(asked)],
+          run: (s) => WORN.list(c, c.a, mask, c.price, s),
+        },
+        seesPrice(c, c.b, () => mask, c.price),
+        {
+          name: "A sets another price, and takes the old listing down first", part: "when",
+          actor: "A",
+          stops: (asked) => cancels(mask, true, SEPOLIA)(asked),
+          asks: [(asked) => cancels(mask, true, SEPOLIA)(asked), (asked) => signs("listing", mask, NEW_PRICE, SEPOLIA)(asked)],
+          async run(s) {
+            await ownerAction(c.a.page, c.sites, mask, "owner-edit-price", s);
+            await listToken(c.a.page, NEW_PRICE, s);
+          },
+        },
+        seesPrice(c, c.b, () => mask, NEW_PRICE),
+        {
+          name: "A takes it down", part: "when",
+          actor: "A",
+          stops: (asked) => cancels(mask, true, SEPOLIA)(asked),
+          async run(s) {
+            await ownerAction(c.a.page, c.sites, mask, "owner-remove", s);
+            await removeListing(c.a.page, s);
+          },
+        },
+        {
+          name: "It isn't on sale any more", part: "then",
+          actor: "B",
+          async run(s) {
+            await listedAt(c, s, mask, null);
+            await c.b.page.goto(tokenUrl(c.sites, mask));
+            await notForSale(c.b);
+          },
+        },
+      ];
+    },
+  },
+  {
+    v: "d", title: "accept an offer on it", roles: { a: "sells it", b: "makes the offer" }, staged: STAGED_OFFER, sends: "both", pending: noWearable, mayBeFreed: true,
+    steps(c) {
+      let mask!: Token;
+      return [
+        ownsWearable(c, c.a, (t) => (mask = t)),
+        ...offered(c, c.b, c.a, () => mask, c.price, { pages: WORN }),
+        sellPermission(c, c.a, false, WORN),
+        ...sale(c, { from: c.a, to: c.b }, () => mask, {
+          name: "A accepts it: a permission and the sale, each with its fee", by: c.a,
+          stops: letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA),
+          asks: [letsSell(SEPOLIA_MASKS, true, undefined, SEPOLIA), (asked) => accepts("offer", [{ asset: mask, price: c.price }], true, SEPOLIA)(asked)],
+          run: (s) => acceptOffer(c.a.page, c.sites, mask, c.price, s),
+        }),
+        notified(c, c.b, "the offer was accepted", accepted(() => mask)),
+      ];
+    },
+  },
+  {
+    v: "e", title: "transfer it", roles: { a: "sends it" }, sends: "both", pending: noWearable, mayBeFreed: true,
+    steps(c) {
+      let mask!: Token;
+      return [
+        ownsWearable(c, c.a, (t) => (mask = t)),
+        {
+          name: "A transfers it to B's address, and pays the fee", part: "when",
+          actor: "A",
+          stops: (asked) => transfers(mask, c.a.address, c.b.address, true, SEPOLIA)(asked),
+          async run(s) {
+            await ownerAction(c.a.page, c.sites, mask, "owner-transfer", s);
+            await sendTo(c.a.page, c.b.address, s);
+            await finishSending(c.a.page, s);
+          },
+        },
+        ...ownedAfter(c, () => mask, { from: c.a, to: c.b }),
+      ];
+    },
+  },
   byEmail("f", "an email account buys one", `${INBOX}; ${WEARABLE}`, ["A signs in with the code from the email", "A buys it from its own address", "A owns it on chain"]),
   byEmail("g", "an email account puts it on sale, takes it down, and accepts an offer on it", `${INBOX}; ${WEARABLE}`, ["A signs in with the code from the email", "A puts it on sale, and takes it down", "B makes an offer, and A accepts it", "B owns it on chain"], "sells it"),
   byEmail("h", "an email account makes an offer on one, and cancels it", `${INBOX}, and that account's own ETH and MANA on Sepolia`, ["A signs in with the code from the email", "A makes an offer from its own address, and cancels it", "It is no longer open"], "makes the offer"),

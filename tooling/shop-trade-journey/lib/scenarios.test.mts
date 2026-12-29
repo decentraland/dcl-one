@@ -43,6 +43,7 @@ describe("the use cases in a run that sends", () => {
       ["UC-18a", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
       ["UC-18b", ["B is notified: the token sold", "A is notified: the offer was accepted"]],
       ["UC-27a", ["A is notified: the token sold", "B is notified: the offer was accepted", "B is notified: it received the land"]],
+      ["UC-43d", ["A is notified: the token sold", "B is notified: the offer was accepted"]],
     ]);
   });
   it("wait for the notice of every LAND that arrives", () => {
@@ -54,11 +55,12 @@ describe("the use cases in a run that sends", () => {
     const on = "A lets the Rentals contract use its LAND";
     assert.deepEqual([names(true).indexOf(on), names(false).indexOf(on)], [1, -1]);
   });
-  it("wait when neither A nor B has a free LAND or Estate, for what starts with one", async (t) => {
+  it("wait when neither A nor B has a free LAND, Estate or wearable, for what starts with one", async (t) => {
     const [a, b] = [`0x${"aa".repeat(20)}`, `0x${"bb".repeat(20)}`] as const;
     let lands: { owner: string; tokenId: string; order?: object }[] = [];
     let offers: string[] = [];
     let silent = "";
+    const WORN = ["UC-43b", "UC-43c", "UC-43d", "UC-43e"];
     t.mock.method(globalThis, "fetch", async (url: string) => {
       const q = new URL(url).searchParams;
       if (silent && url.includes(silent)) return new Response(null, { status: 503 });
@@ -66,15 +68,17 @@ describe("the use cases in a run that sends", () => {
       return Response.json({ data: lands.filter((l) => l.owner === q.get("owner")).map(({ order, ...nft }) => ({ nft, order })) });
     });
     const asks = (id: string, gas = true) => CASES.find((s) => s.id === id)!.pending!("https://testnet.example.com", { gas, a, b });
-    const starts = sending.filter((s) => s.on === SEPOLIA && s.id !== "UC-25b" && onPaper(s, true).some((x) => /^A holds (a LAND|an Estate) that isn't on sale$/.test(x.name))).map((s) => s.id);
-    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a", "UC-44d", "UC-44e"]);
+    const starts = sending.filter((s) => s.on === SEPOLIA && s.id !== "UC-25b" && onPaper(s, true).some((x) => /^A holds (a LAND|an Estate|a wearable) that isn't on sale$/.test(x.name))).map((s) => s.id);
+    assert.deepEqual(starts, ["UC-25a", "UC-25c", "UC-26a", "UC-26b", "UC-26c", "UC-27a", "UC-27b", "UC-28a", "UC-28b", "UC-28c", "UC-29a", "UC-29b", "UC-31a", ...WORN, "UC-44d", "UC-44e"]);
     assert.deepEqual(CASES.filter((s) => s.mayBeFreed).map((s) => s.id), starts);
-    for (const id of starts) assert.deepEqual([(await asks(id))!.startsWith(`${id.startsWith("UC-44") ? "an Estate" : "a LAND"} of A's or B's`), await asks(id, false)], [true, null], id);
+    // Without one of theirs, a run that sends nothing has no wearable either.
+    for (const id of WORN) assert.deepEqual([await asks(id), await asks(id, false)].map((why) => /a wearable of our own/.test(why ?? "")), [true, true], id);
+    for (const id of starts.filter((x) => !WORN.includes(x))) assert.deepEqual([(await asks(id))!.startsWith(`${id.startsWith("UC-44") ? "an Estate" : "a LAND"} of A's or B's`), await asks(id, false)], [true, null], id);
     for (const owner of [a, b]) {
       [lands, offers] = [[{ owner, tokenId: "1" }], []];
-      assert.equal(await asks("UC-31a"), null);
+      assert.deepEqual([await asks("UC-31a"), await asks("UC-43e"), await asks("UC-43e", false)], [null, null, null]);
       offers = ["1"];
-      assert.ok(await asks("UC-31a"));
+      assert.deepEqual([!!(await asks("UC-31a")), !!(await asks("UC-43e")), await asks("UC-43e", false)], [true, true, null]);
       [lands, offers] = [[{ owner, tokenId: "1", order: {} }], []];
       assert.ok(await asks("UC-31a"));
     }

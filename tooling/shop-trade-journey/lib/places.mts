@@ -2,7 +2,7 @@
 // run belongs to one of them, and pays, reads and checks everything there.
 import type { Chain, Hex } from "viem";
 import { polygonAmoy, sepolia } from "viem/chains";
-import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
+import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS, SEPOLIA_ESTATES, SEPOLIA_LAND, SEPOLIA_MANA, SEPOLIA_MARKETPLACES, SEPOLIA_MASKS, SEPOLIA_NAME_SALES, SEPOLIA_NAMES, SEPOLIA_RENTALS } from "./contracts.mts";
 
 export type Place = {
   chain: Chain;
@@ -35,7 +35,7 @@ export const SEPOLIA: Place = {
   chain: sepolia, name: "Sepolia", coin: "ETH",
   mana: SEPOLIA_MANA, marketplace: SEPOLIA_MARKETPLACES[0], signsAs: "DecentralandMarketplaceEthereum", network: "ETHEREUM", rpc: /\/sepolia$|^https:\/\/ethereum-sepolia-rpc\.publicnode\.com\//,
   spenders: [...SEPOLIA_MARKETPLACES, SEPOLIA_RENTALS, SEPOLIA_NAME_SALES],
-  collections: [SEPOLIA_LAND, SEPOLIA_ESTATES, SEPOLIA_NAMES],
+  collections: [SEPOLIA_LAND, SEPOLIA_ESTATES, SEPOLIA_NAMES, SEPOLIA_MASKS],
   explorer: "https://sepolia.etherscan.io",
 };
 const PLACES = [AMOY, SEPOLIA];

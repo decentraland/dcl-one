@@ -74,6 +74,10 @@ export async function buyLand(c: Context, x: Person, land: Token, price: string,
   await onSaleAt(x, price);
   await s.shot("the LAND on sale, on its page");
   await x.page.getByTestId("land-buy").click();
+  await paysOnEthereum(x, s);
+}
+/** The dialog that sells a token on Ethereum, a LAND or not, from its opening to its end. */
+export async function paysOnEthereum(x: Person, s: StepTools): Promise<void> {
   const dialog = x.page.getByTestId("land-trade-buy");
   const buy = dialog.locator('[data-testid="order-buy"]:not([disabled])');
   await appears(x.page, s, buy);

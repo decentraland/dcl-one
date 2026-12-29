@@ -201,7 +201,7 @@ export const finishListing = (page: Page, tools: StepTools) =>
   });
 
 /** Opens one of the owner's actions from the token's own page. */
-export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove", tools: StepTools): Promise<void> {
+export async function ownerAction(page: Page, sites: string, token: Token, action: "owner-resell" | "owner-edit-price" | "owner-remove" | "owner-transfer", tools: StepTools): Promise<void> {
   await page.goto(tokenUrl(sites, token));
   await page.getByTestId(action).waitFor({ timeout: PAGE_MS });
   await tools.shot("the token's page, as its owner sees it");
