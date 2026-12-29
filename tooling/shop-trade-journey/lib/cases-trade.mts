@@ -480,6 +480,7 @@ const SELL = variants("UC-13", "Put an item up for sale", [
             await stage(c.a.page, /\/v1\/reported-tokens\//, (real) => ({ ...real, ok: true, data: { reported: true } }));
             await c.a.page.goto(tokenUrl(c.sites, token));
             await c.a.page.getByTestId("token-reported").waitFor({ timeout: PAGE_MS });
+            await c.a.page.getByTestId("owner-transfer").waitFor({ timeout: PAGE_MS });
             if (await c.a.page.getByTestId("owner-resell").isVisible()) throw new Error("the page offers to put it on sale");
             return mustSay(await text(c.a.page, "token-reported"), /reported as stolen/);
           },

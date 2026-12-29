@@ -54,9 +54,14 @@ export type Block = {
   /** Those that could go over the limit of a run by themselves, and stop halfway. */
   overOwn: string[];
   relayCalls?: { A: number; B: number };
+  /** The use case where the relay would take no more calls from each, counting only this batch's. */
+  relayStops?: { A: string | null; B: string | null };
 };
 export type Told = Omit<Entry, "sends"> & Three & { sends: (Sent & Three & { measured: boolean })[]; flows: string[]; tier: string | null; account: string | null };
 export type Forecast = { at: string; site: string; entries: Told[]; blocks: Block[]; skipped: { id: string; title: string; why: string }[] };
+
+/** The relay takes this many calls a day from each wallet, unless the site sets another number. */
+export const RELAY_CALLS_A_DAY = 30;
 
 /** What a plan says of the cases, and of each wallet, with nothing read any more. `holds`: by who pays. */
 export function tell(cases: Scenario[], start: Start, on: Place, read: { gwei: number; maxGwei: number; maxGas: number; maxBatchGas: number; target: Funds; holds: Record<string, Holds | null> }): { entries: Told[]; block: Block } {
@@ -86,6 +91,10 @@ export function tell(cases: Scenario[], start: Start, on: Place, read: { gwei: n
       return over && caseOf.has(e.id);
     })?.id ?? null;
   };
+  const refused = (who: "A" | "B") => {
+    let calls = 0;
+    return entries.find((e) => (calls += relayCalls([e], who)) > RELAY_CALLS_A_DAY)?.id ?? null;
+  };
   return {
     entries,
     block: {
@@ -100,7 +109,7 @@ export function tell(cases: Scenario[], start: Start, on: Place, read: { gwei: n
       wontStart: tooDear(gwei, maxGwei, on.name),
       stopsBefore: { now: stopped("now"), atLimit: stopped("atLimit"), most: stopped("most") },
       overOwn: entries.filter((e) => e.most > maxGas && caseOf.has(e.id)).map((e) => e.id),
-      ...(on === AMOY ? { relayCalls: { A: relayCalls(entries, "A"), B: relayCalls(entries, "B") } } : {}),
+      ...(on === AMOY ? { relayCalls: { A: relayCalls(entries, "A"), B: relayCalls(entries, "B") }, relayStops: { A: refused("A"), B: refused("B") } } : {}),
     },
   };
 }
@@ -130,8 +139,6 @@ export async function forecast(o: Asked, cases: Scenario[], skipped: Forecast["s
   return { at: new Date().toISOString(), site: o.origin, entries: told.flatMap((t) => t.entries), blocks: told.map((t) => t.block), skipped };
 }
 
-/** The relay takes this many calls a day from each wallet, unless the site sets another number. */
-const RELAY_CALLS_A_DAY = 30;
 const coins = (n: number, coin: string) => (n && n < 0.0001 ? `under 0.0001 ${coin}` : `${n.toFixed(4)} ${coin}`);
 const shortText = ({ who, at, gas, mana }: Short, coin: string) => `${who}, at ${at}: ${[gas && `${coins(gas, coin)} more`, mana && `${mana.toFixed(2)} more test MANA`].filter(Boolean).join(" and ")} would cover all of it`;
 
@@ -156,7 +163,8 @@ export function forecastText({ entries, blocks, skipped }: Forecast, { at }: Pic
     }
     if (b.relayCalls) {
       lines.push(`    The relay sets its own price: past ${b.maxGwei} gwei nothing starts, but what it already took can cost more`);
-      lines.push(`    Calls that the relay takes, of ${RELAY_CALLS_A_DAY} a day from each: ${b.relayCalls.A} from A and ${b.relayCalls.B} from B`);
+      lines.push(`    Calls that the relay takes, of ${RELAY_CALLS_A_DAY} a day from each: ${b.relayCalls.A} from A and ${b.relayCalls.B} from B. The ones already taken today aren't counted`);
+      for (const [who, id] of Object.entries(b.relayStops ?? {})) if (id) lines.push(`    It would take no more from ${who} in ${id}, and nothing else would start on ${b.on}`);
     }
     // Over the limit nothing starts, so what it would cost at that price is nobody's worry.
     const [when, short] = ([["Now", b.wontStart ? [] : b.short.now], [`At ${b.maxGwei} gwei`, b.short.atLimit], ["At most", b.short.most]] as const).find(([, l]) => l.length) ?? [];

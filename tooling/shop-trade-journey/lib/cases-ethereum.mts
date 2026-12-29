@@ -362,8 +362,10 @@ const BUY_LAND = variants("UC-25", "Buy a LAND or an Estate", [
         await opensLand(c, c.b, itsToken(land));
         await c.b.page.getByTestId("token-reported").waitFor({ timeout: PAGE_MS });
         const [buy, offer] = [c.b.page.getByTestId("land-buy"), offerButton(c.b)];
+        // The two buttons come together, and the one for an offer always does.
+        await offer.waitFor({ timeout: PAGE_MS });
         if ((await buy.count()) && (await buy.isEnabled())) throw new Error("the page offers to buy it");
-        if ((await offer.count()) && (await offer.getAttribute("aria-disabled")) !== "true") throw new Error("the page offers to make an offer");
+        if ((await offer.getAttribute("aria-disabled")) !== "true") throw new Error("the page offers to make an offer");
         return mustSay(await text(c.b.page, "token-reported"), /reported as stolen/);
       },
     }],
@@ -993,31 +995,35 @@ const NAMES = [
     waits("e", "change its price, and take it down", NAME, "A has a NAME on sale", "A changes its price, and then takes it down", "It can't be bought any more", { a: "owns the NAME" }),
     {
       v: "f", title: "signed out, one that is on sale", roles: { a: "buys the NAME" }, signedOut: ["a"], pending: namesOff,
-      steps: (c) => [
-        {
-          name: "A opens a NAME that is on sale, presses Buy, and signs in", part: "when",
-          actor: "A",
-          async run(s) {
-            const [row] = (await shopApi<{ data?: ResaleRow[] }>(c.sites, "nfts?category=ens&isOnSale=true&first=1"))?.data ?? [];
-            if (!row) throw new Error("the site has no NAME on sale today");
-            await c.a.page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId: row.nft.tokenId }));
-            const buy = c.a.page.getByRole("button", { name: /^Buy with MANA$/i, disabled: false }).first();
-            await buy.waitFor({ timeout: PAGE_MS });
-            await s.shot("the NAME, on sale");
-            await buy.click();
-            await passLogin(c.a, s);
-            return `“${row.nft.name}”`;
+      steps(c) {
+        let tokenId = "";
+        return [
+          {
+            name: "A opens a NAME that is on sale, presses Buy, and signs in", part: "when",
+            actor: "A",
+            async run(s) {
+              const [row] = (await shopApi<{ data?: ResaleRow[] }>(c.sites, "nfts?category=ens&isOnSale=true&first=1"))?.data ?? [];
+              if (!row) throw new Error("the site has no NAME on sale today");
+              tokenId = row.nft.tokenId;
+              await c.a.page.goto(tokenUrl(c.sites, { contract: row.nft.contractAddress, tokenId }));
+              const buy = c.a.page.getByRole("button", { name: /^Buy with MANA$/i, disabled: false }).first();
+              await buy.waitFor({ timeout: PAGE_MS });
+              await s.shot("the NAME, on sale");
+              await buy.click();
+              await passLogin(c.a, s);
+              return `“${row.nft.name}”`;
+            },
           },
-        },
-        {
-          name: "A is back on the NAME, and can go on", part: "then",
-          actor: "A",
-          async run() {
-            await c.a.page.waitForURL(/\/shop\/token\//, { timeout: PAGE_MS });
-            await c.a.page.getByRole("button", { name: /^Buy with MANA$/i, disabled: false }).or(c.a.page.getByRole("dialog").filter({ hasText: /MANA/ })).first().waitFor({ timeout: PAGE_MS });
+          {
+            name: "A is back on the NAME, and can go on", part: "then",
+            actor: "A",
+            async run() {
+              await c.a.page.waitForURL((url) => url.pathname.includes(tokenId), { timeout: PAGE_MS });
+              await c.a.page.getByRole("button", { name: /^Buy with MANA$/i, disabled: false }).or(c.a.page.getByRole("dialog").filter({ hasText: /MANA/ })).first().waitFor({ timeout: PAGE_MS });
+            },
           },
-        },
-      ],
+        ];
+      },
     },
   ]),
 ];

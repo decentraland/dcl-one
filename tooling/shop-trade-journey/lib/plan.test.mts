@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseEther } from "viem";
 import { CASES } from "./cases.mts";
-import { forecastText, tell } from "./forecast.mts";
+import { forecastText, RELAY_CALLS_A_DAY, tell } from "./forecast.mts";
 import { AMOY } from "./places.mts";
 import { costBy, planOf, relayCalls, SENDS, shortOf, type Price, type Start, type Wallet } from "./plan.mts";
 
@@ -114,6 +114,12 @@ describe("what a plan says", () => {
     assert.deepEqual(block.overOwn, ["UC-01a"]);
     assert.match(block.wontStart!, /110\.0 gwei, over the limit of 90 gwei/);
     assert.deepEqual([block.relayCalls, block.short, block.payers["the relay"]!.holds], [{ A: 2, B: 2 }, { now: [], atLimit: [], most: [] }, { gas: 2, mana: 0 }]);
+  });
+  it("names the case where the relay would take no more calls from a wallet", () => {
+    assert.deepEqual(block.relayStops, { A: null, B: null });
+    // UC-20a makes one of A's calls each time, so the 31st is the first one refused.
+    const times = (n: number) => tell(Array.from({ length: n }, () => casesOf("UC-20a")).flat(), both(), AMOY, read).block;
+    assert.deepEqual([times(RELAY_CALLS_A_DAY), times(RELAY_CALLS_A_DAY + 1)].map((b) => [b.relayCalls!.A, b.relayStops!.A]), [[30, null], [31, "UC-20a"]]);
   });
   it("names who runs short at today's price only when it would start at it", () => {
     const at = { Amoy: { maxGas: 5, maxBatchGas: 5 } } as Parameters<typeof forecastText>[1]["at"];

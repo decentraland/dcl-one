@@ -24,6 +24,17 @@ async function cards(x: Person): Promise<{ text: string; item: string }[]> {
 }
 const count = async (x: Person) => Number(/[\d,]+/.exec(await text(x.page, "browse-count"))?.[0].replaceAll(",", ""));
 const key = (r: ItemRow) => `${lower(r.contractAddress)}/${r.itemId}`;
+/** The cards of a list down to the one of `wanted`: it brings more as the page goes down. */
+async function cardsTo(x: Person, wanted: string): Promise<{ text: string; item: string }[]> {
+  for (let last = 0; ; ) {
+    const shown = await cards(x);
+    if (shown.some((s) => s.item === wanted)) return shown;
+    if (shown.length === last || shown.length >= (await count(x))) throw new Error(`the item isn't among the ${shown.length} of the page`);
+    last = shown.length;
+    await x.page.getByTestId("grid").getByRole("article").last().scrollIntoViewIfNeeded();
+    await x.page.waitForFunction((n) => document.querySelectorAll('[data-testid="grid"] article').length > n, last, { timeout: PAGE_MS }).catch(() => {});
+  }
+}
 const strangers = (shown: { text: string; item: string }[], known: Set<string>) => shown.filter((s) => !known.has(s.item));
 /** Everything the site has for a question, to compare with what a page shows. */
 const rowsOf = async (c: Context, query: string) => new Set((await catalogue(c.sites, `${query}&first=1000`)).map(key));
@@ -178,8 +189,7 @@ const ABOUT = variants("UC-36", "The pages about someone", [
           await c.a.page.getByTestId("creator-hero-name").waitFor({ timeout: PAGE_MS });
           const creator = /creator\/(0x[0-9a-f]+)/i.exec(c.a.page.url())![1]!;
           const theirs = await rowsOf(c, `creator=${creator}`);
-          if (!theirs.has(key(row))) throw new Error("the item isn't one of theirs");
-          const wrong = strangers(await cards(c.a), theirs);
+          const wrong = strangers(await cardsTo(c.a, key(row)), theirs);
           if (wrong.length) throw new Error(`“${wrong[0]!.text}” is someone else's`);
           return `${await text(c.a.page, "creator-hero-name")}, with ${await count(c.a)} items`;
         }),
@@ -195,10 +205,8 @@ const ABOUT = variants("UC-36", "The pages about someone", [
         does("Its collection's page has the item, and no other collection's", "then", async () => {
           await main(c.a).locator('a[href*="/shop/collection/"]').first().click();
           await c.a.page.getByTestId("collection-hero-title").waitFor({ timeout: PAGE_MS });
-          const shown = await cards(c.a);
-          const wrong = shown.filter((x) => !x.item.startsWith(`${lower(row.contractAddress)}/`));
+          const wrong = (await cardsTo(c.a, key(row))).filter((x) => !x.item.startsWith(`${lower(row.contractAddress)}/`));
           if (wrong.length) throw new Error(`“${wrong[0]!.text}” is of another collection`);
-          if (!shown.some((x) => x.item === key(row))) throw new Error("the item isn't there");
           return `${await text(c.a.page, "collection-hero-title")}, with ${await count(c.a)} items`;
         }),
       ];
@@ -224,8 +232,17 @@ const ABOUT = variants("UC-36", "The pages about someone", [
         await s.shot("what it holds");
         const held = await count(c.a);
         await c.a.page.getByRole("tab", { name: "Originals" }).click();
-        await c.a.page.getByRole("tabpanel", { name: "Originals" }).waitFor({ timeout: PAGE_MS });
-        return `${held} items held`;
+        const panel = c.a.page.getByRole("tabpanel", { name: "Originals" });
+        await panel.waitFor({ timeout: PAGE_MS });
+        // The tab opens on the wearables.
+        const [made, wearables] = await Promise.all([rowsOf(c, `creator=${owner}`), shopApi<{ total?: number }>(c.sites, `catalog?creator=${owner}&category=wearable&first=1`).then((r) => r?.total)]);
+        if (wearables === undefined) throw new Error("the site doesn't say what that account made");
+        if (wearables) {
+          const others = strangers(await cards(c.a), made);
+          if (others.length) throw new Error(`that account didn't make “${others[0]!.text}”`);
+        } else await panel.getByText("Nothing here yet").waitFor({ timeout: PAGE_MS });
+        await s.wait("the page to count what it made", async () => ((await count(c.a)) === wearables ? true : undefined), PAGE_MS);
+        return `${held} items held, and ${wearables} wearables made`;
       }),
     ],
   },
@@ -449,15 +466,15 @@ const NAMES = variants("UC-40", "Find a used NAME", [{
         one = names.at(-1)!.name.replace(/\.dcl\.eth$/, "");
         return names.map((n) => `${n.name} at ${n.price} MANA`).join(", ");
       }),
-      does("A types part of one, and gets it alone", "then", async (s) => {
+      does("A types part of one, and gets it, with no NAME that doesn't have that part", "then", async (s) => {
         const box = c.a.page.getByRole("searchbox", { name: "Search NAMEs" });
-        await box.fill(one);
+        const part = one.slice(0, Math.max(2, Math.ceil(one.length / 2))).toLowerCase();
+        await box.fill(part);
         await box.press("Enter");
-        await s.wait("the list to have only it", async () => {
-          const names = await shown();
-          return names.length && names.every((n) => n.name.toLowerCase().includes(one.toLowerCase())) ? true : undefined;
+        return s.wait("the list to have it, and only NAMEs with that part", async () => {
+          const names = (await shown()).map((n) => n.name.replace(/\.dcl\.eth$/, ""));
+          return names.includes(one) && names.every((n) => n.toLowerCase().includes(part)) ? `“${part}” brings ${names.join(", ")}` : undefined;
         }, PAGE_MS);
-        return one;
       }),
     ];
   },
