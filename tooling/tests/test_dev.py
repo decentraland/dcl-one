@@ -318,13 +318,13 @@ class DevTest(unittest.TestCase):
         cli('wait', '--postgres-only', '--timeout', '30')
         self.assertEqual(dev.sql(config, 'SELECT value FROM preserved', 'scratch_fixture'), 'saved')
 
-    def postgres_argv(self, disposable_env, stderr=None):
+    def postgres_argv(self, disposable_env, stderr=None, version='18'):
         """The PostgreSQL argv of a start with initdb and the version check stubbed; output goes to stderr if given."""
         def fake_run(argv, **kwargs):
             if argv[0] == 'initdb':
                 Path(argv[2]).mkdir(parents=True)
-                (Path(argv[2]) / 'PG_VERSION').write_text('18\n')
-            return subprocess.CompletedProcess(argv, 0, 'postgres (PostgreSQL) 18.6\n')
+                (Path(argv[2]) / 'PG_VERSION').write_text(f'{version}\n')
+            return subprocess.CompletedProcess(argv, 0, f'postgres (PostgreSQL) {version}.6\n')
         env = {k: v for k, v in os.environ.items() if k != 'FOUNDATION_DEV_DISPOSABLE_POSTGRES'}
         if disposable_env is not None:
             env['FOUNDATION_DEV_DISPOSABLE_POSTGRES'] = disposable_env
@@ -342,6 +342,20 @@ class DevTest(unittest.TestCase):
             self.assertNotIn(setting, argv)
         self.assertEqual(list((self.state / 'postgres').iterdir()), [self.state / 'postgres/PG_VERSION'])
 
+    def test_older_postgres_keeps_its_default_copy_method(self):
+        with patch.dict(os.environ, CATALYST_TEST_BATCHES='1'), patch.object(sys, 'platform', 'linux'):
+            self.assertNotIn('file_copy_method=clone', self.postgres_argv('1', version='17'))
+
+    def test_kernel_copy_is_limited_to_disposable_linux_test_batches(self):
+        with patch.dict(os.environ, CATALYST_TEST_BATCHES='1'), patch.object(sys, 'platform', 'linux'):
+            for _ in range(2):
+                self.assertIn('file_copy_method=clone', self.postgres_argv('1'))
+            self.assertNotIn('file_copy_method=clone', self.postgres_argv(None))
+            with patch.dict(os.environ, CATALYST_TEST_BATCHES=''):
+                self.assertNotIn('file_copy_method=clone', self.postgres_argv('1'))
+            with patch.object(sys, 'platform', 'darwin'):
+                self.assertNotIn('file_copy_method=clone', self.postgres_argv('1'))
+
     def test_disposable_test_cluster_runs_without_durability(self):
         argv = self.postgres_argv('1')
         settings = [argv[i + 1] for i, arg in enumerate(argv) if arg == '-c']
@@ -353,7 +367,9 @@ class DevTest(unittest.TestCase):
     def test_existing_cluster_keeps_durability_when_the_disposable_flag_is_set(self):
         self.postgres_argv(None)
         stderr = io.StringIO()
-        argv = self.postgres_argv('1', stderr)
+        with patch.dict(os.environ, CATALYST_TEST_BATCHES='1'), patch.object(sys, 'platform', 'linux'):
+            argv = self.postgres_argv('1', stderr)
+        self.assertNotIn('file_copy_method=clone', argv)
         self.assertNotIn('fsync=off', argv, 'a cluster created without the flag may hold real data')
         self.assertIn('FOUNDATION_DEV_DISPOSABLE_POSTGRES ignored', stderr.getvalue())
 
