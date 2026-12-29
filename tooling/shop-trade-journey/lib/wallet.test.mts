@@ -9,7 +9,8 @@ import { answer, keyFrom, testnetWallet, WalletRefusal, type TestnetWallet } fro
 // A fresh key per run that only ever signs here.
 const KEY = generatePrivateKey();
 
-function fakeRpc() {
+/** `estimate`: the gas that its node says a transaction takes. */
+function fakeRpc(estimate = "0x5208") {
   const calls: Array<{ chainId: number; method: string; params: unknown }> = [];
   const transport = (chainId: number) =>
     custom({
@@ -21,7 +22,7 @@ function fakeRpc() {
           case "eth_getTransactionCount":
             return "0x3";
           case "eth_estimateGas":
-            return "0x5208";
+            return estimate;
           case "eth_gasPrice":
           case "eth_maxPriorityFeePerGas":
             return "0x3b9aca00";
@@ -350,7 +351,7 @@ describe("testnetWallet", () => {
   });
   it("counts a transaction that the node never answered for, and none that was never sent", async () => {
     const silent = new HttpRequestError({ url: "https://rpc.example.com" });
-    for (const [fails, why, lost] of [["eth_sendRawTransaction", silent, 1], ["eth_sendRawTransaction", new Error("nonce too low"), 0], ["eth_getBlockByNumber", silent, 0]] as const) {
+    for (const [fails, why, lost] of [["eth_sendRawTransaction", silent, 1], ["eth_sendRawTransaction", new Error("nonce too low"), 0], ["eth_getBlockByNumber", silent, 0], ["eth_estimateGas", silent, 0]] as const) {
       const { transport } = fakeRpc();
       const cut = (chainId: number) => (o: never) => {
         const t = transport(chainId)(o);
@@ -385,7 +386,7 @@ describe("testnetWallet", () => {
     for (const method of unknown) await assert.rejects(wallet.request({ method, params: ["0x00"] }), (e: WalletRefusal) => e.code === 4200);
     assert.deepEqual([calls, wallet.wanted.map((w) => w.asked.what), wallet.wanted.every((w) => w.declined && w.why)], [[], unknown.map((m) => `for ${m}`), true]);
   });
-  it("tells its step of the very call that it sends, and refuses one with two or with the chain's coin", async () => {
+  it("tells its step of the very call that it sends, and refuses one with two, with the chain's coin or with too much gas", async () => {
     const { calls, transport } = fakeRpc();
     const wallet = testnetWallet({ key: KEY, transport });
     const [to, approve, other] = [`0x${"01".repeat(20)}` as Hex, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [`0x${"02".repeat(20)}`, 5n] }), "0x12345678"];
@@ -397,7 +398,23 @@ describe("testnetWallet", () => {
     calls.length = 0;
     await assert.rejects(sends({ data: approve, input: other }), /two different calls/);
     await assert.rejects(sends({ data: approve, value: "0x1" }), /gives away 1 wei/);
-    assert.deepEqual([calls, wallet.wanted.slice(2).map((w) => w.declined)], [[], [true, true]]);
+    await assert.rejects(sends({ data: approve, gas: "0x1e8481" }), /may take 2000001 gas/);
+    assert.deepEqual([calls, wallet.wanted.slice(2).map((w) => w.declined)], [[], [true, true, true]]);
+    await sends({ data: approve, gas: "0x1e8480" });
+    assert.equal(parseTransaction((calls.find((c) => c.method === "eth_sendRawTransaction")!.params as [Hex])[0]).gas, 2_000_000n);
+  });
+  it("holds the same limit for the gas that the node says, when the page names none", async () => {
+    for (const [estimate, goes] of [["0x1e8480", true], ["0x1e8481", false]] as const) {
+      const { calls, transport } = fakeRpc(estimate);
+      const wallet = testnetWallet({ key: KEY, transport });
+      const sends = [
+        () => wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to: `0x${"01".repeat(20)}`, data: "0x" }] }),
+        () => wallet.sendOwn({ to: `0x${"01".repeat(20)}`, data: "0x" }),
+      ];
+      for (const send of sends) await (goes ? send() : assert.rejects(send(), /may take 2000001 gas/));
+      const raw = calls.filter((c) => c.method === "eth_sendRawTransaction").map((c) => parseTransaction((c.params as [Hex])[0]).gas);
+      assert.deepEqual([raw, wallet.sent.length, wallet.lost], [goes ? [2_000_000n, 2_000_000n] : [], goes ? 2 : 0, 0]);
+    }
   });
   it("tells its step only of the fields that it signs, and signs the same with or without the rest", async () => {
     const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });

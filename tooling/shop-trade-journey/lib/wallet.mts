@@ -47,6 +47,12 @@ export type SignedTrade = { what: string; contract: Hex; signature: Hex; message
 
 /** The first line of the message a sign-in signs. It binds nothing on a chain, and only a sign-in may ask for it. */
 const LOGIN = "Decentraland Login";
+/** The most gas that one transaction may have, over twice what the dearest of the Shop's takes. */
+const MOST_GAS = 2_000_000n;
+const cappedGas = (gas: bigint): bigint => {
+  if (gas > MOST_GAS) throw new WalletRefusal(`refused: a transaction that may take ${gas} gas, over the most that one of the Shop's needs`);
+  return gas;
+};
 
 export type TestnetWallet = {
   address: Hex;
@@ -177,6 +183,7 @@ export function testnetWallet(opts: {
   const check = (tx: Tx, on = current) => {
     // Nothing in the Shop is paid in the coin of the chain, and no step is told of it.
     if (tx.value && BigInt(tx.value)) throw new WalletRefusal(`refused: a transaction that gives away ${BigInt(tx.value)} wei of the chain's coin`);
+    if (tx.gas) cappedGas(BigInt(tx.gas));
     if (allowed && !(tx.to && mayGoTo(tx.to, on))) throw new WalletRefusal(`refused: a transaction to ${tx.to ?? "no contract"}, which is not one the journey trades with`);
     if (tx.chainId != null && Number(tx.chainId) !== on) {
       testnet(Number(tx.chainId));
@@ -186,12 +193,14 @@ export function testnetWallet(opts: {
   const broadcast = async (tx: Tx, on: number): Promise<Hex> => {
     const { wallet: w, pub } = client(on);
     const fees = await feesFor(on, pub);
+    // A page that names no gas leaves it to the node, which has the same limit.
+    const gas = tx.gas ? BigInt(tx.gas) : cappedGas(await pub.estimateGas({ account, to: tx.to, data: tx.data }));
     const hash = await w.sendTransaction({
       account,
       chain: testnet(on),
       to: tx.to,
       data: tx.data,
-      gas: tx.gas ? BigInt(tx.gas) : undefined,
+      gas,
       ...fees,
     }).catch((e: unknown) => {
       if (e instanceof BaseError && e.walk((x) => x instanceof HttpRequestError || x instanceof TimeoutError)) wallet.lost += 1;
