@@ -382,6 +382,62 @@ in the settings moves it for a second stack on the machine. `foundation-dev env`
 transaction relay's burst limit and the deploy and referral quotas count per client; a front that drops
 `X-Forwarded-For` leaves every client sharing one bucket.
 
+## Focused tests
+
+Run from the root with the relevant packages installed. The default compares
+the working tree with HEAD, including staged changes and new, non-ignored files.
+It runs against the files on disk. A renamed file contributes both paths.
+
+```sh
+make test-affected PLAN=1
+make test-affected
+make test-affected FILES='library/shop/cart/store.test.ts apps/sites/src/features/shop/cart/store.test.ts'
+make test-affected FILES=services/catalyst/shop/src/market/catalog.rs PLAN=1
+make test-affected FILES='apps/sites/src/routes/routes/$slug.loader.test.ts' PLAN=1
+make test-affected BASE=origin/main PLAN=1
+```
+
+`FILES` selects specific current paths relative to the repository root.
+In a POSIX shell, single-quote paths containing `$` as shown above. Make
+preserves the literal dollar sign.
+`BASE` compares the working tree against the merge base of HEAD and the named
+ref, including committed changes. Pick the actual target branch, for example
+`upstream/main` in a fork. Use one option at a time. `PLAN=1` prints each test
+or filter and the paths that selected it without building or running tests.
+
+- Sites, Play and shared UI use their installed Vitest runners. The selector
+  looks for changed tests, adjacent tests named after the source and literal
+  references from tests. It also knows about several cross-package file readers.
+  It runs the selected project directly, including shop-core through Play.
+  Matching tests outside the mapped projects appear as separate checks.
+  Use the package checks separately for generated files, types and other hosts.
+- Catalyst workspace Rust files select a library module or integration target.
+  The runner builds and lists the selected target before running matching tests.
+  The Catalyst root package enables `test-support`. External workspace members
+  run from the Catalyst workspace with `-p` to use its pinned Rust toolchain.
+  Missing modules, binary-only sources and filters without matching tests
+  remain pending. Other filters in the same target still run.
+  A root module, custom module path or test in another crate can require an
+  explicit Cargo command. Supply the [test services](../README.md#test) when
+  needed. A test may skip its service-dependent assertions without them.
+- Python tooling selects a changed unittest module or its matching test file.
+
+The selector is a first check. Transitive imports, computed paths, shared
+setup, schema changes and other workspaces need individual review. A path
+without a focused selection is printed for a separate check. The runner reports
+each group as passed, pending or failed. A failure leaves the remaining groups
+free to run. The command returns a nonzero status after the last group if
+anything failed or still needs a separate check.
+Markdown documentation outside Sites content is skipped. A clean checkout
+has nothing to run.
+
+An invocation selects at most 20 files or Rust filters. A Cargo target with
+more than 100 matching cases stops after listing. Narrow a large selection
+with `FILES` or run the relevant case directly. Vitest workers, Cargo build
+jobs and Rust test threads are each limited to two. Separate invocations can
+run concurrently. Each attempted group appends its target, selection count,
+elapsed seconds and outcome to `.agent-work/test-affected.jsonl`.
+
 ## Validation
 
 ```sh
@@ -406,6 +462,11 @@ delete `.git/hooks/pre-commit` and `.git/hooks/pre-push`, then run `git lfs upda
 
 CI runs the Rust suites in `nix develop .#ci`: the toolchain, the services the tests
 start and the build tools, without the web and media tools.
+
+Web tests and contracts use `nix develop .#web` with the same Node and pnpm
+versions as the default shell. The job restores its own Nix snapshot and
+uses Chrome from the Linux runner. Only the Sites job on main saves a new
+snapshot. A missing snapshot builds the shell from its pinned inputs.
 
 The `tooling/tests` suite runs in its own job, Tooling tests, beside smoke. It needs
 only the dev shell: its PostgreSQL tests start their own clusters with the shell's
@@ -460,7 +521,22 @@ manifest, the library crates they compile, the schema, the protocol, the API
 contract, the toolchain, the dev shell and the test tooling) or a path that a
 Rust source names. A new input of the Rust job goes on that list and on the
 path list of `development.yml` in the change that adds it; pushes to `main`
-always run the Rust tests. The Rust tests run in three shards. Each shard sorts
+always run the Rust tests.
+
+A pull request that explicitly skips Rust and needs full web tests can split
+the work if Changes waited at most 30 seconds for a runner. Before checkout,
+Changes reads its creation and start times for the current attempt. A missing
+timestamp or a failed read keeps the two full jobs. A short initial wait
+cannot rule out a later queue, particularly when many PRs arrive at once.
+
+On a qualifying run, two Linux jobs split the Sites unit tests, with three
+workers per job. A third runs the Play units and the Sites type and generator
+checks. A fourth runs both browser suites and checks Play types. This repeats
+setup on two additional runners. Each type check runs once. Other
+full runs keep two web jobs, including when selection is unavailable. A
+contracts-only run still uses one job.
+
+The Rust tests run in three shards. Each shard sorts
 the test binaries by source file and kind and cuts that list by the times
 recorded in `tooling/catalyst-test-durations.tsv`, so the three take one list
 on any runner (`tooling/catalyst-test.sh`): longest first, each binary goes to

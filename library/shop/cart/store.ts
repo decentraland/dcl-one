@@ -336,7 +336,10 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     startCheckout(groups) {
       const s = current();
       if (!s.account) throw new Error("a checkout needs a signed-in account");
-      const checkout = newCheckout(s.account, groups, now());
+      // Never before what is stored, so that each change from here is later than it: should they not be saved, they are still
+      // told for the newer.
+      const stored = readCheckout(storage(), s.account)?.groups ?? [];
+      const checkout = newCheckout(s.account, groups, Math.max(now(), ...stored.map((g) => g.updatedAt)));
       commit({ ...s, checkout });
       return checkout;
     },

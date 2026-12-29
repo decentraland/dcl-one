@@ -36,3 +36,4 @@ overrides:
   # @thirdweb-dev/engine lists this client, which brings a code generator as a peer; no published file loads it.
   '@thirdweb-dev/engine>@hey-api/client-fetch': '-'
   'semver@>=7.0.0 <7.8.6': '^7.8.6'
+  'es-toolkit@>=1.26.0 <1.53.1': '^1.53.1'

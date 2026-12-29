@@ -43,7 +43,8 @@ type IndeterminateProgressBarProps = ProgressBarBase & {
   max?: never
   fraction?: never
   'aria-valuetext'?: never
-  valueLabel?: never
+  /** Text shown after the track, such as "1/3" for the first of three steps. It is not announced: say it beside the bar. */
+  valueLabel?: ReactNode
   completedLabel?: never
 }
 
@@ -58,7 +59,7 @@ const clamp = (value: number, max: number) => (Number.isFinite(value) ? Math.min
  */
 export function ProgressBar(props: ProgressBarProps) {
   if (props.indeterminate) {
-    const { indeterminate, size = 'md', className, ...rest } = props
+    const { indeterminate, valueLabel, size = 'md', className, ...rest } = props
     return (
       <div
         {...rest}
@@ -70,6 +71,7 @@ export function ProgressBar(props: ProgressBarProps) {
         <span className={styles.track}>
           <span className={styles.band} />
         </span>
+        {valueLabel !== undefined && <span className={styles.value}>{valueLabel}</span>}
       </div>
     )
   }

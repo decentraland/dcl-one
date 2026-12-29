@@ -43,6 +43,8 @@ export type ShopEthereumNoticeProps = {
   forRent?: boolean
   /** Read it again: the page itself for an offer that changed or closed. Without it the notice only closes. */
   onRetry?: () => void
+  /** That read is under way: its button shows so, and takes no second click. */
+  busy?: boolean
   /** `waits` and `earlier-transfer` only: the other purchase's transaction, on the block explorer. */
   txUrl?: string | null
   onClose(): void
@@ -113,7 +115,7 @@ const titleOf = (reason: ShopEthereumNoticeReason) =>
         : "Can't buy this here"
 
 /** A purchase on Ethereum that can't start, or can't go on. */
-export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: name, forRent = false, onRetry, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
+export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: name, forRent = false, onRetry, busy = false, txUrl, onClose, returnFocusRef }: ShopEthereumNoticeProps) {
   const words = name !== undefined ? forTransfer(name)[reason] : forRent ? FOR_RENT[reason] : forOffers ? FOR_OFFERS[reason] : undefined
   const waits = reason === 'waits' || reason === 'earlier-transfer'
   return (
@@ -128,7 +130,7 @@ export function ShopEthereumNotice({ reason, forOffers = false, forTransfer: nam
         <div className={dialog.action}>
           <ShopEthereumExplorer txUrl={txUrl} />
           {onRetry ? (
-            <Button size="lg" className={dialog.wide} onClick={onRetry}>
+            <Button size="lg" className={dialog.wide} onClick={onRetry} loading={busy}>
               {waits ? 'Check again' : outdated(reason) ? 'Refresh' : 'Try again'}
             </Button>
           ) : null}

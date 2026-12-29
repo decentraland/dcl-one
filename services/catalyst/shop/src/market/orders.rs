@@ -664,6 +664,57 @@ pub(super) async fn book_snapshot(
     })
 }
 
+/// Item activity consumes only the classic leg. Its unified trade leg is
+/// priced independently on this same publication.
+pub(super) async fn require_item_book(
+    state: &MarketplaceState,
+    conn: &mut PgConnection,
+    network: Network,
+    now: DateTime<Utc>,
+) -> Result<(), owned_items::ReadError> {
+    require_published_book(state, conn, nets_of(Some(network)), now, BookRoute::Orders).await
+}
+
+pub(super) fn item_book(
+    state: &MarketplaceState,
+    network: Network,
+    contract: &str,
+    item: &str,
+    now: DateTime<Utc>,
+) -> Result<(String, Vec<String>), ApiError> {
+    let filters = OrderFilters {
+        network: Some(network),
+        contract_address: Some(contract.to_string()),
+        item_id: (network == Network::Matic).then(|| item.to_string()),
+        status: Some("open".into()),
+        ..Default::default()
+    };
+    let served = served(state);
+    let (mut sql, mut binds) = book_from(&served, &filters, now.timestamp_millis(), false)
+        .ok_or_else(|| ApiError::InvalidParameter(InvalidParameterError::new("itemId", item)))?;
+    if network == Network::Ethereum {
+        // Resolve the collection and item once. A correlated URN check
+        // would repeat those two lookups for every order in the collection.
+        binds.push(contract.to_owned());
+        let addr = binds.len();
+        binds.push(item.to_owned());
+        sql.push_str(&format!(
+            " AND n.wearable_id = (
+                SELECT substr(i.urn, length(c.urn) + 2)
+                FROM shop.collections c
+                JOIN shop.items i ON i.network = c.network AND i.contract_address = c.contract_address
+                WHERE c.network = 'ethereum' AND c.contract_address = ${addr}
+                  AND i.item_id = ${id}::numeric AND {catalogue} AND {item_proof}
+                  AND starts_with(i.urn, c.urn || ':')
+              )",
+            id = binds.len(),
+            catalogue = served.catalogue_sql(),
+            item_proof = served.item_proof_sql(),
+        ));
+    }
+    Ok((sql, binds))
+}
+
 /// The legacy book and its ownership fold must stand on this read's snapshot.
 pub(super) async fn require_published_book(
     state: &MarketplaceState,

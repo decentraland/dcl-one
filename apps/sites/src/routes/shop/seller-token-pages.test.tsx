@@ -23,8 +23,8 @@ import { TRADE_ASSET, createManaListing, ensureApproval, resetPendingPermissions
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { formatDate } from "@/features/shop/market/components/kit";
 import { dateInputMs, dateInputValue } from "@/features/shop/market/pages/tokenActionUi";
-import { createDollarListing, fakeChain, fakeWallet, orderCancelledLog, STALL, type FakeRoute } from "@/features/shop/market/testing";
-import { mountShop } from "./market-test-harness";
+import { createDollarListing, fakeChain, fakeWallet, manaStub, orderCancelledLog, STALL, type FakeRoute } from "@/features/shop/market/testing";
+import { mountShop, permissionNote } from "./market-test-harness";
 import { liveTradeId, markListingCancelled } from "@/features/shop/market/lib/dead-listings";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 
@@ -73,7 +73,7 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, market: (
       ...emptyBooks,
       [MARKET]: { abi: signedMarket, answer: (fn) => fn === "cancelledSignatures" ? false : market() },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved && behind-- <= 0 : 0n) },
-      [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
+      [manaToken(CHAIN.POLYGON).address]: manaStub(),
     },
     ...over,
   });
@@ -138,7 +138,7 @@ describe("List a token for sale: a resale, MANA only", () => {
   const authorize = async () => void fireEvent.click(await dialog().findByRole("button", { name: "Authorize" }));
   /** Presses Sign listing in the second step. */
   const signIt = async () => void fireEvent.click(await dialog().findByRole("button", { name: "Sign listing" }));
-  const STAYS = "The Marketplace stays authorized for this collection. You can turn that off in Settings.";
+  const STAYS = "The Marketplace can still move your items in this collection. You can turn that off in the Shop settings.";
   /** The step on screen, as its stepper says it. */
   const step = () => dialog().getByText(/^Step \d of 2/).textContent;
   const boots = (wallet: ReturnType<typeof fakeWallet>) => nfts(nftRow({ tokenId: "105313", itemId: "8", name: "Cyber Boots", owner: wallet.address }));
@@ -648,9 +648,9 @@ describe("List a token for sale: a resale, MANA only", () => {
     const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     const list = ["my-assets", wallet.address, "wearables"];
     const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
-    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    m.client.setQueryData(list, { items: [shown], total: 1 });
     const others = [myLandKey(wallet.address, "owned"), ["owned-token", BOOK.collection, "105312"], ["secondary-sale-state", "x"]];
-    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { pages: [], pageParams: [] } : {});
+    for (const queryKey of others) m.client.setQueryData(queryKey, queryKey[0] === "private" ? { results: [], total: 0 } : {});
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -660,7 +660,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     };
     await sell("3");
     // My items stops showing the old price, which is no longer on sale.
-    await waitFor(() => expect(m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale).toBe(false));
+    await waitFor(() => expect(m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale).toBe(false));
     // Another listing of it may be up, or the new one after all: each is read again.
     expect([list, ...others].map((queryKey) => m.client.getQueryState(queryKey)?.isInvalidated)).toEqual([true, true, true, true]);
     expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. The earlier listing was removed. Check My items for any other listings of Neon Jacket.");
@@ -675,8 +675,8 @@ describe("List a token for sale: a resale, MANA only", () => {
     const m = mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
     const list = ["my-assets", wallet.address, "wearables"];
     const shown = { id: "a", contractAddress: BOOK.collection, tokenId: "105312", isOnSale: true, listing: { tradeId: "t", orderId: "", price: { kind: "mana", wei: 5n } } };
-    const onSale = () => m.client.getQueryData<{ pages: { items: { isOnSale: boolean }[] }[] }>(list)?.pages[0]?.items[0]?.isOnSale;
-    m.client.setQueryData(list, { pages: [{ items: [shown], total: 1 }], pageParams: [0] });
+    const onSale = () => m.client.getQueryData<{ items: { isOnSale: boolean }[] }>(list)?.items[0]?.isOnSale;
+    m.client.setQueryData(list, { items: [shown], total: 1 });
     let asked = 0;
     const ask = wallet.request.bind(wallet);
     wallet.request = async (request: { method: string; params?: unknown }) => {
@@ -688,7 +688,7 @@ describe("List a token for sale: a resale, MANA only", () => {
     await waitFor(() => expect(onSale()).toBe(false));
     fireEvent.click(await dialog().findByRole("button", { name: "Try again" }));
     // The list is read again meanwhile, with a listing on sale.
-    m.client.setQueryData(list, { pages: [{ items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 }], pageParams: [0] });
+    m.client.setQueryData(list, { items: [{ ...shown, listing: { ...shown.listing, tradeId: "t2" } }], total: 1 });
     await sell("3");
     await waitFor(() => expect(asked).toBe(3));
     expect(await dialog().findByRole("alert")).toHaveTextContent("The earlier listing was removed.");
@@ -901,7 +901,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       await dialog().findByRole("group", { name: "Sign your listing" });
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await signIt();
-      expect((await dialog().findByRole("alert")).textContent).toBe(`We couldn't list it. You cancelled the request in your wallet. Nothing was listed. ${STAYS}`);
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't list it. You cancelled the request in your wallet. Nothing was listed.");
+      expect(permissionNote()).toBe(STAYS);
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
       expect(step()).toBe("Step 2 of 2 · Sign");
       await signIt();
@@ -915,7 +916,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       await sell("3");
       await authorize();
       await signIt();
-      expect(await dialog().findByRole("alert")).toHaveTextContent(`The Shop didn't accept the listing. Nothing was listed. ${STAYS}`);
+      expect(await dialog().findByRole("alert")).toHaveTextContent("The Shop didn't accept the listing. Nothing was listed.");
+      expect(permissionNote()).toBe(STAYS);
       fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
       expect(await screen.findByRole("textbox", { name: "Price" })).toHaveValue("3");
     });
@@ -928,13 +930,14 @@ describe("List a token for sale: a resale, MANA only", () => {
       const leaves = (owner: string) => act(async () => void client.setQueriesData<{ owner: string }>({ queryKey: ["token", BOOK.collection, "105313"] }, (token) => token && { ...token, owner }));
       await leaves(BOOK.reseller);
       expect((await screen.findByTestId("shop-sell-blocked")).textContent).toContain("You don't own Cyber Boots, so you can't sell it.");
-      expect(screen.getByTestId("shop-sell-blocked")).not.toHaveTextContent(/authorized/);
+      expect(permissionNote()).toBeNull();
       await leaves(wallet.address);
       await waitFor(() => expect(dialog().getByRole("button", { name: "Authorize" })).toBeEnabled());
       await authorize();
       await dialog().findByRole("group", { name: "Sign your listing" });
       await leaves(BOOK.reseller);
-      expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("You don't own Cyber Boots, so you can't sell it. The Marketplace can still move your items in this collection. You can turn that off in the Shop settings.");
+      expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("You don't own Cyber Boots, so you can't sell it.");
+      expect(permissionNote()).toBe(STAYS);
       expect(within(screen.getByTestId("shop-sell-blocked")).getByRole("link", { name: /^Shop settings/ })).toHaveAttribute("href", "/shop/settings");
       expect(wallet.signed).toHaveLength(1);
     });
@@ -959,7 +962,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       await sell("3");
       await authorize();
       await signIt();
-      expect(await (state === "open" ? screen.findByTestId("shop-sell-blocked") : dialog().findByRole("alert"))).toHaveTextContent(`${says} ${STAYS}`);
+      expect(await (state === "open" ? screen.findByTestId("shop-sell-blocked") : dialog().findByRole("alert"))).toHaveTextContent(says);
+      expect(permissionNote()).toBe(STAYS);
       expect([relayedCalls(), signatures(wallet)]).toEqual([["setApprovalForAll"], ["MetaTransaction"]]);
     });
 
@@ -973,7 +977,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       const taken = vi.spyOn(navigator.locks, "request").mockImplementation((async (_name: string, _options: object, run: (lock: null) => unknown) => run(null)) as never);
       onTestFinished(() => void taken.mockRestore());
       await signIt();
-      expect((await dialog().findByRole("alert")).textContent).toBe(`We couldn't change its price. A request to remove this listing may still be in progress. Check My items before trying again. ${STAYS}`);
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. A request to remove this listing may still be in progress. Check My items before trying again.");
+      expect(permissionNote()).toBe(STAYS);
       expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
     });
 
@@ -1054,11 +1059,10 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(await dialog().findByRole("group", { name: "Sign your listing" })).toBeInTheDocument();
     });
 
-    const MOVED = "Nothing was listed. Cyber Boots isn't in this account anymore.";
-    it.each<["Authorize" | "Sign listing", number, string]>([
-      ["Authorize", 0, MOVED],
-      ["Sign listing", 1, `${MOVED} ${STAYS}`],
-    ])("asks the wallet nothing more once the item has another owner while its listings are read: %s", async (press, sent, says) => {
+    it.each<["Authorize" | "Sign listing", number, string | null]>([
+      ["Authorize", 0, null],
+      ["Sign listing", 1, STAYS],
+    ])("asks the wallet nothing more once the item has another owner while its listings are read: %s", async (press, sent, stays) => {
       const wallet = fakeWallet();
       const posted: unknown[] = [];
       let answer: (() => void) | null = null;
@@ -1082,7 +1086,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       });
       holds = false;
       answer!();
-      expect((await dialog().findByRole("alert")).textContent).toBe(says);
+      expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Cyber Boots isn't in this account anymore.");
+      expect(permissionNote()).toBe(stays);
       expect(dialog().getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["Close", "Close"]);
       expect([relayed.length, wallet.signed.length, wallet.sent.length, posted.length]).toEqual([sent, sent, 0, 0]);
     });
@@ -1267,6 +1272,33 @@ describe("List a token for sale: a resale, MANA only", () => {
       expect(posted).toHaveLength(1);
     });
 
+    it("says why, and that the current listing wasn't taken down, when the relay limits a new price's authorization", async () => {
+      const wallet = fakeWallet();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+      relayOk = false;
+      refusal = () => new Response(JSON.stringify({ ok: false, code: "rate_limited", not_sent: true }), { status: 429 });
+      await sell("3");
+      await authorize();
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. Too many fee-free requests. Try again later. Its current listing wasn't taken down.");
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("says so too when the wallet can't pay the fee to take the current listing down", async () => {
+      const wallet = fakeWallet();
+      mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
+      await sell("3");
+      await authorize();
+      await dialog().findByRole("group", { name: "Sign your listing" });
+      relayOk = false;
+      await signIt();
+      const fee = await screen.findByTestId("shop-sell-pays");
+      wallet.failNext("eth_sendTransaction", new Error("insufficient funds for gas * price + value"));
+      fireEvent.click(within(fee).getByRole("button", { name: /^Pay the fee/ }));
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. You don't have enough POL for the network fee. Its current listing wasn't taken down.");
+      expect(permissionNote()).toBe(STAYS);
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("says that the current listing stays when the network rejects the authorization of a new price", async () => {
       const wallet = fakeWallet();
       mountShop({ path: page("105312"), who: "web3", wallet, routes: await repriced(wallet, [publish()]) });
@@ -1286,7 +1318,8 @@ describe("List a token for sale: a resale, MANA only", () => {
       await dialog().findByRole("group", { name: "Sign your listing" });
       wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
       await signIt();
-      expect((await dialog().findByRole("alert")).textContent).toBe(`We couldn't change its price. You cancelled the request in your wallet. Its current listing wasn't taken down. ${STAYS}`);
+      expect((await dialog().findByRole("alert")).textContent).toBe("We couldn't change its price. You cancelled the request in your wallet. Its current listing wasn't taken down.");
+      expect(permissionNote()).toBe(STAYS);
       expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });
 
@@ -1411,7 +1444,8 @@ describe("List a token for sale: a resale, MANA only", () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       answer!();
-      expect((await dialog().findByRole("alert")).textContent).toBe(`Nothing was listed. Neon Jacket isn't in this account anymore. The earlier listing was removed. ${STAYS}`);
+      expect((await dialog().findByRole("alert")).textContent).toBe("Nothing was listed. Neon Jacket isn't in this account anymore. The earlier listing was removed.");
+      expect(permissionNote()).toBe(STAYS);
       expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll", "cancelSignature"], 0]);
     });
 
@@ -1559,8 +1593,8 @@ describe("List a token for sale: a resale, MANA only", () => {
         expect(alert).not.toHaveTextContent("isn't for sale now");
         if (which !== "same twice") expect(alert).toHaveTextContent("Check My items for any other listings of Neon Jacket.");
         if (which === "same twice") {
-          expect(alert).toHaveTextContent(`The Shop is still updating. Try again in a minute.${allowed ? "" : ` ${STAYS}`}`);
-          if (allowed) expect(alert).not.toHaveTextContent(/authorized/);
+          expect(alert).toHaveTextContent("The Shop is still updating. Try again in a minute.");
+          expect(permissionNote()).toBe(allowed ? null : STAYS);
           expect(posted).toEqual([posted[0], posted[0]]);
           expect(retry).toBeEnabled();
           fireEvent.click(retry!);
@@ -1804,7 +1838,7 @@ describe("Remove from sale", () => {
     wallet.signed.length = 0;
     answersAsAnother(wallet);
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent(`${ANOTHER_ACCOUNT} Neon Jacket is still for sale.`);
+    expect(await dialog().findByRole("alert")).toHaveTextContent(ANOTHER_ACCOUNT);
     expect(dialog().getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length, relayed.length]).toEqual([0, 0, 0]);
   });
@@ -2333,7 +2367,7 @@ describe("Remove from sale", () => {
     });
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Neon Jacket is still for sale.");
+    expect((await dialog().findByRole("alert")).textContent).toBe("The listing wasn't removed. Try again in a moment.");
     expect(screen.queryByTestId("shop-gasless-failed")).toBeNull();
     expect(dialog().getByRole("button", { name: "Try again" })).toBeEnabled();
     expect([relayed.length, wallet.signed.length]).toEqual([0, 1]);
@@ -2345,7 +2379,7 @@ describe("Remove from sale", () => {
     mountShop({ path: page("105312"), who: "web3", wallet, routes });
     wallet.failNext("eth_signTypedData_v4", Object.assign(new Error("User rejected the request."), { code: 4001 }));
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The listing wasn't removed. You cancelled the request in your wallet.");
     fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
     await remove();
     expect(await screen.findByTestId("shop-remove-done")).toBeInTheDocument();

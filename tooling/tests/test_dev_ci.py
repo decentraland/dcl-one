@@ -291,6 +291,11 @@ class DevCiTest(unittest.TestCase):
 
     def test_files_that_rust_sources_name_run_the_rust_tests(self):
         references = self.scanned_once()
+        # An explicit input also has to match a tracked file, so a stale comment cannot hide a rename.
+        client = 'library/ui/apps/shop/credits/payments-stripe.ts'
+        self.assertIn(client, dev.RUST_INPUTS)
+        self.assertIn(client, references)
+        self.assertFalse(self.rust('library/ui/apps/shop/InWorldShop.module.css'))
         # The event poster default that the backend embeds.
         self.assertIn('apps/sites/public/assets/event-default.webp', references)
         for reference in references:

@@ -114,6 +114,13 @@
             LOCALE_ARCHIVE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.glibcLocales}/lib/locale/locale-archive";
           });
           toolchain = (builtins.fromTOML (builtins.readFile ./services/catalyst/rust-toolchain.toml)).toolchain;
+          # Web tests run Chrome from the hosted runner. Keep the same Node and pnpm
+          # as the default shell without downloading the Rust toolchain or backend services.
+          web = pkgs.mkShell {
+            packages = with pkgs; [ nodejs_26 shellPnpm gitMinimal git-lfs jq bashInteractive ];
+            LOCALE_ARCHIVE = default.LOCALE_ARCHIVE;
+            shellHook = environment.shellHook;
+          };
           ci = pkgs.mkShell (environment // {
             packages = with pkgs; [
               (rust-bin.fromRustupToolchain (toolchain // { profile = "minimal"; }))
@@ -181,7 +188,7 @@
               CEF_PATH = "${native.cef}";
             });
         in {
-          inherit default ci wasm explorer;
+          inherit default ci web wasm explorer;
           # foundation-dev desktop: the Tauri shell (apps/desktop). Linux needs
           # WebKitGTK; libsoup gets TLS from glib-networking.
           desktop = default.overrideAttrs (old: {

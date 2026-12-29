@@ -1,7 +1,8 @@
-// What a transaction did on Amoy, from its receipt: the tokens it minted, and a sale's token and MANA.
+// What a transaction did on the run's testnet, from its receipt: the tokens it minted, and a sale's token and MANA.
 import { erc20Abi, erc721Abi, parseEventLogs, zeroAddress, type Hex, type TransactionReceipt } from "viem";
-import { AMOY_CREDITS_MANAGER, AMOY_MANA, AMOY_TRADE_CONTRACTS } from "./contracts.mts";
-import type { AmoyClient } from "./funding.mts";
+import { tokenWords } from "./asked.mts";
+import type { ChainClient } from "./funding.mts";
+import { placeOf, SEPOLIA } from "./places.mts";
 import type { Token } from "./shop.mts";
 
 export type Minted = Token & { itemId: string; hash: Hex; block: bigint };
@@ -10,11 +11,15 @@ export type Sale = { hash: Hex; paid: bigint; received: bigint };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** A collection's token id carries its item's in the bits above the issued number. */
 const itemOf = (tokenId: bigint) => String(tokenId >> 216n);
+/** Whether it is a LAND, an Estate or a NAME, which are copies of no item. */
+const isUnique = (t: Token) => SEPOLIA.collections.some((c) => same(c, t.contract));
+/** A token as a report calls it. */
+export const named = (t: Token): string => (isUnique(t) ? tokenWords(t.contract, t.tokenId) : `token ${issued(t)}`);
 /** The number the Shop shows a token by, in place of its whole id. */
 export const issued = (t: Token) => `#${BigInt(t.tokenId) & ((1n << 216n) - 1n)} of item ${itemOf(BigInt(t.tokenId))}`;
 
-export async function succeeded(amoy: AmoyClient, hashes: Hex[]): Promise<TransactionReceipt[]> {
-  const receipts = await Promise.all(hashes.map((hash) => amoy.getTransactionReceipt({ hash }).catch(() => null)));
+export async function succeeded(chain: ChainClient, hashes: Hex[]): Promise<TransactionReceipt[]> {
+  const receipts = await Promise.all(hashes.map((hash) => chain.getTransactionReceipt({ hash }).catch(() => null)));
   return receipts.filter((r) => r?.status === "success") as TransactionReceipt[];
 }
 
@@ -26,31 +31,31 @@ export function mintsIn(receipts: TransactionReceipt[], collection: string, to: 
 }
 
 /** The sale of `token` among `receipts`: all the MANA the buyer paid in it, and what the seller got. */
-export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string): Sale | undefined {
+export function saleIn(receipts: TransactionReceipt[], token: Token, seller: string, buyer: string, mana: Hex): Sale | undefined {
   for (const receipt of receipts) {
     const moved = parseEventLogs({ abi: erc721Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, token.contract)) });
     if (!moved.some((l) => same(l.args.from, seller) && same(l.args.to, buyer) && String(l.args.tokenId) === token.tokenId)) continue;
-    const mana = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, AMOY_MANA)) });
-    const sum = (side: "from" | "to", who: string) => mana.filter((l) => same(l.args[side], who)).reduce((total, l) => total + l.args.value, 0n);
+    const amounts = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs.filter((l) => same(l.address, mana)) });
+    const sum = (side: "from" | "to", who: string) => amounts.filter((l) => same(l.args[side], who)).reduce((total, l) => total + l.args.value, 0n);
     return { hash: receipt.transactionHash, paid: sum("from", buyer), received: sum("to", seller) };
   }
   return undefined;
 }
 
 /** What `who` lets the Shop's contracts move: its MANA, and its items of `collection`, one entry for each contract it lets. */
-export async function permissionsOn(amoy: AmoyClient, who: Hex, collection: Hex): Promise<string[]> {
-  const spenders = [...AMOY_TRADE_CONTRACTS.filter((c) => c !== AMOY_MANA), AMOY_CREDITS_MANAGER] as Hex[];
+export async function permissionsOn(chain: ChainClient, who: Hex, collection: Hex): Promise<string[]> {
+  const { mana, spenders } = placeOf(chain.chain.id);
   const on = await Promise.all(
     spenders.flatMap((spender) => [
-      amoy.readContract({ address: AMOY_MANA, abi: erc20Abi, functionName: "allowance", args: [who, spender] }).then((wei) => (wei > 0n ? [`MANA for ${spender}`] : [])),
-      amoy.readContract({ address: collection, abi: erc721Abi, functionName: "isApprovedForAll", args: [who, spender] }).then((yes) => (yes ? [`items for ${spender}`] : [])),
+      chain.readContract({ address: mana, abi: erc20Abi, functionName: "allowance", args: [who, spender] }).then((wei) => (wei > 0n ? [`MANA for ${spender}`] : [])),
+      chain.readContract({ address: collection, abi: erc721Abi, functionName: "isApprovedForAll", args: [who, spender] }).then((yes) => (yes ? [`items for ${spender}`] : [])),
     ]),
   );
   return on.flat();
 }
 
 /** The MANA `who` spent in the block of a purchase. Undefined while the RPC doesn't have that block. */
-export async function manaSpentAt(amoy: AmoyClient, who: Hex, block: bigint): Promise<{ spent: bigint } | undefined> {
-  const at = (blockNumber: bigint) => amoy.readContract({ address: AMOY_MANA, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber });
+export async function manaSpentAt(chain: ChainClient, who: Hex, block: bigint): Promise<{ spent: bigint } | undefined> {
+  const at = (blockNumber: bigint) => chain.readContract({ address: placeOf(chain.chain.id).mana, abi: erc20Abi, functionName: "balanceOf", args: [who], blockNumber });
   return Promise.all([at(block - 1n), at(block)]).then(([was, is]) => ({ spent: was - is }), () => undefined);
 }

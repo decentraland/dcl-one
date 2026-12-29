@@ -30,8 +30,8 @@ describe("spendOf", () => {
     step({ tx: [{ hash: HASH, by: "the relay, for B", fee: 0.02 }, { hash: HASH, by: "the treasury" }] }),
   ];
   it("adds up each payer's gas, the relay's for whoever asked it", () =>
-    assert.deepEqual(spendOf({ steps }, []), [{ payer: "the relay", pol: 0.05, transactions: 2 }, { payer: "A", pol: 0.01, transactions: 1 }, { payer: "the treasury", pol: 0, transactions: 1 }]));
-  it("names a payer that spent nothing when it is always shown", () => assert.deepEqual(spendOf({ steps: [] }, ["the treasury"]), [{ payer: "the treasury", pol: 0, transactions: 0 }]));
+    assert.deepEqual(spendOf({ steps }, []), [{ payer: "the relay", gas: 0.05, transactions: 2 }, { payer: "A", gas: 0.01, transactions: 1 }, { payer: "the treasury", gas: 0, transactions: 1 }]));
+  it("names a payer that spent nothing when it is always shown", () => assert.deepEqual(spendOf({ steps: [] }, ["the treasury"]), [{ payer: "the treasury", gas: 0, transactions: 0 }]));
 });
 
 describe("duration", () => {
@@ -75,7 +75,7 @@ describe("renderReport", () => {
   it("links each transaction to Amoy's explorer", () => assert.ok(html.includes(`https://amoy.polygonscan.com/tx/${HASH}`)));
   it("never shows a whole wallet address", () => assert.ok(!html.includes(ADDRESS)));
   it("says who paid each transaction, and what everyone paid", () => {
-    const paid = renderReport(run({ steps: [step({ tx: [{ hash: HASH, by: "the relay, for A", fee: 0.0316 }] })], spend: [{ payer: "the relay", pol: 0.0316, transactions: 1, before: 0.95, after: 0.918 }, { payer: "the treasury", pol: 0.0133, transactions: 4 }] }));
+    const paid = renderReport(run({ steps: [step({ tx: [{ hash: HASH, by: "the relay, for A", fee: 0.0316 }] })], spend: [{ payer: "the relay", gas: 0.0316, transactions: 1, before: 0.95, after: 0.918 }, { payer: "the treasury", gas: 0.0133, transactions: 4 }] }));
     assert.ok(paid.includes("paid by the relay, for A: 0.0316 POL"));
     assert.ok(paid.includes("0.950 to 0.918 POL"));
     assert.ok(paid.includes("<b>0.0449 POL</b>"));
@@ -116,7 +116,7 @@ describe("renderReport", () => {
 });
 
 describe("renderIndex", () => {
-  const failed = run({ title: "Offer accepted", steps: [step({ ok: false, error: "no offer\nstack" })], spend: [{ payer: "the relay", pol: 0.05, transactions: 2 }] });
+  const failed = run({ title: "Offer accepted", steps: [step({ ok: false, error: "no offer\nstack" })], spend: [{ payer: "the relay", gas: 0.05, transactions: 2 }] });
   const html = renderIndex({ site: "https://testnet.example.com", commit: "0123456789abcdef", startedAt: "2026-01-01T00:00:00.000Z", rows: [{ run: run(), report: "../a run/report.html" }, { run: failed, report: "../b/report.html" }, { of: { uc: "UC-03", title: "With Credits", planned: PLANNED }, pending: "no test Credits yet" }, { of: { uc: "UC-04", title: "The cart", planned: PLANNED }, broke: "the site did not answer" }] });
   it("counts each result by its name", () => {
     assert.match(html, /<title>Shop scenarios: 1 passed, 1 blocked, 2 failed</);
@@ -131,4 +131,17 @@ describe("renderIndex", () => {
   });
   it("links each report", () => assert.ok(html.includes('href="../a%20run/report.html"') && html.includes('href="../b/report.html"')));
   it("says why one failed and why one waits", () => assert.ok(/A lists it<\/a><span class="soft">: no offer<\/span>/.test(html) && html.includes("no test Credits yet") && html.includes("the site did not answer")));
+});
+
+describe("a run on Sepolia", () => {
+  const there = run({ on: "Sepolia", steps: [step({ tx: [{ hash: HASH, by: "A", fee: 0.00001234 }] })], spend: [{ payer: "A", gas: 0.00001234, transactions: 1 }] });
+  it("links its transactions to that testnet's explorer, and counts its gas in ETH", () => {
+    const html = renderReport(there);
+    assert.ok(html.includes(`https://sepolia.etherscan.io/tx/${HASH}`) && !html.includes("polygonscan"));
+    assert.ok(html.includes("0.00001234 ETH") && !/\d POL/.test(html));
+  });
+  it("is added up apart from the ones on Amoy", () => {
+    const html = renderIndex({ site: there.site, commit: there.commit, startedAt: there.startedAt, rows: [{ run: there, report: "a.html" }, { run: run({ spend: [{ payer: "the relay", gas: 0.05, transactions: 2 }] }), report: "b.html" }] });
+    assert.ok(html.includes("0.00001234 ETH") && html.includes("0.0500 POL"));
+  });
 });

@@ -36,8 +36,8 @@ import { readSplitHold, readSplitHoldRecord, SPLIT_EXPIRY_CONFIRM_MS, SPLIT_HOLD
 import { splitEnvelope, type SplitSale } from "@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence";
 import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import type { CartAddInput } from "@shop/cart/store";
-import AuthorizeStep from "../../checkout/components/AuthorizeStep";
-import { useCombinedBuy } from "./CombinedBuy";
+import { PurchaseStepsBody, usePurchaseSteps } from "../../checkout/components/PurchaseSteps";
+import { splitAuthorization, useCombinedBuy } from "./CombinedBuy";
 
 afterEach(() => {
   sessionStorage.clear();
@@ -46,15 +46,21 @@ afterEach(() => {
 
 /**
  * useCombinedBuy's state, drawn as plainly as a test reads it: its phase, what it says, and one control per action. The
- * approval step is the real AuthorizeStep, granted through as the buyer does. As on Buy now (BuyModal), a split sent and
+ * approval step is Buy now's own (PurchaseSteps), granted through as the buyer does. As on Buy now (BuyModal), a split sent and
  * not known to be confirmed offers Check again, with its notice, and anything else the start: the hook's `start`
  * refuses a second split on its own (its stored hold), which the tests that press it again prove.
  */
 function Split({ line, offer, mixed, changed = false }: { line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment; changed?: boolean }) {
   const run = useCombinedBuy({ line, offer, mixed, changed });
   const { phase } = run;
-  if (phase.kind === "approve") {
-    return <AuthorizeStep auth={phase.auth} requiredWei={(run.agreed ?? mixed).manaWei} grant={run.grant} onAuthorized={run.approved} onCancel={run.declined} />;
+  const steps = usePurchaseSteps(splitAuthorization(run, line.display.name), () => run.busy, false);
+  if (steps?.at === "authorize") {
+    return (
+      <>
+        <button type="button" onClick={run.declined}>Close</button>
+        <PurchaseStepsBody steps={steps} sent={false} managed={false} />
+      </>
+    );
   }
   const sent = phase.kind === "pending" || (run.remembered && phase.kind === "review");
   return (
@@ -170,7 +176,8 @@ describe("buying with Credits and MANA", () => {
     const { demo, mixed } = setup();
     expect(mixed).toMatchObject({ priceCents: 115, credits: 5, creditsCents: 50 });
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
-    expect(await screen.findByRole("dialog", { name: "Approve MANA spending" })).toHaveProperty("tagName", "DIALOG");
+    expect(await screen.findByRole("heading", { name: "Authorize MANA" })).toBeTruthy();
+    expect(screen.getByText("Only what this purchase needs").parentElement!.parentElement).toHaveTextContent("Up to 1.3 MANA");
     expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
     expect(await screen.findByTestId("combined-success", {}, { timeout: 5000 })).toBeTruthy();
@@ -203,11 +210,11 @@ describe("buying with Credits and MANA", () => {
     expect(screen.queryByTestId("combined-success")).toBeNull();
   });
 
-  it("the approval's own Cancel: nothing is signed, authorized or relayed, it says so, and Pay opens the approval again", async () => {
+  it("closed on its approval: nothing is signed, authorized or relayed, it says so, and Pay opens the approval again", async () => {
     const { demo } = setup();
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await screen.findByTestId("authorize-step-action");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close" })));
     expect(screen.getByTestId("combined-buy")).toHaveAttribute("data-phase", "error");
     expect(screen.getByRole("alert")).toHaveTextContent("MANA spending was not approved, so nothing was bought.");
     expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toBe(false);
@@ -1559,7 +1566,7 @@ describe("a split whose outcome is not known", () => {
     (demo.services.locks as ReturnType<typeof createFakeLocks>).held.add(exactGrantLock(auth, BOOK.buyer));
     await act(async () => fireEvent.click(approve));
     expect(await screen.findByText(whole("A MANA approval is already in progress in another window. Try again in a moment."))).toBeTruthy();
-    expect(screen.queryByText(/Your approval was sent/)).toBeNull();
+    expect(screen.queryByText(/Your MANA authorization is still confirming/)).toBeNull();
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toEqual([]);
     expect(demo.relay.posts).toHaveLength(0);
   });
@@ -2009,7 +2016,7 @@ describe("a split whose outcome is not known", () => {
     again();
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     expect(await screen.findByText(/can't make sure a purchase with Credits and MANA is sent only once/)).toBeTruthy();
-    expect(screen.queryByTestId("authorize-step")).toBeNull();
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
     expect(demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toEqual([]);
     expect(authorizations(demo)).toBe(0);
     expect(demo.relay.posts).toHaveLength(0);
@@ -2046,7 +2053,7 @@ describe("a split whose outcome is not known", () => {
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     // Not ready: the approval step, whose retry within the hold sends nothing.
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
-    expect(await screen.findByText(/Your approval was sent and is still confirming/, {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText(/Your MANA authorization is still confirming on Polygon/, {}, { timeout: 5000 })).toBeTruthy();
     expect(authorizations(demo)).toBe(0);
     expect(demo.relay.posts).toHaveLength(0);
   });
@@ -2056,7 +2063,7 @@ describe("a split whose outcome is not known", () => {
     demo.relay.state.mode = "fail-after-send";
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     await act(async () => fireEvent.click(await screen.findByTestId("authorize-step-action")));
-    const pending = /Your approval was sent and is still confirming/;
+    const pending = /Your MANA authorization is still confirming on Polygon/;
     expect(await screen.findByText(pending, {}, { timeout: 5000 })).toBeTruthy();
     expect(demo.relay.posts).toHaveLength(1);
     // It has not landed yet (the fake relay applied it; take back its allowance and its nonce): a retry grants nothing.

@@ -73,12 +73,12 @@ export async function matchListing(trade: Trade, order: SellerOrder, token: List
 }
 
 /**
- * What the book holds as the on-chain order `order`, a row of the account's list, that an email account may replace or take
- * down through the relay: on Polygon, `account`'s order of exactly `token`, with the row's id, at its price and until the
- * date it shows, still ahead. Null for anything else. Throws when the book can't be read.
+ * What the book holds as the on-chain order `order`, a row of the account's list, that an email account may take down,
+ * and on Polygon replace: `account`'s order of exactly `token`, with the row's id, at its price and until the date it
+ * shows, still ahead. Null for anything else. Throws when the book can't be read.
  */
 export async function matchOrder(order: SellerOrder, token: ListedToken, account: string): Promise<PreparedListing | null> {
-  const book = isPolygon(token.chainId) ? orderBook(token.chainId, order.marketplaceAddress) : null;
+  const book = orderBook(token.chainId, order.marketplaceAddress);
   if (!book || order.tradeId || !sameToken(order, token) || !sameAddress(order.owner, account)) return null;
   const open = await openOrder(book.address, order.id, account, token);
   if (!open || open.price !== parseManaWei(order.price)) return null;

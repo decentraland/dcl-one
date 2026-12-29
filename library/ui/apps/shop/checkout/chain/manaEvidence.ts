@@ -151,10 +151,14 @@ export function deadline<T>(promise: Promise<T>, ms: number, what = 'A chain rea
 /**
  * `reader` with each read bounded by `ms`: a read that stalls rejects, and whoever polls (the rails' receipt wait) reads
  * again or gives up on its own deadline, instead of waiting on it forever. The read is also aborted then (its `signal`),
- * so a reader that honours it lets the request go rather than holding it open.
+ * so a reader that honours it lets the request go rather than holding it open. The reads as of a block are there only when
+ * `reader` has them: whoever pins a read asks for them first, and reads at "latest" without.
  */
 export function boundedReader(reader: ChainReader, ms: number): ChainReader {
+  const { blockNumber, callAt } = reader
   return {
+    ...(blockNumber && { blockNumber: (chainId) => deadline(blockNumber.call(reader, chainId, AbortSignal.timeout(ms)), ms) }),
+    ...(callAt && { callAt: (chainId, to, data, block) => deadline(callAt.call(reader, chainId, to, data, block, AbortSignal.timeout(ms)), ms) }),
     call: (chainId, to, data) => deadline(reader.call(chainId, to, data, AbortSignal.timeout(ms)), ms),
     receipt: (chainId, hash) => deadline(reader.receipt(chainId, hash, AbortSignal.timeout(ms)), ms),
     balance: (chainId, address) => deadline(reader.balance(chainId, address, AbortSignal.timeout(ms)), ms),
