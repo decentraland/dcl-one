@@ -1480,7 +1480,7 @@ describe("Discounts, issuance and the listing import", () => {
       fireEvent.click(screen.getByRole("button", { name: "50%" }));
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
       // Reported as the outage it was, not as an unknown failure.
       await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
       expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "creator_discount", reason: "service_unavailable", error_code: "503" });
@@ -1505,7 +1505,7 @@ describe("Discounts, issuance and the listing import", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
       const posted = shop.requests.find((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"));
       expect(posted?.body).toMatchObject({ chainId: 80002, network: "MATIC" });
     } finally {
@@ -1604,7 +1604,7 @@ describe("Discounts, issuance and the listing import", () => {
         await waitFor(() => expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled());
         act(() => pick(beta));
         await act(async () => release());
-        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
         expect(screen.getByRole("dialog", { name: "Review your discount" })).toHaveTextContent("Alpha");
         expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
         fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -1623,12 +1623,12 @@ describe("Discounts, issuance and the listing import", () => {
         await renderAlone(<Switchable initial={alpha} />);
         review();
         fireEvent.click(screen.getByRole("button", { name: "Start" }));
-        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available right now. Nothing was published.");
         act(() => pick(beta));
-        expect(screen.queryByText(/Discounts are not available on this node yet/)).toBeNull();
+        expect(screen.queryByText(/Discounts are not available right now/)).toBeNull();
         // And it does not come back with the collection.
         act(() => pick(alpha));
-        expect(screen.queryByText(/Discounts are not available on this node yet/)).toBeNull();
+        expect(screen.queryByText(/Discounts are not available right now/)).toBeNull();
       } finally {
         setShopClient(null);
       }
