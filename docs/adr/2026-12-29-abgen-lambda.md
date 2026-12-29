@@ -1,4 +1,4 @@
-# ADR: Build the asset bundle Lambda in its own service workspace
+# ADR: Separate the ABGen converter from its deployment
 
 - Status: Proposed
 - Date: 2026-12-29
@@ -17,6 +17,20 @@ Its Rust workspace, codec sources, templates, Cargo lock and Nix inputs move tog
 The native bindings share converter code and fixtures. The Lambda image contains
 the handler, runtime data and runtime libraries. Catalyst builds independently.
 The scene CLI keeps its own pinned binary.
+
+Operators should be able to host conversion wherever they run DCL One. Keep
+conversion and publication in the service, with deployment-specific dispatch
+in Catalyst. The standalone `abgen` server generates bundles on demand for
+HTTP reads. It has no asynchronous submission contract with Catalyst today.
+The proposed self-hosted backend must accept authenticated jobs, survive
+restarts and expose results for the same verification as Lambda. Keep automatic
+conversion disabled when no backend is configured.
+
+## Managed deployment
+
+DEV uses Lambda because local publishes arrive in bursts and Catalyst already
+supports asynchronous invocation. That lets the converter sit idle without
+paying for warm workers and preserves the queue's retry and verification rules.
 
 Build and test a Linux ARM64 image on changes to the service or its build workflow.
 Only successful builds on main supply an archive and checksum for a specific commit.
