@@ -997,11 +997,15 @@ const openReview = async (c: Context, x: Person, token: Token, s: StepTools) => 
   await x.page.getByTestId("shop-accept").or(x.page.getByTestId("shop-accept-confirm")).first().waitFor({ timeout: PAGE_MS });
 };
 const reviewSays = async (x: Person) => (await x.page.getByRole("dialog").first().innerText()).replace(/\s+/g, " ");
-/** Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has settled. */
+/**
+ * Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has
+ * settled. The Shop reads whether the buyer can pay while the form is open, and may put its notice in the form's place.
+ */
 const triesToAccept = async (x: Person, price: string, s: StepTools) => {
   const confirm = x.page.getByTestId("shop-accept-confirm");
   const amount = confirm.getByLabel("Enter the offer amount to confirm");
-  if (await amount.isVisible()) {
+  const blocked = await x.page.getByTestId("shop-accept-blocked").waitFor({ timeout: 5000 }).then(() => true, () => false);
+  if (!blocked && await amount.isVisible()) {
     await amount.fill(price);
     const accept = confirm.getByRole("button", { name: /^Accept offer$/, disabled: false });
     await accept.waitFor({ timeout: PAGE_MS });
