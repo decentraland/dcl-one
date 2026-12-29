@@ -1241,7 +1241,8 @@ fn template_zip_node_modules_is_not_unpacked() {
     assert!(!package.contains("planted.js"));
     assert_eq!(f.read(&format!("{host}/package.json")), package);
     assert!(!f.path().join(host).join("planted.js").exists());
-    assert!(!f.path().join("Node_Modules").exists());
+    // A case-insensitive volume also finds the vendored node_modules under this spelling.
+    assert!(!f.path().join("Node_Modules/planted").exists());
     assert_eq!(
         f.read("node_modules/.dcl-one-archive").len(),
         64,

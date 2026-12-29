@@ -943,6 +943,7 @@ fn main() {
     ux::set_json(cli.json);
     ux::set_ci(ux::ci_env());
     init_tracing(verbose);
+    tracing::trace!(json = cli.json, "starting scene CLI");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

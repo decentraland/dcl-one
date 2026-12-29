@@ -520,7 +520,9 @@ mod tests {
     /// A scene tree with a bundled chunk and its recorded manifest; the
     /// bundler is stood in for by a fixed input list.
     fn scene(tag: &str) -> Scene {
-        let tmp = Tmp::new(tag);
+        let mut tmp = Tmp::new(tag);
+        // The bundler resolves symlinks in the temporary directory.
+        tmp.0 = tmp.0.canonicalize().unwrap();
         tmp.write("scene.json", "{}");
         tmp.write(
             "tsconfig.json",
