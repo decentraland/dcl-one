@@ -44,7 +44,7 @@ pub const FAMILIES: &[(&str, &str, &str)] = &[
     (
         "data",
         "Data plane",
-        "Credits ledger, MANA price overrides, the EVM relay's allowlist",
+        "Credits ledger, MANA price overrides, marketplace assets, the EVM relay's allowlist",
     ),
     (
         "social",
@@ -419,6 +419,39 @@ fn data_cards(n: &mut usize) -> String {
                     Field("vs", "Currency", Input::Text("e.g. usd")),
                     Field("value", "Value", Input::Text("decimal")),
                     Field("note", "Note", Input::Text("optional")),
+                ],
+            )
+        }],
+        n,
+    ) + &card(
+        "Marketplace assets",
+        "Take one token, or an item with every copy of it, off the market: its open positions are not shown and the node does not help to buy it. Ownership, finished sales and history stay. An Estate is an asset of its own: flag it by its own token id, apart from its parcels (DATA_WRITES_ENABLED, audited).",
+        &[Form {
+            pre: true,
+            confirm: "Take this asset off the market?",
+            extras: &[
+                Extra(
+                    "Clear flag",
+                    "/admin/api/market/asset-flag-clear",
+                    "network,contract,kind,asset",
+                    "Put this asset back on the market?",
+                ),
+                Extra(
+                    "List flags",
+                    "/admin/api/market/asset-flag-list",
+                    "contract",
+                    "",
+                ),
+            ],
+            ..form(
+                "/admin/api/market/asset-flag-set",
+                "Set flag",
+                &[
+                    Field("network", "Network", Input::Select(&["matic", "ethereum"])),
+                    Field("contract", "Contract", Input::Text("0x\u{2026}")),
+                    Field("kind", "Kind", Input::Select(&["token", "item"])),
+                    Field("asset", "Token or item id", Input::Text("decimal")),
+                    REASON,
                 ],
             )
         }],

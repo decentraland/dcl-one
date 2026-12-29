@@ -155,12 +155,14 @@ impl LandMarketSnapshot {
 }
 
 /// What a read covered of Shop's LAND and Estate orders and names: the nft
-/// index's rewrite counts and the newest position of each (`None`: no
-/// row). Handed back to [`LandMarket::snapshot_since`] with the rows it
-/// came with; only Shop reads it.
+/// index's rewrite counts, the revision of Shop's flags on assets and the
+/// newest position of each (`None`: no row). Handed back to
+/// [`LandMarket::snapshot_since`] with the rows it came with; only Shop
+/// reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarketGeneration {
     pub rewrites: (i32, i32),
+    pub flags: i64,
     pub orders: Option<(i64, i32)>,
     pub data: Option<(i64, i32)>,
 }

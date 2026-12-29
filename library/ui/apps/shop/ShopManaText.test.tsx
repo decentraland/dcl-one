@@ -1,5 +1,7 @@
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
+import { CurrencyTips } from '../../components/CurrencyTip/CurrencyTip'
 import { ShopManaLine, ShopManaText } from './ShopManaText'
 
 const marks = (container: HTMLElement) => [...container.querySelectorAll('svg')].map((mark) => mark.getAttribute('data-network'))
@@ -21,6 +23,15 @@ describe('ShopManaText', () => {
   it('should show the amount alone once the sentence named MANA', () => {
     const { container } = render(<ShopManaText network="polygon" amount="120" unit="hidden" />)
     expect(container).toHaveTextContent(/^120$/)
+  })
+
+  it.each([
+    [undefined, ['MANA on Ethereum']],
+    [false, []]
+  ])('should name its network on hover, unless the line is about both (tip: %s)', async (tip, named) => {
+    const { container } = render(<CurrencyTips><ShopManaText network="ethereum" tip={tip} /></CurrencyTips>)
+    await userEvent.setup().hover(container.querySelector('svg')!)
+    expect(screen.queryAllByRole('tooltip').map((shown) => shown.textContent)).toEqual(named)
   })
 })
 

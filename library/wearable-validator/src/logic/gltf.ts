@@ -165,6 +165,26 @@ export function colliderNodes(doc: Document): Set<Node> {
   return colliders;
 }
 
+/** What the Explorer hides of an emote's file, by the name of a node or of a mesh primitive (`show_prop` in its avatar crate). */
+const HIDDEN_IN_EMOTES = /_reference|_basemesh$|^m_mask_/i;
+
+/** The mesh primitives of an emote's file that the Explorer draws beside the avatar, each with its node: those of its default scene, colliders too. */
+export function emotePropPrimitives(doc: Document): [Node, Primitive][] {
+  const hidden = new Set<Node>();
+  const drawn: [Node, Primitive][] = [];
+  walkDown(doc, (node, parent) => {
+    if (HIDDEN_IN_EMOTES.test(node.getName()) || (parent && hidden.has(parent))) hidden.add(node);
+    const mesh = node.getMesh();
+    if (!mesh || hidden.has(node)) return;
+    const primitives = mesh.listPrimitives();
+    primitives.forEach((primitive, i) => {
+      const name = primitives.length > 1 ? `${mesh.getName()}/Primitive${i}` : mesh.getName();
+      if (!HIDDEN_IN_EMOTES.test(name)) drawn.push([node, primitive]);
+    });
+  }, doc.getRoot().getDefaultScene()?.listChildren() ?? []);
+  return drawn;
+}
+
 /** Every node's world matrix, parents before children, instead of gltf-transform's per-node ancestor walk. */
 export function worldMatrices(doc: Document): Map<Node, number[]> {
   const worlds = new Map<Node, number[]>();
@@ -175,9 +195,10 @@ export function worldMatrices(doc: Document): Map<Node, number[]> {
   return worlds;
 }
 
-function walkDown(doc: Document, visit: (node: Node, parent: Node | null) => void): void {
+/** Visits every node of the file, or those under `roots`. */
+function walkDown(doc: Document, visit: (node: Node, parent: Node | null) => void, roots?: Node[]): void {
   const nodes = doc.getRoot().listNodes();
-  const pending: [Node, Node | null][] = nodes.filter((node) => !node.getParentNode()).map((node) => [node, null]);
+  const pending: [Node, Node | null][] = (roots ?? nodes.filter((node) => !node.getParentNode())).map((node) => [node, null]);
   const seen = new Set<Node>();
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
     const [node, parent] = entry;
@@ -186,7 +207,7 @@ function walkDown(doc: Document, visit: (node: Node, parent: Node | null) => voi
     visit(node, parent);
     for (const child of node.listChildren()) pending.push([child, node]);
   }
-  if (seen.size !== nodes.length) throw new Error("The model contains a cycle in its node hierarchy. Re-export it as GLB.");
+  if (!roots && seen.size !== nodes.length) throw new Error("The model contains a cycle in its node hierarchy. Re-export it as GLB.");
 }
 
 /** Column-major 4×4 identity. Read-only: copy before changing it. */

@@ -42,11 +42,12 @@ use super::wire::{
 };
 use super::{SharedState, calls, verify};
 use crate::evm::rpc::Reads;
+use crate::market::moderation;
 use crate::policy::{
     Authoritative, CartLine, MissingFact, Quote, Refusal, eligibility, partition, quote,
 };
 use crate::types::{
-    AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
+    AssetId, AssetKind, EvmAddress, ManaUsdRate, ManaWei, PaymentMethod, SaleKind, Session,
     SettlementGroupKey, TokenRef,
 };
 
@@ -247,16 +248,19 @@ pub(crate) fn approval_amount(amount: U256, usd_pegged: bool) -> U256 {
     }
 }
 
-/// The MANA execution block of a line the rule offers MANA for.
+/// The MANA execution block of a line the rule offers MANA for. `relayed`: whether the relay takes
+/// the sale ([`Authoritative::relayed`]); where it doesn't, the wallet pays the gas on any chain.
 async fn mana_execution(
     resolved: &Resolved,
     amount: ManaWei,
+    relayed: bool,
     wallet: Option<Address>,
     reader: Option<&Reader>,
     mut checks: Vec<Check>,
     fingerprint: Option<alloy_primitives::B256>,
 ) -> ManaExecution {
     let chain: &Chain = &resolved.chain;
+    let native_gas_required = chain.chain_id.native_gas_required() || !relayed;
     let caller = wallet.unwrap_or(Address::ZERO);
     let approve = approval_amount(amount.get(), crate::policy::priced_in_usd(&resolved.offer));
     let call = match &resolved.listing {
@@ -356,7 +360,7 @@ async fn mana_execution(
                     native: native.to_string(),
                     allowance: ManaWei::new(allowed),
                     mana_shortfall: ManaWei::new(amount.get().saturating_sub(mana)),
-                    native_shortfall: if chain.chain_id.native_gas_required() {
+                    native_shortfall: if native_gas_required {
                         fee.saturating_sub(native).to_string()
                     } else {
                         "0".to_string()
@@ -383,7 +387,7 @@ async fn mana_execution(
         venue: EvmAddress::new(venue),
         token: EvmAddress::new(chain.mana),
         amount,
-        native_gas_required: chain.chain_id.native_gas_required(),
+        native_gas_required,
         allowance,
         approval,
         call: call.map(|c| CallDto {
@@ -504,6 +508,21 @@ fn sold_tokens(resolved: &Resolved) -> Vec<crate::reported::Token> {
     tokens
 }
 
+/// Every asset a line's purchase moves, minted items included.
+fn sold_assets(resolved: &Resolved) -> Vec<AssetId> {
+    let mut assets = vec![resolved.asset];
+    if let Listing::Trade { trade, .. } = &resolved.listing {
+        assets.extend(
+            trade
+                .sent
+                .iter()
+                .chain(&trade.received)
+                .filter_map(|a| a.asset(resolved.chain.chain_id)),
+        );
+    }
+    assets
+}
+
 /// One line's offer, or why there is none.
 pub(super) async fn quote_line(
     state: &SharedState,
@@ -533,6 +552,18 @@ pub(super) async fn quote_line(
             message: refusal.to_string(),
             refusal: None,
             source,
+        });
+    }
+    if let Err(refusal) = moderation::refuse_on_pool(&state.pool, sold_assets(&resolved)).await {
+        return OfferAnswer::Error(LineError {
+            index,
+            error: match refusal {
+                moderation::Refusal::Flagged => "Forbidden",
+                moderation::Refusal::Unchecked(_) => "Service Unavailable",
+            },
+            message: refusal.to_string(),
+            refusal: None,
+            source: None,
         });
     }
     // Only a NAME's price and registration are read from the chain; any other
@@ -579,6 +610,7 @@ pub(super) async fn quote_line(
         Err(error) => return OfferAnswer::Error(error),
     };
     let rate = rates.for_line(&authoritative);
+    let authoritative = authoritative.with_relay_minimum(state.settings.relay_minimum, rate);
     let elig = eligibility(&authoritative);
     let mut quotes = Vec::new();
     let mut unavailable = Vec::new();
@@ -622,6 +654,7 @@ pub(super) async fn quote_line(
             mana_execution(
                 &resolved,
                 amount,
+                authoritative.relayed(),
                 wallet,
                 reader.as_ref(),
                 checks,
@@ -940,8 +973,16 @@ mod tests {
             settlement_key(&line, PaymentMethod::Mana, Some(&rate)).map(|k| k.call),
             Some(crate::types::SettlementCall::AcceptWithCoupon)
         );
-        let execution =
-            mana_execution(&resolved, discounted, Some(buyer), None, Vec::new(), None).await;
+        let execution = mana_execution(
+            &resolved,
+            discounted,
+            true,
+            Some(buyer),
+            None,
+            Vec::new(),
+            None,
+        )
+        .await;
         let data = execution.call.expect("the API's calldata").data;
         let bytes = alloy_primitives::hex::decode(data.trim_start_matches("0x")).unwrap();
         let call = crate::evm::abi::offchain::acceptWithCouponCall::abi_decode(&bytes)

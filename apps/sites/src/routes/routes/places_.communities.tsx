@@ -56,8 +56,9 @@ function CommunityDirectory() {
   usePageView({ name: TITLE });
   const [input, setInput] = useState("");
   const list = useCommunityDirectory(input);
-  const rows = list.data ?? [];
-  const status = list.isPending ? "Loading communities…" : rows.length === 1 ? "1 community" : rows.length ? `${rows.length} communities` : "";
+  const rows = list.data?.rows ?? [];
+  const total = list.data?.total ?? 0;
+  const status = list.isPending ? "Loading communities…" : total === 1 ? "1 community" : total ? `${total} communities` : "";
   return (
     <PlacesPage title="Communities" status={status}>
       <section className={styles.directory}>

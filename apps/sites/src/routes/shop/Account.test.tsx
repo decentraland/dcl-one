@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -18,6 +18,8 @@ const nfts = (seen: URLSearchParams[]): FakeRoute => ({
     return { body: { data: rows, total: rows.length === 3 ? 1472 : rows.length } };
   },
 });
+/** What `/v2/catalog` says of an item on Ethereum: `wei` is what its cheapest copy on sale costs, if one is. */
+const madeOnEthereum = (name: string, wei: string | null) => ({ id: `0xabc-${name}`, name, creator: BOOK.creator, contractAddress: "0xabc", itemId: "1", category: "wearable", rarity: "epic", network: "ETHEREUM", chainId: 1, thumbnail: "", price: "0", available: 0, isOnSale: false, minListingPrice: wei, minListingPriceCurrency: wei && "MANA" });
 const catalog: FakeRoute = { method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [], total: 0 } }) };
 
 describe("Account (upstream Marketplace AccountPage)", () => {
@@ -66,6 +68,62 @@ describe("Account (upstream Marketplace AccountPage)", () => {
     expect(screen.getByRole("heading", { name: "Originals" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Lands" })).toBeNull();
     expect(router.state.location.search).toBe("?assetType=item&section=wearables");
+  });
+
+  it("counts what it made on Ethereum as on sale by its copies, and offers only the order what isn't for sale has", async () => {
+    const seen: string[] = [];
+    const of = (path: RegExp, rows: (url: URL) => unknown[]): FakeRoute => ({ method: "GET", path, reply: ({ url }) => (seen.push(`${url.pathname.replace("/shop-api", "")} ${url.searchParams.get("isOnSale")} ${url.searchParams.get("sortBy")}`), { body: { data: rows(url), total: rows(url).length } }) });
+    mountShop({
+      path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyOnSale=true&sortBy=cheapest`,
+      who: "web3",
+      routes: [nfts([]), of(/^\/v3\/catalog\/items$/, () => []), of(/^\/v2\/catalog$/, (url) => (url.searchParams.get("isOnSale") === "true" ? [madeOnEthereum("Pumpkin", `60${"0".repeat(18)}`)] : [madeOnEthereum("Nobody", null)]))],
+    });
+    expect(within(await screen.findByTestId("card")).getByTestId("card-price")).toHaveTextContent("60");
+    expect(new Set(seen)).toEqual(new Set(["/v3/catalog/items true cheapest", "/v2/catalog true cheapest"]));
+    seen.length = 0;
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    expect(await screen.findByText("Nobody")).toBeInTheDocument();
+    expect(screen.queryByText("Pumpkin")).toBeNull();
+    expect(new Set(seen)).toEqual(new Set(["/v3/catalog/items false newest", "/v2/catalog false newest"]));
+    fireEvent.click(screen.getByRole("combobox", { name: /^Sort by/ }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
+  });
+
+  it.each([
+    ["isn't known to see resales yet, once it is", undefined, []],
+    ["doesn't see resales, and again once it does", false, ["/v3/catalog/items"]],
+  ])("reads what it made on sale for an account that %s", async (_, manaHeld, before) => {
+    const seen: string[] = [];
+    const of = (path: RegExp): FakeRoute => ({ method: "GET", path, reply: ({ url }) => (seen.push(url.pathname.replace("/shop-api", "")), { body: { data: [], total: 0 } }) });
+    const { setHost } = mountShop({ path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyOnSale=true`, who: "web2", manaHeld, routes: [nfts([]), of(/^\/v3\/catalog\/items$/), of(/^\/v2\/catalog$/)] });
+    await screen.findByTestId("creator-hero");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+    expect([...new Set(seen)]).toEqual(before);
+    setHost({ walletKind: "web3" });
+    await waitFor(() => expect(new Set(seen)).toEqual(new Set(["/v3/catalog/items", "/v2/catalog"])));
+  });
+
+  it("puts what isn't for sale in its one order, whatever a link says, and leaves what one holds in any", async () => {
+    const order = () => screen.getByRole("combobox", { name: /^Sort by/ });
+    mountShop({ path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyNotOnSale=true&sortBy=name`, who: "web3", routes: [nfts([]), catalog, { ...catalog, path: /^\/v2\/catalog$/ }] });
+    await screen.findByTestId("shop-empty");
+    expect(order()).toHaveTextContent("Newest");
+    fireEvent.click(screen.getByRole("tab", { name: "Collectibles" }));
+    await screen.findAllByTestId("shop-asset-tile");
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    fireEvent.click(order());
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Newest", "Name"]);
+  });
+
+  it("no longer says Not for Sale of what it made once reading that again fails", async () => {
+    let down = false;
+    const onEthereum: FakeRoute = { method: "GET", path: /^\/v2\/catalog$/, reply: () => (down ? { status: 503, body: { ok: false } } : { body: { data: [madeOnEthereum("Nobody", null)], total: 1 } }) };
+    const { client } = mountShop({ path: `/shop/accounts/${BOOK.creator}?assetType=item&section=wearables&onlyNotOnSale=true`, who: "web3", routes: [nfts([]), catalog, onEthereum] });
+    expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+    down = true;
+    await act(() => client.invalidateQueries({ queryKey: ["account-browse"] }));
+    await waitFor(() => expect(screen.queryByTestId("card-nfs")).toBeNull());
+    expect(screen.getByTestId("card")).toHaveTextContent("Nobody");
   });
 
   it("filters by a row, a rarity and the status, and clears them", async () => {

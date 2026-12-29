@@ -244,8 +244,8 @@ public module or item, and say whether the PR justifies it. An unexplained one i
 - A public item with no caller outside its crate is private. On its own this is P2.
 - No `test-support` or other test-only cargo features in this workspace: a test-only feature can
   change production types or paths under feature unification. Shared test setup goes in a
-  dev-only crate, as `pipeline_test` does. The root `AGENTS.md` rule asking for `test-support`
-  features does not apply here.
+  dev-only crate, as `pipeline_test` does. The `test-support` rule in `services/catalyst/AGENTS.md`
+  does not apply here.
 
 [Dependencies](contributing.md#dependencies)
 

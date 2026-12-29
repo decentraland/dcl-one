@@ -8,11 +8,11 @@ import { mainnet } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
-import { ERC20_ABI, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
+import { ERC20_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setShopRpc } from "../lib/rpc";
 import { createManaListing, onChainTrade, type Trade } from "../lib/trades";
-import { listingRemoval } from "./actions";
+import { listingRemoval, orderRemoval } from "./actions";
 import { createOfferSigner } from "./offerSigner";
 import { EthereumPurchaseStore } from "./purchase";
 import { createEthereumSender } from "./sender";
@@ -51,6 +51,8 @@ describe.skipIf(!FORK)("an email account's actions on the deployed contracts, on
     createEthereumSender({ buildChainId: () => 1, now, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 200))), lock, records, signer: async () => ({ address: account, signTransaction: (tx) => seller.signTransaction({ type: "eip1559", ...tx }) }), held: () => true }),
     createOfferSigner({ buildChainId: () => 1, held: () => true, sign: async (typed) => seller.signTypedData(typed as never) }),
   );
+  /** Signs the account's listings as a browser wallet would. */
+  const signs = { request: async ({ method, params }: { method: string; params?: unknown }) => (method === "eth_accounts" || method === "eth_requestAccounts" ? [seller.address] : seller.signTypedData(typeof (params as unknown[])[1] === "string" ? JSON.parse((params as string[])[1]!) : (params as never[])[1])) } as never;
   const store = (purchase: EthereumPurchase) =>
     new EthereumPurchaseStore(purchase, { chainId: 1, account, provider: () => wallet, records, lock, turn: pageTurn(), signedIn: () => true, now, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 200))) });
 
@@ -92,10 +94,10 @@ describe.skipIf(!FORK)("an email account's actions on the deployed contracts, on
   }, 600_000);
 
   it("should take a listing down, so that buying it fails", { timeout: 300_000 }, async () => {
-    // The account lists a parcel of its own, signed as a browser wallet would.
+    // The account lists a parcel of its own.
     const nft = { contractAddress: land, chainId: 1 as const, tokenId: parcels[0]!.toString() };
     const made = await createManaListing({
-      provider: { request: async ({ method, params }: { method: string; params?: unknown }) => (method === "eth_accounts" || method === "eth_requestAccounts" ? [seller.address] : seller.signTypedData(typeof (params as unknown[])[1] === "string" ? JSON.parse((params as string[])[1]!) : (params as never[])[1])) } as never,
+      provider: signs,
       review: REVIEW,
       nft,
       priceWei: 10n * M,
@@ -114,5 +116,104 @@ describe.skipIf(!FORK)("an email account's actions on the deployed contracts, on
     expect(await ownerOf(parcels[0]!)).toBe(account);
     // Nothing is left to take down.
     expect(await store(purchase).refresh()).toBe(true);
+  });
+
+  describe("and it is an older listing, an order of the older marketplace", () => {
+    const book = LEGACY_MARKETPLACE[1]!.address as Hex;
+    const ORDERS = parseAbi(["function createOrder(address,uint256,uint256,uint256)", "function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
+    const orderNow = async () => ((await chain.readContract({ address: book, abi: ORDERS, functionName: "orderByAssetId", args: [land, parcels[0]!] })) as readonly [Hex, ...unknown[]])[0];
+    const list = async (price: bigint) => {
+      expect((await send(seller.address, book, encodeFunctionData({ abi: ORDERS, functionName: "createOrder", args: [land, parcels[0]!, price, BigInt(expiresAtMs / 1000)] }))).ok).toBe(true);
+      return orderNow();
+    };
+    const buy = () => send(buyer.address, book, encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "executeOrder", args: [land, parcels[0]!, 10n * M] }));
+    const removal = (order: Hex): EthereumPurchase => ({ kind: "action", chainId: 1, action: orderRemoval({ marketplace: book, order }, { contractAddress: land, tokenId: parcels[0]!.toString() }, account), item: ITEM });
+
+    beforeAll(async () => {
+      if (!FORK) return;
+      expect((await send(seller.address, land, encodeFunctionData({ abi: LAND, functionName: "setApprovalForAll", args: [book, true] }))).ok).toBe(true);
+      expect((await send(buyer.address, mana, encodeFunctionData({ abi: ERC20_ABI, functionName: "approve", args: [book, 10n * M] }))).ok).toBe(true);
+    }, 300_000);
+
+    it("should take it down, so that buying it fails", { timeout: 300_000 }, async () => {
+      const order = await list(10n * M);
+      const s = store(removal(order));
+      await s.refresh();
+      expect(s.snapshot().review).toMatchObject({ price: 0n, approve: null, steps: ["unlist"] });
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot().done).toMatchObject({ kind: "unlisted" });
+      expect(s.snapshot().done?.another).toBeUndefined();
+      const sent = records.read(account).at(-1)!;
+      expect(sent.removed).toBe(order);
+      console.info(`remove an older listing: ${(await chain.getTransactionReceipt({ hash: sent.hash })).gasUsed} gas`);
+      expect(BigInt(await orderNow())).toBe(0n);
+      expect((await buy()).ok).toBe(false);
+      expect(await ownerOf(parcels[0]!)).toBe(account);
+      expect(await store(removal(order)).refresh()).toBe(true);
+    });
+
+    it("should have nothing to send for one that a newer one replaced, and take the newer one down", { timeout: 300_000 }, async () => {
+      const [first, second] = [await list(10n * M), await list(9n * M)];
+      expect(second).not.toBe(first);
+      const old = store(removal(first));
+      expect(await old.refresh()).toBe(true);
+      expect(old.snapshot()).toMatchObject({ done: { kind: "unlisted", steps: [] } });
+      const s = store(removal(second));
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(records.read(account).at(-1)!.removed).toBe(second);
+    });
+
+    it("should leave somebody else's where it is", { timeout: 300_000 }, async () => {
+      const order = await list(10n * M);
+      expect((await send(buyer.address, book, encodeFunctionData({ abi: LEGACY_MARKETPLACE_ABI, functionName: "cancelOrder", args: [land, parcels[0]!] }))).ok).toBe(false);
+      expect(await orderNow()).toBe(order);
+    });
+  });
+
+  describe("and it is a NAME's", () => {
+    const names = landNetwork(1).nameRegistrar as Hex;
+    const book = LEGACY_MARKETPLACE[1]!.address as Hex;
+    const NAMES = parseAbi(["function tokenByIndex(uint256) view returns (uint256)", "function ownerOf(uint256) view returns (address)", "function transferFrom(address,address,uint256)", "function setApprovalForAll(address,bool)"]);
+    const ORDERS = parseAbi(["function createOrder(address,uint256,uint256,uint256)", "function orderByAssetId(address,uint256) view returns (bytes32,address,address,uint256,uint256)"]);
+    const holder = async () => ((await chain.readContract({ address: names, abi: NAMES, functionName: "ownerOf", args: [name] })) as string).toLowerCase();
+    let name: bigint;
+
+    beforeAll(async () => {
+      if (!FORK) return;
+      // A NAME of mainnet, handed to the seller on the fork.
+      for (let i = 1000n, given = false; !given; i++) {
+        name = (await chain.readContract({ address: names, abi: NAMES, functionName: "tokenByIndex", args: [i] })) as bigint;
+        const owner = (await holder()) as Hex;
+        await test.setBalance({ address: owner, value: 10n ** 19n });
+        given = (await send(owner, names, encodeFunctionData({ abi: NAMES, functionName: "transferFrom", args: [owner, seller.address, name] }))).ok;
+      }
+      for (const by of [market, book]) expect((await send(seller.address, names, encodeFunctionData({ abi: NAMES, functionName: "setApprovalForAll", args: [by, true] }))).ok).toBe(true);
+    }, 300_000);
+
+    it("should take down one the account signed, so that buying it fails", { timeout: 300_000 }, async () => {
+      const nft = { contractAddress: names, chainId: 1 as const, tokenId: name.toString() };
+      const made = await createManaListing({ provider: signs, review: REVIEW, nft, priceWei: 10n * M, expiresAtMs });
+      const listing: Trade = { ...made, id: "name-listing", contract: market };
+      expect(await couldAccept(listing, buyer.address)).toBe("yes");
+      const s = store({ kind: "action", chainId: 1, action: listingRemoval(listing, nft, account)!, item: ITEM });
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot().done).toMatchObject({ kind: "unlisted" });
+      expect(await couldAccept(listing, buyer.address)).toBe(toFunctionSelector("UsingCancelledSignature()"));
+      expect(await holder()).toBe(account);
+    });
+
+    it("should take down an older one", { timeout: 300_000 }, async () => {
+      const orderNow = async () => ((await chain.readContract({ address: book, abi: ORDERS, functionName: "orderByAssetId", args: [names, name] })) as readonly [Hex, ...unknown[]])[0];
+      expect((await send(seller.address, book, encodeFunctionData({ abi: ORDERS, functionName: "createOrder", args: [names, name, 10n * M, BigInt(expiresAtMs / 1000)] }))).ok).toBe(true);
+      const order = await orderNow();
+      const s = store({ kind: "action", chainId: 1, action: orderRemoval({ marketplace: book, order }, { contractAddress: names, tokenId: name.toString() }, account), item: ITEM });
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(records.read(account).at(-1)!.removed).toBe(order);
+      expect(BigInt(await orderNow())).toBe(0n);
+      expect(await holder()).toBe(account);
+    });
   });
 });

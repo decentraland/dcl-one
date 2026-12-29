@@ -139,8 +139,8 @@ start or stop of the player through 0.5 m/s, a turn of its path, faster than 90�
 and an impulse, its horizontal velocity changing by >= 1 m/s over 0.1 s), smooth motion (no
 event, the player moving, |a| < 1 m/s² within 0.2 s each way of the playhead, no gap or hard reset
 by the first frame 0.075 s or more after, as far as Δv reads) and other moving frames (the player
-moving, in no event and not smooth: a curve, whose v²/r alone can pass 1 m/s², or a change of
-speed too slow for an impulse; as far as Δv reads, no gap or hard reset either). v_o is the
+moving, in no event and not smooth: a curve, whose v²/r alone can pass 1 m/s², a change of speed
+too slow for an impulse, or a jump's flight; as far as Δv reads, no gap or hard reset either). v_o is the
 ghost's velocity from the frame before; v_S the player's at the playhead; v_p the player's over the
 same time as v_o, up to the playhead.
 
@@ -161,11 +161,11 @@ same time as v_o, up to the playhead.
        drift, bar 0 at N0-N2.
   M7   the jumps above: lag, the largest size <= 1 ghost frame (the median frame time); dip <= 1 cm;
        g ratio within 0.92..1.30; and the rig's `peak_cm`.
-  M8   over steady frames: backward, runs of >= 2 frames with v_o along the player's direction below
-       -0.2 m/s while it moves; freeze, runs of >= 0.1 s with |v_o| < 0.1 m/s while |v_S| >= 1 m/s;
+  M8   over steady frames: backward, runs of >= 2 frames with v_o along v_p below -0.2 m/s while
+       |v_p| >= 0.5 m/s; freeze, runs of >= 0.1 s with |v_o| < 0.1 m/s while |v_S| >= 1 m/s;
        ghost_move and rest drift of the stops; the ghost's steps over 2 m that neither a received teleport
-       nor the player's explains, which the other metrics leave out. Bar: 0 at N0-N2 (rest drift <= 0.5 cm,
-       1 px at 5 m).
+       nor the player's explains (over 1 m once the player's own motion over the frame is taken off), which
+       the other metrics leave out. Bar: 0 at N0-N2 (rest drift <= 0.5 cm, 1 px at 5 m).
   M9   heading: the share of steady frames with |v_o| and |v_p| above 1 m/s whose directions are more
        than 45° apart, bar 0 at N0-N1; the facing's turns not made, bar 0; turn_over (yaw
        overshoot) <= 5° and turn lag (yaw lag) <= 30 ms of the facing's turns; E⊥, the ghost's
@@ -552,11 +552,12 @@ def analyze(rec, ctx=None):
     m["e_p95"] = q(hnorm(go - src.at(tau))[use] * 100, 95)
     m |= reference(rec)
     if ctx is not None:
-        # the ghost's steps over 2 m that neither a received teleport nor the player's own explains, less the
-        # player's own movement over the frame's duration, which a long frame makes large; a playhead skip still counts
+        # the ghost's steps over 2 m that neither a received teleport nor the player's own explains: what is left
+        # once the player's own movement over the frame's duration (which a long frame makes large) is taken off
+        # is over 1 m, so a playhead skip that draws a step just over 2 m still counts
         own = src.at(tau[1:]) - src.at(tau[1:] - np.diff(gt))
         off = np.linalg.norm(np.diff(go, axis=0) - own, axis=1)
-        unexplained = [(a, b) for a, b in ghost_jumps if off[np.searchsorted(gt, a)] > TP_STEP
+        unexplained = [(a, b) for a, b in ghost_jumps if off[np.searchsorted(gt, a)] > TP_STEP / 2
                        and not src_masked(np.interp([a, b], gt, tau)).any()]
         ctx.update(src=src, obs=obs, tau=tau, use=use, masked=masked, src_masked=src_masked, fit=fit,
                    ghost_jumps=unexplained)
@@ -1080,17 +1081,18 @@ def perception_values(rec, ctx, F, ev, sel, mode):
     m["m7_peak_cm"] = peak_cm(rec, ctx, sel)
     m["m7_frame_ms"] = float(np.median(np.diff(gt))) * 1000
     # M8
-    vo, have = F["vo"], F["have_vo"] & F["steady"] & sel
-    along = vo[:, 0] * F["tangent"][:, 0] + vo[:, 2] * F["tangent"][:, 2]
-    back = have & (F["sp_s"] >= MOVING) & (along < -BACKWARD)
+    # backward against the player's velocity over the ghost's frame (v_p), not at the playhead, which turns before
+    # the playhead reaches a reversal
+    vo, vp, have = F["vo"], F["vp"], F["have_vo"] & F["steady"] & sel
+    along = (vo[:, 0] * vp[:, 0] + vo[:, 2] * vp[:, 2]) / np.maximum(hnorm(vp), 1e-9)
+    back = have & (hnorm(vp) >= MOVING) & (along < -BACKWARD)
     m["m8_backward"] = sum(1 for a, b in runs(back) if b - a >= 2)
     still = have & (F["sp_s"] >= FREEZE_SRC) & (hnorm(vo) < FREEZE_OBS)
     m["m8_freeze"] = sum(1 for a, b in runs(still) if gt[b - 1] - gt[a - 1] >= FREEZE_MIN - 1e-9)
     m["m8_ghost_move"] = sum(r["ghost_move"] for r in st if math.isfinite(r["ghost_move"]))
     m["m8_rest_drift_cm"] = _most(st, "rest_drift_cm")
-    m["m8_ghost_jumps"] = sum(1 for _, b in ctx.get("ghost_jumps", ()) if sel[np.searchsorted(gt, b)])
+    m["m8_ghost_jumps"] = sum(1 for _, b in ctx["ghost_jumps"] if sel[np.searchsorted(gt, b)])
     # M9
-    vp = F["vp"]
     both = have & (hnorm(vo) > HEADING_SPEED) & (hnorm(vp) > HEADING_SPEED)
     off = (course_deg(vo[both]) - course_deg(vp[both]) + 180) % 360 - 180
     m["m9_heading_pct"] = 100.0 * float((np.abs(off) > HEADING_OFF).mean()) if both.any() else NAN

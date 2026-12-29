@@ -22,18 +22,6 @@
   flex-direction: column;
   gap: 24px;
 }
-.shop-page__error {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--dcl-feedback-error);
-}
-.shop-page__error p {
-  margin: 0;
-  flex: 1;
-}
 .shop-crumbs {
   display: flex;
   flex-wrap: wrap;

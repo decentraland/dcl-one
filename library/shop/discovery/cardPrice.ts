@@ -14,6 +14,7 @@ import { parseManaWei, type ManaWei } from "../model/money";
 import type { Reason, Session } from "../model/settlement";
 import { ruleFor } from "../payment/rule";
 import type { CatalogItem } from "./lib/catalogItem";
+import { isEthereumItem } from "./lib/pricing";
 
 export type CardPrice =
   /** Eligible primary: credits are the price; a web3 wallet also sees the exact MANA when the row has one. */
@@ -72,6 +73,8 @@ export function isSoldOutPrimary(item: Pick<CatalogItem, "tokenId" | "listingTyp
 }
 
 export function cardPrice(item: CatalogItem, session: Session): CardPrice {
+  // Nothing sells an item new on Ethereum, whatever its row says: its page and the cart don't either.
+  if (isEthereumItem(item)) return { kind: "notForSale" };
   const listed = item.onSale !== false && (item.priceCredits > 0 || !!item.manaWei || !!item.tradeId || item.acquisition === "store");
   const primary = !item.tokenId && item.listingType !== "secondary";
   if (isSoldOutPrimary(item)) return { kind: "soldOut" };

@@ -799,6 +799,26 @@ class SelfReplicaTableTest(unittest.TestCase):
                         self.assertLess(got['m4_max'], 0.05)
                         self.assertEqual(got['m9_heading_pct'], 0.0)
 
+    def test_m8_no_backward_of_a_perfect_ghost_drawn_faster_than_the_source_records(self):
+        # a live pair: the source records at 60 frames a second, the observer draws its path at 240. The player's
+        # velocity centred on the playhead turns half a source frame before the reversal, two observer frames
+        # while the ghost still rightly runs the old way; the player's over the ghost's frame (v_p) does not
+        def at(t):
+            return 1.5 * min(t, 3.0) - 8.0 * max(t - 3.0, 0.0), 0.0, 0.0, -90.0, True
+
+        def recorded(tau, v):
+            k = math.floor(tau * 60 + 1e-9)
+            a, b = at(k / 60), at((k + 1) / 60)
+            return (a[0] + (b[0] - a[0]) * (tau * 60 - k), *v[1:])
+        for part in [i / 10 for i in range(10)]:
+            with self.subTest(part=part):
+                path, a, b = self.dir / 'custom__fast.jsonl', self.dir / 'a.jsonl', self.dir / 'b.jsonl'
+                write_perfect(path, at, 5.0, fps=240, delay=0.2 + part / 60, ghost=recorded)
+                srt.split_live(str(path), str(a), str(b))
+                write_jsonl(a, [d for d in read_jsonl(a) if d['type'] != 'frame' or d['i'] % 4 == 0])
+                got = srt.measure(live=(str(a), str(b)), with_perception=True)[0].perception['-']
+                self.assertEqual(got['m8_backward'], 0)
+
     def test_m4_sees_a_playhead_faster_than_the_clock(self):
         # catching up 200 ms at rate 1.1: 0.4 m/s over the player's 4 m/s
         got = self.perceive(at=run_along_x, until=8.0, delay=0.4,
@@ -996,7 +1016,8 @@ class SelfReplicaTableTest(unittest.TestCase):
         # a perfect ghost of a run at 8 m/s whose playhead skips 0.3 s at once: a 2.4 m step on one frame
         def skip(by):
             return lambda t: t - 0.2 + (by if t >= 3.0 else 0.0)
-        for by, jumps in ((0.2, 0), (0.3, 1), (-0.4, 1)):
+        # at 0.25 s the step drawn is 2.13 m, 2.0 m of it the skip: the player's own frame does not explain it
+        for by, jumps in ((0.2, 0), (0.25, 1), (0.3, 1), (-0.4, 1)):
             with self.subTest(by=by):
                 got = self.perceive(at=lambda t: run_along_x(t, speed=8.0), until=8.0, tau_of=skip(by))['-']
                 self.assertEqual(got['m8_ghost_jumps'], jumps)

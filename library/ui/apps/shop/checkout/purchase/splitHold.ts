@@ -253,17 +253,27 @@ export async function settleSplitHold(
     return null;
   }
   if (credit?.status === "EXPIRED") {
-    // The node lists a credit EXPIRED only once the chain, as far as it has read it, is past its expiry. This browser proves
-    // that expiry itself too, by the chain's finalized block time (creditExpiredOnChain; the local clock only says when to
-    // ask): with no expiry known, no chain time, or a read that fails or runs late, there is no answer. The grace counts
-    // only from the first sighting with that proof (`expiryProvenSince`), noted once it holds; a sighting noted before the
-    // proof was asked counts for nothing.
-    const finalizedTime = deps.finalizedTime ?? readerFinalizedTime(deps.reader);
-    if (!(await creditExpiredOnChain(hold.creditExpiresAt, hold.chainId ?? sale.chainId, finalizedTime, now))) return null;
-    const seen = expiryProvenSince(hold);
-    return seen !== null && now >= seen && now - seen >= SPLIT_EXPIRY_CONFIRM_MS ? { kind: "released" } : { kind: "expiring" };
+    const over = await expiredCredit({ ...hold, chainId: hold.chainId ?? sale.chainId }, deps.finalizedTime ?? readerFinalizedTime(deps.reader), now);
+    return over && { kind: over };
   }
   return null;
+}
+
+/** A credit's expiry, its chain, and when that expiry was first seen proven (`SplitHold`). */
+type CreditExpiry = Pick<SplitHold, "creditExpiresAt" | "chainId" | "expiryProvenAt">;
+
+/**
+ * What becomes of a credit the node reports EXPIRED, for a split's hold and for a cart's Credits group.
+ * The node lists a credit EXPIRED only once the chain, as far as it has read it, is past its expiry. This browser proves
+ * that expiry itself too, by the chain's finalized block time (creditExpiredOnChain; the local clock only says when to
+ * ask): with no expiry known, no chain time, or a read that fails or runs late, there is no answer (null). The grace counts
+ * only from the first sighting with that proof (`expiryProvenSince`), noted once it holds; a sighting noted before the
+ * proof was asked counts for nothing.
+ */
+export async function expiredCredit(credit: CreditExpiry, finalizedTime: (chainId: number) => Promise<number>, now: number = Date.now()): Promise<"released" | "expiring" | null> {
+  if (!(await creditExpiredOnChain(credit.creditExpiresAt, credit.chainId, finalizedTime, now))) return null;
+  const seen = expiryProvenSince(credit);
+  return seen !== null && now >= seen && now - seen >= SPLIT_EXPIRY_CONFIRM_MS ? "released" : "expiring";
 }
 
 /**
@@ -271,7 +281,7 @@ export async function settleSplitHold(
  * sighting the grace may count from. `expiredSeenAt`, noted before that proof was asked, is none; so is one made before
  * the expiry (or with no expiry known). The next proven sighting takes its place.
  */
-function expiryProvenSince(hold: SplitHold): number | null {
+export function expiryProvenSince(hold: CreditExpiry): number | null {
   const seen = hold.expiryProvenAt ?? null;
   return seen !== null && hold.creditExpiresAt !== null && seen >= hold.creditExpiresAt * 1000 ? seen : null;
 }
