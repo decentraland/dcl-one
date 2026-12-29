@@ -14,8 +14,9 @@
 //    to send). From then on the group is only watched; its credits are released only when nothing was
 //    handed off, or its transaction mined and reverted. A relay that gave no usable answer, or a hash
 //    with no receipt yet, leaves the group pending with its reservation kept.
-//  - A MANA group whose relayed payment got no answer sends that same payment again when the buyer checks
-//    again, never another one, until the chain or the relay says how it ended (./unanswered).
+//  - A MANA group whose relayed payment got no answer, or whose transaction has no receipt, sends that same
+//    payment again when the buyer checks again, never another one, until the chain or the relay says how it
+//    ended (./unanswered).
 
 import type { Hex } from "viem";
 
@@ -45,12 +46,12 @@ import { checkoutLineFor, purchaseTargetFor, toUnits, tradeManaPrice, type Resol
 import { buyManyWithCredits, CallNotKeptError, groupPurchases, type AnyPurchase, type BuiltUseCredits } from "./credits";
 import { buyManyGasless, isSettlementPending, waitForSettlement } from "./gasless";
 import { acceptPayingMana, manaSpenderFor, mintPayingMana, purchaseFor, SaleCancelledError, splitTerms, type MintToBuy } from "./mana";
-import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
+import { assertReviewLive, NO_REVIEW, ReviewEndedError } from "@shop/model/review";
 import type { RailContext } from "./rail";
-import { findCreditRecords } from "./splitHold";
+import { expiredCredit, expiryProvenSince, findCreditRecords } from "./splitHold";
 import { createSpendGuard, type SpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending, isMetaTxReverted } from "./tx-confirm";
-import { coversEverySend, mayHaveTwoTransactions, readEnding, RESEND_MS, sentAgain, signedPayment, takePaymentLock, UNANSWERED_ELSEWHERE, type UnansweredPayment } from "./unanswered";
+import { coversEverySend, inAnotherTransaction, mayHaveTwoTransactions, readEnding, RESEND_MS, sentAgain, signedPayment, takePaymentLock, UNANSWERED_ELSEWHERE, type UnansweredPayment } from "./unanswered";
 
 /**
  * One approval a group needs before its sale. `direct`: off the relay's chain, where the buyer's wallet grants exactly
@@ -104,8 +105,9 @@ export type CheckoutDeps = {
   guard?: SpendGuard;
   /**
    * The chain's word on a relayed MANA payment. With it, a MANA group keeps the payment it signed before sending it, one
-   * page of the browser pays in MANA at a time, and a group whose answer was lost is followed by `watchGroup` to its end.
-   * Absent, nothing is kept: a caller with a record of its own (the in-world shell).
+   * page of the browser pays in MANA at a time, and a group whose answer was lost, or whose transaction has no receipt, is
+   * followed by `watchGroup` to its end, by its credit's record for a Credits group. Absent, nothing is kept or read: a
+   * caller with a record of its own (the in-world shell).
    */
   manaEvidence?: ManaEvidence;
   /** Whether another checkout of this browser holds an unanswered payment for one of the lines: then the group is refused. */
@@ -499,13 +501,14 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const auth = asked.auth;
   const creditId = auth.credit.id;
+  const authorized: GroupEvent = { type: "authorized", creditIds: [creditId], expiresAt: Math.floor(Number(auth.credit.expiresAt)) };
   // The caller keeps the credit before anything else is done with it: unkept, it is released and nothing is signed.
   if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: await release(deps, [creditId]) };
   }
-  dispatchSafe(store, keyId, { type: "authorized", creditIds: [creditId] });
+  dispatchSafe(store, keyId, authorized);
   // From here the credit may be spent or given back, and the node would still answer its id with it.
   request?.forget();
   const credit = { ...auth.credit };
@@ -604,7 +607,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
           guard.submitFinished(creditId);
           dispatchSafe(store, keyId, { type: "failed", failure: { kind: "rejected", message: "The relay refused this purchase." } });
           dispatchSafe(store, keyId, { type: "authorize" });
-          dispatchSafe(store, keyId, { type: "authorized", creditIds: [creditId] });
+          dispatchSafe(store, keyId, authorized);
         }
       }
     }
@@ -714,7 +717,8 @@ function spendersOf(lines: ResolvedLine[]): Spender[] {
  */
 function keepPayment(store: CartStore, keyId: string, payment: SignedPayment | null): void {
   dispatchSafe(store, keyId, { type: "signed", payment });
-  if (progressOf(store, keyId)?.payment?.data !== payment?.data || !store.checkoutKept()) throw new CallNotKeptError();
+  const kept = progressOf(store, keyId)?.payment;
+  if (kept?.data !== payment?.data || kept?.unansweredAt !== payment?.unansweredAt || !store.checkoutKept()) throw new CallNotKeptError();
 }
 
 const PAYING_ELSEWHERE = "Another tab is paying in MANA from this account. Nothing was charged here. When that tab finishes, check your cart before you pay again.";
@@ -899,16 +903,19 @@ const REPLACED = "This payment can't go through any more: another transaction fr
 const LISTING_ENDED = "The listing ended before this payment went through. Nothing was bought and no MANA was spent.";
 
 /**
- * A MANA group with no answer to its payment: how the chain says it ended, or the same payment sent again, only on the
- * buyer's own confirmation (`ctx.review`) and by one page at a time. A group with no payment kept stays pending.
+ * A MANA group with no answer to its payment, or no receipt for its transaction: how the chain says it ended, or the same
+ * payment sent again, only on the buyer's own confirmation (`ctx.review`), once for each, and by one page at a time. A
+ * group with no payment kept stays pending.
  */
 async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evidence: ManaEvidence): Promise<GroupResult> {
   const { ctx, store } = deps;
-  const { keyId } = progress;
-  const unknown: GroupResult = { status: "pending", txHash: null };
+  const { keyId, txHash } = progress;
+  const unknown: GroupResult = { status: "pending", txHash };
   const p = signedPayment(progress, ctx.buyer);
   if (!p) return unknown;
-  const failed = (failure: GroupFailure): GroupResult => {
+  const failed = ({ message }: GroupFailure): GroupResult => {
+    // A group with a transaction ends only as reverted, one without only as rejected.
+    const failure: GroupFailure = { kind: progressOf(store, keyId)?.txHash ? "reverted" : "rejected", message };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   };
@@ -932,30 +939,31 @@ async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evi
     const taken = movedOn(store, progress);
     if (taken) return taken;
     const now = progressOf(store, keyId);
-    if (!now?.txHash) {
-      const sent = await resend(deps, keyId, p, now?.payment ?? p.payment);
+    if (now?.txHash === txHash) {
+      const sent = await resend(deps, keyId, p, now?.payment ?? p.payment, txHash);
       const ended = movedOn(store, progress);
       if (ended) return ended;
       if ("failure" in sent) return failed(sent.failure);
       if (!("txHash" in sent)) return { ...unknown, ...sent };
       dispatchSafe(store, keyId, { type: "hash", txHash: sent.txHash });
-      dispatchSafe(store, keyId, { type: "observed" });
+      if (progressOf(store, keyId)?.status === "submitted") dispatchSafe(store, keyId, { type: "observed" });
     }
   } finally {
     lock.release();
   }
   const followed = progressOf(store, keyId);
-  return followed?.txHash ? watchGroup(deps, followed) : unknown;
+  // Sent once for this confirmation: from here it is only watched.
+  return followed?.txHash ? watchGroup({ ...deps, ctx: { ...ctx, review: NO_REVIEW } }, followed) : unknown;
 }
 
 /**
- * How a MANA group ended whose transaction reverted, or has no receipt, when its payment may also have gone out in an
- * earlier one: that one may be the purchase, so only the nonce's own evidence ends it. Null when it went out in one.
+ * How a MANA group ended whose transaction `reverted`, when its payment may also have gone out in another one: that one may
+ * be the purchase, so only the nonce's own evidence ends it. Null when it went out in one.
  */
-async function endingOfEither({ ctx, store, manaEvidence }: CheckoutDeps, progress: GroupProgress): Promise<GroupResult | null> {
+async function endingOfEither({ ctx, store, manaEvidence }: CheckoutDeps, progress: GroupProgress, reverted: string | null): Promise<GroupResult | null> {
   const p = manaEvidence ? signedPayment(progress, ctx.buyer) : null;
   if (!p || !manaEvidence) return null;
-  if (!mayHaveTwoTransactions(p.payment)) {
+  if (progress.txHash === reverted && !mayHaveTwoTransactions(p.payment)) {
     if (!sentAgain(p.payment)) return null;
     // The buyer's clock may have been set back between the sends: only a nonce still unused bears it out.
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
@@ -975,20 +983,57 @@ async function endingOfEither({ ctx, store, manaEvidence }: CheckoutDeps, progre
   return { status: "failed", failure, released: [] };
 }
 
-/** Sends the kept payment again: its transaction, a refusal that ends it, or neither while its outcome stays unknown. */
-async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment): Promise<{ txHash: Hex } | { failure: GroupFailure } | { wait?: string }> {
+/**
+ * Ends a group whose transaction reverted. One kept MANA payment may be going out again from another page, or have gone,
+ * in another transaction: the revert ends it only under the lock, by what storage holds, not this page's copy.
+ */
+async function endReverted(deps: CheckoutDeps, progress: GroupProgress): Promise<GroupResult> {
   const { ctx, store } = deps;
+  const { keyId, txHash } = progress;
+  const known = await endingOfEither(deps, progress, txHash);
+  if (known) return known;
+  const lock = deps.manaEvidence && progress.payment ? await takePaymentLock(ctx) : null;
+  if (lock?.kind === "busy") return { status: "pending", txHash };
   try {
-    keepPayment(store, keyId, { ...kept, unansweredAt: Date.now() });
+    if (lock) store.takeStored();
+    const taken = movedOn(store, progress);
+    if (taken) return taken;
+    const either = await endingOfEither(deps, progressOf(store, keyId) ?? progress, txHash);
+    if (either) return either;
+    const moved = movedOn(store, progress);
+    if (moved) return moved;
+    const failure: GroupFailure = { kind: "reverted", message: "The transaction failed on-chain. Nothing was bought." };
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    const released = progress.key.method === "credits" ? await release(deps, progress.creditIds) : [];
+    return { status: "failed", failure, released };
+  } finally {
+    if (lock?.kind === "held") lock.release();
+  }
+}
+
+/**
+ * Sends the kept payment again: its transaction, a refusal that ends it, or neither while its outcome stays unknown.
+ * `held`: the transaction the relay sent it in before, when it answered one. Then its answer is news only when it names
+ * another one, and a refusal says nothing of the one sent.
+ */
+async function resend(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment, held: string | null): Promise<{ txHash: Hex } | { failure: GroupFailure } | { wait?: string }> {
+  const { ctx, store } = deps;
+  const again = { ...kept, unansweredAt: Date.now() };
+  try {
+    keepPayment(store, keyId, again);
     const relayed = relaySignedMetaTransaction({ from: ctx.buyer, to: kept.to, data: kept.data as Hex, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, review: ctx.review });
-    return { txHash: await deadline(relayed, RESEND_MS, "The relay") };
+    const txHash = await deadline(relayed, RESEND_MS, "The relay");
+    if (held === null) return { txHash };
+    const same = txHash.toLowerCase() === held.toLowerCase();
+    dispatchSafe(store, keyId, { type: "signed", payment: same ? kept : inAnotherTransaction(again) });
+    return same ? {} : { txHash };
   } catch (e) {
     const wait = relayWaitText(e);
     if (!isGaslessUnavailable(e) || e.reason !== "relayer-rejected") return { wait };
     // Refused: this request got its answer, so the last one without one is the one before.
     dispatchSafe(store, keyId, { type: "signed", payment: kept });
     // A rate limit, the page's own wait included, says nothing of what was sent before.
-    if (wait !== undefined || !coversEverySend(kept, Date.now())) return { wait };
+    if (held !== null || wait !== undefined || !coversEverySend(kept, Date.now())) return { wait };
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
     return nonce?.toString() === kept.nonce ? { failure: { ...failureFor(e), kind: "rejected" } } : { wait };
   }
@@ -1066,9 +1111,9 @@ function directFloorScope(key: Partial<GroupProgress["key"]>, chainId: number, c
 
 /**
  * Follow a group that may have been broadcast. With a hash: its receipt (a late receipt confirms it).
- * Without one (the relay gave no usable answer): the credit's own record, since the server reconciles
- * the chain's CreditUsed events; a MANA group's kept payment, read from the chain and sent again when `ctx.review`
- * is live (`followUnanswered`). One that kept none stays pending, honestly unknown.
+ * Without one (the relay gave no usable answer), or with a hash that has no receipt: the credit's own record, since the
+ * server reconciles the chain's CreditUsed events (`followCredit`); a MANA group's kept payment, read from the chain and
+ * sent again when `ctx.review` is live (`followUnanswered`). One that kept none stays pending, honestly unknown.
  * A MANA sale off the relay's chain seen confirmed here raises its approval's floor to its receipt's block, as its own
  * wait would have (`raiseDirectFloorLocked`), for the buyer and scope it was sent with: a node behind it would answer the
  * allowance it spent. That bookkeeping never touches the outcome: the sale is confirmed whatever it meets. A group restored
@@ -1088,17 +1133,10 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
     try {
       block = (await waitForSettlement(ctx.reader, chainId, progress.txHash, ctx.wait)).blockNumber;
     } catch (e) {
-      const reverted = isRevertedTxError(e);
-      const either = await endingOfEither(deps, progress);
-      if (either) return either;
-      if (reverted) {
-        const moved = movedOn(store, progress);
-        if (moved) return moved;
-        const failure: GroupFailure = { kind: "reverted", message: "The transaction failed on-chain. Nothing was bought." };
-        dispatchSafe(store, progress.keyId, { type: "failed", failure });
-        const released = key.method === "credits" ? await release(deps, progress.creditIds) : [];
-        return { status: "failed", failure, released };
-      }
+      if (isRevertedTxError(e)) return endReverted(deps, progress);
+      if (key.method === "mana" && deps.manaEvidence) return followUnanswered(deps, progress, deps.manaEvidence);
+      // Without the chain's evidence the caller keeps a record of its own, and reads the credit's itself.
+      if (key.method === "credits" && deps.manaEvidence) return followCredit(deps, progress);
       return { status: "pending", txHash: progress.txHash };
     }
     if (direct) await raiseDirectFloorLocked(direct.auth, direct.buyer, block, direct.locks);
@@ -1107,13 +1145,25 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
     dispatchSafe(store, progress.keyId, { type: "confirmed", txHash: progress.txHash });
     return { status: "confirmed", txHash: progress.txHash };
   }
+  const restored: Partial<GroupProgress["key"]> | undefined = progress.key;
+  if (restored?.method === "mana" && deps.manaEvidence) return followUnanswered(deps, progress, deps.manaEvidence);
+  return followCredit(deps, progress);
+}
+
+/**
+ * A Credits group with no hash, or no receipt for it, by the node's record of its credit: spent, it was bought. Expired
+ * unspent, it was not: at once with no hash, and with one only past `creditStillHeld`, since that transaction may still land.
+ */
+async function followCredit(deps: CheckoutDeps, progress: GroupProgress): Promise<GroupResult> {
+  const { ctx, store } = deps;
+  const { txHash } = progress;
+  const waiting: GroupResult = { status: "pending", txHash };
   // A restored record is stored data: with no key, or Credits IDs that aren't a list of IDs, nothing names what to look
   // for, so it stays pending with nothing read or changed.
   const restored: Partial<GroupProgress["key"]> | undefined = progress.key;
-  if (restored?.method === "mana" && deps.manaEvidence) return followUnanswered(deps, progress, deps.manaEvidence);
   const ids: unknown = progress.creditIds;
   const creditIds = Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && id.length > 0) ? (ids as string[]) : null;
-  if (!restored || restored.method !== "credits" || !creditIds) return { status: "pending", txHash: null };
+  if (!restored || restored.method !== "credits" || !creditIds) return waiting;
   try {
     const found = await findCreditRecords(ctx.buyer, creditIds, ctx.client);
     const moved = movedOn(store, progress);
@@ -1125,18 +1175,38 @@ export async function watchGroup(deps: CheckoutDeps, progress: GroupProgress): P
       dispatchSafe(store, progress.keyId, { type: "confirmed", ...(settled.txHash ? { txHash: settled.txHash } : {}) });
       return { status: "confirmed", txHash: settled.txHash };
     }
-    const expired = records.every((lines) => lines.length > 0 && lines.every((p) => p.status === "EXPIRED" && !p.submittedTxHash));
-    if (expired && progress.status === "submitted") {
+    const expired = records.every((lines) => lines.length > 0 && lines.every((p) => p.status === "EXPIRED" && (txHash !== null || !p.submittedTxHash)));
+    if (expired && (txHash !== null || progress.status === "submitted")) {
+      const held = txHash !== null ? await creditStillHeld(deps, progress) : null;
+      if (held) return held;
       // Expired with no consumption indexed past its expiry: the signed purchase can no longer land.
-      // That is not proof it was never sent, only that it was never spent.
-      const failure: GroupFailure = { kind: "rejected", message: "This part of your purchase expired before it was spent on chain. Nothing was bought, and its Credits were returned." };
+      // That is not proof it was never sent, only that it was never spent. A group with a hash ends only as reverted.
+      const failure: GroupFailure = { kind: txHash !== null ? "reverted" : "rejected", message: "This part of your purchase expired before it was spent on chain. Nothing was bought, and its Credits were returned." };
       dispatchSafe(store, progress.keyId, { type: "failed", failure });
       return { status: "failed", failure, released: [] };
     }
   } catch {
     // A history that can't be read, or not to its end, is not an answer.
   }
-  return { status: "pending", txHash: null };
+  return waiting;
+}
+
+/**
+ * Why a group whose credit the node reports EXPIRED can't end yet, its transaction sent and without a receipt: null once the
+ * chain proves the credit's own expiry, and has for the whole grace (`expiredCredit`). The first check that sees the proof
+ * notes it on the group. One stored with no expiry stays pending. What another page made of the group meanwhile stands.
+ */
+async function creditStillHeld({ store, manaEvidence }: CheckoutDeps, progress: GroupProgress): Promise<GroupResult | null> {
+  if (!manaEvidence) return { status: "pending", txHash: progress.txHash };
+  const credit = ({ creditExpiresAt, creditOverAt, key }: GroupProgress) => ({ creditExpiresAt: creditExpiresAt ?? null, chainId: key.chainId, expiryProvenAt: creditOverAt ?? null });
+  const over = await expiredCredit(credit(progressOf(store, progress.keyId) ?? progress), (chainId) => manaEvidence.finalizedTime(chainId));
+  store.syncCheckout();
+  const moved = movedOn(store, progress);
+  if (moved || over === "released") return moved;
+  const now = progressOf(store, progress.keyId);
+  // A checkout storage no longer holds was ended by another page: it isn't written back.
+  if (over === "expiring" && now && expiryProvenSince(credit(now)) === null && store.checkoutKept()) dispatchSafe(store, progress.keyId, { type: "creditOver" });
+  return { status: "pending", txHash: progress.txHash };
 }
 
 /**
