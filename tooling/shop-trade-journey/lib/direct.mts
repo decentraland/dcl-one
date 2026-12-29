@@ -151,7 +151,7 @@ const OLD = parseAbi([
   "function placeBid(address token, uint256 tokenId, uint256 price, uint256 duration)",
   "function cancelBid(address token, uint256 tokenId)",
   "function bidCounterByToken(address token, uint256 tokenId) view returns (uint256)",
-  "function getBidByToken(address token, uint256 tokenId, uint256 index) view returns (bytes32 id, address bidder, uint256 price, uint256 expiresAt, bytes fingerprint)",
+  "function getBidByToken(address token, uint256 tokenId, uint256 index) view returns (bytes32 id, address bidder, uint256 price, uint256 expiresAt)",
 ]);
 const DAY_S = 86_400;
 const oldArgs = (t: Token) => [t.contract as Hex, BigInt(t.tokenId)] as const;

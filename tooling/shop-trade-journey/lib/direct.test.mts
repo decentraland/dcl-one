@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decodeFunctionData, erc20Abi, maxUint256, verifyTypedData, type Hex } from "viem";
+import { decodeFunctionData, decodeFunctionResult, erc20Abi, maxUint256, verifyTypedData, type Abi, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { polygonAmoy, sepolia } from "viem/chains";
 import { CALLS } from "./asked.mts";
@@ -380,8 +380,12 @@ describe("what a run left on the older contracts", () => {
   /** `seller`: whose the listing is. `bidders`: who has an offer. */
   const old = (seller: string, bidders: string[]) => {
     const { wallet, calls, c } = chain();
-    const readContract = async ({ functionName, args }: { functionName: string; args: unknown[] }) =>
-      functionName === "orderByAssetId" ? [ZEROS, seller, ITEMS, 1n, 0n] : functionName === "bidCounterByToken" ? BigInt(bidders.length) : [`0x${String(args[2]).padStart(64, "0")}`, bidders[Number(args[2])], 1n, 0n, "0x"];
+    // What the contracts on Amoy answer, read as the code that asks says.
+    const word = (x: string | bigint) => (typeof x === "bigint" ? x.toString(16) : x.slice(2)).padStart(64, "0");
+    const readContract = async ({ abi, functionName, args }: { abi: Abi; functionName: string; args: unknown[] }) => {
+      const words = functionName === "orderByAssetId" ? [ZEROS, seller, ITEMS, 1n, 0n] : functionName === "bidCounterByToken" ? [BigInt(bidders.length)] : [BigInt(args[2] as bigint) + 1n, bidders[Number(args[2])]!, 1n, 0n];
+      return decodeFunctionResult({ abi, functionName, data: `0x${words.map(word).join("")}` });
+    };
     return { c: { ...c, chain: { ...c.chain, readContract } } as unknown as Context, x: { name: "A", address: SIGNER, wallet } as unknown as Person, calls };
   };
   it("is taken away when it is its own, and nothing is sent for another's", async () => {
