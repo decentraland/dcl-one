@@ -503,6 +503,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             initial={rail}
             ready={stepReady && !changed}
             onBuy={buyWith}
+            onSignIn={signInAgain && (() => signInAgain())}
             onClose={close}
             header={false}
             notice={

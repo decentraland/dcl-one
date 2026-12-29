@@ -1622,6 +1622,23 @@ describe("Buy now's dialog", () => {
     expect(onSignIn).toHaveBeenCalledWith();
   });
 
+  it("an email account with MANA that can't sign: the payment method step offers Sign in too, whatever is ticked", async () => {
+    const onSignIn = vi.fn();
+    renderBuy({ session: "web2", noSigner: true }, { tweak: (d) => { holdMana(10n ** 21n)(d); d.host.onSignIn = onSignIn; } });
+    const step = await within(await settledDialog()).findByTestId("payment-method-step");
+    const offersSignIn = () => {
+      expect(within(step).getByTestId("buy-modal-held")).toHaveTextContent("Your sign-in can't confirm purchases right now. Sign in again to continue.");
+      expect(within(step).getAllByRole("button").map((b) => b.textContent).filter(Boolean)).toEqual(["Cancel", "Sign in"]);
+    };
+    await waitFor(offersSignIn);
+    fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
+    await waitFor(offersSignIn);
+    expect(within(step).getByRole("checkbox", { name: /^Polygon MANA/ })).toBeChecked();
+    fireEvent.click(within(step).getByRole("button", { name: "Sign in" }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(onSignIn).toHaveBeenCalledWith();
+  });
+
   it("back from a top-up at a higher price with the wallet gone: both the new price and why Buy waits are said", async () => {
     renderBuy({ session: "web3", noSigner: true }, { resume: { credits: 10 } });
     const dialog = await settledDialog();
