@@ -50,7 +50,7 @@ const KTX2_IDENTIFIER: [u8; 12] = [
 /// Identifier, header and index; the level index follows.
 const LEVEL_INDEX: usize = 80;
 const LEVEL_ENTRY: usize = 24;
-const MAX_DIMENSION: u32 = 8192;
+const MAX_DIMENSION: u32 = bevy::image::Image::MAX_LOAD_DIMENSION;
 const SUPERCOMPRESSION_ZSTD: u32 = 2;
 pub const DDS_HEADER_BYTES: usize = 4 + 124 + 20;
 

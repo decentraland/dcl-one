@@ -11,6 +11,7 @@
 import {
   DAY_MS,
   daysByPeriod,
+  generateECDSASignatureWithValidV,
   pricePerRent,
   RENTAL_MIN_PRICE_MANA,
   type PeriodOption,
@@ -68,11 +69,7 @@ export const lookAtRental = (rental: RentalListing, hash: string, tenant: string
     return sameAddress(current, tenant) && Number(end) * 1000 > Date.now() + (days - 1) * DAY_MS;
   });
 
-/** Some wallets sign with v = 0/1; the contract wants 27/28. */
-export function generateECDSASignatureWithValidV(signature: string): string {
-  const last = Number.parseInt(signature.slice(-2), 16);
-  return last === 27 || last === 28 ? signature : signature.slice(0, -2) + (last + 27).toString(16);
-}
+export { generateECDSASignatureWithValidV };
 
 // ---- the signatures server, through the one Shop client ----
 

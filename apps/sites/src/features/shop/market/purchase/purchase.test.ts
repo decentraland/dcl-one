@@ -15,10 +15,11 @@ import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI,
 import { ReportedTokenError } from "../lib/reported";
 import { acceptTrade, createBidTrade, createManaListing, ListingMismatchError, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
-import { createDollarListing, fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
+import { noteMined } from "@web-core/shop-rpc";
+import { createDollarListing, fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type ContractStub, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptablePrice, acceptBid, approveBid, authorizeAcceptance, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, TokenListedError, type AcceptStep } from "./bids";
+import { acceptablePrice, acceptBid, approveBid, authorizeAcceptance, BidderShortError, bidPrice, bidUsd, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, TokenListedError, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { accountWallet } from "../lib/accountWallet";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
@@ -581,7 +582,7 @@ describe("bids are MANA only", () => {
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead, reported = false, checkToken = offSale }: { /** Whether the token is on sale, as each read before a write finds it. */ checkToken?: () => Promise<void>; reported?: boolean; chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead, reported = false, checkToken = offSale, buyer = () => ({ holds: PRICE, allows: PRICE }), head }: { /** What the bidder holds and lets `market` take, as of the block each read names. */ buyer?: (block: number | null) => { holds: bigint; allows: bigint }; /** The newest block of the node that answers each time. */ head?: () => number; /** Whether the token is on sale, as each read before a write finds it. */ checkToken?: () => Promise<void>; reported?: boolean; chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -593,6 +594,14 @@ describe("bids are MANA only", () => {
         contracts: {
           [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
           [market]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+          [manaToken(chainId).address]: {
+            abi: ERC20_ABI,
+            answer: (fn, args, block) => {
+              // Only the offer's bidder, and what it lets the marketplace of the offer take.
+              expect(lower(args)).toEqual([bidder.address, ...(fn === "allowance" ? [market] : [])].map((a) => a.toLowerCase()));
+              return fn === "balanceOf" ? buyer(block).holds : buyer(block).allows;
+            },
+          },
           [BOOK.collection]: {
             abi: [...ERC721_ABI, ...COLLECTION_V2_ABI],
             answer: (fn, args) => {
@@ -605,6 +614,7 @@ describe("bids are MANA only", () => {
         },
         pending,
         counts,
+        head,
       });
       const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000, fingerprint });
       const offer = bid({ id: "b9", fingerprint: fingerprint ?? "", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market, chainId });
@@ -642,6 +652,50 @@ describe("bids are MANA only", () => {
       expect((refused as { error?: unknown }).error).toBeInstanceOf(ReportedTokenError);
       expect([refused.sends, refused.signs, refused.approvals]).toEqual([0, 0, []]);
       expect(steps).not.toContain("approve");
+    });
+
+    describe.each<[string, { holds: bigint; allows: bigint }, string]>([
+      ["holds one wei less than it offered", { holds: PRICE - 1n, allows: PRICE }, "balance"],
+      ["lets the marketplace take one wei less", { holds: PRICE, allows: PRICE - 1n }, "permission"],
+      ["does both", { holds: 0n, allows: 0n }, "both"],
+    ])("when its bidder %s", (_, buyer, short) => {
+      it.each<[string, Parameters<typeof accept>[1]]>([
+        ["with the permission held", {}],
+        ["without the permission, which is never asked for", { approved: [] }],
+        ["for an offer on an older marketplace", { market: OLDER }],
+        ["on Ethereum", { chainId: CHAIN.ETHEREUM }],
+      ])("asks nothing of the wallet, %s", async (_when, where) => {
+        const steps: AcceptStep[] = [];
+        const refused = await accept((t) => t, { ...where, steps, buyer: () => buyer });
+        expect((refused as { error?: unknown }).error).toMatchObject({ name: "BidderShortError", short });
+        expect([refused.sends, refused.signs, steps]).toEqual([0, 0, []]);
+      });
+
+      it("accepts nothing once that is so after the permission was given", async () => {
+        const refused = await accept((t) => t, { approved: [], buyer: () => (relayed.length > 0 ? buyer : { holds: PRICE, allows: PRICE }) });
+        expect((refused as { error?: unknown }).error).toMatchObject({ name: "BidderShortError", short });
+        expect([refused.approvals.length, refused.acceptedOn]).toEqual([1, []]);
+      });
+    });
+
+    it.each([
+      ["with the permission held", [NEWEST]],
+      ["without the permission, which is never asked for", [] as string[]],
+    ])("asks nothing of the wallet when what its bidder can pay can't be read, %s", async (_, approved) => {
+      const refused = await accept((t) => t, { approved, buyer: () => { throw new Error("down"); } });
+      expect(refused).toHaveProperty("error");
+      expect((refused as { error?: unknown }).error).not.toBeInstanceOf(BidderShortError);
+      expect([refused.sends, refused.signs]).toEqual([0, 0]);
+    });
+
+    it("reads what its bidder can pay as of one block, no older than the last one the page saw something mined in", async () => {
+      noteMined(CHAIN.POLYGON, 100n);
+      const heads = [98, 99];
+      const blocks: (number | null)[] = [];
+      // A node behind still has the MANA that the bidder spent by block 100.
+      const refused = await accept((t) => t, { head: () => heads.shift() ?? 100, buyer: (block) => (blocks.push(block), { holds: block === 100 ? 0n : PRICE, allows: PRICE }) });
+      expect((refused as { error?: unknown }).error).toMatchObject({ short: "balance" });
+      expect([blocks, refused.sends]).toEqual([[100, 100], 0]);
     });
 
     describe.each<[string, Error]>([
@@ -961,6 +1015,27 @@ describe("bids are MANA only", () => {
     restore = fakeChain({ contracts: held ? legacyBidStub(LEGACY_BID_ROW, held) : {} });
     await expect(acceptBid({ review: reviewAttempt(), checkToken: offSale, approvalShown: true, provider: wallet, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait })).rejects.toThrow(error as string);
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+  });
+
+  it.each<[string, bigint, bigint, string]>([
+    ["holds one wei less than it offered", -1n, 0n, "balance"],
+    ["lets the Bid contract take one wei less", 0n, -1n, "permission"],
+    ["does both", -1n, -1n, "both"],
+  ])("asks nothing of the wallet for a legacy bid whose bidder %s", async (_, held, allowed, short) => {
+    const wallet = fakeWallet();
+    const price = BigInt(LEGACY_BID_ROW.price);
+    const asked: unknown[] = [];
+    let now = [price + held, price + allowed] as const;
+    const mana: ContractStub = { abi: ERC20_ABI, answer: (fn, args) => (asked.push(...lower(args)), fn === "balanceOf" ? now[0] : now[1]) };
+    restore = fakeChain({ contracts: { ...legacyBidStub(LEGACY_BID_ROW), [manaToken(LEGACY_BID_ROW.chainId).address]: mana } });
+    const accept = () => acceptBid({ review: reviewAttempt(), checkToken: offSale, approvalShown: true, provider: wallet, account: wallet.address, bid: { ...LEGACY_BID_ROW, seller: wallet.address }, token: TOKEN, wait: noWait });
+    await expect(accept()).rejects.toMatchObject({ name: "BidderShortError", short });
+    expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+    expect(new Set(asked)).toEqual(new Set([LEGACY_BID_ROW.bidder.toLowerCase(), LEGACY_BID_ROW.bidAddress!.toLowerCase()]));
+    // It goes through once its bidder can pay it.
+    now = [price, price];
+    await accept();
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it("sends nothing of a legacy bid when only its permission is asked for: accepting it is its one request", async () => {

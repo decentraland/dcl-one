@@ -23,9 +23,9 @@ import { bounded, isTxPending, minedBlock, READ_TIMEOUT_MS, sendCall, TxPendingE
 
 export { parseManaInput, parseTypedMana, typedManaProblem } from "@shop/model/money";
 
-export async function readManaBalance(chainId: ChainId, owner: string): Promise<ManaWei> {
+export async function readManaBalance(chainId: ChainId, owner: string, block?: bigint): Promise<ManaWei> {
   const mana = manaToken(chainId);
-  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner] })) as ManaWei;
+  return (await readContract({ chainId, address: mana.address, abi: ERC20_ABI, functionName: "balanceOf", args: [owner], block })) as ManaWei;
 }
 
 export async function readManaAllowance(chainId: ChainId, owner: string, spender: string, block?: bigint): Promise<bigint> {

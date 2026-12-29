@@ -345,7 +345,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // Everything else IS a crash → the full-screen CrashModal (narrowed so it never sees a dialog source).
   const crash =
     session.fatalError != null && !isDialogSource(session.fatalError.source)
-      ? { message: session.fatalError.message, source: session.fatalError.source }
+      ? { ...session.fatalError, source: session.fatalError.source }
       : null
 
   // Scene permission prompts (e.g. ChangeRealm), one at a time, opened through the popup layer. Escape

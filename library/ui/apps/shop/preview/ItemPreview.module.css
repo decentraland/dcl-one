@@ -62,18 +62,34 @@
   font-size: var(--dcl-font-size-body-sm);
   line-height: 1.5;
 }
+/* Short switches between products often finish before the web loader would be readable. */
+.root:has(iframe) .pending {
+  animation-delay: 1500ms;
+}
 /* The preview's own element, laid out as if it were the root's child. */
 .stage {
   display: contents;
 }
-/* The preview stays hidden while it loads (the thumbnail stands in) and shows at once when drawn, as the thumbnail
-   goes: no fade (PreviewFrame's own included), which would leave the box empty between the two. PreviewSurface sets
-   data-hidden. */
+/* A reused frame can still show the last product. Conceal it immediately on every load. */
 .root[data-overlay] :is(iframe, canvas) {
   transition: none;
 }
 .root[data-hidden] :is(iframe, canvas) {
   opacity: 0;
+}
+/* Soften the larger artwork as it gives way to the item on the avatar. */
+.root[data-reveal] .thumb {
+  opacity: 0;
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .root[data-reveal] iframe {
+    transition: opacity 180ms ease-in-out;
+  }
+  .root[data-reveal] .thumb {
+    filter: blur(10px);
+    transition: opacity 140ms ease-out, filter 140ms ease-out, visibility 140ms;
+  }
 }
 .loading,
 .note {
