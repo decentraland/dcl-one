@@ -31,7 +31,7 @@ python3 smoke.py --image abgen-lambda:0.29.1
 
 The [workflow](../../.github/workflows/abgen.yml) checks the image on pull requests.
 Main builds retain `image.tar.gz` and `SHA256SUMS` as `abgen-lambda-<commit>` for 30 days.
-The deployment workflow verifies the build and archive before publishing to a registry.
+The infrastructure deployment command verifies the build and archive before publishing to a registry.
 
 ## Invocation
 
