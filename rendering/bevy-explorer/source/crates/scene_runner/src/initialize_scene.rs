@@ -1392,8 +1392,8 @@ impl ScenePointers {
     }
 
     /// Restrict the effective realm bounds to the intersection with this box.
-    /// Used by the impost binary's `--range` for fast iteration; safe to call
-    /// either before or after `set_realm` (a current realm is re-clipped).
+    /// The baker clips to the requested tile with `--expect-key` or to the
+    /// manual `--range`. Calling this after `set_realm` also clips the current realm.
     pub fn set_bake_clip(&mut self, min: IVec2, max: IVec2) {
         self.bake_clip = Some((min, max));
         if self.realm_bounds.0.cmple(self.realm_bounds.1).all() {

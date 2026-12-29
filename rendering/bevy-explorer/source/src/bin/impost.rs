@@ -31,7 +31,8 @@ use dcl_deno_ipc::init_capture_runtime;
 use imposters::{
     bake_scene::ImposterBakeList,
     imposter_spec::{
-        zip_path, Archive, BAKE_VERSION, MAX_LEVEL, REALM_UNAVAILABLE_EXIT, STALE_KEY_EXIT,
+        complete_archive, zip_path, Archive, BAKE_VERSION, MAX_LEVEL, REALM_UNAVAILABLE_EXIT,
+        STALE_KEY_EXIT,
     },
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
@@ -233,12 +234,13 @@ fn main() -> AppExit {
             .as_ref()
             .zip(args.zip_output.as_ref())
             .map(|(expected, output)| {
-                zip_path(
+                let path = zip_path(
                     Some(output.as_path()),
                     expected.parcel(),
                     expected.level(),
                     Some(expected.0.key),
-                )
+                );
+                (path, expected.clone())
             });
     app.insert_resource(DclImposterPlugin {
         zip_output: args.zip_output,
@@ -285,7 +287,7 @@ fn hold_bake_position(
 
 /// With `--expect-key` and `--zip-output`: the archive the run is for, written once it is baked.
 #[derive(Resource)]
-struct ExpectedArchive(Option<PathBuf>);
+struct ExpectedArchive(Option<(PathBuf, ExpectedKey)>);
 
 /// Whether every scene of the realm is known, so the keys are final.
 fn resolved(realm: &CurrentRealm, pointers: &ScenePointers) -> bool {
@@ -364,7 +366,7 @@ fn exit_when_done(
     // then the bake goes on, however the tiles look meanwhile. In a manual run a tile without
     // scenes is ready with nothing to draw, so it never gains children.
     let waiting = match &expected.0 {
-        Some(archive) => !baking.is_empty() || !archive.is_file(),
+        Some((path, key)) => !baking.is_empty() || !complete_archive(path, key.parcel(), key.0.key),
         None => {
             !resolved(&realm, &pointers)
                 || !baking.is_empty()
@@ -409,6 +411,37 @@ fn exit_when_done(
 mod tests {
     use super::*;
 
+    fn expected_key() -> ExpectedKey {
+        ExpectedKey(Archive::new(BAKE_VERSION, 0, 0, 0, 1).unwrap())
+    }
+
+    #[test]
+    fn an_interrupted_archive_does_not_finish_a_repeated_bake() {
+        let path = std::env::temp_dir().join(format!("unfinished-{}.zip", std::process::id()));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create_new(&path).unwrap());
+        zip.start_file("0,0-floor.boimp", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        drop(zip.finish().unwrap());
+
+        let mut app = App::new();
+        app.add_event::<AppExit>()
+            .add_event::<AppError>()
+            .init_resource::<ScenePointers>()
+            .insert_resource(CurrentRealm {
+                address: "test".into(),
+                connected: true,
+                ..default()
+            })
+            .insert_resource(ExpectedArchive(Some((path.clone(), expected_key()))))
+            .init_resource::<ImposterBakeList>()
+            .add_systems(Update, exit_when_done);
+        for _ in 0..10 {
+            app.update();
+        }
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(app.should_exit(), None);
+    }
+
     #[test]
     fn manual_range_resolves_every_parcel_in_the_square_without_a_scene_list() {
         use scene_runner::initialize_scene::parcels_in_range;
@@ -450,7 +483,10 @@ mod tests {
                 connected: true,
                 ..default()
             })
-            .insert_resource(ExpectedArchive(Some("pending.zip".into())))
+            .insert_resource(ExpectedArchive(Some((
+                "pending.zip".into(),
+                expected_key(),
+            ))))
             .init_resource::<ImposterBakeList>()
             .add_systems(Update, exit_when_done);
         app.world_mut()
@@ -484,7 +520,10 @@ mod tests {
             .add_event::<AppError>()
             .init_resource::<ScenePointers>()
             .init_resource::<CurrentRealm>()
-            .insert_resource(ExpectedArchive(Some("pending.zip".into())))
+            .insert_resource(ExpectedArchive(Some((
+                "pending.zip".into(),
+                expected_key(),
+            ))))
             .init_resource::<ImposterBakeList>()
             .add_systems(Update, exit_when_done);
         app.update();

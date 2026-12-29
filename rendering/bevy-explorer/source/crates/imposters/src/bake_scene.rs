@@ -1,12 +1,6 @@
 // scenes are saved by entity id
 // cache/imposters/scenes (/specs | /textures)
 
-use std::{
-    io::{Read, Write},
-    path::PathBuf,
-    time::Duration,
-};
-
 use bevy::{
     asset::AssetPath,
     diagnostic::FrameCount,
@@ -44,12 +38,9 @@ use scene_runner::{
         mesh_renderer::{MeshDefinition, PendingPrimitive, RetryMeshDefinition},
     },
 };
-use zip::{write::SimpleFileOptions, ZipWriter};
 
 use crate::{
-    imposter_spec::{
-        floor_path, spec_path, texture_path, write_imposter, zip_path, BakedScene, ImposterSpec,
-    },
+    imposter_spec::{floor_path, texture_path, write_imposter, BakedScene, ImposterSpec},
     render::{
         BakingIngredients, ImposterSpecManager, ImposterState, RetryImposter, SceneImposter,
         SpecStateReady,
@@ -500,16 +491,19 @@ fn bake_scene_imposters(
                         degraded: oven.baked_scene.degraded,
                         ..Default::default()
                     };
-                    write_imposter(ipfas.ipfs_cache_path(), realm, *parcel, 0, &single);
-                    if let Some(output_path) = plugin.zip_output.clone() {
-                        save_and_zip_callback::<()>(
-                            |_| {},
-                            spec_path(ipfas.ipfs_cache_path(), realm, *parcel, 0),
-                            output_path,
-                            *parcel,
-                            0,
-                            Some(scene_crc),
-                        )(());
+                    if let Err(error) = write_imposter(
+                        ipfas.ipfs_cache_path(),
+                        realm,
+                        *parcel,
+                        0,
+                        &single,
+                        plugin.zip_output.as_deref(),
+                    ) {
+                        error!("could not write tile {parcel} at level 0: {error:#}");
+                        if plugin.zip_output.is_some() {
+                            commands.send_event(AppExit::error());
+                            return;
+                        }
                     }
                 }
 
@@ -641,20 +635,7 @@ fn bake_scene_imposters(
 
                 let path = texture_path(ipfas.ipfs_cache_path(), realm, region.parcel_min(), 0);
                 let _ = std::fs::create_dir_all(path.parent().unwrap());
-                let save_asset_callback = make_save_callback(&camera, &path);
-
-                if let Some(output_path) = plugin.zip_output.clone() {
-                    camera.set_callback(save_and_zip_callback(
-                        save_asset_callback,
-                        path,
-                        output_path,
-                        region.parcel_min(),
-                        0,
-                        Some(oven.baked_scene.crc),
-                    ));
-                } else {
-                    camera.set_callback(save_asset_callback);
-                }
+                camera.set_callback(make_save_callback(&camera, &path));
 
                 commands.spawn(ImposterBakeBundle {
                     camera,
@@ -691,20 +672,7 @@ fn bake_scene_imposters(
             };
 
             let path = floor_path(ipfas.ipfs_cache_path(), realm, region.parcel_min(), 0);
-            let save_asset_callback = make_save_callback(&top_down, &path);
-
-            if let Some(output_path) = plugin.zip_output.clone() {
-                top_down.set_callback(save_and_zip_callback(
-                    save_asset_callback,
-                    path,
-                    output_path,
-                    region.parcel_min(),
-                    0,
-                    Some(oven.baked_scene.crc),
-                ));
-            } else {
-                top_down.set_callback(save_asset_callback);
-            }
+            top_down.set_callback(make_save_callback(&top_down, &path));
 
             commands.spawn(ImposterBakeBundle {
                 transform: Transform::from_translation(Vec3::new(tile_mid.x, -2000.0, tile_mid.z)),
@@ -765,83 +733,6 @@ fn make_save_callback(cam: &ImposterBakeCamera, path: &std::path::Path) -> SaveC
     }
 }
 
-fn save_and_zip_callback<T>(
-    save_asset_callback: impl FnOnce(T) + Send + Sync + 'static,
-    path: PathBuf,
-    zip: PathBuf,
-    parcel: IVec2,
-    level: usize,
-    crc: Option<u128>,
-) -> impl FnOnce(T) + Send + Sync + 'static {
-    move |arg: T| {
-        save_asset_callback(arg);
-
-        let output_path = zip_path(Some(&zip), parcel, level, crc);
-        let target_file = path.file_name().unwrap().to_string_lossy().into_owned();
-
-        // create folder if required
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-
-        // lock
-        let touch = output_path.clone().with_extension("touch");
-        while std::fs::File::create_new(&touch).is_err() {
-            // wait
-            std::thread::sleep(Duration::ZERO);
-        }
-
-        // move and read prev version
-        let mut old_path = output_path.clone();
-        old_path.set_extension(".old");
-        let prev_archive = if std::fs::exists(&output_path).unwrap() {
-            std::fs::rename(&output_path, &old_path).unwrap();
-            let old_file = std::fs::File::open(&old_path).unwrap();
-            Some(zip::ZipArchive::new(old_file).unwrap())
-        } else {
-            None
-        };
-
-        // create new
-        let output = std::fs::File::create_new(&output_path).unwrap();
-        let mut archive = ZipWriter::new(output);
-
-        // copy contents (except current file)
-        if let Some(mut prev_archive) = prev_archive {
-            let file_names = prev_archive
-                .file_names()
-                .map(|name| name.map(|name| name.into_owned()))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            for file in file_names {
-                if file != target_file {
-                    archive
-                        .raw_copy_file(prev_archive.by_name(&file).unwrap())
-                        .unwrap();
-                }
-            }
-
-            // delete prev
-            std::fs::remove_file(&old_path).unwrap();
-        }
-
-        // write
-        let mut file = std::fs::File::open(&path).unwrap();
-        let mut data = Vec::default();
-        file.read_to_end(&mut data).unwrap();
-        archive
-            .start_file(
-                &target_file,
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
-            )
-            .unwrap();
-        archive.write_all(&data).unwrap();
-        archive.finish().unwrap();
-        debug!("added {target_file} to {output_path:?}");
-
-        // unlock
-        std::fs::remove_file(touch).unwrap();
-    }
-}
-
 fn bake_imposter_imposter(
     mut commands: Commands,
     mut current_imposter: ResMut<CurrentImposterImposter>,
@@ -873,27 +764,19 @@ fn bake_imposter_imposter(
                 }
             }
 
-            write_imposter(
+            if let Err(error) = write_imposter(
                 ipfas.ipfs_cache_path(),
                 &current_realm.about_url,
                 parcel,
                 level,
                 &baking,
-            );
-            if let Some(output_path) = plugin.zip_output.clone() {
-                save_and_zip_callback::<()>(
-                    |_| {},
-                    spec_path(
-                        ipfas.ipfs_cache_path(),
-                        &current_realm.about_url,
-                        parcel,
-                        level,
-                    ),
-                    output_path,
-                    parcel,
-                    level,
-                    Some(baking.crc),
-                )(());
+                plugin.zip_output.as_deref(),
+            ) {
+                error!("could not write tile {parcel} at level {level}: {error:#}");
+                if plugin.zip_output.is_some() {
+                    commands.send_event(AppExit::error());
+                    return;
+                }
             }
             current_imposter.0.as_mut().unwrap().complete = true;
         } else if let Some((start_tick, baking)) = baking.as_mut() {
@@ -1017,20 +900,7 @@ fn bake_imposter_imposter(
                 *level,
             );
             let _ = std::fs::create_dir_all(path.parent().unwrap());
-            let save_asset_callback = make_save_callback(&camera, &path);
-
-            if let Some(output_path) = plugin.zip_output.clone() {
-                camera.set_callback(save_and_zip_callback(
-                    save_asset_callback,
-                    path,
-                    output_path,
-                    *parcel,
-                    *level,
-                    Some(*crc),
-                ));
-            } else {
-                camera.set_callback(save_asset_callback);
-            }
+            camera.set_callback(make_save_callback(&camera, &path));
 
             commands.spawn((
                 ImposterBakeBundle {
@@ -1076,20 +946,7 @@ fn bake_imposter_imposter(
                 *parcel,
                 *level,
             );
-            let save_asset_callback = make_save_callback(&top_down, &path);
-
-            if let Some(output_path) = plugin.zip_output.clone() {
-                top_down.set_callback(save_and_zip_callback(
-                    save_asset_callback,
-                    path,
-                    output_path,
-                    *parcel,
-                    *level,
-                    Some(*crc),
-                ));
-            } else {
-                top_down.set_callback(save_asset_callback);
-            }
+            top_down.set_callback(make_save_callback(&top_down, &path));
 
             commands.spawn((
                 ImposterBakeBundle {
@@ -1129,7 +986,6 @@ fn pick_imposter_to_bake(
     mut baking: ResMut<ImposterBakeList>,
     current_realm: Res<CurrentRealm>,
     config: Res<AppConfig>,
-    plugin: Res<DclImposterPlugin>,
 ) {
     if config.scene_imposter_bake == SceneImposterBake::Off {
         return;
@@ -1215,17 +1071,6 @@ fn pick_imposter_to_bake(
             baking
                 .0
                 .push(ImposterToBake::Mip(imposter.parcel, imposter.level));
-
-            // delete prev zip if exists
-            if let Some(output_path) = plugin.zip_output.clone() {
-                let path = zip_path(
-                    Some(&output_path),
-                    imposter.parcel,
-                    imposter.level,
-                    scene_pointers.crc(imposter.parcel, imposter.level),
-                );
-                let _ = std::fs::remove_file(path);
-            }
 
             break;
         }
@@ -1733,6 +1578,7 @@ mod test {
             AssetLoader, LoadContext,
         };
         use ipfs::ipfs_path::IpfsType;
+        use std::{path::PathBuf, time::Duration};
 
         /// Refuses an empty file as the glTF loader does a Draco one.
         struct Loader;

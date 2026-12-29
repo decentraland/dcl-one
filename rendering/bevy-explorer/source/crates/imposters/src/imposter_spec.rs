@@ -183,21 +183,78 @@ pub fn zip_path(root: Option<&Path>, parcel: IVec2, level: usize, crc: Option<u1
     path
 }
 
+/// A previous run can leave a ZIP with just a texture. The spec is written
+/// last. Require the right spec and the textures it names before reusing it.
+pub fn complete_archive(path: &Path, parcel: IVec2, key: u128) -> bool {
+    let Some(mut zip) = std::fs::File::open(path)
+        .ok()
+        .and_then(|file| ZipArchive::new(file).ok())
+    else {
+        return false;
+    };
+    let name = format!("{},{}", parcel.x, parcel.y);
+    let Some(scene) = zip
+        .by_name(&format!("{name}-spec.json"))
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, BakedScene>(file).ok())
+    else {
+        return false;
+    };
+    scene.is_current(Some(key))
+        && scene.imposters.keys().all(|tile| *tile == parcel)
+        && (key == 0 || zip.by_name(&format!("{name}-floor.boimp")).is_ok())
+        && (scene.imposters.is_empty() || zip.by_name(&format!("{name}.boimp")).is_ok())
+}
+
+/// The cameras report completion after their save callbacks return. Build
+/// the archive once here, without a lock file or a partial ZIP per camera.
 pub(crate) fn write_imposter(
     cache_path: Option<&Path>,
     id: &str,
     parcel: IVec2,
     level: usize,
     baked_scene: &BakedScene,
-) {
+    zip_output: Option<&Path>,
+) -> anyhow::Result<()> {
     let path = spec_path(cache_path, id, parcel, level);
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    if let Err(e) = std::fs::File::create(path)
-        .map_err(|e| e.to_string())
-        .and_then(|f| serde_json::to_writer(f, baked_scene).map_err(|e| e.to_string()))
-    {
-        warn!("failed to write imposter spec: {e}");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    serde_json::to_writer(std::fs::File::create(&path)?, baked_scene)?;
+    let Some(root) = zip_output else {
+        return Ok(());
+    };
+
+    let output = zip_path(Some(root), parcel, level, Some(baked_scene.crc));
+    std::fs::create_dir_all(output.parent().unwrap())?;
+    let pending = output.with_extension(format!("{}.part", bevy::asset::uuid::Uuid::new_v4()));
+    let file = std::fs::File::create_new(&pending)?;
+    let write = || -> anyhow::Result<()> {
+        let mut zip = zip::ZipWriter::new(file);
+        let mut add = |path: PathBuf| -> anyhow::Result<()> {
+            let mut source = std::fs::File::open(&path)?;
+            zip.start_file(
+                path.file_name().unwrap().to_string_lossy(),
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )?;
+            std::io::copy(&mut source, &mut zip)?;
+            Ok(())
+        };
+        if baked_scene.imposters.contains_key(&parcel) {
+            add(texture_path(cache_path, id, parcel, level))?;
+        }
+        if baked_scene.crc != 0 {
+            add(floor_path(cache_path, id, parcel, level))?;
+        }
+        add(path)?;
+        drop(zip.finish()?);
+        std::fs::rename(&pending, &output)?;
+        Ok(())
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = std::fs::remove_file(pending);
     }
+    result
 }
 
 pub async fn load_imposter(
@@ -374,6 +431,50 @@ pub async fn load_imposter_local(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_archive_can_be_retried_without_a_lock_or_partial_output() {
+        let root = std::env::temp_dir().join(bevy::asset::uuid::Uuid::new_v4().to_string());
+        let cache = Some(root.as_path());
+        let tile = IVec2::new(4, 6);
+        let scene = BakedScene {
+            crc: 7,
+            ..default()
+        };
+        let path = zip_path(cache, tile, 1, Some(scene.crc));
+        let dir = path.parent().unwrap();
+        let write = || write_imposter(cache, "test", tile, 1, &scene, cache);
+
+        // A failed camera left no floor. Do not publish just the spec.
+        assert!(write().is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+
+        let lock = path.with_extension("touch");
+        std::fs::write(&lock, []).unwrap();
+        let floor = floor_path(cache, "test", tile, 1);
+        std::fs::write(&floor, b"floor").unwrap();
+        write().unwrap();
+        assert!(complete_archive(&path, tile, 7));
+        assert!(!complete_archive(&path, tile, 8));
+        assert!(!complete_archive(&path, IVec2::ZERO, 7));
+        let zip = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!(zip.len(), 2);
+        drop(zip);
+
+        // A later failed replacement leaves the finished archive available.
+        std::fs::remove_file(&floor).unwrap();
+        assert!(write().is_err());
+        assert!(complete_archive(&path, tile, 7));
+        for file in [lock, path.clone(), spec_path(cache, "test", tile, 1)] {
+            std::fs::remove_file(file).unwrap();
+        }
+        for branch in [dir, floor.parent().unwrap()] {
+            for folder in branch.ancestors().take_while(|p| p.starts_with(&root)) {
+                let _ = std::fs::remove_dir(folder);
+            }
+        }
+    }
 
     #[test]
     fn default_base_builds_the_store_url() {

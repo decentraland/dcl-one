@@ -710,8 +710,13 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
             // Its ingredients still use the cache as usual.
             if self.plugin.asked == Some((req.parcel, req.level))
                 && self.plugin.zip_output.as_deref().is_some_and(|root| {
-                    !crate::imposter_spec::zip_path(Some(root), req.parcel, req.level, Some(crc))
-                        .is_file()
+                    let path = crate::imposter_spec::zip_path(
+                        Some(root),
+                        req.parcel,
+                        req.level,
+                        Some(crc),
+                    );
+                    !crate::imposter_spec::complete_archive(&path, req.parcel, crc)
                 })
             {
                 return ImposterSpecState::Missing;
