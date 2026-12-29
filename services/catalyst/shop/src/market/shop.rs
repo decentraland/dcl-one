@@ -1337,7 +1337,7 @@ pub async fn trending_items(
     Ok(rank_trending(items, &signals, first))
 }
 
-/// The trending rounds' rows: [`items_by_keys`] on one catalogue read.
+/// The trending and suggested rounds' rows: [`items_by_keys`] on one catalogue read.
 struct KeysOnRead<'r> {
     state: &'r MarketplaceState,
     read: &'r mut CatalogueRead,
@@ -2979,6 +2979,50 @@ mod tests {
                 }
             }
             Ok(rows)
+        }
+    }
+
+    #[tokio::test]
+    async fn suggested_batches_stop_on_supply_or_graph_exhaustion() {
+        use super::super::neighbours::Scored;
+        // A maximum profile with disjoint neighbours, including an item
+        // with the same contract and ID on both networks.
+        let scored: Vec<_> = (0..13_500)
+            .map(|i| Scored {
+                network: if i % 2 == 0 { "matic" } else { "ethereum" }.into(),
+                id: format!("0xa-{}", i / 2),
+                score: 1.0,
+                seed_network: "matic".into(),
+                seed: "0xb-0".into(),
+            })
+            .collect();
+        for (start, target, calls) in [(0, 36, 1), (35, 36, 2), (13_496, 12, 16), (13_500, 120, 16)]
+        {
+            let available: HashSet<_> = scored[start..]
+                .iter()
+                .map(|s| {
+                    let (contract, item) = s.id.rsplit_once('-').unwrap();
+                    (s.network.clone(), contract.to_owned(), item.to_owned())
+                })
+                .collect();
+            let mut probe = Masked {
+                available: &available,
+                seen: HashSet::new(),
+                calls: 0,
+            };
+            let rows = super::recommendations::hydrate_suggested(&scored, target, &mut probe)
+                .await
+                .unwrap();
+            assert_eq!(probe.calls, calls);
+            let first = scored
+                .iter()
+                .filter(|s| rows.contains_key(&format!("{}:{}", s.network, s.id)))
+                .take(target)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                first,
+                scored[start..].iter().take(target).collect::<Vec<_>>()
+            );
         }
     }
 

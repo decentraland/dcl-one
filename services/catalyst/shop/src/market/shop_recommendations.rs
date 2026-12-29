@@ -260,7 +260,7 @@ fn take_unchecked<'a>(
     }
 }
 
-/// What the trending rounds read a batch of keys' rows with. Every batch
+/// What the trending and suggested rounds read a batch of keys' rows with. Every batch
 /// of one hydration must read the same snapshot, or the rounds can
 /// disagree.
 pub(super) trait HydrateKeys {
@@ -576,6 +576,50 @@ async fn resolve_profile<'a>(
         .collect())
 }
 
+/// Keep the same first lookup on a dense page. Use larger lookups when
+/// many neighbours have no listing. At most 270 profile entries contribute
+/// 50 edges each, so the first lookup and 15 more cover even disjoint lists.
+const SUGGESTED_BATCH_KEYS: usize = 1024;
+const SUGGESTED_BATCHES: usize = 16;
+
+/// Fetch consecutive score ranges on one snapshot. The lookup returns only
+/// eligible rows, in no particular order. The caller takes the shortlist in
+/// score order, including when the last batch has more rows than it needs.
+pub(super) async fn hydrate_suggested<H: HydrateKeys>(
+    scored: &[super::super::neighbours::Scored],
+    target: usize,
+    hydrator: &mut H,
+) -> Result<HashMap<String, UnifiedItem>, H::Error> {
+    let mut by_key = HashMap::new();
+    let mut remaining = scored;
+    for round in 0..SUGGESTED_BATCHES {
+        if by_key.len() >= target || remaining.is_empty() {
+            break;
+        }
+        let size = match round {
+            0 => target,
+            1 => 128,
+            2 => 512,
+            _ => SUGGESTED_BATCH_KEYS,
+        };
+        let (batch, rest) = remaining.split_at(size.min(remaining.len()));
+        remaining = rest;
+        let keys = batch
+            .iter()
+            .filter_map(|s| {
+                let (contract, item) = s.id.rsplit_once('-')?;
+                Some((s.network.clone(), contract.to_string(), item.to_string()))
+            })
+            .collect();
+        for row in hydrator.hydrate(keys).await? {
+            let Some(item) = &row.item_id else { continue };
+            let id = format!("{}-{item}", row.contract_address);
+            by_key.insert(item_key(row.network.db_name(), &id), row);
+        }
+    }
+    Ok(by_key)
+}
+
 /// `/v3/catalog/suggested`: the co-ownership neighbours (`neighbours`) of a
 /// weighted profile (the items the wallet holds, the caller's favourites,
 /// the `equipped` ids or URNs, the request's `seeds`), minus the profile and
@@ -701,31 +745,17 @@ pub(super) async fn personal_rows(
         &seeds,
         &skip,
         profile_for,
-        crate::market::casts::len_i64(limit * 3),
+        crate::market::casts::len_i64(seeds.len() * super::super::neighbours::NEIGHBORS_PER_ITEM),
     )
     .await?;
-    if scored.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys: Vec<ItemKey> = scored
-        .iter()
-        .filter_map(|s| {
-            let (contract, item) = s.id.rsplit_once('-')?;
-            Some((s.network.clone(), contract.to_string(), item.to_string()))
-        })
-        .collect();
-    let hydrated = super::items_by_keys(state, read, &keys, filters, rate).await?;
-    let by_key: HashMap<String, &UnifiedItem> = hydrated
-        .iter()
-        .map(|i| {
-            let id = format!(
-                "{}-{}",
-                i.contract_address,
-                i.item_id.clone().unwrap_or_default()
-            );
-            (item_key(i.network.db_name(), &id), i)
-        })
-        .collect();
+    let target = limit * 3;
+    let mut hydrator = super::KeysOnRead {
+        state,
+        read,
+        filters,
+        rate,
+    };
+    let mut by_key = hydrate_suggested(&scored, target, &mut hydrator).await?;
     let candidates: Vec<RailCandidate> = scored
         .iter()
         .filter_map(|s| {
@@ -745,11 +775,12 @@ pub(super) async fn personal_rows(
                 score: s.score,
             })
         })
+        .take(target)
         .collect();
     Ok(rerank_for_diversity(candidates, limit, wearable_ratio)
         .into_iter()
         .filter_map(|c| {
-            let item = (*by_key.get(&c.id)?).clone();
+            let item = by_key.remove(&c.id)?;
             let source = profile
                 .iter()
                 .find(|(key, _)| Some(key) == c.trigger.as_ref())
