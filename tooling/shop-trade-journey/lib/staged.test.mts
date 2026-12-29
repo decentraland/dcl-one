@@ -94,7 +94,7 @@ describe("a listing that only the run's windows see", () => {
     assert.ok(s.expiresAt < Date.now());
     assert.equal(s.owner, "0x01");
   });
-  it("shows on its token, in its owner's listings and by its id, until it is taken away", async () => {
+  it("shows on its token, in its owner's listings and by its id, and once it is taken away only by its id", async () => {
     const { page, ask } = fakePage(EMPTY);
     const s = await stagedTrade(c, "listing", x, token, "1");
     const off = await showStaged(page, s);
@@ -107,6 +107,8 @@ describe("a listing that only the run's windows see", () => {
     assert.equal((await ask("/shop-api/v1/bids")).data.total, 0, "a listing is no offer");
     await off();
     assert.equal((await ask("/shop-api/v1/nfts?first=50")).data[0].order, null);
+    assert.equal((await ask(`/shop-api/v1/orders?owner=${s.by}`)).total, "0");
+    assert.equal((await ask(`/shop-api/v1/trades/${s.id}`)).data.id, s.id, "the site still answers for it by its id");
   });
   it("can be bought at its price, and changes nothing about the rest of the cart", async () => {
     const { page, ask } = fakePage(EMPTY);
