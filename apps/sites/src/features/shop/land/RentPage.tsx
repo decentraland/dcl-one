@@ -575,6 +575,25 @@ export default function RentPage(props: RentPageProps) {
         onClose={close}
       />
     );
+  } else if (rental && rentable && wallet.session.kind === "signedOut") {
+    // A signed-out visitor picks its period and signs in to rent it: it comes back to this page with that period picked.
+    dialog = (
+      <ShopRentDialog
+        item={item}
+        step={{
+          kind: "periods",
+          periods: rental.periods.map((p) => ({ days: p.maxDays, total: manaText(pricePerRent(p)) })),
+          picked: periodIndex,
+          onPick: pick,
+          canContinue: periodIndex !== null && !!wallet.host?.onSignIn,
+          onContinue: () => {
+            if (periodIndex !== null) wallet.host?.onSignIn?.({ returnTo: `${location.pathname}?period=${periodIndex}` });
+          },
+        }}
+        notice={<DaoShare chainId={chainId} />}
+        onClose={close}
+      />
+    );
   } else if (byWallet && (started ? !!sentWith : !!rental && rentable)) {
     let step: ShopRentStep | null = null;
     let notice: ReactNode = undefined;

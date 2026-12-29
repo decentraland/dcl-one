@@ -1810,6 +1810,27 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.click(await enabledButton("Continue"));
   };
 
+  it("lets a signed-out visitor pick a period and sign in, to come back to this rent with that period", async () => {
+    const onSignIn = vi.fn();
+    const result = parcelResult({ rental: rentalListing() });
+    renderRent("signedOut", result, { host: { onSignIn } });
+    await pickPeriod("30 days");
+    fireEvent.click(await enabledButton("Continue"));
+    expect(onSignIn).toHaveBeenCalledWith({ returnTo: `/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/rent?period=1` });
+    expect(screen.queryByTestId("rent-details")).toBeNull();
+  });
+
+  it("opens with the period picked before signing in", async () => {
+    const result = parcelResult({ rental: rentalListing() });
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([result]) });
+    render(
+      <ShopHarness session="web3" account={TENANT} path={`/shop/token/${result.nft.contractAddress}/${result.nft.tokenId}/rent?period=1`} route={route}>
+        <RentPage client={client} loadTiles={tiles} timing={timing} />
+      </ShopHarness>,
+    );
+    expect(await screen.findByRole("radio", { name: /^30 days · / })).toBeChecked();
+  });
+
   it("rents for a chosen period in MANA: exact total, price re-entry, allowance, acceptListing, confirmation", async () => {
     const wallet = fakeWallet({
       account: TENANT,
@@ -1914,9 +1935,10 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     await waitFor(() => expect(wallet.chainId).toBe(1));
   });
 
-  // The route lets neither in (its gate asks for a web3 session), so the page has nothing of its own to say to them.
-  it.each(["web2", "signedOut"] as const)("offers no rental to a session that can't sign one (%s)", async (session) => {
-    renderRent(session, renting());
+  // The route doesn't let it in (its gate asks for a web3 session, or one that sends on Ethereum by email), so the page has
+  // nothing of its own to say to it. A signed-out visitor is let in, and signs in from the periods (above).
+  it("offers no rental to an email account that can't send on Ethereum", async () => {
+    renderRent("web2", renting());
     expect(await screen.findByRole("heading", { name: /^Rent / })).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("radio")).toBeNull();

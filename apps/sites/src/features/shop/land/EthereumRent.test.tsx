@@ -449,7 +449,9 @@ describe("an email account's rent on Ethereum", () => {
       const view = render(page(TENANT, c, env));
       expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
       view.rerender(page(null, c, env));
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // Signed out, it sees the periods it would sign in from, not the account's rent.
+      expect(await periods()).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Rental in progress" })).toBeNull();
       view.rerender(page(TENANT, c, env));
       expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
     });

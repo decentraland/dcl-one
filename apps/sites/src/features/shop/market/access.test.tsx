@@ -190,6 +190,38 @@ describe("a page an email account may open while it can send on Ethereum", () =>
   });
 });
 
+describe("a page a signed-out visitor opens too (renting a LAND)", () => {
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  function page(session: SessionKind) {
+    primeRemoteFlags({ "dapps-shop-marketplace-features": true, "dapps-shop-ethereum-by-email": false });
+    const router = createMemoryRouter(
+      [
+        { path: "/shop/page", element: <MarketplaceGate audience="web3" ethereumByEmail signedOut><p>PAGE</p></MarketplaceGate> },
+        { path: "/shop/overview", element: <p>OVERVIEW</p> },
+      ],
+      { initialEntries: ["/shop/page"] },
+    );
+    const view = render(<ShopWalletProvider host={fixtureHost(session)}><RouterProvider router={router} /></ShopWalletProvider>);
+    onTestFinished(() => {
+      view.unmount();
+      router.dispose();
+    });
+    return () => router.state.location.pathname;
+  }
+
+  it("draws it for a signed-out visitor, whom the page asks to sign in before anything is sent", () => {
+    expect(page("signedOut")()).toBe("/shop/page");
+    expect(screen.getByText("PAGE")).toBeInTheDocument();
+  });
+
+  it("still sends an email account that can't send on Ethereum to the overview", () => {
+    expect(page("web2")()).toBe("/shop/overview");
+    expect(screen.queryByText("PAGE")).toBeNull();
+  });
+});
+
 describe("a Marketplace page for each audience", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
   afterEach(() => vi.unstubAllGlobals());
