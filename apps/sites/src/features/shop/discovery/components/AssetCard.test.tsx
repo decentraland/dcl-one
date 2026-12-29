@@ -3,18 +3,23 @@ import "../../test-setup";
 // The product card's own parts: the rarity flap, the creator line while its profile loads and when its
 // picture fails, the sale price with what a screen reader hears, and which row the cart button replaces.
 
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { shopCartDrawer } from "@shop/cart/drawer";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { shopCart, ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
-import { catalogRow, CREATOR, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type SessionKind } from "../fixtures";
+import { marketplaceOn } from "../../market/testing-flags";
+import { catalogClient, catalogRow, COLLECTION, CREATOR, ethereumRow, fixtureHost, PRIMARY_WEARABLE, ShopHarness, type HarnessProps, type SessionKind } from "../fixtures";
 import { toCatalogItem, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { rarityCardPalette, rarityColor } from "@shop/discovery/lib/rarity";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import AssetCard, { CardCreator } from "./AssetCard";
 import CategoryFlap from "./CategoryFlap";
+
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on }));
 
 const FACE = "https://profile-images.example/face.png";
 
@@ -69,6 +74,152 @@ function expectViewLinks() {
     expect(el).toHaveAttribute("tabindex", "-1");
   }
 }
+
+describe("an item on Ethereum, which only its owners sell", () => {
+  const unpriced = { priceCredits: 0, onSale: false, hasPrimaryListing: false, tradeId: undefined, manaWei: null };
+  const onEthereum = (over: Partial<CatalogItem> = {}) => item({ chainId: 1, network: "ETHEREUM", ...unpriced, ...over });
+  const resold = () => ({ data: [ethereumRow("7", "Hat", 60), ethereumRow("8", "Other Hat", null)], total: 2 });
+  beforeEach(() => marketplaceOn());
+
+  /** The cards on one page, with the reads of their copies. */
+  function cards(shown: CatalogItem[], answer: unknown = resold, { session, manaHeld = false, primed, outdated }: { session?: SessionKind; manaHeld?: boolean | null; primed?: HarnessProps["primed"]; outdated?: boolean } = {}) {
+    const client = catalogClient("ok", { "/v2/catalog": answer });
+    render(
+      <ShopHarness path="*" entry="/shop/items" client={client} session={session} primed={primed}>
+        <ShopManaHeldContext.Provider value={manaHeld}>{shown.map((it, n) => <AssetCard key={n} item={it} outdated={outdated} />)}</ShopManaHeldContext.Provider>
+      </ShopHarness>,
+    );
+    return () => client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname.endsWith("/v2/catalog"));
+  }
+
+  it("shows what the cheapest copy costs, read once for the cards of a page, and still leads to its page", async () => {
+    const reads = cards([onEthereum({ itemId: "7" }), onEthereum({ itemId: "8" })]);
+    // Neither is said to be out of sale while that is being read.
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+    expect(screen.getByTestId("card-price").closest("[data-price-align]")).toHaveAttribute("data-price-align", "bottom");
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(1);
+    expect(reads()).toHaveLength(1);
+    // Asked for what is on sale, it fails rather than leave out a listing it can't read.
+    expect([reads()[0]!.searchParams.get("network"), reads()[0]!.searchParams.get("isOnSale")]).toEqual(["ETHEREUM", "true"]);
+    expect(reads()[0]!.searchParams.getAll("id")).toEqual([`${COLLECTION}-7`.toLowerCase(), `${COLLECTION}-8`.toLowerCase()]);
+    expect(screen.queryByTestId("card-cart")).toBeNull();
+    expect(screen.getAllByTestId("card-view")).toHaveLength(2);
+  });
+
+  it.each([
+    ["holds MANA", false, true],
+    ["can send the transaction from its own address", true, false],
+  ])("shows it to an email account that %s", async (_, sends, manaHeld) => {
+    capability.on = sends;
+    onTestFinished(() => void (capability.on = false));
+    const reads = cards([onEthereum({ itemId: "7" })], resold, { session: "web2", manaHeld });
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+    expect(reads()).toHaveLength(1);
+  });
+
+  it("takes the row's own answer, also when it says that no copy is on sale", async () => {
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum({ resaleFromWei: null })]);
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("90 MANA");
+    expect(screen.getByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+    await settle();
+    expect(reads()).toEqual([]);
+  });
+
+  it("says Not for Sale once the read answers that no copy is, and nothing of its price when the read fails", async () => {
+    const answered = cards([onEthereum()], { data: [], total: 0 });
+    expect(await screen.findByTestId("card-nfs")).toHaveTextContent("Not for Sale");
+    expect(answered()).toHaveLength(1);
+    cleanup();
+    invalidateShopQueries();
+    const failed = cards([onEthereum(), onEthereum({ itemId: "8" })], () => Promise.reject(new Error("down")));
+    await waitFor(() => expect(failed().length).toBeGreaterThan(0));
+    await settle();
+    expect(screen.getAllByTestId("card")).toHaveLength(2);
+    expect(screen.queryByTestId("card-nfs")).toBeNull();
+    expect(screen.queryByTestId("card-price")).toBeNull();
+  });
+
+  it.each([
+    ["no copy on sale", null, "card-nfs"],
+    ["80 MANA", `${80n * 10n ** 18n}`, "card-price"],
+  ])("says nothing of its price once reading it again fails, whatever it said a while ago: %s", async (_, before, said) => {
+    const primed: HarnessProps["primed"] = [[["ethereum-resale-price", `${COLLECTION}-7`.toLowerCase()], before, Date.now() - 31_000]];
+    let fail = () => {};
+    const reads = cards([onEthereum({ itemId: "7" })], () => new Promise((_, reject) => (fail = () => reject(new Error("down")))), { primed });
+    expect(await screen.findByTestId(said)).toBeInTheDocument();
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    fail();
+    await waitFor(() => expect(screen.queryByTestId(said)).toBeNull());
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
+  });
+
+  it("still says nothing of it on another page after that, until it is read", async () => {
+    const primed: HarnessProps["primed"] = [[["ethereum-resale-price", `${COLLECTION}-7`.toLowerCase()], `${80n * 10n ** 18n}`, Date.now() - 31_000]];
+    let read: () => unknown = () => Promise.reject(new Error("down"));
+    const client = catalogClient("ok", { "/v2/catalog": () => read() });
+    const [first, again] = [onEthereum({ itemId: "7" }), onEthereum({ itemId: "7", name: "Again" })];
+    const page = (shown: CatalogItem | null) => (
+      <ShopHarness path="*" entry="/shop/items" client={client} primed={primed}>
+        {shown ? <AssetCard item={shown} /> : null}
+      </ShopHarness>
+    );
+    const { rerender } = render(page(first));
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("80 MANA");
+    await waitFor(() => expect(screen.queryByTestId("card-price")).toBeNull());
+    rerender(page(null));
+    let answer = () => {};
+    const held = new Promise((resolve) => (answer = () => resolve(resold())));
+    read = () => held;
+    rerender(page(again));
+    await settle();
+    expect(screen.getByText("Again")).toBeInTheDocument();
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
+    answer();
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+  });
+
+  it.each([
+    ["who sees resales", {}],
+    ["an account whose MANA isn't read yet", { session: "web2", manaHeld: null }],
+  ] as const)("says nothing of what its row said once its grid couldn't be read again, to %s", async (_, visitor) => {
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum({ resaleFromWei: null })], resold, { ...visitor, outdated: true });
+    await settle();
+    expect(screen.getAllByTestId("card")).toHaveLength(2);
+    expect([screen.queryByTestId("card-nfs"), screen.queryByTestId("card-price")]).toEqual([null, null]);
+    expect(reads()).toEqual([]);
+  });
+
+  it("keeps what its own read says when its grid couldn't be read again, and an item on Polygon as it was", async () => {
+    cards([onEthereum({ itemId: "7" }), item(unpriced)], resold, { outdated: true });
+    expect(await screen.findByTestId("card-price")).toHaveTextContent("60 MANA");
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(1);
+  });
+
+  it("doesn't say Not for Sale before it knows whether the account sees resales, except of one with no copy on sale and of one on Polygon", async () => {
+    // A managed account whose MANA isn't read yet.
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum(), onEthereum({ resaleFromWei: null }), item(unpriced)], resold, { session: "web2", manaHeld: null });
+    await settle();
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+    expect(screen.queryByTestId("card-price")).toBeNull();
+    expect(reads()).toEqual([]);
+  });
+
+  it("asks nothing and shows no resale price to who doesn't see resales", async () => {
+    onTestFinished(marketplaceOn(false));
+    const reads = cards([onEthereum({ resaleFromWei: "90000000000000000000" }), onEthereum()]);
+    await settle();
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+    expect(reads()).toEqual([]);
+  });
+
+  it("leaves an item on Polygon as it was: Not for Sale, whatever its owners resell", async () => {
+    const reads = cards([item({ ...unpriced, resaleFromWei: "90000000000000000000" }), item(unpriced)]);
+    await settle();
+    expect(screen.getAllByTestId("card-nfs")).toHaveLength(2);
+    expect(reads()).toEqual([]);
+  });
+});
 
 describe("rarityCardPalette", () => {
   it("gives a rarity its tile, flap and label colours, and anything else the neutral tile", () => {

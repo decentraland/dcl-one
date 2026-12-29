@@ -12668,6 +12668,112 @@ async fn memo_waiters_hold_no_connection() {
     pool.close().await;
 }
 
+#[tokio::test]
+async fn suggested_shortlists_the_best_available_neighbours_before_diversity() {
+    let up = FakeGraph::new();
+    let Some((pool, state, c)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    for i in 1..=50 {
+        seed_item_row(&pool, &c, &i.to_string(), CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true, search_is_store_minter = true, \
+             price = CASE WHEN item_id > 36 THEN 1000000000000000000 ELSE 0 END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.item_neighbors_meta (id, built_at, algorithm, wallets, items, rows_written) VALUES (1, now(), 'test', 10, 51, 50)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, \
+                neighbor_contract_address, neighbor_item_id, sim, support, rank) \
+         SELECT 'matic', $1, 0, 'matic', $1, g, (100 - g) / 100.0, 5, g FROM generate_series(1, 50) g",
+    )
+    .bind(&c)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, \
+                minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+         VALUES ('matic', $1, 39, $2, 39, 1, 1, 1, 1, 1, 1)",
+    )
+    .bind(&c)
+    .bind(CREATOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let uri =
+        format!("/v3/catalog/suggested?first=12&address={CREATOR}&seeds={c}-0&exclude={c}-38");
+    // The first 36 have no price. Of the rest, 38 is excluded and 39 is held.
+    for expected in [
+        vec![37, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50],
+        (1..=12).collect(),
+    ] {
+        let (status, body) = get(market_router(state.clone()), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["personalized"], true, "{body}");
+        let rows = body["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        for (row, id) in rows.iter().zip(expected) {
+            assert_eq!(row["itemId"], id.to_string());
+            assert_eq!(row["reason"]["kind"], "seed_similar");
+            assert_eq!(row["reason"]["itemId"], format!("{c}-0"));
+        }
+        // The next request sees the newly available higher scores.
+        sqlx::query("UPDATE shop.items SET price = 1000000000000000000 WHERE price = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // A four-row page shortlists twelve qualifying keys. A different
+    // subcategory just outside that shortlist would win the second slot
+    // for variety if the last batch reached the re-ranker whole.
+    seed_item_row(&pool, &c, "51", CREATOR).await;
+    sqlx::query(
+        "UPDATE shop.items SET price = CASE WHEN item_id > 36 THEN 1000000000000000000 ELSE 0 END, \
+          category = CASE WHEN item_id = 51 THEN 'eyewear' ELSE 'hat' END, \
+          search_is_collection_approved = true, search_is_store_minter = true",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, \
+            neighbor_contract_address, neighbor_item_id, sim, support, rank) \
+         VALUES ('matic', $1, 39, 'matic', $1, 51, 0.1, 5, 1)",
+    )
+    .bind(&c)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let short = uri.replace("first=12", "first=4");
+    let (status, body) = get(market_router(state.clone()), &short).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["itemId"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["37", "40", "41", "42"]);
+
+    // With only three eligible neighbours the personal floor still applies.
+    sqlx::query("UPDATE shop.items SET price = CASE WHEN item_id BETWEEN 1 AND 3 THEN 1000000000000000000 ELSE 0 END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = get(market_router(state), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["personalized"], false, "{body}");
+    pool.close().await;
+}
+
 /// A suggested page is read on one snapshot. A full personal page answers
 /// without reading the sales; one that falls back to the trending rail reads
 /// the sales signal and the rail's rows on the snapshot its personal rows
