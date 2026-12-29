@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { Evidence, Held, newFolder, pictured, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
+import { COVER_ADDRESSES, Evidence, Held, newFolder, pictured, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
@@ -14,6 +14,18 @@ after(() => rmSync(root, { recursive: true }));
 const HASH = `0x${"12".repeat(32)}` as const;
 const record = (planned: string[]): RunRecord => ({ scenario: "s", uc: "UC-00", title: "S", site: "https://testnet.example.com", commit: "0123456789", startedAt: "2026-01-01T00:00:00.000Z", endedAt: null, planned: planned.map((name) => ({ name, part: "when" })), windows: [], steps: [] });
 
+describe("COVER_ADDRESSES", () => {
+  const whole = new RegExp(/const whole = \/(.*)\/;/.exec(COVER_ADDRESSES)![1]!);
+  it("covers a whole address of a wallet or of the tests' inbox", () => {
+    for (const text of [`to 0x${"a1".repeat(20)}`, "tests+buyer@example.com", "for <tests+a+b-1@example.com>.", `${"x".repeat(300)}+tag@example.com`]) assert.ok(whole.test(text), text);
+    for (const text of [`0x${"0".repeat(40)}`, "0xa1a1…a1a1", "1 + 2 @ 3", "tests@example.com"]) assert.ok(!whole.test(text), text);
+  });
+  it("reads a long text with no spaces at once", () => {
+    const from = performance.now();
+    assert.ok(!whole.test("ab+/".repeat(12_500)));
+    assert.ok(performance.now() - from < 1000);
+  });
+});
 describe("runFolder", () => {
   it("is the local date and time, then the scenario", () => assert.equal(runFolder("cart", new Date(2026, 11, 28, 5, 7)), "2026-12-28-0507-cart"));
 });

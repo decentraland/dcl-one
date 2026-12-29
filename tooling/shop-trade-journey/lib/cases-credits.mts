@@ -11,7 +11,7 @@ import { fakeCredits, fakeRelay, seesCredits } from "./stage.mts";
 import { buysWithCredits, whenRelayIsDown } from "./stops.mts";
 
 export const STAGED_CREDIT = "Staged: the site's answer when the page asks it for the Credits, so none are held.";
-export const STAGED_CREDITS = "Staged: the Credits of the email account, which has none. Only this run's window sees them.";
+export const STAGED_CREDITS = "Staged: how many Credits the email account has, whatever it has. Only this run's window sees them.";
 /** The page shows it to have this many, in a run that sends nothing. `grows`: and what it buys afterwards. */
 export const holdsCredits = (c: Context, x: Person, credits: number, grows = false): Step => ({
   name: `${x.name} has ${credits} Credits`, part: "given",
