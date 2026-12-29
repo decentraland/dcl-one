@@ -64,6 +64,8 @@ export type Scenario = {
   newcomer?: boolean;
   /** What no other use case that names it can use at the same time. */
   shares?: string;
+  /** Its windows leave no video: they go through a page that shows a private address. */
+  unfilmed?: true;
   /** What it waits for. Its steps go as far as they can without it. */
   blocked?: string;
   /** What it leaves out or stands in for, on its report. */

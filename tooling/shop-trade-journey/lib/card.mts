@@ -1,74 +1,164 @@
 // The page where Stripe takes a card for a pack of Credits. The site has Stripe in its test mode, where nothing is charged,
 // and no window of these runs opens another card page.
-import type { Frame, Locator } from "playwright-core";
+import type { ElementHandle, Frame, Locator, Request } from "playwright-core";
 import { guarded } from "./browser.mts";
 import { journeyEnv, taggedInbox } from "./env.mts";
-import { untraced, Waiting, type StepTools } from "./evidence.mts";
+import { Held, pictured, untraced, Waiting, type StepTools } from "./evidence.mts";
 import { PAGE_MS, type Person } from "./scenarios.mts";
 
 /** The cards that Stripe publishes for its test mode. They are nobody's, and pay for nothing outside it. */
 const CARDS = { pays: "4242424242424242", declined: "4000000000000002" } as const;
-const STRIPE = "checkout.stripe.com";
-/** Stripe names the orders of its test mode apart from the ones that charge. */
-export const chargesNobody = (url: URL): boolean => url.protocol === "https:" && url.hostname === STRIPE && /\/cs_test_[A-Za-z0-9]+$/.test(url.pathname);
+const CHECKOUT = "https://checkout.stripe.com";
+/** The path of a card page of Stripe's test mode, which names its orders apart from the ones that charge. */
+const SESSION = /^\/(?:[a-z]\/)?pay\/(cs_test_[A-Za-z0-9]+)$/;
+const sessionOf = (url: URL): string | undefined => (url.origin === CHECKOUT && !url.username && !url.password ? SESSION.exec(url.pathname)?.[1] : undefined);
+export const chargesNobody = (url: URL): boolean => sessionOf(url) !== undefined;
+/** A page to pay on, whosever domain it has. Stripe's own pages name one in what follows their path, which is no such page. */
+const isCheckout = (url: URL): boolean => /^(checkout|buy|billing|invoice|donate|book)\.stripe\.com$/.test(url.hostname) || /cs_(test|live)_/.test(url.pathname) || /^\/([a-z]\/)?pay\//.test(url.pathname);
 
 /** Why these cases can't start, or null. The site mails a receipt to whoever pays, so it has to be someone of the tests. */
 const inbox = () => journeyEnv().E2E_INBOX_ADDRESS;
 export const noReceipts = async (): Promise<string | null> => (inbox() ? null : "an address for the receipts: E2E_INBOX_ADDRESS");
 
-/** The windows whose site opened a card page that could charge someone. */
-const charging = new WeakSet<Person["page"]>();
-/**
- * Lets the page of `x` order packs of Credits, which a run that sends nothing cuts off otherwise, and open the card pages of
- * those orders: they cost nothing and charge nobody.
- */
-export async function ordersPacks(x: Person): Promise<void> {
-  // Its trace would hold the address that it types.
-  untraced.add(x.page);
-  await x.page.route((url) => url.pathname.endsWith("/pack-orders"), guarded((route) => route.continue()));
-  await x.page.route((url) => /(^|\.)stripe\.com$/.test(url.hostname), guarded((route) => {
-    const request = route.request();
-    if (!request.isNavigationRequest() || request.frame() !== x.page.mainFrame() || chargesNobody(new URL(request.url()))) return route.fallback();
-    charging.add(x.page);
-    return route.abort();
-  }));
+/** What a window that orders packs was given to pay: each session of Stripe's, the last one being the only page it may open.
+ * `strayed`: it went for another page, so nothing more is typed or pressed in it. */
+type Visit = { sites: string; sessions: string[]; strayed: boolean };
+const visits = new WeakMap<Person["page"], Visit>();
+const ORDERS = /\/(pack-orders(\/[^/]+\/resume)?|credits\/(checkout|orders\/[^/]+\/resume))$/;
+const STRAYED = "the site's card page isn't the test one of its order, so this run stays out of it";
+
+/** Whether a window that orders packs may go there. Only its own top page opens the card page of its order. */
+function mayOpen(visit: Visit, url: URL, where: "top" | "frame" | "window"): boolean {
+  if (where === "frame") return !isCheckout(url);
+  if (url.origin === new URL(visit.sites).origin) return true;
+  return where === "top" && sessionOf(url) !== undefined && sessionOf(url) === visit.sessions.at(-1);
+}
+function whereOf(page: Person["page"], request: Request): "top" | "frame" | "window" {
+  const frame = request.frame();
+  if (frame.parentFrame()) return "frame";
+  return frame === page.mainFrame() ? "top" : "window";
 }
 
-const CHARGES = "the site's card page isn't one of Stripe's test mode, so this run stays out of it";
-/** For a page that it got to by another way, such as a redirect. */
+/**
+ * Lets the page of `x` order packs of Credits, which a run that sends nothing cuts off otherwise, and open the card pages of
+ * those orders: they cost nothing and charge nobody. Nothing else that takes a payment opens in that window, its frames or the
+ * windows that it opens. Stripe's page shows the address of the receipts, so no picture, video or trace is kept of it.
+ */
+export async function ordersPacks(x: Person, sites: string): Promise<void> {
+  const { page } = x;
+  if (visits.has(page)) return;
+  if (page.video()) throw new Error("a window that pays by card can't be filmed");
+  const visit: Visit = { sites, sessions: [], strayed: false };
+  visits.set(page, visit);
+  untraced.add(page);
+  pictured.set(page, (url) => URL.parse(url)?.origin === new URL(sites).origin);
+  await x.context.route((url) => url.origin === new URL(sites).origin && ORDERS.test(url.pathname), guarded(async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch({ timeout: PAGE_MS, maxRedirects: 0 });
+    if (response.ok()) {
+      // The Shop only learns of a page that this window may open.
+      const { url } = (await response.json()) as { url?: unknown };
+      const to = typeof url === "string" ? URL.parse(url) : null;
+      const session = to ? sessionOf(to) : undefined;
+      if (!session) {
+        visit.strayed = true;
+        return route.abort();
+      }
+      visit.sessions.push(session);
+    }
+    return route.fulfill({ response });
+  }));
+  await x.context.route(() => true, guarded((route) => {
+    const request = route.request();
+    if (!request.isNavigationRequest() || mayOpen(visit, new URL(request.url()), whereOf(page, request))) return route.fallback();
+    visit.strayed = true;
+    return route.abort();
+  }));
+  // A redirect is followed without asking any route.
+  x.context.on("request", (request) => {
+    if (!request.isNavigationRequest() || !request.redirectedFrom()) return;
+    try {
+      if (mayOpen(visit, new URL(request.url()), whereOf(page, request))) return;
+    } catch {
+      // A window that has no frame yet is none that this one should open.
+    }
+    visit.strayed = true;
+  });
+}
+
+/** Throws unless the window is still at the card page of its order. */
 const isATest = (x: Person): void => {
-  if (!chargesNobody(new URL(x.page.url()))) throw new Error(CHARGES);
+  const visit = visits.get(x.page);
+  if (!visit || visit.strayed || !mayOpen(visit, new URL(x.page.url()), "top") || !chargesNobody(new URL(x.page.url()))) throw new Error(STRAYED);
 };
+const isForm = (frame: Pick<Frame, "url">): boolean => URL.parse(frame.url())?.origin === "https://js.stripe.com";
 /** Stripe draws the whole form in a frame of its own site, beside others that only work for it. */
 export async function formOf(page: Pick<Person["page"], "frames">): Promise<Frame | undefined> {
   for (const frame of page.frames()) {
-    if (new URL(frame.url() || "about:blank").hostname !== "js.stripe.com") continue;
+    if (!isForm(frame)) continue;
     // A frame may go while it is asked.
     if (await frame.getByTestId("payment-form-submit-button").isVisible().catch(() => false)) return frame;
   }
   return undefined;
 }
 const field = (form: Frame, name: string): Locator => form.locator(`input[name="${name}"]`);
-const formNow = async (x: Person): Promise<Frame> => {
-  const form = await formOf(x.page);
-  if (!form) throw new Error("Stripe's page has no form to pay with");
-  return form;
-};
-/** Waits for Stripe's page, with its form open for a card. */
-export async function atCardPage(x: Person, s: StepTools): Promise<void> {
-  const { page } = x;
-  await page.waitForURL((url) => url.hostname === STRIPE, { timeout: PAGE_MS }).catch((e) => {
-    throw charging.has(page) ? new Error(CHARGES) : e;
-  });
+/** Does `act` to what `at` finds, in the document that was just checked: a page that changes takes the element with it. */
+async function inForm(x: Person, form: Frame, at: Locator, act: (e: ElementHandle) => Promise<unknown>): Promise<void> {
+  const element = await at.elementHandle({ timeout: PAGE_MS });
   isATest(x);
-  const form = await s.wait("Stripe's form", () => formOf(page), PAGE_MS);
-  const number = field(form, "number");
-  // With other ways to pay beside it, the card's fields show once its row is chosen.
-  const byCard = form.getByRole("button", { name: /^card/i }).first();
-  await number.or(byCard).filter({ visible: true }).first().waitFor({ timeout: PAGE_MS });
-  if (!(await number.isVisible())) await byCard.click({ timeout: PAGE_MS });
-  await number.waitFor({ timeout: PAGE_MS });
-  await s.shot("Stripe's page, in its test mode");
+  if (!isForm(form) || !element) throw new Error(STRAYED);
+  await act(element as ElementHandle);
+}
+const PERSON = "a person at Stripe's page: it asks for one before it takes a card, and these runs don't get around that";
+const LOOK_MS = 500;
+/**
+ * Does `work` at Stripe's page, and gives it up once that page asks for a person: it goes to an empty page, so that nothing
+ * already on its way is pressed. What fails is told as `what` alone, since Playwright's own words can hold the page's link and
+ * what was typed in it.
+ */
+async function atStripe<T>(x: Person, what: string, work: () => Promise<T>): Promise<T> {
+  let over = false;
+  const asked = (async (): Promise<never> => {
+    while (!over) {
+      if (await asksForPerson(x).catch(() => false)) throw new Waiting(PERSON);
+      await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+    }
+    return new Promise<never>(() => {});
+  })();
+  const done = work();
+  done.catch(() => {});
+  try {
+    return await Promise.race([done, asked]);
+  } catch (e) {
+    if (e instanceof Waiting) await x.page.goto("about:blank").catch(() => {});
+    if (e instanceof Waiting || visits.get(x.page)?.strayed) throw e instanceof Waiting ? e : new Error(STRAYED);
+    throw e instanceof Told || e instanceof Held ? e : new Error(what);
+  } finally {
+    over = true;
+  }
+}
+/** A failure in words of these runs. */
+class Told extends Error {}
+
+/** Waits for Stripe's page, with its form open for a card. `again`: it has to be the one that it was at before. */
+export async function atCardPage(x: Person, s: StepTools, again = false): Promise<void> {
+  const { page } = x;
+  await s.wait("Stripe's page", async () => {
+    const visit = visits.get(page);
+    if (!visit || visit.strayed) throw new Error(STRAYED);
+    return new URL(page.url()).origin === CHECKOUT ? true : undefined;
+  }, PAGE_MS);
+  isATest(x);
+  if (again && new Set(visits.get(page)!.sessions).size !== 1) throw new Error("it goes on at another card page, not the one of its order");
+  await atStripe(x, "Stripe's page shows no form for a card", async () => {
+    const form = await s.wait("Stripe's form", () => formOf(page), PAGE_MS);
+    const number = field(form, "number");
+    // With other ways to pay beside it, the card's fields show once its row is chosen.
+    const byCard = form.getByRole("button", { name: /^card/i }).first();
+    await number.or(byCard).filter({ visible: true }).first().waitFor({ timeout: PAGE_MS });
+    if (!(await number.isVisible())) await inForm(x, form, byCard, (e) => e.click({ timeout: PAGE_MS }));
+    await number.waitFor({ timeout: PAGE_MS });
+  });
 }
 
 /** Whether Stripe wants to see that a person is there. The frames of that check are always in the page, and hidden until then. */
@@ -84,35 +174,40 @@ async function asksForPerson(x: Person): Promise<boolean> {
 export async function paysByCard(x: Person, s: StepTools, card: keyof typeof CARDS): Promise<void> {
   const { page } = x;
   isATest(x);
-  const form = await formNow(x);
-  const email = field(form, "email");
-  if (await email.isVisible()) {
-    // Before it is typed: that page may not let the run's own style in.
-    await email.evaluate((e) => Object.assign((e as unknown as { style: object }).style, { color: "transparent", background: "#8a8494" }));
-    await email.fill(taggedInbox(inbox(), "buyer"));
-  }
-  for (const [name, value] of [["number", CARDS[card]], ["expiry", "1240"], ["cvc", "123"], ["name", "E2E test"], ["postalCode", "10001"]] as const) {
-    if (await field(form, name).isVisible()) await field(form, name).fill(value);
-  }
-  // It would keep the card for later, and ask for a phone.
-  const keeps = field(form, "linkOptIn");
-  if (await keeps.isChecked().catch(() => false)) await keeps.uncheck({ force: true });
-  await s.shot("the test card, before paying");
-  await form.getByTestId("payment-form-submit-button").click({ timeout: PAGE_MS });
-  await s.wait(card === "pays" ? "Stripe to take the card" : "Stripe to decline the card", async () => {
-    if (await asksForPerson(x)) throw new Waiting("a person at Stripe's page: it asks for one before it takes a card, and these runs don't get around that");
-    if (new URL(page.url()).hostname !== STRIPE) {
-      if (card === "declined") throw new Error("Stripe took a card that it should decline");
+  await atStripe(x, "Stripe's page didn't take the card's details", async () => {
+    const form = await formOf(page);
+    if (!form) throw new Told("Stripe's page has no form to pay with");
+    const fills = async (name: string, value: string) => {
+      if (await field(form, name).isVisible()) await inForm(x, form, field(form, name), (e) => e.fill(value, { timeout: PAGE_MS }));
+    };
+    await fills("email", taggedInbox(inbox(), "buyer"));
+    for (const [name, value] of [["number", CARDS[card]], ["expiry", "1240"], ["cvc", "123"], ["name", "E2E test"], ["postalCode", "10001"]] as const) await fills(name, value);
+    // It would keep the card for later, and ask for a phone.
+    const keeps = field(form, "linkOptIn");
+    if (await keeps.isChecked().catch(() => false)) await inForm(x, form, keeps, (e) => e.uncheck({ force: true, timeout: PAGE_MS }));
+    await inForm(x, form, form.getByTestId("payment-form-submit-button"), (e) => e.click({ timeout: PAGE_MS }));
+    await s.wait(card === "pays" ? "Stripe to take the card" : "Stripe to decline the card", async () => {
+      const visit = visits.get(page)!;
+      if (visit.strayed) throw new Error(STRAYED);
+      if (new URL(page.url()).origin === new URL(visit.sites).origin) {
+        if (card === "declined") throw new Told("Stripe took a card that it should decline");
+        return true;
+      }
+      // Between two pages it is at neither.
+      if (new URL(page.url()).origin !== CHECKOUT) return undefined;
+      isATest(x);
+      const declined = form.getByText(/card (was|has been) declined/i).first();
+      // The frame goes when Stripe takes the card.
+      if (!(await declined.isVisible().catch(() => false))) return undefined;
+      if (card === "pays") throw new Told("Stripe declined the card that pays");
       return true;
-    }
-    const declined = form.getByText(/card (was|has been) declined/i).first();
-    // The frame goes when Stripe takes the card.
-    if (!(await declined.isVisible().catch(() => false))) return undefined;
-    if (card === "pays") throw new Error("Stripe declined the card that pays");
-    await s.shot("the card is declined");
-    return true;
-  }, 2 * PAGE_MS);
+    }, 2 * PAGE_MS);
+  });
 }
 
 /** Leaves Stripe's page by its own way back. */
-export const leavesCardPage = (x: Person): Promise<void> => x.page.getByRole("link", { name: /back/i }).first().click({ timeout: PAGE_MS });
+export const leavesCardPage = (x: Person): Promise<void> =>
+  atStripe(x, "Stripe's page has no way back", async () => {
+    isATest(x);
+    await x.page.getByRole("link", { name: /back/i }).first().click({ timeout: PAGE_MS });
+  });

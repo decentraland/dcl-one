@@ -156,7 +156,7 @@ async function runScenario(o: Setup, scenario: Scenario, cleans: boolean, sent: 
       const [name, key, address] = [x.toUpperCase(), keys[x], addresses[x]];
       if (!names.includes(x)) return { name, key, address } as Person;
       const by = x === "a" && email ? { ...email, signedIn: !scenario.signedOut?.includes(x) } : { key };
-      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, videoDir: dir, initScript: COVER_ADDRESSES, holds: o.holds });
+      const window = await openActor(browser, { name, ...by, chainId: on.chain.id, allowedTo: allowedTo(o), sites: origin, ...(scenario.unfilmed ? {} : { videoDir: dir }), initScript: COVER_ADDRESSES, holds: o.holds });
       const actor: Person = "key" in by ? { ...window, address, key } : noKey({ ...window, address });
       opened.push(actor);
       return actor;

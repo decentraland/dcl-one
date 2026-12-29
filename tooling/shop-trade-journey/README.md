@@ -235,7 +235,9 @@ stopped before sending, or that it wasn't reached.
   that a contract takes, since the site puts a real one on hold for minutes. A wallet with few Credits gets
   some from the site's mock card first, at no charge.
 - The use cases that pay by card do it whole, on Stripe's own page, with the cards that Stripe publishes for its test mode
-  (`lib/card.mts`). They charge nobody, and a window opens no card page of another mode. When Stripe asks for a person, the
+  (`lib/card.mts`). They charge nobody: a window opens only the test page of the order that the site just gave it, and no other page
+  that takes a payment, in a frame or a new window either. That page shows the address of the receipts, so these use cases
+  leave no video or trace, and no picture of it. When Stripe asks for a person, the
   use case is blocked: nothing here gets around that. The site mails their receipts, so they need `E2E_INBOX_ADDRESS`.
 - A run without gas still leaves some things behind: the new accounts of some cases, the Credits of the mock card, and, for
   the use cases that pay by card, their orders in Stripe's test mode, the Credits that they bought and their receipts.

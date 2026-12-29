@@ -47,6 +47,9 @@ export const COVER_ADDRESSES = `(() => {
 /** Pages shown something that a key signed for real: no trace of them is kept, since it would hold the signature. */
 export const untraced = new WeakSet<Page>();
 
+/** Pages that go through a place whose pictures would show what no report may: they are pictured only where this says so. */
+export const pictured = new WeakMap<Page, (url: string) => boolean>();
+
 /** The run ends here: a wallet that holds declined what the scenario would have sent. */
 export class Held extends Error {}
 /** The run ends here too, and nothing failed: the site hasn't got as far as what the step checks. The run is blocked, with this as why. */
@@ -224,7 +227,14 @@ export class Evidence {
       actors.map(async (a) => {
         const file = `${n}-${a.name}.png`;
         try {
-          await a.page.screenshot({ path: join(this.dir, file), timeout: SHOT_TIMEOUT_MS });
+          const may = () => pictured.get(a.page)?.(a.page.url()) ?? true;
+          const picture = may() && (await a.page.screenshot({ timeout: SHOT_TIMEOUT_MS }));
+          // It may have moved on meanwhile, so nothing is written before this.
+          if (!picture || !may()) {
+            record.notes.push(`No picture of ${a.name}'s window: it is at a page that shows a private address`);
+            return null;
+          }
+          writeFileSync(join(this.dir, file), picture);
           return { window: a.name, file, ...(caption ? { caption } : {}) };
         } catch (e) {
           record.notes.push(`No picture of ${a.name}'s window: ${(e as Error).message.split("\n")[0]}`);

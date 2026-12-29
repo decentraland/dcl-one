@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { Actor } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { Evidence, Held, newFolder, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
+import { Evidence, Held, newFolder, pictured, runFolder, toldFrom, untraced, Waiting, type Screen } from "./evidence.mts";
 import { outcome, renderReport, type RunRecord } from "./report.mts";
 import { answer, testnetWallet, type Wanted } from "./wallet.mts";
 
@@ -103,7 +103,7 @@ describe("Evidence", () => {
         page: {
           waitForLoadState: async () => {},
           waitForTimeout: async () => {},
-          screenshot: async () => {},
+          screenshot: async () => Buffer.of(),
           evaluate: async (): Promise<Screen> => (shows[name] ? { words: shows[name].split("|"), state: shows[name] } : null),
         },
       }) as unknown as Actor;
@@ -442,6 +442,26 @@ describe("Evidence", () => {
     untraced.add(actors[0]!.page);
     await evidence.close(() => {});
     assert.deepEqual([kept, evidence.run.windows.map((w) => w.trace)], [["A: dropped", "B: kept"], [undefined, "trace-B.zip"]]);
+  });
+  it("keeps no picture of a window at a page that shows a private address, also when it gets there meanwhile", async () => {
+    const { evidence, actors } = await filmed("private", {});
+    let at = "https://shop.example/credits";
+    const page = actors[0]!.page as unknown as { url: () => string; screenshot: () => Promise<Buffer> };
+    page.url = () => at;
+    pictured.set(actors[0]!.page, (url) => url.startsWith("https://shop.example/"));
+    const { planned } = evidence.run;
+    for (const name of ["private one", "private two", "private three"]) planned.push({ name, part: "when" });
+    evidence.run.planned.splice(0, planned.length - 3);
+    const files = async (name: string) => (await evidence.step(name, "A", async () => {}), evidence.run.steps.at(-1)!);
+    assert.equal((await files("private one")).shots.some((s) => s.window === "A"), true);
+    page.screenshot = async () => ((at = "https://pay.example/order"), Buffer.of());
+    const moved = await files("private two");
+    page.screenshot = async () => assert.fail("it was pictured");
+    const there = await files("private three");
+    for (const step of [moved, there]) {
+      assert.equal(step.shots.some((s) => s.window === "A"), false);
+      assert.match(step.notes.join(), /No picture of A's window: it is at a page that shows a private address/);
+    }
   });
   it("refuses a step out of the planned order", async () => {
     const evidence = new Evidence(newFolder(join(root, "order")), record(["one", "two"]), priced(0), 0.2);

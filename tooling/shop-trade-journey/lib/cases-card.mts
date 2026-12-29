@@ -24,7 +24,7 @@ export const cardsPaused = (c: Context): Step => ({
 const ITS_CREDITS = "the Credits of the email account";
 const GRANT_MS = 3 * 60_000;
 const NEW = "a new account, with no Credits and no MANA";
-const TESTED = "The card is one that Stripe publishes for tests, on its own page in test mode: nothing is charged.";
+const TESTED = "The card is one that Stripe publishes for tests, on its own page in test mode: nothing is charged. That page isn't pictured, since it shows the address of the receipts.";
 
 const balance = async (c: Context) => figure(await text(c.a.page, "navbar-credits"));
 /** Waits for what a page offers to buy, and ends the run where the site takes no cards. */
@@ -42,7 +42,7 @@ const ordersPack = (c: Context, got: (had: number, pack: number) => void): Step 
   name: "A picks the smallest pack of Credits, and gets to the card page", part: "when",
   actor: "A",
   async run(s) {
-    await ordersPacks(c.a);
+    await ordersPacks(c.a, c.sites);
     await c.a.page.goto(`${c.sites}/shop/credits`);
     const pack = c.a.page.getByRole("group", { name: "Credits packs" }).getByRole("button", { name: /^Buy \d/ }).first();
     await offered(c, s, pack, "credits-card-closed");
@@ -92,7 +92,7 @@ const pays = (c: Context, card: "pays" | "declined" = "pays"): Step => ({
 const leaves = (c: Context): Step => ({ name: "A goes back from the card page", part: "when", actor: "A", run: () => leavesCardPage(c.a) });
 
 const pack = (v: string, title: string, steps: (c: Context, had: () => number, bought: () => number, order: Step) => Step[], email = false): Variant => ({
-  v, title, note: TESTED, pending: noReceipts, roles: { a: `buys a pack with ${email ? "an email account" : NEW}` }, ...(email ? { email: true, shares: ITS_CREDITS } : { newcomer: true }),
+  v, title, note: TESTED, unfilmed: true, pending: noReceipts, roles: { a: `buys a pack with ${email ? "an email account" : NEW}` }, ...(email ? { email: true, shares: ITS_CREDITS } : { newcomer: true }),
   steps(c) {
     let [had, bought] = [NaN, NaN];
     return steps(c, () => had, () => bought, ordersPack(c, (h, b) => ([had, bought] = [h, b])));
@@ -112,7 +112,7 @@ export const PACK_LATER: Variant = pack("g", "an order left halfway goes on from
     actor: "A",
     async run(s) {
       await c.a.page.getByTestId("resume-order").first().click();
-      await atCardPage(c.a, s);
+      await atCardPage(c.a, s, true);
     },
   },
   pays(c),
@@ -125,7 +125,7 @@ const shortOfCredits = (c: Context, got: (pack: number, price: number) => void =
   name: "A presses Buy now, and picks the pack that it is offered", part: "when",
   actor: "A",
   async run(s) {
-    await ordersPacks(c.a);
+    await ordersPacks(c.a, c.sites);
     await c.a.page.goto(itemUrl(c.sites, c.item));
     await buyButton(c.a.page).click({ timeout: PAGE_MS });
     return topsUp(c, s, "buy-modal", got);
@@ -162,7 +162,7 @@ const goesOn = (c: Context, name: string, items: () => Item[], shown: () => numb
 };
 const starts = (c: Context, email: boolean): Step[] => (email ? [holdsCredits(c, c.a, 1)] : []);
 const short = (v: string, title: string, steps: (c: Context) => Step[], email = false): Variant => ({
-  v, title, note: TESTED, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, staged: email ? `${STAGED_CREDITS} ${STAGED_CREDIT}` : STAGED_CREDIT,
+  v, title, note: TESTED, unfilmed: true, pending: noReceipts, missing: CREATOR_NOTICE, roles: { a: email ? "buys the item with an email account" : NEW }, staged: email ? `${STAGED_CREDITS} ${STAGED_CREDIT}` : STAGED_CREDIT,
   ...(email ? { email: true, shares: ITS_CREDITS } : { newcomer: true }), steps: (c) => [...starts(c, email), ...steps(c)],
 });
 const itemGoesOn = (c: Context): Step[] => {
@@ -205,7 +205,7 @@ export const cartByCard = (v: string, title: string, fills: (c: Context, got: (i
         name: "A presses to pay with Credits, and picks the pack that it is offered", part: "when",
         actor: "A",
         async run(s) {
-          await ordersPacks(c.a);
+          await ordersPacks(c.a, c.sites);
           await c.a.page.locator('[data-testid="pay-with-credits-topup"]:not([disabled])').click({ timeout: PAGE_MS });
           return topsUp(c, s, "cart-checkout", (_, costs) => (price = costs));
         },
