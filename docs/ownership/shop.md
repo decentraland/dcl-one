@@ -26,7 +26,8 @@ One of the [area contracts](../../AGENTS.md#ownership). A change that affects a 
   in the page's in-app signer, an exception to the eligibility rule below
   ([ADR](../adr/2026-12-22-email-accounts-sell-on-polygon.md)). `everyone` pages take signed-out visitors too, and
   so do an item's resales and offers on its page, and NAME resales (`resales`, `ethereumResales`): buying one or making an offer asks
-  them to sign in first. The Shop's Marketplace tabs and the site's LAND link show only once signed in.
+  them to sign in first. They also open the rent page of a LAND listed for rent and pick its period there: going on asks
+  them to sign in, and the period is kept. The Shop's Marketplace tabs and the site's LAND link show only once signed in.
   Apart from those pages, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
   sites recorded (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension
   alone. A recorded account whose signer isn't in this browser (an email account whose in-app signer is gone, a wallet
