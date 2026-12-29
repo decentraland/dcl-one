@@ -35,6 +35,59 @@ def cut_shard(rows, shard=None, table="", locale="C"):
         return result.returncode, listed, result.stderr
 
 
+class IntegrationInventoryTests(unittest.TestCase):
+    CI = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_OS": "Linux",
+          guard.EXTERNAL_SHARD: "1", "CATALYST_TEST_SHARD": "1/3"}
+
+    def test_inventory_follows_the_integration_builds_only_in_the_linux_pr_matrix(self):
+        manifest = json.loads((ROOT / "tooling/dev-regressions.json").read_text())["catalyst"]
+        all_targets = set(guard.MANDATORY_ARCHIPELAGO) | {(n, k) for n, k, _ in guard.EXTERNAL}
+        owners = {"node_2": 1, "sockets_2": 1, "retry_keeps_the_record_until_written": 1, "sockets_1": 3}
+        for index in (1, 2, 3):
+            with mock.patch.dict(os.environ, dict(self.CI, CATALYST_TEST_SHARD=f"{index}/3"), clear=True):
+                for _ in range(2):
+                    self.assertEqual(guard.external_targets(), {
+                        (n, k) for n, k in all_targets if k != "test" or owners.get(n, index) == index})
+                    expected = {n for n in manifest if owners.get(n, index) == index}
+                    self.assertEqual(set(guard.integration_inventory(manifest)), expected)
+                    with self.assertRaisesRegex(ValueError, "missing required target"):
+                        guard.verify_targets(guard.integration_inventory(manifest), {})
+                    self.assertTrue(guard.inventory_here("new_target", "test"))
+                    self.assertTrue(guard.inventory_here("node_2", "lib"))
+                    with mock.patch.object(guard, "EXTERNAL", [("node_2", "test", "new_case")]):
+                        self.assertTrue(guard.inventory_here("node_2", "test"))
+        for key, value in (("GITHUB_EVENT_NAME", "push"), ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                           ("GITHUB_ACTIONS", ""), ("RUNNER_OS", "macOS"), (guard.EXTERNAL_SHARD, ""),
+                           ("CATALYST_TEST_SHARD", "1/1"), ("CATALYST_TEST_SHARD", "2/4")):
+            with mock.patch.dict(os.environ, {**self.CI, key: value}, clear=True):
+                self.assertEqual(guard.external_targets(), all_targets)
+                self.assertEqual(guard.integration_inventory(manifest), manifest)
+
+    def test_inventory_checks_the_assigned_artifacts_and_never_drops_a_missing_one(self):
+        for index in (1, 2, 3):
+            env = dict(self.CI, CATALYST_TEST_SHARD=f"{index}/3")
+            with mock.patch.dict(os.environ, env, clear=True):
+                assigned = guard.external_targets()
+                artifacts = [{"reason": "compiler-artifact", "executable": n, "profile": {"test": True},
+                              "target": {"name": n, "kind": [k]}} for n, k in sorted(assigned)]
+                with mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
+                     mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "fixture")), \
+                     mock.patch.object(guard, "provisioned_selection", return_value=guard.SELECTION.split()), \
+                     mock.patch.object(guard, "external_inventory"), mock.patch.object(guard, "run_external"), \
+                     mock.patch.object(guard, "check_executable") as checked, mock.patch.object(guard, "run") as cargo:
+                    cargo.return_value = "\n".join(map(json.dumps, artifacts))
+                    guard.check_external()
+                    cmd = cargo.call_args.args[0]
+                    self.assertEqual({cmd[i+1] for i, v in enumerate(cmd) if v == "--test"},
+                                     {n for n, k in assigned if k == "test"})
+                    self.assertCountEqual([c.args[1] for c in checked.call_args_list],
+                                          [n for n, k in assigned if (n, k) in guard.MANDATORY_ARCHIPELAGO])
+                    missing = ("node_2", "sockets_3", "sockets_1")[index - 1]
+                    cargo.return_value = "\n".join(json.dumps(a) for a in artifacts if a["executable"] != missing)
+                    with self.assertRaisesRegex(ValueError, "missing provisioned"):
+                        guard.check_external()
+
+
 class AuthStressTests(unittest.TestCase):
     def test_external_timeout_preserves_partial_diagnostics_and_failure(self):
         for output in (b'RPC_WORKLOAD_latest\nFD count=42\n\xff',
@@ -1128,10 +1181,10 @@ class InventoryTests(unittest.TestCase):
     def test_provisioned_build_keeps_every_required_target(self):
         with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
                 mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
+            expected = {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"}
             self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
         command = planner.call_args.args[0]
-        self.assertEqual(set(command[command.index("--") + 1:]),
-                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
+        self.assertEqual(set(command[command.index("--") + 1:]), expected)
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()

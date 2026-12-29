@@ -613,8 +613,29 @@ def external_shard(environ):
     return index == int(chosen), f"{int(chosen)}/{total}"
 
 
+def inventory_here(target, kind):
+    # Assign by required name, never by emitted artifacts. The three jobs
+    # together verify the manifest even if the duration-based cut changes.
+    if (kind != "test" or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+            or os.environ.get("RUNNER_OS") != "Linux" or not os.environ.get(EXTERNAL_SHARD)):
+        return True
+    if any((target, kind) == (name, k) for name, k, _ in EXTERNAL):
+        return True
+    external_shard(os.environ)
+    shard = os.environ.get("CATALYST_TEST_SHARD") or "1/1"
+    owners = {"node_2": "1/3", "sockets_2": "1/3", "retry_keeps_the_record_until_written": "1/3",
+              "sockets_1": "3/3"}
+    return not shard.endswith("/3") or owners.get(target, shard) == shard
+
+
+def integration_inventory(required):
+    return {name: cases for name, cases in required.items() if inventory_here(name, "test")}
+
+
 def external_targets():
-    return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
+    targets = set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
+    return {(target, kind) for target, kind in targets if inventory_here(target, kind)}
 
 
 def provisioned_selection():
@@ -646,6 +667,8 @@ def check_external():
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
     for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
+        if (target, kind) not in selected:
+            continue
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
@@ -766,6 +789,7 @@ def main():
         for target, names in manifest["unix"].items():
             required[target] += names
     # Match the runtime selection so Cargo reuses the same feature graph and binaries.
+    required = integration_inventory(required)
     targets = regression_targets(required)
     verify_targets(required, targets)
     vendor_targets = compiled_targets(["--manifest-path", "library/vendor/rusty_enet/Cargo.toml", "--lib"], ROOT)

@@ -494,6 +494,11 @@ The Rust tests run in three shards per platform (`CATALYST_TEST_SHARD=i/n` for
 `tooling/catalyst-test.sh`). Each shard selects its binary and integration test
 targets plus the required inventory checks. It skips unassigned Catalyst library
 test harnesses when Cargo reports the same features for retained dependencies.
+On Linux pull requests with three shards, shard 1 checks the mandatory names
+in `node_2`, `sockets_2` and `retry_keeps_the_record_until_written`. Shard 3
+checks `sockets_1`. These jobs already build those binaries under the current
+schedule. Each shard still checks the library and provisioned test inventories.
+A change to the schedule can add a build without losing a check.
 The provisioned Archipelago tests take a fixed
 time, so only the shard that `CATALYST_TEST_PROVISIONED_SHARD` names runs them,
 beside its test executables, since they mostly wait on timers; the step fails
