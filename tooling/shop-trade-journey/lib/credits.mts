@@ -67,6 +67,12 @@ export function centsIn(answer: unknown): Cents {
   return { free: free as number, held: held as number };
 }
 export const centsOf = async (key: Hex, address: string, sites: string): Promise<Cents> => centsIn(await signedGet(key, `${sites}/shop-api/v1/users/${address.toLowerCase()}/credits`));
+/** What a wallet starts from, once it has nothing on hold: an older hold that ends later would change both numbers. `had` is
+ * read after that, because it still counts what is on hold and drops when it is spent. */
+export async function startsFrom(read: () => Promise<Cents>, balance: () => Promise<number>): Promise<{ before: Cents; had: number } | undefined> {
+  const before = await read();
+  return before.held ? undefined : { before, had: await balance() };
+}
 /** Judges the Credits of a wallet that had none on hold, right after it signed a purchase: its price is on hold, or spent if
  * the purchase `ended` that way already. */
 export function heldOrSpent(before: Cents, now: Cents, price: number, ended: boolean): string {

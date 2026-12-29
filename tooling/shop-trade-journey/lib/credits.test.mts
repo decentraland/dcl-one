@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { cents, centsDown, centsIn, creditsOf, creditsProblem, endOf, heldOrSpent, issued, released, settledOrBack, splitOff, type CreditsPurchase } from "./credits.mts";
+import { cents, centsDown, centsIn, creditsOf, creditsProblem, endOf, heldOrSpent, issued, released, settledOrBack, splitOff, startsFrom, type Cents, type CreditsPurchase } from "./credits.mts";
 
 const ready = { authorizeEnabled: true, ready: true, chainId: 80002, contract: AMOY_CREDITS_MANAGER };
 
@@ -59,6 +59,26 @@ describe("the Credits of a purchase that goes on", () => {
     assert.deepEqual([released(before, { free: 940, held: 0 }, 6, true), released(before, before, 6, false)], [true, true]);
     assert.deepEqual([released(before, { free: 940, held: 60 }, 6, true), released(before, { free: 940, held: 60 }, 6, false), released(before, { free: 940, held: 0 }, 6, false), released(before, before, 6, true)], [false, false, false, false]);
   });
+});
+
+describe("a purchase that starts while an older one is on hold", () => {
+  // 100.05 Credits, 10 of them on hold for an older purchase, which is spent or given back while this one waits.
+  const [older, item, salt, hash] = [{ free: 900, held: 100 }, { contract: "0xAA", itemId: "1" }, `0x${"0a".repeat(32)}`, `0x${"12".repeat(32)}`] as const;
+  const line = (status: CreditsPurchase["status"]): CreditsPurchase => ({ id: "1", salt, contractAddress: "0xaa", itemId: "1", status, txHash: status === "SETTLED" ? hash : null });
+  for (const [what, clean, balance] of [["is spent", { free: 900, held: 0 }, 90.05], ["is given back", { free: 1000, held: 0 }, 100.05]] as const) {
+    it(`counts from what is left once the older one ${what}`, async () => {
+      const [cents, credits]: [Cents[], number[]] = [[older, clean], [balance]];
+      const start = () => startsFrom(async () => cents.shift()!, async () => credits.shift()!);
+      assert.equal(await start(), undefined);
+      assert.equal(credits.length, 1, "the balance was read while something was on hold");
+      const { before, had } = (await start())!;
+      assert.deepEqual([before, had], [clean, balance]);
+      const [spent, back] = [balance - 6, balance];
+      assert.match(settledOrBack([line("SETTLED")], item, [{ hash }], { had, left: spent, price: 6 }), /^Spent/);
+      assert.match(settledOrBack([line("EXPIRED")], item, [], { had, left: back, price: 6 }), /^Back/);
+      assert.throws(() => settledOrBack([line("SETTLED")], item, [{ hash }], { had, left: spent - 10, price: 6 }), /at a price of 6/);
+    });
+  }
 });
 
 describe("the switch for Credits and MANA together", () => {

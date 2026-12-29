@@ -3,7 +3,7 @@ import { formatEther, parseEther } from "viem";
 import { byEmail, CREATOR, mustSay, needsGas, owned, seesFunds, seesPermission, variants, waits } from "./case.mts";
 import { mintsAfter } from "./chain.mts";
 import { AMOY_CREDITS_MANAGER } from "./contracts.mts";
-import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, type Cents } from "./credits.mts";
+import { centsOf, creditsOf, creditsOff, endOf, heldOrSpent, purchasesOf, released, settledOrBack, SPLIT_OFF, splitOff, startsFrom, type Cents } from "./credits.mts";
 import { Waiting, type Stops } from "./evidence.mts";
 import { buyOne, CREATOR_NOTICE, creditsDown, hasCredits, PAGE_MS, purchase, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
 import { appears, buyButton, figure, followPurchase, itemUrl, payButton, priceIn, reviewItem, text, type Token } from "./shop.mts";
@@ -103,15 +103,15 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
       let since: bigint;
       let before: Cents;
       const now = () => centsOf(c.a.key, c.a.address, c.sites);
+      const credits = () => creditsOf(c.a.key, c.a.address, c.sites);
       return [
-        hasCredits(c, c.a, (credits) => (had = credits)),
+        hasCredits(c, c.a),
         {
           name: "A signs the purchase, and leaves the page before an answer comes", part: "when",
           actor: "A",
           asks: [pays(c, () => price)(false)],
           async run(s) {
-            // An older hold that ends meanwhile would change the same numbers.
-            before = await s.wait("no Credits of A's to be on hold", async () => { const is = await now(); return is.held ? undefined : is; }, HELD_MS);
+            ({ before, had } = await s.wait("no Credits of A's to be on hold", () => startsFrom(now, credits), HELD_MS));
             since = await c.chain.getBlockNumber();
             price = priceIn(await reviewItem(c.a.page, c.sites, c.item, "credits", s));
             const sent = c.a.page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/transactions"), { timeout: 2 * PAGE_MS });
@@ -133,7 +133,7 @@ export const WITH_CREDITS = variants("UC-02", "Buy a new item with Credits", [
             // From the chain: the site names no transaction for a purchase whose Credits it gave back.
             const minted = async () => (await mintsAfter(c.chain, c.item.contract, c.a.address, since)).filter((t) => t.itemId === c.item.itemId);
             const got = end[0]!.status === "SETTLED" ? await s.wait("the item to be A's on the chain too", async () => ((await minted()).length ? minted() : undefined), PAGE_MS) : await minted();
-            const how = settledOrBack(end, c.item, got, { had, left: await creditsOf(c.a.key, c.a.address, c.sites), price });
+            const how = settledOrBack(end, c.item, got, { had, left: await credits(), price });
             await s.wait("nothing of it to be on hold", async () => released(before, await now(), price, end[0]!.status === "SETTLED") || undefined, PAGE_MS);
             return `${how}. Nothing of it is on hold`;
           },
