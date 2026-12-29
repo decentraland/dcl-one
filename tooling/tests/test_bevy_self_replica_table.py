@@ -734,6 +734,34 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertAlmostEqual(aside['m9_e_perp_max'], 5.0, delta=0.2)
         self.assertLess(self.perceive(at=corner, until=3.0)['-']['m9_e_perp_max'], 0.1)
 
+    def test_m9_e_perp_of_an_instant_corner_at_any_frame_rate(self):
+        # key input turns at once: east at 8 m/s, then north. Its heading turns within the two frames of a velocity,
+        # shorter than a turn's 50 ms at 60 frames a second and more, so a turn is read from the heading 50 ms each way
+        def run(tc):
+            def at(t):
+                if t < tc:
+                    return 8.0 * t, 0.0, 0.0, -90.0, True
+                return 8.0 * tc, 0.0, -8.0 * (t - tc), 0.0, True
+            return at
+
+        def rounded(at, tc):  # the ghost cuts the corner over 0.3 s, along a quadratic curve through it
+            def ghost(tau, v):
+                if not tc - 0.15 <= tau < tc + 0.15:
+                    return v
+                u = (tau - tc + 0.15) / 0.3
+                p0, p1, p2 = at(tc - 0.15), at(tc), at(tc + 0.15)
+                x, z = ((1 - u) ** 2 * p0[k] + 2 * u * (1 - u) * p1[k] + u ** 2 * p2[k] for k in (0, 2))
+                return x, 0.0, z, *v[3:]
+            return ghost
+        for fps in (30, 60, 144):
+            for part in (0.0, 0.5):
+                with self.subTest(fps=fps, part=part):
+                    tc = 2.0 + part / fps
+                    got = self.perceive(at=run(tc), until=3.5, fps=fps, ghost=rounded(run(tc), tc))['-']
+                    self.assertGreater(got['m9_e_perp_p95'], 10.0)
+                    perfect = self.perceive(at=run(tc), until=3.5, fps=fps)['-']
+                    self.assertLess(perfect['m9_e_perp_p95'], 0.1)
+
     def test_m9_a_turn_the_ghost_does_not_make(self):
         def at(t):
             return 0.0, 0.0, 0.0, 90 * min(max((t - 1.5) / 0.25, 0.0), 1.0), True
