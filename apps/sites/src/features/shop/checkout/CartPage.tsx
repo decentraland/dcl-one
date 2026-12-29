@@ -36,6 +36,7 @@ import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { CHECKOUT_SIGN_IN_HASH, useCheckout } from "./useCheckout";
 import { useRailCheckout } from "./useRailCheckout";
+import { roomForSummary } from "./roomForSummary";
 import cartEmptyIllustration from "./assets/cart-empty.svg?url";
 import { shopReads } from "@/data/lib/shop/reads";
 import "./cartpage.css";
@@ -72,7 +73,12 @@ function CartUpsell({ lines, exclude }: { lines: CartLine[]; exclude: string[] }
     async (signal) => {
       const reads = shopReads(signal);
       const listingType = listingTypeFor(marketplace);
-      const related = anchor ? await fetchRelatedItems(anchor.contract, anchor.itemId, { first: UPSELL_READ, listingType, network: catalogNetwork(anchor) }, reads) : [];
+      const related = anchor
+        ? await fetchRelatedItems(anchor.contract, anchor.itemId, { first: UPSELL_READ, listingType, network: catalogNetwork(anchor) }, reads).catch(() => {
+            signal.throwIfAborted();
+            return [];
+          })
+        : [];
       return related.length > 0 ? related : (await fetchShopItems({ first: UPSELL_READ, listingType, onSale: true }, reads)).items;
     },
     { staleMs: 60_000 },
@@ -412,7 +418,7 @@ function CartScreen() {
               </section>
             </div>
 
-            <aside className="shop-cart__side" aria-label="Purchase summary">
+            <aside ref={roomForSummary} className="shop-cart__side" aria-label="Purchase summary">
               <h2 className="shop-cart__subtitle">Purchase Summary</h2>
               <div className="shop-cart__sidebody">
                 <CartSummary partition={co.partition} units={buyableUnits} />

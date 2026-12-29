@@ -698,6 +698,8 @@ describe("My store", () => {
     for (const name of ["Ethereum capsule", "Polygon capsule"]) {
       fireEvent.click(await screen.findByRole("button", { name: `Show the items in ${name}` }));
     }
+    const earned = screen.getAllByTestId("store-collection").map((row) => [within(row).getByTestId("store-collection-name").textContent, within(row).getByTestId("store-collection-earned").querySelector("[data-network]")?.getAttribute("data-network")]);
+    expect(Object.fromEntries(earned)).toMatchObject({ "Ethereum capsule": "ethereum", "Polygon capsule": "polygon" });
     const rows = await screen.findAllByTestId("store-item");
     for (const label of ["Ethereum wearable", "Polygon wearable"]) {
       const row = rows.find((r) => r.textContent?.includes(label))!;

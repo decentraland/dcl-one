@@ -3,16 +3,16 @@ import type { Locator } from "playwright-core";
 import { erc20Abi, formatEther, parseEther, type Hex } from "viem";
 import { passLogin } from "./actor.mts";
 import type { Asked } from "./asked.mts";
-import { byEmail, CREATOR, errorSaid, GAS, INBOX, later, mustSay, needsGas, pick, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
+import { CREATOR, errorSaid, GAS, later, mustSay, needsGas, pick, seesFunds, STAGED_FUNDS, TWO_DAYS, variants, waits, WHO_PAID, type Variant } from "./case.mts";
 import { permissionsOn } from "./chain.mts";
 import { moveToken, permitOnly, sendMana } from "./direct.mts";
 import type { Stops, StepTools } from "./evidence.mts";
 import { fundsOf } from "./funding.mts";
-import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, sale, sellPermission } from "./given.mts";
+import { allowsMarketplace, canBuy, cantBuy, holds, noGas, offered, onSale, otherThan, sale, sellPermission } from "./given.mts";
 import { aboutNow, accepted, CHAIN_MS, givenBy, holdsOffer, INDEXED_MS, listedAt, lower, noOffersLeft, notForSale, notified, offerNotice, ownedAfter, PAGE_MS, topBar, turnOff, type Context, type Person, type Scenario, type Step } from "./scenarios.mts";
-import { SEPOLIA } from "./places.mts";
+import { AMOY, SEPOLIA } from "./places.mts";
 import { acceptOffer, appears, buyButton, buyTokenWithMana, cancelOffer, confirmCancelling, finishCancelling, finishListing, finishRemoving, finishSending, itemUrl, listToken, makeOffer, ownerAction, removeListing, sendTo, resales, text, tokenRecord, tokenUrl, type ItemRow, type ResaleRow, type Token } from "./shop.mts";
-import { fakeRelay, seesAllowance, stage } from "./stage.mts";
+import { fakeRelay, seesAllowance, seesApproval, stage } from "./stage.mts";
 import { showStaged, stagedTrade, type Staged } from "./staged.mts";
 import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPLACE, payment, signs, stopsMana, STORE, transfers, whenRelayIsDown } from "./stops.mts";
 
@@ -20,6 +20,7 @@ const OLD_LISTINGS = "a listing from before the marketplace of today, and the si
 const OLD_OFFERS = "an offer from before the marketplace of today, and the site has none";
 const STAGED_LISTING = "Staged: the listing. A real one costs gas to take down, so its owner's key signs one that only this run's windows are shown.";
 const STAGED_OFFER = "Staged: the offer. A real one costs gas to cancel, so its maker's key signs one that only this run's windows are shown.";
+const STAGED_OWNER = "Staged: who holds the token. The email account has none, so only this run's windows see it hold one of B's.";
 const STAGED_RELAY = "Staged: the relay's answer. The site's own relay is never asked.";
 /** One that can't be staged, so only a run that sends can do it: `real` are its steps there. */
 const onlyForReal = (waiting: Variant, real: (c: Context) => Step[]): Variant => ({ ...waiting, sends: "both", steps: (c) => (c.gas ? real(c) : waiting.steps(c)) });
@@ -169,8 +170,36 @@ const RESALE = variants("UC-11", "Buy another account's item", (() => {
         ];
       },
     },
-    byEmail("g", "an email account that holds MANA", INBOX, ["A signs in with the code from the email", "A buys it with no wallet window and no gas", "A owns it on chain"]),
-    byEmail("h", "an email account with no MANA", INBOX, ["A signs in with the code from the email", "The page says “Not for Sale”, with no way to make an offer"]),
+    { v: "g", title: "an email account that holds MANA", roles: { a: `${buys} with an email account` }, email: true as const, staged: `${STAGED_LISTING} ${STAGED_FUNDS}`, steps: (c: Context) => [seesFunds(c, c.a, "5"), ...first(c, true)] },
+    {
+      v: "h", title: "an email account with no MANA", roles: { a: "looks at it with an email account" }, email: true as const, staged: STAGED_LISTING,
+      steps(c: Context) {
+        let token!: Token;
+        return [
+          holds(c, c.b, (t) => (token = t)),
+          ...onSale(c, c.b, () => token, c.price),
+          {
+            name: "The page says “Not for Sale”, with no way to buy it or to make an offer", part: "then",
+            actor: "A",
+            async run() {
+              const { page } = c.a;
+              // It says the same of a token that nobody sells, and offers something only once it has read what the account
+              // holds: what it shows counts after both.
+              const reads = [
+                page.waitForResponse(async (r) => /\/v1\/nfts$/.test(new URL(r.url()).pathname) && ((await r.json()) as { data?: ResaleRow[] }).data?.some((row) => row.nft.tokenId === token.tokenId && row.order) === true, { timeout: PAGE_MS }),
+                page.waitForResponse((r) => AMOY.rpc.test(r.url()) && !!r.request().postData()?.toLowerCase().includes(`70a08231${c.a.address.slice(2).toLowerCase().padStart(64, "0")}`), { timeout: PAGE_MS }),
+              ];
+              await Promise.all([...reads, page.goto(tokenUrl(c.sites, token))]);
+              await page.getByTestId("detail-not-for-sale").or(buyButton(page)).first().waitFor({ timeout: PAGE_MS });
+              await page.waitForTimeout(1000);
+              const offers = [buyButton(page), page.getByTestId("cta-make-offer")];
+              for (const button of offers) if (await button.count()) throw new Error(`the page offers “${(await button.first().innerText()).trim()}”`);
+              return mustSay(await text(page, "detail-not-for-sale"), /not for sale/i);
+            },
+          },
+        ];
+      },
+    },
     {
       v: "i", title: "from the listings of its item", roles: { a: buys },
       steps(c: Context) {
@@ -337,27 +366,28 @@ const openSale = async (c: Context, x: Person, token: Token, s: StepTools) => {
   await ownerAction(x.page, c.sites, token, "owner-resell", s);
   await appears(x.page, s, x.page.getByTestId("shop-sell").getByLabel("Price"));
 };
+/** `x`'s first sale in the collection. */
+function firstSale(c: Context, x: Person): Step[] {
+  let token!: Token;
+  return [
+    holds(c, x, (t) => (token = t)),
+    sellPermission(c, x, false),
+    {
+      name: `${x.name} puts it up for sale, and is asked for a permission first`, part: "when",
+      actor: x.name,
+      stops: letsSell(c.item.contract),
+      asks: [letsSell(c.item.contract), (asked) => signs("listing", token, c.price)(asked)],
+      async run(s) {
+        await ownerAction(x.page, c.sites, token, "owner-resell", s);
+        await listToken(x.page, c.price, s);
+      },
+    },
+    canBuy(c, otherThan(c, x), () => token, c.price),
+  ];
+}
 const SELL = variants("UC-13", "Put an item up for sale", [
   {
-    v: "a", title: "first time in a collection, so the Shop asks for a permission", roles: { b: sells }, sends: "both",
-    steps(c) {
-      let token!: Token;
-      return [
-        holds(c, c.b, (t) => (token = t)),
-        sellPermission(c, c.b, false),
-        {
-          name: "B puts it up for sale, and is asked for a permission first", part: "when",
-          actor: "B",
-          stops: letsSell(c.item.contract),
-          asks: [letsSell(c.item.contract), (asked) => signs("listing", token, c.price)(asked)],
-          async run(s) {
-            await ownerAction(c.b.page, c.sites, token, "owner-resell", s);
-            await listToken(c.b.page, c.price, s);
-          },
-        },
-        canBuy(c, c.a, () => token, c.price),
-      ];
-    },
+    v: "a", title: "first time in a collection, so the Shop asks for a permission", roles: { b: sells }, sends: "both", steps: (c) => firstSale(c, c.b),
   },
   {
     v: "b", title: "already authorized", roles: { a: sells }, sends: "both",
@@ -466,7 +496,7 @@ const SELL = variants("UC-13", "Put an item up for sale", [
       ];
     },
   },
-  byEmail("f", "an email account", INBOX, ["A signs in with the code from the email", "A puts it up for sale with no wallet window and no gas", "It is on sale at that price"], sells),
+  { v: "f", title: "an email account", roles: { a: `${sells} with an email account` }, email: true, staged: STAGED_OWNER, steps: (c) => firstSale(c, c.a) },
   {
     v: "g", title: "a token that was reported can't be sold, only transferred", roles: { a: sells }, note: "Staged: the site's answer that the token was reported.",
     steps(c) {
@@ -498,28 +528,47 @@ const SELL = variants("UC-13", "Put an item up for sale", [
 ]);
 
 const NEW_PRICE = "1.5";
+/** A sets another price for what it has on sale. */
+function anotherPrice(c: Context): Step[] {
+  let token!: Token;
+  return [
+    holds(c, c.a, (t) => (token = t)),
+    ...onSale(c, c.a, () => token, c.price),
+    {
+      name: "A sets another price, and takes the old listing down first", part: "when",
+      actor: "A",
+      stops: (asked) => cancels(token)(asked),
+      asks: [(asked) => cancels(token)(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
+        await listToken(c.a.page, NEW_PRICE, s);
+      },
+    },
+    canBuy(c, c.b, () => token, NEW_PRICE),
+  ];
+}
+/** A takes down what it has on sale. */
+function takesDown(c: Context): Step[] {
+  let token!: Token;
+  return [
+    holds(c, c.a, (t) => (token = t)),
+    ...onSale(c, c.a, () => token, c.price),
+    {
+      name: "A takes it down", part: "when",
+      actor: "A",
+      stops: (asked) => cancels(token)(asked),
+      async run(s) {
+        await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
+        await removeListing(c.a.page, s);
+      },
+    },
+    cantBuy(c, c.b, () => token),
+  ];
+}
 const EDIT = [
   ...variants("UC-14", "Change the price", [
     {
-      v: "a", title: "a wallet account", roles: { a: sells }, staged: STAGED_LISTING, sends: "both",
-      steps(c) {
-        let token!: Token;
-        return [
-          holds(c, c.a, (t) => (token = t)),
-          ...onSale(c, c.a, () => token, c.price),
-          {
-            name: "A sets another price, and takes the old listing down first", part: "when",
-            actor: "A",
-            stops: (asked) => cancels(token)(asked),
-            asks: [(asked) => cancels(token)(asked), (asked) => signs("listing", token, NEW_PRICE)(asked)],
-            async run(s) {
-              await ownerAction(c.a.page, c.sites, token, "owner-edit-price", s);
-              await listToken(c.a.page, NEW_PRICE, s);
-            },
-          },
-          canBuy(c, c.b, () => token, NEW_PRICE),
-        ];
-      },
+      v: "a", title: "a wallet account", roles: { a: sells }, staged: STAGED_LISTING, sends: "both", steps: (c) => anotherPrice(c),
     },
     {
       v: "b", title: "the relay is down, so the wallet pays", roles: { a: sells }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
@@ -544,28 +593,12 @@ const EDIT = [
         ];
       },
     },
-    byEmail("c", "an email account", INBOX, ["A signs in with the code from the email", "A sets another price", "Only the new price can be bought"], sells),
+    { v: "c", title: "an email account", roles: { a: `${sells} with an email account` }, email: true, staged: `${STAGED_OWNER} ${STAGED_LISTING}`, steps: (c) => anotherPrice(c) },
   ]),
   ...variants("UC-15", "Take it down", [
     {
       v: "a", title: "a wallet account", roles: { a: sells }, staged: STAGED_LISTING, sends: "both",
-      steps(c) {
-        let token!: Token;
-        return [
-          holds(c, c.a, (t) => (token = t)),
-          ...onSale(c, c.a, () => token, c.price),
-          {
-            name: "A takes it down", part: "when",
-            actor: "A",
-            stops: (asked) => cancels(token)(asked),
-            async run(s) {
-              await ownerAction(c.a.page, c.sites, token, "owner-remove", s);
-              await removeListing(c.a.page, s);
-            },
-          },
-          cantBuy(c, c.b, () => token),
-        ];
-      },
+      steps: (c) => takesDown(c),
     },
     {
       v: "b", title: "the relay is down, so the wallet pays", roles: { a: sells }, note: STAGED_RELAY, staged: STAGED_LISTING, sends: "both",
@@ -590,7 +623,7 @@ const EDIT = [
         ];
       },
     },
-    byEmail("c", "an email account", INBOX, ["A signs in with the code from the email", "A takes it down with no gas", "It can't be bought any more"], sells),
+    { v: "c", title: "an email account", roles: { a: `${sells} with an email account` }, email: true, staged: `${STAGED_OWNER} ${STAGED_LISTING}`, steps: (c) => takesDown(c) },
     waits("d", "a listing from before the marketplace of today", OLD_LISTINGS, "A put a token on sale long ago", "A takes it down, and its wallet pays", "It can't be bought any more", { a: sells }),
   ]),
 ];
@@ -605,29 +638,30 @@ async function paysTheFee(x: Person, s: StepTools, testId: string, name: RegExp,
   await finish();
 }
 
+/** A's first offer, on a token of B's: the Shop asks for the permission to spend its MANA before the offer. */
+function firstOffer(c: Context): Step[] {
+  let token!: Token;
+  let from = 0;
+  return [
+    holds(c, c.b, (t) => (token = t)),
+    allowsMarketplace(c, c.a, false),
+    {
+      name: "A makes an offer on it, and is asked for a permission first", part: "when",
+      actor: "A",
+      stops: letsSpendMana(MARKETPLACE, c.price),
+      asks: [letsSpendMana(MARKETPLACE, c.price), (asked) => signs("offer", token, c.price)(asked)],
+      async run(s) {
+        from = aboutNow();
+        await makeOffer(c.a.page, c.sites, token, c.price, s);
+        await holdsOffer(c, s, c.a, token, c.price);
+      },
+    },
+    offerNotice(c, c.b, c.price, () => from),
+  ];
+}
 const OFFER = variants("UC-16", "Make an offer", [
   {
-    v: "a", title: "first time, so the Shop asks for a permission", roles: { a: offers }, sends: "both",
-    steps(c) {
-      let token!: Token;
-      let from = 0;
-      return [
-        holds(c, c.b, (t) => (token = t)),
-        allowsMarketplace(c, c.a, false),
-        {
-          name: "A makes an offer on it, and is asked for a permission first", part: "when",
-          actor: "A",
-          stops: letsSpendMana(MARKETPLACE, c.price),
-          asks: [letsSpendMana(MARKETPLACE, c.price), (asked) => signs("offer", token, c.price)(asked)],
-          async run(s) {
-            from = aboutNow();
-            await makeOffer(c.a.page, c.sites, token, c.price, s);
-            await holdsOffer(c, s, c.a, token, c.price);
-          },
-        },
-        offerNotice(c, c.b, c.price, () => from),
-      ];
-    },
+    v: "a", title: "first time, so the Shop asks for a permission", roles: { a: offers }, sends: "both", steps: (c) => firstOffer(c),
   },
   {
     v: "b", title: "already authorized", roles: { b: offers }, sends: "both",
@@ -824,31 +858,37 @@ const OFFER = variants("UC-16", "Make an offer", [
       ];
     },
   },
-  byEmail("h", "an email account that holds MANA", INBOX, ["A signs in with the code from the email", "A makes an offer with no wallet window and no gas", "It is among A's offers"], offers),
+  {
+    v: "h", title: "an email account that holds MANA", roles: { a: `${offers} with an email account` }, email: true, staged: STAGED_FUNDS,
+    steps: (c) => [seesFunds(c, c.a, "5"), ...firstOffer(c)],
+  },
 ]);
 
-const noOfferToAccept = (c: Context, token: () => Token): Step => ({
-  name: "A has no offer to accept", part: "then",
-  actor: "A",
+const noOfferToAccept = (c: Context, token: () => Token, x = c.a): Step => ({
+  name: `${x.name} has no offer to accept`, part: "then",
+  actor: x.name,
   async run(s) {
     await noOffersLeft(c, s, token());
-    await c.a.page.goto(`${tokenUrl(c.sites, token())}/bids`);
-    await c.a.page.getByTestId("shop-empty").waitFor({ timeout: PAGE_MS });
-    if (await c.a.page.getByRole("button", { name: /^Accept$/ }).count()) throw new Error("the token's offers still let A accept one");
+    await x.page.goto(`${tokenUrl(c.sites, token())}/bids`);
+    await x.page.getByTestId("shop-empty").waitFor({ timeout: PAGE_MS });
+    if (await x.page.getByRole("button", { name: /^Accept$/ }).count()) throw new Error(`the token's offers still let ${x.name} accept one`);
   },
 });
+/** `x` cancels its open offer on a token of the other one's. */
+function cancelsIt(c: Context, x: Person): Step[] {
+  let token!: Token;
+  const owner = otherThan(c, x);
+  return [
+    holds(c, owner, (t) => (token = t)),
+    ...offered(c, x, owner, () => token, c.price),
+    { name: `${x.name} cancels it from My items`, part: "when", actor: x.name, stops: (asked) => cancels(token)(asked), run: (s) => cancelOffer(x.page, c.sites, token, s) },
+    noOfferToAccept(c, () => token, owner),
+  ];
+}
 const CANCEL = variants("UC-17", "Cancel an offer", [
   {
     v: "a", title: "a wallet account", roles: { b: "cancels its offer" }, staged: STAGED_OFFER, sends: "both",
-    steps(c) {
-      let token!: Token;
-      return [
-        holds(c, c.a, (t) => (token = t)),
-        ...offered(c, c.b, c.a, () => token, c.price),
-        { name: "B cancels it from My items", part: "when", actor: "B", stops: (asked) => cancels(token)(asked), run: (s) => cancelOffer(c.b.page, c.sites, token, s) },
-        noOfferToAccept(c, () => token),
-      ];
-    },
+    steps: (c) => cancelsIt(c, c.b),
   },
   {
     v: "b", title: "the relay is down, so the wallet pays", roles: { b: "cancels its offer" }, note: STAGED_RELAY, staged: STAGED_OFFER, sends: "both",
@@ -872,26 +912,28 @@ const CANCEL = variants("UC-17", "Cancel an offer", [
       ];
     },
   },
-  byEmail("c", "an email account", INBOX, ["A signs in with the code from the email", "A cancels its offer with no gas", "The owner can't accept it any more"], "cancels its offer"),
+  { v: "c", title: "an email account", roles: { a: "cancels its offer with an email account", b: "owns the token" }, email: true, staged: STAGED_OFFER, steps: (c) => cancelsIt(c, c.a) },
 ]);
 
+/** A accepts B's offer. `lets`: how it comes to let the marketplace sell its items. `gas`: its wallet pays the fee. */
+function acceptsIt(c: Context, lets: Step, gas: boolean): Step[] {
+  let token!: Token;
+  return [
+    holds(c, c.a, (t) => (token = t)),
+    lets,
+    ...offered(c, c.b, c.a, () => token, c.price),
+    ...sale(c, { from: c.a, to: c.b }, () => token, {
+      name: "A reviews it, types its amount and accepts it", by: c.a,
+      stops: (asked) => accepts("offer", [{ asset: token, price: c.price }], gas)(asked),
+      run: (s) => acceptOffer(c.a.page, c.sites, token, c.price, s),
+    }),
+    notified(c, c.b, "the offer was accepted", accepted(() => token)),
+  ];
+}
 const ACCEPT = variants("UC-18", "Accept an offer", [
   {
     v: "a", title: "a wallet account, which pays the gas", roles: { a: "accepts the offer" }, staged: STAGED_OFFER, sends: "both",
-    steps(c) {
-      let token!: Token;
-      return [
-        holds(c, c.a, (t) => (token = t)),
-        sellPermission(c, c.a, true),
-        ...offered(c, c.b, c.a, () => token, c.price),
-        ...sale(c, { from: c.a, to: c.b }, () => token, {
-          name: "A reviews it, types its amount and accepts it", by: c.a,
-          stops: (asked) => accepts("offer", [{ asset: token, price: c.price }], true)(asked),
-          run: (s) => acceptOffer(c.a.page, c.sites, token, c.price, s),
-        }),
-        notified(c, c.b, "the offer was accepted", accepted(() => token)),
-      ];
-    },
+    steps: (c) => acceptsIt(c, sellPermission(c, c.a, true), true),
   },
   onlyForReal(waits("b", "first time in that collection", "a pass that spends gas: a staged offer to B would have to be A's, whose MANA the marketplace can't spend", "B doesn't let the marketplace sell this collection, and there is an offer on its token", "B accepts it", "The Shop asks for the permission first, and then to accept it", { b: "accepts the offer" }), (c) => {
     let token!: Token;
@@ -908,7 +950,14 @@ const ACCEPT = variants("UC-18", "Accept an offer", [
       notified(c, c.a, "the offer was accepted", accepted(() => token)),
     ];
   }),
-  byEmail("c", "an email account", INBOX, ["A signs in with the code from the email", "A accepts an offer with no gas", "The one who made it owns the token"], "accepts the offer"),
+  {
+    v: "c", title: "an email account", roles: { a: "accepts the offer with an email account" }, email: true, staged: `${STAGED_OWNER} ${STAGED_OFFER}`,
+    steps: (c) =>
+      acceptsIt(c, {
+        name: "A lets the marketplace sell its items of the collection", part: "given", actor: "Staged",
+        run: () => seesApproval(c.a, AMOY, { contract: c.item.contract, owner: c.a.address, operator: MARKETPLACE }),
+      }, false),
+  },
   {
     v: "d", title: "from the offers on its page", roles: { a: "accepts the offer" }, note: STAGED_OFFER,
     steps(c) {
@@ -1129,25 +1178,25 @@ const sends = async (c: Context, x: Person, token: Token, address: string, s: St
   await opensTransfer(c, x, token, s);
   await sendTo(x.page, address, s);
 };
+function sendsIt(c: Context): Step[] {
+  let token!: Token;
+  return [
+    holds(c, c.a, (t) => (token = t)),
+    {
+      name: "A transfers it to B's address", part: "when",
+      actor: "A",
+      stops: (asked) => transfers(token, c.a.address, c.b.address)(asked),
+      async run(s) {
+        await sends(c, c.a, token, c.b.address, s);
+        await finishSending(c.a.page, s);
+      },
+    },
+    ...ownedAfter(c, () => token),
+  ];
+}
 const TRANSFER = variants("UC-20", "Transfer an item", [
   {
-    v: "a", title: "a wallet account", roles: { a: "sends it to B" }, sends: "both",
-    steps(c) {
-      let token!: Token;
-      return [
-        holds(c, c.a, (t) => (token = t)),
-        {
-          name: "A transfers it to B's address", part: "when",
-          actor: "A",
-          stops: (asked) => transfers(token, c.a.address, c.b.address)(asked),
-          async run(s) {
-            await sends(c, c.a, token, c.b.address, s);
-            await finishSending(c.a.page, s);
-          },
-        },
-        ...ownedAfter(c, () => token),
-      ];
-    },
+    v: "a", title: "a wallet account", roles: { a: "sends it to B" }, sends: "both", steps: (c) => sendsIt(c),
   },
   {
     v: "b", title: "an address that can't be used", roles: { a: "sends it" },
@@ -1224,7 +1273,7 @@ const TRANSFER = variants("UC-20", "Transfer an item", [
       ];
     },
   },
-  byEmail("e", "an email account", INBOX, ["A signs in with the code from the email", "A transfers it with no wallet window and no gas", "The other account owns it"], "sends it"),
+  { v: "e", title: "an email account", roles: { a: "sends it to B with an email account" }, email: true, staged: STAGED_OWNER, steps: (c) => sendsIt(c) },
   {
     v: "f", title: "signed out", roles: { a: "sends it" }, signedOut: ["a"],
     steps(c) {
@@ -1389,7 +1438,24 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
       later("The page says that nothing is on", "then", "A"),
     ],
   },
-  byEmail("f", "an email account, on Polygon", INBOX, ["A signs in with the code from the email", "A turns one off with no gas", "It is off on chain"], "turns them off"),
+  {
+    v: "f", title: "an email account, on Polygon", roles: { a: "turns one off with an email account" }, email: true,
+    staged: "Staged: the permission, which the email account never gave. Only this run's window sees it.",
+    steps: (c) => [
+      { name: "A lets the Collection Store spend its MANA", part: "given", actor: "Staged", run: () => seesAllowance(c.a, STORE, parseEther(c.price), AMOY) },
+      {
+        name: "A turns it off in Settings, with no gas", part: "when",
+        actor: "A",
+        stops: (asked) => stopsMana(STORE)(asked),
+        async run(s) {
+          const row = (await listed(c, c.a, 1)).first();
+          await s.shot("the permission that is on");
+          await row.getByRole("button", { name: /^Turn off / }).click();
+          await s.wait("the page to show it as off", async () => ((await row.count()) ? undefined : true), CHAIN_MS);
+        },
+      },
+    ],
+  },
   {
     v: "g", title: "a wallet account, on Ethereum", roles: { a: "turns it off" }, on: SEPOLIA, sends: "both",
     staged: "Staged: the permission. A real one costs gas, so only this run's window sees it.",
@@ -1422,7 +1488,23 @@ const SETTINGS = variants("UC-21", "See and turn off permissions", [
       },
     ],
   },
-  byEmail("h", "an email account, on Ethereum", `${INBOX}, and that account's own ETH on Sepolia, to give one`, ["A signs in with the code from the email", "The page says that an email account can't turn it off there"], "opens Settings"),
+  {
+    v: "h", title: "an email account, on Ethereum", roles: { a: "opens Settings with an email account" }, email: true, on: SEPOLIA,
+    note: "Staged: the permission, which the email account never gave. Only this run's window sees it.",
+    steps: (c) => [
+      { name: "A lets the marketplace spend its MANA there", part: "given", actor: "Staged", run: () => seesAllowance(c.a, SEPOLIA.marketplace, parseEther(c.price), SEPOLIA) },
+      {
+        name: "Settings lists it, says that it can't be turned off there, and has no button to", part: "then",
+        actor: "A",
+        async run(s) {
+          const row = (await listed(c, c.a, 1)).first();
+          await s.shot("the permission that is on");
+          if (await row.getByRole("button", { name: /^Turn off / }).count()) throw new Error("the page offers to turn it off");
+          return mustSay((await row.innerText()).replace(/\s+/g, " "), /An email account can['’]t turn this off here/);
+        },
+      },
+    ],
+  },
 ]);
 
 export const TRADES: readonly Scenario[] = [...RESALE, ...DEAD, ...SELL, ...EDIT, ...OFFER, ...CANCEL, ...ACCEPT, ...REFUSED, ...TRANSFER, ...SETTINGS];

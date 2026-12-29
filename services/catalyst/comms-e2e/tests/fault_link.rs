@@ -300,6 +300,116 @@ async fn udp_faults_drop_delay_and_duplicate() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn udp_wire_bandwidth_counts_client_arrivals_and_successful_client_sends() {
+    let ctx = ctx("udp-wire");
+    let (server, _seen) = udp_echo().await;
+    let link = FaultLink::udp(&ctx, "link", ANY.parse().unwrap(), server)
+        .await
+        .unwrap();
+    let client = UdpSocket::bind(ANY).await.unwrap();
+    client.connect(link.address()).await.unwrap();
+    let start = link.wire_snapshot().unwrap();
+
+    // The client pays for the uplink datagram even when the simulated link loses it.
+    link.set(Direction::Uplink, Fault::Drop { share: 1.0 });
+    client.send(b"lost").await.unwrap();
+    assert_eq!(receive(&client, QUIET).await, None);
+    let dropped = link
+        .wire_snapshot()
+        .unwrap()
+        .bandwidth_since(start)
+        .unwrap();
+    assert_eq!(dropped.uplink.packets, 1);
+    assert_eq!(dropped.uplink.ip_bytes, 4 + 28);
+    assert_eq!(dropped.downlink.packets, 0);
+
+    // A response that reaches the relay but is dropped before the client costs no downlink
+    // bytes on the client-facing socket.
+    link.set(Direction::Uplink, Fault::Pass);
+    link.set(Direction::Downlink, Fault::Drop { share: 1.0 });
+    client.send(b"hidden").await.unwrap();
+    assert_eq!(receive(&client, QUIET).await, None);
+    assert_eq!(link.history(Direction::Downlink).len(), 1);
+    let dropped = link
+        .wire_snapshot()
+        .unwrap()
+        .bandwidth_since(start)
+        .unwrap();
+    assert_eq!(dropped.uplink.packets, 2);
+    assert_eq!(dropped.downlink.packets, 0);
+
+    // A response waiting in a queue belongs to the measurement window in which it leaves the
+    // relay. Release it through a delay only once the next window has started.
+    link.set(Direction::Downlink, Fault::Queue { limit: 1 });
+    client.send(b"late").await.unwrap();
+    expect_or(&ctx, "the relay has the delayed response", SOON, || {
+        (link.history(Direction::Downlink).len() == 2)
+            .then_some(())
+            .ok_or_else(|| "not yet".to_owned())
+    })
+    .await
+    .unwrap();
+    let delayed = link.wire_snapshot().unwrap();
+    let before_send = delayed.bandwidth_since(start).unwrap();
+    assert_eq!(before_send.uplink.packets, 3);
+    assert_eq!(before_send.downlink.packets, 0);
+    link.set(
+        Direction::Downlink,
+        Fault::Delay {
+            by: Duration::from_millis(200),
+        },
+    );
+    assert_eq!(
+        receive(&client, SOON).await.as_deref(),
+        Some(&b"echo:late"[..])
+    );
+    let after = expect_or(&ctx, "the delayed send is counted", SOON, || {
+        let report = link
+            .wire_snapshot()
+            .unwrap()
+            .bandwidth_since(delayed)
+            .unwrap();
+        (report.downlink.packets == 1)
+            .then_some(report)
+            .ok_or_else(|| "not yet".to_owned())
+    })
+    .await
+    .unwrap();
+    assert_eq!(after.uplink.packets, 0);
+    assert_eq!(after.downlink.udp_payload_bytes, 9);
+    assert_eq!(after.downlink.ip_bytes, 9 + 28);
+
+    // One client datagram duplicates upstream, and each echo duplicates downstream. Actual
+    // client-facing totals count one received datagram and four successfully sent datagrams.
+    let start = link.wire_snapshot().unwrap();
+    link.set(Direction::Both, Fault::Duplicate);
+    client.send(b"twice").await.unwrap();
+    for _ in 0..4 {
+        assert_eq!(
+            receive(&client, SOON).await.as_deref(),
+            Some(&b"echo:twice"[..])
+        );
+    }
+    let doubled = expect_or(&ctx, "the duplicated sends are counted", SOON, || {
+        let report = link
+            .wire_snapshot()
+            .unwrap()
+            .bandwidth_since(start)
+            .unwrap();
+        (report.downlink.packets == 4)
+            .then_some(report)
+            .ok_or_else(|| "not yet".to_owned())
+    })
+    .await
+    .unwrap();
+    assert_eq!(doubled.uplink.packets, 1);
+    assert_eq!(doubled.uplink.udp_payload_bytes, 5);
+    assert_eq!(doubled.uplink.ip_bytes, 5 + 28);
+    assert_eq!(doubled.downlink.udp_payload_bytes, 4 * 10);
+    assert_eq!(doubled.downlink.ip_bytes, 4 * (10 + 28));
+}
+
 /// A TCP server that echoes, and reports each connection it accepts and each one that ends.
 async fn tcp_echo() -> (
     SocketAddr,
@@ -350,6 +460,7 @@ async fn tcp_passes_and_a_stall_holds_the_bytes_until_restore() {
     let link = FaultLink::tcp(&ctx, "link", ANY.parse().unwrap(), server)
         .await
         .unwrap();
+    assert!(link.wire_snapshot().is_err());
     let mut client = TcpStream::connect(link.address()).await.unwrap();
     client.write_all(b"one").await.unwrap();
     assert_eq!(

@@ -226,6 +226,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.genderFemale": "Female",
   "itemDetail.genderUnisex": "Unisex",
   "itemDetail.categoryEmote": "Emote",
+  "itemDetail.categoryName": "NAME",
   "itemDetail.categoryWearable": "Wearable",
   "itemDetail.moreFromCollection": "More from this collection",
   "itemDetail.youMightAlsoLike": "You might also like",
