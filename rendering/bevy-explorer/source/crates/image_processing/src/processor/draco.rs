@@ -209,7 +209,7 @@ fn write_attribute(
     let element_size = component_type.size() * multiplicity;
     let values = attribute.get_data_as_bytes();
     let data = match attribute.point_map_as_slice() {
-        None => values.to_vec(),
+        None => values,
         Some(map) => {
             let mut data = Vec::with_capacity(map.len() * element_size);
             for value_idx in map {

@@ -627,14 +627,13 @@ naga_oil = { git = "https://github.com/decentraland/dcl-one", rev = "b90aa836dcd
 # non-shrinking child's negative main-axis margin as a negative length. Drop the patch when bevy
 # moves to taffy >= 0.14.
 taffy = { git = "https://github.com/decentraland/dcl-one", rev = "51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5" }
-# rANS refill never refills on 32-bit targets (wasm32), corrupting every stream
-# whose encoder chose the branchless refill strategy. fix PR'd upstream as
-# reearth/draco-oxide#34; drop these patches when it lands in a release.
-# core carries no changes but must come from the same source as the decoder or the
-# workspace resolves two copies of core and types don't unify. nd-vector follows from
-# the same checkout as core's path dependency.
-draco-oxide-decoder = { git = "https://github.com/decentraland/dcl-one", rev = "ffbc6f625b3da35793a7ed3e3666f62e746ce2be" }
-draco-oxide-core = { git = "https://github.com/decentraland/dcl-one", rev = "ffbc6f625b3da35793a7ed3e3666f62e746ce2be" }
+# draco-oxide with ../patches/draco-oxide: safe, checked decoding, and a rANS refill that works on
+# 32-bit targets (wasm32), reearth/draco-oxide#34 upstream. See "Draco" in
+# rendering/bevy-explorer/docs/guidelines/bevy-fork.md. Decoder and core must come from the same
+# source, or the workspace resolves two copies of core and types don't unify; nd-vector follows
+# from the same checkout as core's path dependency.
+draco-oxide-decoder = { git = "https://github.com/decentraland/dcl-one", rev = "7063aef6e4d2b3ea759e17a164dc8797b9d295e0" }
+draco-oxide-core = { git = "https://github.com/decentraland/dcl-one", rev = "7063aef6e4d2b3ea759e17a164dc8797b9d295e0" }
 # Bevy is the commit that ../patches/bevy/source.toml names as rev: the upstream commit plus the
 # patch series there (rendering/bevy-explorer/docs/guidelines/bevy-fork.md). The workspace and the
 # ecosystem crates name these six crates by crates.io version; the other subcrates follow from
