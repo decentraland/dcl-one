@@ -158,7 +158,7 @@ through pnpm and make), or give a single spec the same cap as a flag:
 
 `-r` is vitest's `--root`. Creator Hub's `test:*` scripts set it to the layer
 folder, so a direct spec run needs the same root and a path relative to it:
-`pnpm exec vitest run -r renderer src/…/x.spec.tsx` plus the cap. Those scripts also
+`node ../../scripts/rolldown.js vitest run -r renderer src/…/x.spec.tsx` plus the cap. Those scripts also
 pass `--passWithNoTests`, so a run whose filter matches nothing exits 0. A gate
 reads the `Test Files … passed` line, never the exit code alone, and an exit
 code read after a pipe (`| tail`) is the pipe's.
@@ -482,7 +482,7 @@ editor sets once the inspector has reported ready under that renderer and nothin
 
 ## Local run traps
 
-**Note:** run vitest from inside the package (`cd packages/<pkg> && VITEST_MAX_WORKERS=2 pnpm exec vitest run`; Creator Hub: `VITEST_MAX_WORKERS=2 pnpm exec vitest run -r <layer> …`, since its vitest configs live in each layer folder). Invoking `pnpm exec vitest run` from the repo root sweeps up every workspace's specs without their per-package configs/setup and reports mass failures that are pure cwd artifacts.
+**Note:** run vitest from inside the package (`cd packages/<pkg> && VITEST_MAX_WORKERS=2 node ../../scripts/rolldown.js vitest run`; Creator Hub: `VITEST_MAX_WORKERS=2 node ../../scripts/rolldown.js vitest run -r <layer> …`, since its vitest configs live in each layer folder). Invoking vitest from the repo root sweeps up every workspace's specs without their per-package configs/setup and reports mass failures that are pure cwd artifacts.
 
 **Note:** start Vite and Vitest through the package scripts. For a direct call use the launcher: `node ../../scripts/rolldown.js vitest run …` in place of `pnpm exec vitest run …`. The `lint` script starts oxlint the same way, for the same reason. On Linux it sets `MIMALLOC_ALLOW_THP=0` before Rolldown loads; without it a build, a test run or a cold dev-server start can spend most of its time in the kernel when the memory of the machine is under pressure (`scripts/rolldown-env.js`).
 

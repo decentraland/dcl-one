@@ -636,8 +636,8 @@ node --version  # Should be 24.x or higher
 Use [nvm](https://github.com/nvm-sh/nvm) to manage Node.js versions:
 
 ```bash
-nvm install 22
-nvm use 22
+nvm install 24
+nvm use 24
 ```
 
 #### Docker Issues (Asset Packs)
