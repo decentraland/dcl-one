@@ -90,10 +90,13 @@ type Phase =
   | { kind: "select"; note?: string; refused?: string }
   | { kind: "confirm" }
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
-  /** `txUrl`: an email account's rent, whose transaction the Ethereum store names by its link; `days`: the days it took, if known. */
-  | { kind: "done"; rental: RentalListing | null; txHash: string | null; txUrl?: string | null; days?: number | null }
+  /**
+   * `account`: who rented it, the only account it is shown to. `txUrl`: an email account's rent, whose transaction the
+   * Ethereum store names by its link; `days`: the days it took, if known.
+   */
+  | { kind: "done"; account: string; rental: RentalListing | null; txHash: string | null; txUrl?: string | null; days?: number | null }
   /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
-  | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
+  | { kind: "pending"; account: string; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
   | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
 
 /** What was sent and is still confirming, while the page keeps looking at it. */
@@ -139,6 +142,9 @@ export default function RentPage(props: RentPageProps) {
   const [rentingFor, setRentingFor] = useState<{ rent: EthereumRentProps["rent"]; account: string } | null>(null);
   const renting = rentingFor && rentingFor.account === wallet.account ? rentingFor.rent : null;
   const setRenting = (rent: EthereumRentProps["rent"] | null) => setRentingFor(rent && wallet.account ? { rent, account: wallet.account } : null);
+  // Closes the dialog `opened` was, and no other: a callback that comes late (a Dismiss that waited for another tab, while
+  // another account or another rent took the dialog's place) leaves the one on screen open.
+  const endRent = (opened: NonNullable<typeof rentingFor>) => setRentingFor((current) => (current === opened ? null : current));
   // A rent this browser sent and hasn't seen end: the page opens its dialog on it, with the LAND it has read, once each time
   // an account signs in. So an account that signs out or switches and comes back finds that rent open again, as on a reload,
   // and never the dialog it left.
@@ -196,12 +202,12 @@ export default function RentPage(props: RentPageProps) {
     () => pending!.look(),
     (end) => {
       if (!pending) return;
-      const { rented, txHash, clears } = pending;
+      const { account, rented, txHash, clears } = pending;
       // Reported only now that it ended without confirming: a reverted one as such, a dropped one as it was sent, pending.
       if (end !== "confirmed") void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(txHash) : pending.error, chainId, account: accountKind });
       if (end === "dropped") setPhase({ kind: "outcome", outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
       else if (end === "reverted") setPhase({ kind: "outcome", outcome: REVERTED, txHash: rented ? txHash : null });
-      else if (rented) setPhase({ kind: "done", rental: rented, txHash });
+      else if (rented) setPhase({ kind: "done", account, rental: rented, txHash });
       else {
         // The rental itself is the tenant's to confirm again: the LAND may have changed while the approval confirmed.
         taken.reload();
@@ -242,21 +248,23 @@ export default function RentPage(props: RentPageProps) {
   const d = landData(result);
   const back = <BackLink to={tokenHref} />;
 
-  if (phase.kind === "done") {
-    const end = (phase.rental && rentalEndDate(phase.rental)) ?? new Date(now + (phase.days ?? rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
+  // Another account signed in after this one rented it sees the page, and any rent of its own the page opens, as on a reload.
+  const done = phase.kind === "done" && phase.account === wallet.account ? phase : null;
+  if (done) {
+    const end = (done.rental && rentalEndDate(done.rental)) ?? new Date(now + (done.days ?? rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
     return (
       <div className="shop-landtoken shop-landtoken--rent">
         {back}
         <section className="shop-land-box" aria-labelledby="shop-rent-done">
           <h1 id="shop-rent-done">LAND rented</h1>
-          {phase.txUrl !== undefined ? (
+          {done.txUrl !== undefined ? (
             <p>You&apos;re renting this LAND until {shortDateText(end.getTime())}.</p>
           ) : (
             <p>Awesome! You've just rented {result.nft.name} until {shortDateText(end.getTime())}.</p>
           )}
-          {phase.txUrl || phase.txHash ? (
+          {done.txUrl || done.txHash ? (
             <p>
-              <a href={phase.txUrl ?? txHref(chainId, phase.txHash!)} target="_blank" rel="noreferrer">
+              <a href={done.txUrl ?? txHref(chainId, done.txHash!)} target="_blank" rel="noreferrer">
                 View transaction
               </a>
             </p>
@@ -504,7 +512,7 @@ export default function RentPage(props: RentPageProps) {
                             onSubmitted: (h) => (hash = h),
                             onStage: (stage, h) => setPhase({ kind: "renting", stage, txHash: h ?? hash }),
                           });
-                          setPhase({ kind: "done", rental: out.rental, txHash: out.txHash });
+                          setPhase({ kind: "done", account: tenant, rental: out.rental, txHash: out.txHash });
                         } catch (e) {
                           // What the page shows no longer holds: it is read again, so it doesn't offer the same rental.
                           if (e instanceof RentalUnavailableError) {
@@ -524,7 +532,7 @@ export default function RentPage(props: RentPageProps) {
                               : clears
                                 ? lookAtClearing(chainId as ChainId, txHash, tenant, rentals)
                                 : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, allows ?? pricePerRent(period));
-                          setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look, error: e });
+                          setPhase({ kind: "pending", account: tenant, txHash, rented: hash ? rental : null, clears, look, error: e });
                         }
                       }}
                     />
@@ -577,16 +585,16 @@ export default function RentPage(props: RentPageProps) {
           </div>
         </div>
       </div>
-      {renting ? (
+      {renting && rentingFor ? (
         <EthereumRent
           rent={renting}
           item={rentItem(result)}
           onRented={(txUrl, days) => {
-            setRenting(null);
-            setPhase({ kind: "done", rental: rental ?? ("rental" in renting ? renting.rental : null), txHash: null, txUrl, days });
+            endRent(rentingFor);
+            setPhase({ kind: "done", account: rentingFor.account, rental: rental ?? ("rental" in renting ? renting.rental : null), txHash: null, txUrl, days });
             asset.reload();
           }}
-          onClose={() => setRenting(null)}
+          onClose={() => endRent(rentingFor)}
           env={props.ethereumEnv}
         />
       ) : null}

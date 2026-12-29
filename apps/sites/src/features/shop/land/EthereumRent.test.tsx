@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hook = vi.hoisted(() => ({ capable: true, card: "off" as "on" | "off", view: {} as Record<string, unknown>, seen: [] as unknown[], options: [] as unknown[] }));
@@ -361,6 +361,66 @@ describe("an email account's rent on Ethereum", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       view.rerender(page(TENANT, c, env));
       expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+    });
+
+    it("should show a rent done only to the account that rented, and open the other's rent on its way", async () => {
+      const records = memoryRecords();
+      const sent = { kind: "rent", rental: result.rental!, index: 1, days: 30, item: { name: "", kind: "" } } as const;
+      records.write(OTHER, [{ purchase: purchaseKey(sent, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now(), days: "30" }]);
+      show({ review: null, done: { kind: "rented", steps: [] }, txUrl: "https://etherscan.io/tx/0xfirst" });
+      const c = client();
+      const env = { chainId: 1, records } as unknown as EthereumPurchaseEnv;
+      const view = render(page(TENANT, c, env));
+      await rent("stay");
+      expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
+      show({ review: null, send: SENDING_KEPT, mustStayOpen: true });
+      view.rerender(page(OTHER, c, env));
+      expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+      expect(lastPurchase()).toMatchObject({ kind: "kept", key: purchaseKey(sent, 1) });
+      expect(screen.queryByRole("heading", { name: "LAND rented" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "View transaction" })).toBeNull();
+    });
+
+    it("should leave the other account's rent open when the first one's Dismiss ends after the switch", async () => {
+      const records = memoryRecords();
+      const lost = { kind: "rent", rental: result.rental!, index: 1, days: 30, item: { name: "", kind: "" } } as const;
+      const record = { purchase: purchaseKey(lost, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now(), days: "30" } as const;
+      records.write(TENANT, [record]);
+      records.write(OTHER, [{ ...record, attempt: "b", hash: `0x${"cd".repeat(32)}` }]);
+      // The Dismiss waits for another tab, which holds the account's lock, until `release`.
+      let release!: () => void;
+      const dismiss = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+      show({ review: null, send: { kind: "unconfirmed" }, dismiss, tryAgain: null, txUrl: "https://etherscan.io/tx/0xb" });
+      const c = client();
+      const env = { chainId: 1, records } as unknown as EthereumPurchaseEnv;
+      const view = render(page(TENANT, c, env));
+      fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Dismiss" }));
+      expect(dismiss).toHaveBeenCalledOnce();
+      show({ review: null, send: SENDING_KEPT, mustStayOpen: true });
+      view.rerender(page(OTHER, c, env));
+      expect(await screen.findByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+      await act(async () => release());
+      expect(screen.getByRole("dialog", { name: "Rental in progress" })).toBeInTheDocument();
+    });
+
+    it("should leave open a new rent the same account started when its earlier Dismiss ends late", async () => {
+      const records = memoryRecords();
+      const lost = { kind: "rent", rental: result.rental!, index: 1, days: 30, item: { name: "", kind: "" } } as const;
+      records.write(TENANT, [{ purchase: purchaseKey(lost, 1), step: "buy", attempt: "a", hash: `0x${"ab".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: Date.now(), days: "30" }]);
+      let release!: () => void;
+      const dismiss = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+      show({ review: null, send: { kind: "unconfirmed" }, dismiss, tryAgain: null, txUrl: "https://etherscan.io/tx/0xb" });
+      const env = { chainId: 1, records } as unknown as EthereumPurchaseEnv;
+      render(page(TENANT, client(), env));
+      const lostDialog = await screen.findByRole("dialog");
+      fireEvent.click(within(lostDialog).getByRole("button", { name: "Dismiss" }));
+      fireEvent.click(within(lostDialog).getAllByRole("button", { name: /close/i })[0]!);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      show();
+      await rent("stay");
+      expect(await screen.findByRole("dialog", { name: /Choose the operator/ })).toBeInTheDocument();
+      await act(async () => release());
+      expect(screen.getByRole("dialog", { name: /Choose the operator/ })).toBeInTheDocument();
     });
 
     it("should open on the rent the other account has on its way, and close it when the first comes back", async () => {
