@@ -382,6 +382,16 @@ impl FakeGraph {
                     };
                     if desc { ord.reverse() } else { ord }
                 });
+                // Model a row that expired after the graph chose its page but
+                // before the reader checked it, even across a 30-second window.
+                for row in &mut rows {
+                    if let Some(expiry) = row
+                        .as_object_mut()
+                        .and_then(|r| r.remove("expiresAtAfterFilter"))
+                    {
+                        row["expiresAt"] = expiry;
+                    }
+                }
                 rows.into_iter().skip(skip).take(first).collect()
             }
         };

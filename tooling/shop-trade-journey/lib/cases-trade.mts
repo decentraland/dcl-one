@@ -18,9 +18,9 @@ import { accepts, cancels, either, inAnyOrder, letsSell, letsSpendMana, MARKETPL
 
 const OLD_LISTINGS = "a listing from before the marketplace of today, and the site has none";
 const OLD_OFFERS = "an offer from before the marketplace of today, and the site has none";
-const STAGED_LISTING = "Staged: the listing. A real one costs gas to take down, so its owner's key signs one that only this run's windows are shown.";
-const STAGED_OFFER = "Staged: the offer. A real one costs gas to cancel, so its maker's key signs one that only this run's windows are shown.";
-const STAGED_OWNER = "Staged: who holds the token. The email account has none, so only this run's windows see it hold one of B's.";
+export const STAGED_LISTING = "Staged: the listing. A real one costs gas to take down, so its owner's key signs one that only this run's windows are shown.";
+export const STAGED_OFFER = "Staged: the offer. A real one costs gas to cancel, so its maker's key signs one that only this run's windows are shown.";
+export const STAGED_OWNER = "Staged: who holds the token. The email account has none, so only this run's windows see it hold one of B's.";
 const STAGED_RELAY = "Staged: the relay's answer. The site's own relay is never asked.";
 /** One that can't be staged, so only a run that sends can do it: `real` are its steps there. */
 const onlyForReal = (waiting: Variant, real: (c: Context) => Step[]): Variant => ({ ...waiting, sends: "both", steps: (c) => (c.gas ? real(c) : waiting.steps(c)) });
