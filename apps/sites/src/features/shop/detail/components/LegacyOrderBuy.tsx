@@ -161,6 +161,9 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       bought(hash);
     } catch (e) {
       const failure = purchaseFailure(stoppedByReport(e, reportedNow.current), sent);
+      // An approval may have confirmed and been paid for in the purchase that failed: the fee is read again, for Try again
+      // and for the dialog opened again alike. One still confirming is read again once it ends.
+      if (failure.kind === "error") fee.reread();
       setPhase(failure.kind === "error" ? failure : { ...failure, look: () => lookAtPurchase(failure, asked) });
       if (failure.kind === "pending") {
         // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
@@ -179,8 +182,11 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     () => confirming!.look(),
     (end) => {
       if (!confirming) return;
-      if (end !== "confirmed") setPhase({ kind: "error", message: endedText(confirming.kind, end) });
-      else if (confirming.kind === "pending") bought(confirming.txHash);
+      if (end !== "confirmed") {
+        // A transaction that failed on chain still paid its fee.
+        fee.reread();
+        setPhase({ kind: "error", message: endedText(confirming.kind, end) });
+      } else if (confirming.kind === "pending") bought(confirming.txHash);
       // The purchase itself is the buyer's to confirm again: the listing may have changed while the approval confirmed. Its
       // fee did: the approval is spent.
       else {
@@ -190,12 +196,6 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
     },
     watchMs,
   );
-  // Back to the review after a failure: the fee is read again, since an approval may have confirmed and been paid for in
-  // the purchase that failed.
-  const retry = () => {
-    fee.reread();
-    setPhase({ kind: "review" });
-  };
   // What is read out as the purchase moves: each wallet step, an approval or a sale still confirming, the purchase done.
   // Failures and a moved price are announced as alerts where they are drawn.
   const status =
@@ -297,7 +297,7 @@ export default function LegacyOrderBuy({ name, display, contractAddress, tokenId
       ) : null}
 
       {/* A listing that changed while the wallet asked can't be bought again from here: Close, and review it again. */}
-      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : retry} /> : null}
+      {phase.kind === "error" ? <ErrorBody message={phase.message} onClose={close} onRetry={changed || phase.final ? undefined : () => setPhase({ kind: "review" })} /> : null}
 
       {phase.kind === "success" ? (
         <CompleteBody

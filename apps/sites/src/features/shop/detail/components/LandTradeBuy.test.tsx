@@ -24,7 +24,7 @@ import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import { BOOK } from "@shop/payment/fixtures";
 import { lookAtPurchase } from "../../market/purchase/lookAtPurchase";
 import LandTradeBuy from "./LandTradeBuy";
-import { readEthereumFee } from "../../market/ethereum/purchase";
+import { readEthereumFee, readEthereumHeld } from "../../market/ethereum/purchase";
 import { learnNonce, resetSentForTests } from "@shop/market/lib/sent";
 import { ReviewEndedError } from "@shop/model/review";
 
@@ -38,7 +38,7 @@ vi.mock("../../market/purchase/executeOrder", async (importOriginal) => ({
 vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn() }));
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
-vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn() }));
+vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
 beforeEach(() => {
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
@@ -946,7 +946,7 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(within(dialog).queryByTestId("wallet-fee-short")).toBeNull();
   });
 
-  it("keeps a shortfall it knew, and Buy off, when a reading again can't tell the ETH, until the ETH arrives", async () => {
+  it("keeps a shortfall it knew, and Buy off, when a reading again can't tell the ETH, until the ETH read alone covers the last fee", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(0n));
     const dialog = openOnEthereum();
     await within(dialog).findByTestId("wallet-fee-short");
@@ -967,7 +967,9 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
       await readAgain(fee(null), 3);
       expect(within(dialog).getByTestId("wallet-fee-short")).toBeInTheDocument();
       expect(screen.getByTestId("order-buy")).toBeDisabled();
-      await readAgain(fee(10n ** 16n), 4);
+      // The fee still can't be told (the listing may be gone), but the ETH read alone now covers the last one.
+      vi.mocked(readEthereumHeld).mockResolvedValueOnce(10n ** 16n);
+      await readAgain(null, 4);
       await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
       expect(within(dialog).queryByTestId("wallet-fee-short")).toBeNull();
     } finally {
@@ -975,14 +977,17 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     }
   });
 
-  it("reads the fee again on Try again after a failed purchase, which may have paid for an approval, and holds Buy if the ETH left no longer covers it", async () => {
+  it("reads the fee again once a purchase fails, which may have paid for an approval, so Try again, or the dialog opened again, holds Buy if the ETH left no longer covers it", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
     vi.mocked(buyTradeWithMana).mockClear().mockRejectedValueOnce(new Error("User rejected the request."));
     const dialog = openOnEthereum();
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 15n));
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Try again" })));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    // Read on the failure itself, before Try again: Close and opening the dialog again find no reading from before.
+    await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledTimes(2));
+    await act(async () => fireEvent.click(again));
     await within(dialog).findByTestId("wallet-fee-short");
     expect(readEthereumFee).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("order-buy")).toBeDisabled();
@@ -1002,6 +1007,18 @@ describe("LandTradeBuy on Ethereum, with the wallet's ETH for the network fee", 
     expect(await screen.findByText(/This Estate's parcels changed, so it isn't the one this page shows/)).toBeInTheDocument();
     await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(readEthereumFee).not.toHaveBeenCalled();
+  });
+
+  it("reads the fee again once an approval still confirming fails on chain, which still paid its fee", async () => {
+    const approval = `0x${"a".repeat(64)}`;
+    vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
+    vi.mocked(lookAtPurchase).mockResolvedValue("reverted");
+    vi.mocked(buyTradeWithMana).mockClear().mockRejectedValueOnce(new TxPendingError(approval, "The MANA approval", false));
+    openOnEthereum();
+    await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+    await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+    await screen.findByRole("button", { name: "Try again" });
+    await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledTimes(2));
   });
 
   it("reads the fee again once the approval lands, and holds Buy if the ETH left no longer covers it", async () => {

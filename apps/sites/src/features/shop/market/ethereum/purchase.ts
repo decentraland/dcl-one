@@ -32,6 +32,7 @@ import {
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { balanceAt, callAt, codeAt, estimateGasAt, headAtLeast, headBlock, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
 import { isContractCode } from "@shop/model/address";
+import { landNetwork } from "@shop/land/contracts";
 import { isContractOnOtherChain } from "../purchase/recipient";
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
@@ -53,7 +54,7 @@ export const BUY_GAS_CEILING = { legacy: 300_000n, estate: 400_000n, trade: 480_
  * The gas those purchases took on that fork, the most of each kind: what a wallet's purchase likely costs once its approve
  * lands, where the ceiling above is only the most the review lets it take.
  */
-const BUY_GAS_MEASURED = { legacy: 230_766n, estate: 273_081n, trade: 339_013n } as const;
+const BUY_GAS_MEASURED = { legacy: 230_766n, estate: 273_081n, landTrade: 296_879n, estateTrade: 339_013n } as const;
 /**
  * MANA's approve from a zero allowance: 46,448 gas measured on the same fork. It is estimated before signing when it can
  * be; after a reset it can only be once the reset lands, so the review confirms this ceiling for both.
@@ -1283,17 +1284,33 @@ export async function readEthereumFee(purchase: Extract<EthereumPurchase, { kind
     // The purchase can't be tried before its approve: its ceiling stands for it at most, and what it was measured to take
     // for about.
     const buyEstimate = approve ? ceilingFor(venue) : await estimate("buy");
-    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve), approveEstimate, approve ? measuredFor(venue) : buyEstimate, approve, terms);
+    const { likely, max } = stepFees(stepGas(approveEstimate, buyEstimate, approve), approveEstimate, approve ? measuredFor(venue, chainId) : buyEstimate, approve, terms);
     return { likelyFee: likely, maxFee: max, balance };
   } catch {
     return null;
   }
 }
 
+/**
+ * The ETH `account` pays its own fees with on `chainId`, read alone: for a wallet's reading whose fee couldn't be told
+ * again, to set against the fee the last one told. Null while it can't be read; "not-its-own" once the account has code,
+ * whose own ETH `readEthereumFee` doesn't count either.
+ */
+export async function readEthereumHeld(account: string, chainId: EthereumChainId, sleep: Sleep): Promise<bigint | null | "not-its-own"> {
+  const block = await headBlock(chainId).catch(() => null);
+  if (block === null) return null;
+  const [code, balance] = await Promise.all([
+    onceBlockIsThere(() => codeAt(chainId, account, block), sleep).catch(() => null),
+    onceBlockIsThere(() => balanceAt(chainId, account, block), sleep).catch(() => null),
+  ]);
+  if (code === null) return null;
+  return code === "0x" ? balance : "not-its-own";
+}
+
 /** What a legacy order's purchase or a trade was measured to take (`BUY_GAS_MEASURED`); the ceiling for anything else. */
-function measuredFor(venue: EthereumVenue): bigint {
+function measuredFor(venue: EthereumVenue, chainId: EthereumChainId): bigint {
   if (venue.kind === "legacy") return venue.fingerprint ? BUY_GAS_MEASURED.estate : BUY_GAS_MEASURED.legacy;
-  if (venue.kind === "trade") return BUY_GAS_MEASURED.trade;
+  if (venue.kind === "trade") return venue.nft.contract === landNetwork(chainId).estate.toLowerCase() ? BUY_GAS_MEASURED.estateTrade : BUY_GAS_MEASURED.landTrade;
   return ceilingFor(venue);
 }
 

@@ -34,7 +34,7 @@ vi.mock("../../market/purchase/lookAtPurchase", () => ({ lookAtPurchase: vi.fn()
 
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
 /** The network fee and the wallet's ETH on Ethereum: not told unless a test says otherwise, so Buy never waits on them. */
-vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn() }));
+vi.mock("../../market/ethereum/purchase", async (original) => ({ ...(await original<typeof import("../../market/ethereum/purchase")>()), readEthereumFee: vi.fn(), readEthereumHeld: vi.fn(async () => null) }));
 beforeEach(() => {
   vi.mocked(readEthereumFee).mockReset().mockResolvedValue(null);
 });
@@ -929,14 +929,17 @@ describe("LegacyOrderBuy on Ethereum, with the wallet's ETH for the network fee"
     expect(screen.getByTestId("order-buy")).toBeDisabled();
   });
 
-  it("reads the fee again on Try again after a failed purchase, which may have paid for an approval, and holds Buy if the ETH left no longer covers it", async () => {
+  it("reads the fee again once a purchase fails, which may have paid for an approval, so Try again, or the dialog opened again, holds Buy if the ETH left no longer covers it", async () => {
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 16n));
     const dialog = openOnEthereum();
     vi.mocked(executeLegacyOrder).mockRejectedValueOnce(new Error("User rejected the request."));
     await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
     vi.mocked(readEthereumFee).mockResolvedValue(fee(10n ** 15n));
     await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
-    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Try again" })));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    // Read on the failure itself, before Try again: Close and opening the dialog again find no reading from before.
+    await vi.waitFor(() => expect(readEthereumFee).toHaveBeenCalledTimes(2));
+    await act(async () => fireEvent.click(again));
     await within(dialog).findByTestId("wallet-fee-short");
     expect(readEthereumFee).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId("order-buy")).toBeDisabled();

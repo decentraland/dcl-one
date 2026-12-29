@@ -11,7 +11,7 @@ import { RpcError } from "../lib/rpc";
 import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { ethereumWalletNow, walletHeld } from "./capability";
-import { EthereumPurchaseStore, readEthereumFee, UNCONFIRMED_AFTER_MS } from "./purchase";
+import { EthereumPurchaseStore, readEthereumFee, readEthereumHeld, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
@@ -656,13 +656,20 @@ describe("an email account's Ethereum purchase", () => {
       expect(await read(estate)).toEqual({ likelyFee: (46_000n + 273_081n) * 11_000_000_000n, maxFee: (55_200n + 400_000n) * 21_000_000_000n, balance: 10n ** 18n });
     });
 
+    it("should count what an Estate's trade was measured to take, more than a LAND's, when the allowance is short", async () => {
+      const estate = LISTED.trade();
+      estate.trade.sent = [{ ...estate.trade.sent[0]!, contractAddress: net.estate }];
+      expect(await read(estate)).toEqual({ likelyFee: (46_000n + 339_013n) * 11_000_000_000n, maxFee: (55_200n + 480_000n) * 21_000_000_000n, balance: 10n ** 18n });
+      expect(await read(LISTED.trade())).toEqual({ likelyFee: (46_000n + 296_879n) * 11_000_000_000n, maxFee: (55_200n + 480_000n) * 21_000_000_000n, balance: 10n ** 18n });
+    });
+
     it("should estimate the purchase itself once the allowance covers it", async () => {
       scriptCall(chain, MANA, ERC20_READS, "allowance", 10n ** 21n);
       expect(await read(LISTED.order())).toEqual({ likelyFee: 200_000n * 11_000_000_000n, maxFee: 240_000n * 21_000_000_000n, balance: 10n ** 18n });
     });
 
     // Each purchase's ceiling, and what it was measured to take, once its approve lands: a LAND's order, a trade.
-    const AFTER_APPROVE = { order: { ceiling: 300_000n, measured: 230_766n }, trade: { ceiling: 480_000n, measured: 339_013n } };
+    const AFTER_APPROVE = { order: { ceiling: 300_000n, measured: 230_766n }, trade: { ceiling: 480_000n, measured: 296_879n } };
 
     describe.each([
       ["no allowance", 0n, true],
@@ -721,6 +728,31 @@ describe("an email account's Ethereum purchase", () => {
         const told = await read(LISTED.order());
         expect(told).toEqual({ likelyFee: (46_000n + 230_766n) * 11_000_000_000n, maxFee: (55_200n + 300_000n) * 21_000_000_000n, balance: 0n });
         expect(told!.balance! < told!.likelyFee).toBe(true);
+      });
+    });
+
+    describe("with the ETH read alone", () => {
+      const held = () => readEthereumHeld(signer.address, TEST_CHAIN, async () => {});
+
+      it("should read the account's ETH", async () => {
+        chain.ethBalance = 3n;
+        expect(await held()).toBe(3n);
+      });
+
+      it("should say its own ETH tells nothing once the account has code", async () => {
+        chain.code = (address: string) => (address.toLowerCase() === signer.address.toLowerCase() ? `0xef0100${"aa".repeat(20)}` : "0x");
+        expect(await held()).toBe("not-its-own");
+      });
+
+      it("should tell nothing while the code or the ETH can't be read", async () => {
+        chain.ethBalanceAt = () => {
+          throw new RpcError("header not found", -32000);
+        };
+        expect(await held()).toBeNull();
+        chain.code = () => {
+          throw new RpcError("header not found", -32000);
+        };
+        expect(await held()).toBeNull();
       });
     });
 

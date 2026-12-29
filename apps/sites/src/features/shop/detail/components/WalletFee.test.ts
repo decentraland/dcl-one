@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { readEthereumFee } from "../../market/ethereum/purchase";
+import { readEthereumFee, readEthereumHeld } from "../../market/ethereum/purchase";
 import type { Trade } from "../../market/lib/trades";
 import { keptReading, WALLET_FEE_DEADLINE_MS, WALLET_FEE_RECHECK_MS, walletFeeQuery, walletFeeRecheck, type WalletFeePurchase } from "./WalletFee";
 
-vi.mock("../../market/ethereum/purchase", () => ({ readEthereumFee: vi.fn() }));
+vi.mock("../../market/ethereum/purchase", () => ({ readEthereumFee: vi.fn(), readEthereumHeld: vi.fn() }));
 
 const ORDER: WalletFeePurchase = { kind: "legacy", order: { contractAddress: `0x${"AB".repeat(20)}`, tokenId: "7", price: "5000", chainId: 1, marketplaceAddress: `0x${"1".repeat(40)}` }, fingerprint: null };
 const TRADE: WalletFeePurchase = { kind: "trade", trade: { id: "trade-1" } as Trade, manaQuote: null };
@@ -71,6 +71,20 @@ describe("walletFeeQuery's read", () => {
     await walletFeeQuery(ORDER, BUYER, 1).queryFn();
     expect(readEthereumFee).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "legacy", order: ORDER.order }), BUYER, 1, expect.any(Function));
   });
+
+  it("should read the account's ETH alone for that account and chain, and count one not told in time, or failed, as unread", async () => {
+    vi.mocked(readEthereumHeld).mockResolvedValueOnce(7n);
+    expect(await walletFeeQuery(ORDER, BUYER, 1).held()).toBe(7n);
+    expect(readEthereumHeld).toHaveBeenLastCalledWith(BUYER, 1, expect.any(Function));
+    vi.mocked(readEthereumHeld).mockRejectedValueOnce(new Error("node down"));
+    expect(await walletFeeQuery(ORDER, BUYER, 1).held()).toBeNull();
+    vi.useFakeTimers();
+    vi.mocked(readEthereumHeld).mockReturnValueOnce(new Promise(() => {}));
+    let settled: unknown = "pending";
+    void walletFeeQuery(ORDER, BUYER, 1).held().then((value) => (settled = value));
+    await vi.advanceTimersByTimeAsync(WALLET_FEE_DEADLINE_MS);
+    expect(settled).toBeNull();
+  });
 });
 
 describe("walletFeeRecheck", () => {
@@ -86,10 +100,28 @@ describe("walletFeeRecheck", () => {
 describe("keptReading", () => {
   const short = { likelyFee: 5n, maxFee: 9n, balance: 4n };
 
-  it("should keep a shortfall it knew, and its reading again, when a reading again can't tell the ETH", () => {
-    expect(keptReading(null, short)).toBe(short);
-    expect(keptReading({ likelyFee: 6n, maxFee: 9n, balance: null }, short)).toBe(short);
+  it("should keep a shortfall it knew, and its reading again, when a reading again can't tell the ETH and nor can the ETH read alone", () => {
+    expect(keptReading(null, short)).toEqual(short);
+    expect(keptReading(null, short, null)).toEqual(short);
     expect(walletFeeRecheck(keptReading(null, short))).toBe(WALLET_FEE_RECHECK_MS);
+  });
+
+  it("should set the fee a reading again told, when only its ETH can't be told, against the last balance or the ETH read alone", () => {
+    expect(keptReading({ likelyFee: 6n, maxFee: 9n, balance: null }, short)).toEqual({ likelyFee: 6n, maxFee: 9n, balance: 4n });
+    expect(keptReading({ likelyFee: 6n, maxFee: 9n, balance: null }, short, 6n)).toEqual({ likelyFee: 6n, maxFee: 9n, balance: 6n });
+  });
+
+  it("should set the ETH read alone against the last fee when a reading again can't tell the fee, so ETH that arrives lets Buy go", () => {
+    expect(keptReading(null, short, 3n)).toEqual({ likelyFee: 5n, maxFee: 9n, balance: 3n });
+    expect(walletFeeRecheck(keptReading(null, short, 3n))).toBe(WALLET_FEE_RECHECK_MS);
+    const arrived = keptReading(null, short, 5n);
+    expect(arrived).toEqual({ likelyFee: 5n, maxFee: 9n, balance: 5n });
+    expect(walletFeeRecheck(arrived)).toBe(false);
+  });
+
+  it("should tell nothing, as on a first reading, once the account has code", () => {
+    expect(keptReading(null, short, "not-its-own")).toBeNull();
+    expect(keptReading({ likelyFee: 6n, maxFee: 9n, balance: null }, short, "not-its-own")).toBeNull();
   });
 
   it("should take any reading that tells the ETH, short or not", () => {
@@ -105,5 +137,6 @@ describe("keptReading", () => {
     expect(keptReading(null, { likelyFee: 5n, maxFee: 9n, balance: 5n })).toBeNull();
     const untold = { likelyFee: 5n, maxFee: 9n, balance: null };
     expect(keptReading(untold, undefined)).toBe(untold);
+    expect(keptReading(null, { likelyFee: 5n, maxFee: 9n, balance: 5n }, 1n)).toBeNull();
   });
 });
