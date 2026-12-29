@@ -163,7 +163,7 @@ describe('when an Alert has buttons', () => {
       expect(second.right).toBeCloseTo(root.right - padding, 0)
       expect(icon.top).toBeLessThanOrEqual(text.top + 1)
       // Two halves, whatever each one says.
-      expect(Math.abs(width(first) - width(second))).toBeLessThanOrEqual(1)
+      expect(width(first)).toBeCloseTo(width(second), 1)
     }
   )
 

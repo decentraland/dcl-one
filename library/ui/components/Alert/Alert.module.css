@@ -72,9 +72,10 @@
     max-width: 100%;
   }
 
-  /* Beside another, an equal share of the row while each label fits its share. They wrap where they don't fit in one. */
+  /* Beside another, an equal share of the row while each label fits its share. They wrap where they don't fit in one.
+   * The basis is more than any button's padding and border: under that, the one with a border would be wider. */
   .actions > :not(:only-child) {
-    flex-basis: 0;
+    flex-basis: calc(var(--dcl-space-64) + var(--dcl-space-8));
     min-width: fit-content;
   }
 
