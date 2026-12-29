@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadJumpPlace } from "@/data/lib/catalyst/jump/place-lookup";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { fetchDestinations } from "@/data/lib/catalyst/places/destinations";
+import { fetchDestinations, type DestinationPage } from "@/data/lib/catalyst/places/destinations";
 import { resetDappsFlags } from "@/data/lib/feature-flags.server";
 
 import { canonicalHrefs, rootMatches, tagContent } from "../lib/social-meta.test-utils";
@@ -116,8 +116,47 @@ describe("when the /places document loads", () => {
       expect(result.payload.unavailable).toBe(true);
     });
 
+    it("should read the feed once and leave Live Now to the browser", () => {
+      expect(fetchDestinations).toHaveBeenCalledTimes(1);
+      expect(keys(result.payload.dehydratedState)).toEqual([]);
+    });
+
     it("should dehydrate no failed query", () => {
       expect(result.payload.dehydratedState.queries.filter((query) => query.state.status !== "success")).toEqual([]);
+    });
+  });
+
+  describe("and the grid shows every place", () => {
+    const rows = Array.from({ length: 48 }, (_, i) => destination({ id: `place-${i}` }));
+
+    beforeEach(async () => {
+      vi.mocked(fetchDestinations).mockResolvedValue({ data: rows, total: 90, received: 48, copy: null });
+      result = await run("http://localhost/places");
+    });
+
+    it("should read the feed once", () => {
+      expect(fetchDestinations).toHaveBeenCalledTimes(1);
+    });
+
+    it("should hand Live Now the grid's first 40 rows, the same objects, which the document writes once", () => {
+      const read = (kind: string) => result.payload.dehydratedState.queries.find((query) => query.queryKey[1] === kind)!.state.data;
+      const grid = (read("browse") as { pages: DestinationPage[] }).pages[0]!.data;
+      const live = (read("live") as DestinationPage).data;
+      expect(live).toHaveLength(40);
+      live.forEach((place, i) => expect(place).toBe(grid[i]));
+    });
+  });
+
+  describe("and the grid shows one category", () => {
+    beforeEach(async () => {
+      vi.mocked(fetchDestinations).mockImplementation(async (params) => ({ data: [destination({ id: params?.limit === 40 ? "live" : "music" })], total: 1, received: 1, copy: null }));
+      result = await run("http://localhost/places?category=music");
+    });
+
+    it("should read Live Now by itself, over every category", () => {
+      expect(fetchDestinations).toHaveBeenCalledWith({ limit: 40, offset: 0 }, expect.anything());
+      const live = result.payload.dehydratedState.queries.find((query) => query.queryKey[1] === "live")!.state.data as DestinationPage;
+      expect(live.data.map((place) => place.id)).toEqual(["live"]);
     });
   });
 
@@ -127,7 +166,7 @@ describe("when the /places document loads", () => {
         if (params?.limit === 40) throw new Error("timeout");
         return { data: [destination()], total: 1, received: 1, copy: null };
       });
-      result = await run("http://localhost/places");
+      result = await run("http://localhost/places?category=music");
     });
 
     it("should still answer 200", () => {
@@ -135,7 +174,7 @@ describe("when the /places document loads", () => {
     });
 
     it("should render with Live Now missing", () => {
-      expect(keys(result.payload.dehydratedState)).toEqual([["places", "browse", "all", ""]]);
+      expect(keys(result.payload.dehydratedState)).toEqual([["places", "browse", "music", ""]]);
     });
   });
 
@@ -182,7 +221,7 @@ describe("when the visitor disconnects during the document read", () => {
         }),
     );
     const controller = new AbortController();
-    const request = new Request("http://localhost/places", { signal: controller.signal });
+    const request = new Request("http://localhost/places?category=music", { signal: controller.signal });
     const pending = loader({ request, params: {}, context: new RouterContextProvider() } as never);
     await vi.waitFor(() => expect(signals).toHaveLength(2));
     controller.abort();

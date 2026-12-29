@@ -129,8 +129,9 @@ pub struct Connected {
 }
 
 /// The gatekeeper's side of the presenter: the room service calls for a bot
-/// that ended without leaving (it holds the LiveKit key), and whether a bot's
-/// Cast credential is still the room's active one.
+/// that ended without leaving (it holds the LiveKit key), whether a bot's
+/// Cast credential is still the room's active one, and whether anybody
+/// watches it through the Cast link.
 #[async_trait::async_trait]
 pub trait Rooms: Send + Sync {
     fn room_service(&self) -> crate::shared::livekit::RoomServiceClient<'_>;
@@ -138,6 +139,9 @@ pub trait Rooms: Send + Sync {
     /// credential: a bot of a revoked or rotated one does not.
     async fn holds_credential(&self, room: &str, identity: &str) -> anyhow::Result<bool>;
     async fn is_presenter(&self, room: &str, sid: &str, identity: &str) -> anyhow::Result<bool>;
+    /// Whether somebody watches the bot `identity` through its Cast link: those viewers
+    /// are in a room of their own, so the bot does not count them.
+    async fn has_link_viewers(&self, identity: &str) -> anyhow::Result<bool>;
 }
 
 #[async_trait::async_trait]
@@ -153,6 +157,9 @@ impl Rooms for crate::gatekeeper::CommsState {
             crate::gatekeeper::streaming::publisher_credential_current(&self.pool, room, identity)
                 .await?,
         )
+    }
+    async fn has_link_viewers(&self, identity: &str) -> anyhow::Result<bool> {
+        Ok(crate::gatekeeper::streaming::has_link_viewers(self, identity).await?)
     }
 }
 

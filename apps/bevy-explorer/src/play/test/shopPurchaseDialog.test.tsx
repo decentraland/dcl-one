@@ -4,6 +4,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { ShopConfirm, ShopPurchaseDialog, shopStepLeave, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
+import { PAYS_ALONE } from '@shop/model/payment'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { createTopUpOverlay } from '../shell/credits/overlay'
 
@@ -565,6 +566,20 @@ describe('the purchase dialog', () => {
         expect(buy().disabled).toBe(true)
         fireEvent.click(buy())
         expect(h.onPay).not.toHaveBeenCalled()
+      })
+
+      it('says which option to add while the one ticked doesn’t pay alone', () => {
+        vi.useFakeTimers()
+        show({ step: 'method', items: [item], credits: short, mana: { ...enough, pays: false }, split })
+        const reason = () => screen.queryByRole('status')?.textContent
+        expect(reason()).toBeUndefined()
+        fireEvent.click(box(/^Credits/))
+        expect(reason()).toBe(PAYS_ALONE.mana)
+        fireEvent.click(box(/^Credits/))
+        fireEvent.click(box(/^Polygon MANA/))
+        expect(reason()).toBe(PAYS_ALONE.credits)
+        fireEvent.click(box(/^Credits/))
+        expect(reason()).toBeUndefined()
       })
 
       it('drops both when a new read no longer offers them together, and doesn’t tick them back', () => {

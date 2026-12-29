@@ -15,6 +15,8 @@ import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner
 import { actionState, listingRemoval } from "./actions";
 import { purchaseKey, venueOf, waitsForNobody, type EthereumPurchase } from "./venue";
 import type { Trade } from "../lib/trades";
+import { setShopClient } from "@shop/api/document-client";
+import type { ShopClient } from "@shop/api/shop";
 
 const M = 10n ** 18n;
 const NOW = 1_800_000_000_000;
@@ -337,6 +339,70 @@ describe("an account's token sold to an offer on Ethereum", () => {
     };
   });
   afterEach(() => restore());
+
+  describe("and the token its permission is for was reported as stolen", () => {
+    let asked: unknown[];
+    let reported: boolean;
+    beforeEach(() => {
+      [asked, reported] = [[], true];
+      setShopClient({ market: { reportedToken: async (token: unknown) => (asked.push(token), { ok: true, data: { reported } }) } } as unknown as ShopClient);
+    });
+    afterEach(() => setShopClient(null));
+    const renting = (): EthereumPurchase => ({ kind: "action", chainId: TEST_CHAIN, action: { name: "allowRentals", args: { owner: account, collection: LAND } }, item: ITEM });
+
+    it.each<[string, () => EthereumPurchase]>([["sell", permission], ["rent", renting]])("should pay for no permission to %s", async (_, purchase) => {
+      now.allowed = false;
+      const allow = store({ ...purchase(), token: { contractAddress: LAND, tokenId: "7" } } as EthereumPurchase);
+      await allow.refresh();
+      expect(await allow.confirm()).toBe(false);
+      expect(mined).toEqual([]);
+      expect(allow.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "reported" });
+      expect(asked).toEqual([{ chainId: TEST_CHAIN, contractAddress: LAND.toLowerCase(), tokenId: "7" }]);
+    });
+
+    it.each<[string, () => EthereumPurchase]>([["sell", permission], ["rent", renting]])("should pay for the one to %s once it isn't", async (_, purchase) => {
+      now.allowed = false;
+      reported = false;
+      const allow = store({ ...purchase(), token: { contractAddress: LAND, tokenId: "7" } } as EthereumPurchase);
+      await allow.refresh();
+      expect(await allow.confirm()).toBe(true);
+      expect(mined).toHaveLength(1);
+    });
+
+    it.each<[string, () => EthereumPurchase]>([["sell", permission], ["rent", renting]])("should drop a permission's new fee to %s once it is for another token, though it can't be read again", async (_, purchase) => {
+      now.allowed = false;
+      reported = false;
+      const named = (tokenId: string) => ({ ...purchase(), token: { contractAddress: LAND, tokenId } }) as EthereumPurchase;
+      const allow = store(named("12"));
+      await allow.refresh();
+      chain.baseFee = 50_000_000_000n;
+      await allow.confirm();
+      expect(allow.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      chain.estimate = () => {
+        throw new Error("no answer");
+      };
+      allow.adopt(named("12"));
+      expect(allow.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      allow.adopt(named("13"));
+      await allow.refresh();
+      expect(allow.snapshot().send).toBeNull();
+      expect(await allow.confirmFee()).toBe(false);
+      expect(mined).toEqual([]);
+    });
+
+    it.each<[string, () => EthereumPurchase]>([["sell", permission], ["rent", renting]])("should pay for no permission to %s once what it is for stops holding while the report is read", async (_, purchase) => {
+      now.allowed = false;
+      reported = false;
+      let holds = true;
+      setShopClient({ market: { reportedToken: async () => ((holds = false), { ok: true, data: { reported } }) } } as unknown as ShopClient);
+      const allow = store({ ...purchase(), token: { contractAddress: LAND, tokenId: "7" } } as EthereumPurchase);
+      await allow.refresh();
+      expect(await allow.confirmWith(null, undefined, undefined, () => holds)).toBe(false);
+      expect(holds).toBe(false);
+      expect(mined).toEqual([]);
+      expect(allow.snapshot()).toMatchObject({ mustStayOpen: false, busy: false, send: { kind: "failed", reason: "rejected" } });
+    });
+  });
 
   it("should allow the marketplace once, and then sell for the offer, each its own send", async () => {
     now.allowed = false;

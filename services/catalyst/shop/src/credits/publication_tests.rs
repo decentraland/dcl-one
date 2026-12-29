@@ -29,7 +29,7 @@ use super::publication::{PublicationItem, PublicationQuote, Publications, create
 use super::settlement::{FixedGate, IssuanceGate};
 use super::tests::{
     FakeMarket, OwnDatabase, Wallet, app, available, call, scratch_wallet, seed_wallet, send,
-    signed_headers,
+    signed_headers, until_lock_waiters,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::guards::relay::guard_meta_transaction;
@@ -276,6 +276,21 @@ fn with(mut body: Value, path: &[&str], value: Value) -> Value {
     }
     at[*last] = value;
     body
+}
+
+/// The CreditUsed log of the credit `id`, spent whole in block 1.
+async fn use_credit(pool: &PgPool, id: &str) {
+    sqlx::query(
+        "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, sender, credit_id, salt, \
+           credit_value, credit_expires_at, value_wei) \
+         SELECT chain_id, 1, 1, contract, $2, address, credit_hash, id, amount_wei, extract(epoch FROM expires_at), amount_wei \
+         FROM credits.authorizations WHERE id = $1",
+    )
+    .bind(id)
+    .bind(format!("0x{}", "12".repeat(32)))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn authorizations(pool: &PgPool) -> i64 {
@@ -536,6 +551,66 @@ async fn two_first_requests_for_one_draft_hold_the_fee_once() {
         (second.1["credit"]["id"].clone(), 1),
         "one pledge, one credit"
     );
+}
+
+/// A request for a draft whose pledge is being settled and that settlement
+/// lock the wallet and then the pledge, whichever comes first: both complete.
+#[tokio::test]
+async fn a_repeated_request_and_the_settlement_of_its_pledge_both_complete() {
+    for request_first in [true, false] {
+        let Some(lane) = lane(Without::default()).await else {
+            return;
+        };
+        let creator = lane.creator.address.as_str();
+        let first = body(creator);
+        let again = with(
+            first.clone(),
+            &["externalCall", "salt"],
+            json!(format!("0x{}", "11".repeat(32))),
+        );
+        let (status, v) = call(&lane.app, &lane.creator, "post", LEGACY, &[], Some(first)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let held = v["credit"]["id"].clone();
+        use_credit(&lane.pool, held.as_str().unwrap()).await;
+
+        // Both wait for the wallet, in the order of this round.
+        let mut wallet = lane.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM credits.wallets WHERE address = $1 FOR UPDATE")
+            .bind(creator)
+            .execute(&mut *wallet)
+            .await
+            .unwrap();
+        let (request_turn, settlement_turn) = if request_first { (0, 1) } else { (1, 0) };
+        let request = async {
+            until_lock_waiters(&lane.pool, request_turn).await;
+            call(&lane.app, &lane.creator, "post", LEGACY, &[], Some(again)).await
+        };
+        let settlement = async {
+            until_lock_waiters(&lane.pool, settlement_turn).await;
+            super::settlement::settle(&lane.state.credits, 137, &manager(), 0, 1).await
+        };
+        let release = async {
+            until_lock_waiters(&lane.pool, 2).await;
+            wallet.commit().await.unwrap();
+        };
+        let ((status, v), settled, ()) = tokio::join!(request, settlement, release);
+
+        assert_eq!(status, StatusCode::OK, "{request_first} {v}");
+        assert_eq!(
+            v["credit"]["id"] == held,
+            request_first,
+            "a settled pledge is not taken again: {v}"
+        );
+        let settled = settled.unwrap();
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert!(settled[0].consumed, "{settled:?}");
+        assert_eq!(available(&lane.pool, creator).await, "2799");
+        let live = crate::credits::Credits::spendable_on(&lane.pool, creator)
+            .await
+            .unwrap()
+            .live;
+        assert_eq!(live, i64::from(!request_first));
+    }
 }
 
 /// A live pledge whose credit no longer answers for the request, or that
@@ -1692,17 +1767,7 @@ async fn a_publication_credit_settles_and_expires_as_a_purchase_credit_does() {
     };
 
     let used = authorize(1).await;
-    sqlx::query(
-        "INSERT INTO credits.usages (chain_id, block_number, log_index, contract, tx_hash, sender, credit_id, salt, \
-           credit_value, credit_expires_at, value_wei) \
-         SELECT chain_id, 1, 1, contract, $2, address, credit_hash, id, amount_wei, extract(epoch FROM expires_at), amount_wei \
-         FROM credits.authorizations WHERE id = $1",
-    )
-    .bind(&used)
-    .bind(format!("0x{}", "12".repeat(32)))
-    .execute(&lane.pool)
-    .await
-    .unwrap();
+    use_credit(&lane.pool, &used).await;
     let settled = super::settlement::settle(&lane.state.credits, 137, &manager(), 0, 1)
         .await
         .unwrap();

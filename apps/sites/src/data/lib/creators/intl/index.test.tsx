@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '../test/setup'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SitesLocale } from '@dcl/one-ui'
@@ -67,7 +67,7 @@ describe('TranslationProvider', () => {
     expect(screen.queryByText('loading')).toBeNull()
     await title(ko.collections_page.title)
     expect(screen.getByRole('textbox')).toBe(input)
-    expect(effects).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(effects).toHaveBeenCalledTimes(2))
   })
 
   it('keeps the same functions while the language stays', () => {

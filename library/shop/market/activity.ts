@@ -67,31 +67,53 @@ function isWorthShowing(purchase: PurchaseRecord): boolean {
   return purchase.status !== "EXPIRED" || !!purchase.submittedTxHash;
 }
 
+/** The rows of the pages read, in the order they came; one that moved onto the next page meanwhile counts once. */
+function distinct<T extends { id: string }>(rows: T[]): T[] {
+  return [...new Map(rows.map((row) => [row.id, row])).values()];
+}
+
 export function buildActivityFeed(input: {
   purchases: PurchaseRecord[];
   sales: SaleRecord[];
   creditOrders?: CreditOrder[];
   manaPurchases?: SaleRecord[];
 }): ActivityEntry[] {
-  const purchaseEntries: ActivityEntry[] = groupPurchases(input.purchases.filter(isWorthShowing)).map((order) => ({
+  const purchaseEntries: ActivityEntry[] = groupPurchases(distinct(input.purchases).filter(isWorthShowing)).map((order) => ({
     kind: "purchase",
     id: `purchase:${order.id}`,
     createdAt: order.createdAt,
     order,
   }));
-  const saleEntries: ActivityEntry[] = input.sales.map((s) => {
+  const saleEntries: ActivityEntry[] = distinct(input.sales).map((s) => {
     const sale = toActivitySale(s);
     return { kind: "sale", id: `sale:${sale.id}`, createdAt: sale.createdAt, sale };
   });
-  const creditEntries: ActivityEntry[] = (input.creditOrders ?? [])
+  const creditEntries: ActivityEntry[] = distinct(input.creditOrders ?? [])
     .filter((o) => o.status !== "failed" && o.status !== "abandoned")
     .map((order) => ({ kind: "credit", id: `credit:${order.id}`, createdAt: order.createdAt, order }));
   const creditsTxs = new Set(input.purchases.flatMap((p) => (p.txHash ? [p.txHash.toLowerCase()] : [])));
-  const manaEntries: ActivityEntry[] = (input.manaPurchases ?? [])
+  const manaEntries: ActivityEntry[] = distinct(input.manaPurchases ?? [])
     .filter((s) => !creditsTxs.has(s.txHash.toLowerCase()))
     .map((sale) => ({ kind: "mana-purchase", id: `mana-purchase:${sale.id}`, createdAt: sale.createdAt, sale }));
+  // Rows of one moment: by kind, then as their list has them, so a later page's rows follow the earlier ones'.
   return [...purchaseEntries, ...saleEntries, ...creditEntries, ...manaEntries].sort(
-    (a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1),
+    (a, b) => b.createdAt - a.createdAt || (a.kind === b.kind ? 0 : a.kind < b.kind ? -1 : 1),
+  );
+}
+
+/**
+ * The feed as far as it is complete. `readTo` holds, for each list that has more pages, the date of the last row read:
+ * the next page may put a row above anything of another list that comes after it, so that waits for the page. Purchases are
+ * read by line: the order read last may have more lines there, so it waits too.
+ */
+export function completeFeed(feed: ActivityEntry[], readTo: Partial<Record<ActivityEntry["kind"], number>>): ActivityEntry[] {
+  const { purchase: lastLine } = readTo;
+  const open = new Set(lastLine === undefined ? [] : feed.filter((entry) => entry.kind === "purchase" && entry.order.lines.some((line) => line.createdAt <= lastLine)));
+  const lists = (Object.entries(readTo) as [ActivityEntry["kind"], number][]).map(
+    ([kind, last]) => [kind, kind === "purchase" ? Math.max(last, ...[...open].map((order) => order.createdAt)) : last] as const,
+  );
+  return feed.filter(
+    (entry) => !open.has(entry) && lists.every(([kind, last]) => entry.kind === kind || entry.createdAt > last || (entry.createdAt === last && entry.kind < kind)),
   );
 }
 

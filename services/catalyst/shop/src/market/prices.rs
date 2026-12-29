@@ -297,9 +297,11 @@ mod tests {
 
     #[test]
     fn the_histogram_reads_the_on_sale_catalog_without_a_page() {
+        let _live = crate::market::trade_listing::test_support::reads_on(false);
         let f = parse_filters(&[
             ("category".to_string(), "wearable".to_string()),
             ("itemRarity".to_string(), "epic".to_string()),
+            ("emoteGender".to_string(), "female".to_string()),
         ])
         .unwrap();
         let (sql, _) = build_prices_query(
@@ -313,12 +315,15 @@ mod tests {
         assert!(
             sql.contains("AS price FROM (")
                 && sql.contains("unified_trades")
+                && sql.contains("items.body_shapes @>")
                 && !sql
                     .replace(&crate::market::catalog::listing_nft_tail_ctes_sql(), "")
                     .replace(&crate::market::trade_events::caught_up_sql("c"), "")
                     .contains("LIMIT"),
             "{sql}"
         );
+        // Its trades follow `TRADE_LISTING_LEGS_READS`, unlike a catalogue page's.
+        assert!(!sql.contains("trade_listing_gate"));
         assert!(is_fetching_land(
             &parse_filters(&[("category".to_string(), "estate".to_string())]).unwrap()
         ));

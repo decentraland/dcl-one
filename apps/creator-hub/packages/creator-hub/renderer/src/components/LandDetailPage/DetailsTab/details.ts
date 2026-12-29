@@ -6,7 +6,7 @@ import type { TranslationPath } from '/@/modules/store/translation/types';
 export const NAME_MAX = 50;
 export const DESCRIPTION_MAX = 140;
 
-export type FieldError = { key: TranslationPath; max?: number } | null;
+export type FieldError = { key: TranslationPath; min?: number; max?: number } | null;
 
 /** The Details form's errors: the name is required, and each field has a character limit. */
 export function validateDetails(

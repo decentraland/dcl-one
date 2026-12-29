@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createCartStore, type CartStore } from "@shop/cart/store";
+import { evmAddress } from "@shop/model/address";
+import { tokenAsset } from "@shop/model/asset";
 import type { ManaWei } from "@shop/model/money";
 import { latestOffChainMarketplace, LEGACY_MARKETPLACE } from "@shop/market/lib/contracts";
 import { landNetwork } from "@shop/land/contracts";
+import { ShopServicesProvider } from "../../checkout/services";
 import type { EthereumPurchaseView } from "../../market/ethereum/useEthereumPurchase";
 import { purchaseKey, type EthereumPurchase } from "../../market/ethereum/venue";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
-const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[] }));
+const hook = vi.hoisted(() => ({ account: "", capable: true, view: {} as Record<string, unknown>, seen: [] as unknown[], buySent: () => {} }));
 vi.mock("../../market/ethereum/capability", () => ({ useEthereumByEmail: () => hook.capable }));
 vi.mock("../../market/ethereum/useEthereumPurchase", () => ({
-  useEthereumPurchase: (purchase: unknown) => {
+  useEthereumPurchase: (purchase: unknown, _env: unknown, { onBuySent }: { onBuySent: () => void }) => {
     hook.seen.push(purchase);
+    hook.buySent = onBuySent;
     return hook.view;
   },
 }));
@@ -53,12 +58,14 @@ const base: Props = {
   env: { chainId: 1 } as Props["env"],
 };
 
-function mount(over: Partial<Props> = {}) {
+function mount(over: Partial<Props> = {}, cart: CartStore = createCartStore({ storage: () => null })) {
   const props = { ...base, onClose: vi.fn(), onBought: vi.fn(), ...over };
   const client = new QueryClient();
   const tree = (next: Partial<Props> = {}) => (
     <QueryClientProvider client={client}>
-      <EthereumPay {...props} {...next} />
+      <ShopServicesProvider value={{ cart }}>
+        <EthereumPay {...props} {...next} />
+      </ShopServicesProvider>
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -86,7 +93,7 @@ describe("the open offers a purchase leaves without their authorization", () => 
     await act(async () => {});
     toReview();
     await act(async () => {});
-    expect(screen.queryAllByText(/the MANA you authorized for your open offers \(180 MANA\)/)).toHaveLength(told ? 1 : 0);
+    expect(screen.queryAllByText(/the MANA you authorized for your open offers/).map((said) => said.textContent)).toEqual(told ? [expect.stringContaining("for your open offers (180 MANA)")] : []);
     expect(readOpenOffers).toHaveBeenCalledTimes(allowanceLeft === null ? 0 : 1);
   });
 
@@ -203,6 +210,24 @@ describe("EthereumPay", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("This listing changed");
     });
 
+    it("should say a token reported meanwhile was, not that its listing changed", () => {
+      const { update } = mount();
+      toReview();
+      update({ gone: true, reported: true });
+      expect(screen.getByRole("alert")).toHaveTextContent("This item was reported as stolenIt can't be bought, sold or rented here.");
+      expect(screen.queryByRole("button", { name: "Authorize and buy" })).not.toBeInTheDocument();
+    });
+
+    it("should offer no way on nor to get more of what is short once its token is reported", () => {
+      show({ funds: { mana: { needed: 120n * MANA, balance: 0n }, eth: { likelyFee: 1n, maxFee: 2n, balance: 0n } }, review: null });
+      const { update } = mount();
+      expect(screen.getByRole("button", { name: "Buy ETH" })).toBeInTheDocument();
+      update({ reported: true });
+      expect(screen.getByRole("alert")).toHaveTextContent("This item was reported as stolenIt can't be bought, sold or rented here.");
+      for (const name of ["Buy ETH", "Buy MANA", "Continue", "Copy address"]) expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
+    });
+
     it("should go on with a trade whose price in MANA moved with the rate", async () => {
       const listing = { ...LISTING, tradeId: "trade-1", price: 1n as ManaWei, quoted: (120n * MANA) as ManaWei };
       const checks = { uses: 1, expiration: 2_000_000_000_000, effective: 0, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] };
@@ -249,6 +274,17 @@ describe("EthereumPay", () => {
     expect(screen.getByTestId("ethereum-notice")).toHaveAttribute("data-reason", "history");
   });
 
+  it.each(["confirm", "confirmFee"] as const)("should stop the steps left after %s once the page learns that the token is reported", (which) => {
+    show(which === "confirm" ? {} : { review: null, send: { kind: "fee-moved", steps: [{ step: "buy", state: "waiting" }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n } });
+    const { update } = mount();
+    if (which === "confirm") toReview();
+    fireEvent.click(screen.getByRole("button", { name: which === "confirm" ? "Authorize and buy" : "Confirm the new fee" }));
+    const holds = did[which].mock.calls[0]![0] as () => boolean;
+    expect(holds()).toBe(true);
+    update({ reported: true });
+    expect(holds()).toBe(false);
+  });
+
   it("should look again for a purchase not confirmed yet, and try again only when the hook allows it", () => {
     show({ review: null, send: { kind: "unconfirmed" } });
     const { update } = mount();
@@ -276,6 +312,21 @@ describe("EthereumPay", () => {
     expect(onBought).toHaveBeenCalledOnce();
     expect(onBoughtLater).not.toHaveBeenCalled();
     expect(invalidateAfterPurchase).toHaveBeenCalledExactlyOnceWith(expect.anything(), { contractAddress: net.land.toLowerCase(), tokenId: "42" });
+  });
+
+  it.each([
+    ["take the token off the cart it was saved in", ACCOUNT, 0],
+    ["leave another account's cart alone", `0x${"b2".repeat(20)}`, 1],
+  ])("should %s, once the purchase is sent, also with the page left", (_what, inCart, left) => {
+    const cart = createCartStore({ storage: () => null });
+    cart.scopeTo(inCart);
+    cart.add({ asset: tokenAsset(1, evmAddress(net.land), "42"), listing: { tradeId: "trade-1" }, display: { name: "Parcel 1,2" } });
+    show();
+    mount({}, cart);
+    expect(cart.getSnapshot().lines).toHaveLength(1);
+    cleanup();
+    hook.buySent();
+    expect(cart.getSnapshot().lines).toHaveLength(left);
   });
 
   it("should stay open while a step has to be sent", () => {

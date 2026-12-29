@@ -83,7 +83,9 @@ fn ms(t: NaiveDateTime) -> i64 {
 
 impl Credits {
     /// The lines of the wallet's groups in `statuses`, newest group first,
-    /// paged over lines; `total` counts every matching line.
+    /// paged over lines; `total` counts every matching line. A credit used on
+    /// chain whose debit is still to come (the wallet can't cover it yet)
+    /// reads as pending, also once its hold ended: its item was bought.
     pub async fn purchases_history(
         &self,
         address: &str,
@@ -107,7 +109,9 @@ impl Credits {
         .fetch_one(&mut *tx)
         .await?;
         let rows = sqlx::query(
-            "SELECT a.id, a.status, a.created_at, a.submitted_tx_hash, l.position, l.charged_cents, l.trade_id, l.contract_address, l.item_id, l.registered_name, \
+            "SELECT a.id, CASE WHEN a.status IN ('expired', 'released') AND EXISTS (SELECT FROM credits.usages u WHERE u.salt = a.id) \
+                               THEN 'authorized' ELSE a.status END AS status, \
+                    a.created_at, a.submitted_tx_hash, l.position, l.charged_cents, l.trade_id, l.contract_address, l.item_id, l.registered_name, \
                     (SELECT SUM(s.value_wei)::text FROM credits.usage_settlements s WHERE s.authorization_id = a.id) AS settled_wei, \
                     (SELECT u.tx_hash FROM credits.usage_settlements s JOIN credits.usages u \
                         ON u.chain_id = s.chain_id AND u.block_number = s.block_number AND u.log_index = s.log_index \

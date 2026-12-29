@@ -1010,7 +1010,12 @@ fn tag() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metadata: Value) {
+pub(super) async fn seed_profile(
+    pool: &sqlx::PgPool,
+    address: &str,
+    entity_id: &str,
+    metadata: Value,
+) {
     sqlx::query(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
              entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -1030,7 +1035,7 @@ async fn seed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str, metad
         .unwrap();
 }
 
-async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
+pub(super) async fn unseed_profile(pool: &sqlx::PgPool, address: &str, entity_id: &str) {
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(address)
         .execute(pool)
@@ -1339,6 +1344,86 @@ async fn compact_profiles_agree_with_the_full_answer() {
             "pointer": address, "name": "tester", "hasClaimedName": claimed, "thumbnailUrl": face
         }])
     );
+}
+
+/// A profile that lists 10,094 muted addresses, read alone and with few or many others. A read of
+/// so many that its share is smaller leaves it out, and the next read of it alone has it.
+#[tokio::test]
+async fn a_profile_with_a_long_muted_list_is_served() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let address = format!("0x{}00000004", &t[..32]);
+    let entity_id = format!("bafymuted{t}");
+    let muted: Vec<String> = (0..10_094).map(|i| format!("0x{i:040x}")).collect();
+    let avatar = json!({ "name": "tester", "avatar": {}, "muted": muted });
+    seed_profile(
+        &state.pool,
+        &address,
+        &entity_id,
+        json!({ "avatars": [avatar] }),
+    )
+    .await;
+    for (asked, served) in [
+        (1000, false),
+        (1, true),
+        (50, true),
+        (51, true),
+        (280, true),
+    ] {
+        let others = (1..asked).map(|i| format!("0x{i:040x}"));
+        let ids: Vec<String> = std::iter::once(address.clone()).chain(others).collect();
+        let (status, body) = post_json(
+            router(state.clone()),
+            "/lambdas/profiles",
+            json!({ "ids": ids }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body.as_array().unwrap().len(),
+            usize::from(served),
+            "{asked}"
+        );
+        if served {
+            assert_eq!(body[0]["avatars"][0]["muted"], json!(muted), "{asked}");
+        }
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, body) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::OK, "after {asked}");
+        assert_eq!(body["avatars"][0]["muted"], json!(muted), "after {asked}");
+    }
+    unseed_profile(&state.pool, &address, &entity_id).await;
+}
+
+/// A stored profile past what one is read with answers as a profile this node does not hold.
+#[tokio::test]
+async fn a_profile_past_the_read_size_is_absent() {
+    let Some(state) = state_with_db(Settings::for_tests()).await else {
+        return;
+    };
+    let t = tag();
+    let avatars = vec![json!({ "name": "tester", "avatar": {} }); 21];
+    for (n, metadata) in [
+        json!({ "avatars": avatars }),
+        json!({ "avatars": avatars[..1], "text": "x".repeat(4 * 1024 * 1024) }),
+        json!({ "avatars": avatars[..1], "items": vec![0; 270_000] }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = format!("0x{}{n:08x}", &t[..32]);
+        let entity_id = format!("bafylarge{n}{t}");
+        seed_profile(&state.pool, &address, &entity_id, metadata).await;
+        let ids = json!({ "ids": [address] });
+        let (status, body) = post_json(router(state.clone()), "/lambdas/profiles", ids).await;
+        assert_eq!((status, body), (StatusCode::OK, json!([])));
+        let route = format!("/lambdas/profiles/{address}");
+        let (status, _) = get_json(router(state.clone()), &route).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        unseed_profile(&state.pool, &address, &entity_id).await;
+    }
 }
 
 /// Above 50 ids the batch read serves the same compact answer, once per
@@ -2067,9 +2152,16 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     let pool = &state.pool;
     let t = tag();
     // 2 full pages and a short one: 205 trades, newest first.
-    let heads: Vec<Value> = (0..205)
+    let mut heads: Vec<Value> = (0..205)
         .map(|i| head(&t, i, 1_733_691_667_473 - i as i64))
         .collect();
+    // A trade already signed elsewhere remains visible even if a new
+    // local submission with the same expiry would be refused.
+    let distant = chrono::Utc::now() + chrono::Duration::days(800);
+    heads[0]["expires_at"] = json!(distant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    heads[0]["checks"]["expiration"] = json!(distant.timestamp_millis());
+    let id = uuid::Uuid::parse_str(heads[0]["id"].as_str().unwrap()).unwrap();
+    let path = format!("/v1/trades/{id}");
     let up = FakeUpstream::new(heads, Some(100), false);
     let upstream = serve_fake(up.clone()).await;
     let jobs = crate::jobs::Jobs::new();
@@ -2159,6 +2251,24 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         crate::http::Outbound::for_tests(),
         settings,
     ));
+    let stored: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT expires_at FROM shop.trades WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored.and_utc().timestamp_millis(),
+        distant.timestamp_millis()
+    );
+
+    let (status, body) = get_json(router(visible.clone()), &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["checks"]["expiration"],
+        distant.timestamp_millis()
+    );
+
     let (status, body) = get_json(router(visible), "/v1/trades-mirror").await;
     assert_eq!(status, StatusCode::OK);
     let d = &body["data"];

@@ -40,6 +40,7 @@ use tokio::time::{Duration, Instant};
 
 mod captures;
 mod import;
+mod shared_files;
 mod signed_fetch;
 
 const API_URL: &str = "http://127.0.0.1:5149/camera-reel-service";
@@ -428,7 +429,7 @@ fn metadata_json(address: &str, place_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries_at_the_cap() {
+async fn upload_rolls_back_the_photo_and_ranking_on_event_failure_then_retries_at_the_cap() {
     let mut settings = Settings::new(API_URL);
     settings.writes_enabled = true;
     settings.max_images_per_user = 1;
@@ -481,12 +482,7 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
         .bind(community)
     };
 
-    Arc::get_mut(&mut s.state)
-        .unwrap()
-        .db
-        .attach_photo_receipt(|_, _, _, _, _| {
-            Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
-        });
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
     let headers = signed_headers(&signer, "post", &path, true).await;
     let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -495,10 +491,10 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
     assert!(events_of(&s, &owner).await.is_empty());
     assert_eq!(s.withheld(&hash).await.as_deref(), Some(WITHHELD_DELETED));
 
-    Arc::get_mut(&mut s.state)
-        .unwrap()
-        .db
-        .attach_photo_receipt(|_, _, _, _, _| Box::pin(async { Ok(()) }));
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
     let headers = signed_headers(&signer, "post", &path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
@@ -525,7 +521,7 @@ async fn upload_rolls_back_the_photo_and_ranking_on_receipt_failure_then_retries
 }
 
 #[tokio::test]
-async fn photo_receipt_uses_publication_time_after_upload_work() {
+async fn photo_event_uses_publication_time_after_upload_work() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -533,21 +529,7 @@ async fn photo_receipt_uses_publication_time_after_upload_work() {
     let bytes = bytes::Bytes::from_static(b"photo");
     let hash = s.hash(&hash_bytes_v1(&bytes));
     let photo = image(&owner, &hash, &hash, true, "");
-    let mut db = s.db().clone();
-    db.attach_photo_receipt(|conn, _, event, _, created| {
-        Box::pin(async move {
-            let published: bool = sqlx::query_scalar(
-                "SELECT created_at = $2 AND created_at > transaction_timestamp()
-             FROM camera_reel.photo_events WHERE id = $1",
-            )
-            .bind(event)
-            .bind(created.and_utc())
-            .fetch_one(conn)
-            .await?;
-            assert!(published, "Credits received the publication timestamp");
-            Ok(())
-        })
-    });
+    let db = s.db();
     let mut tx = db.pool().begin().await.unwrap();
     Database::insert_image_within_limit_on(&mut tx, &photo, 500, None, None)
         .await
@@ -862,7 +844,7 @@ async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
 }
 
 #[tokio::test]
-async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once() {
+async fn photo_event_failure_rolls_back_publication_and_repair_records_it_once() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
@@ -874,36 +856,21 @@ async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once
         false,
         "",
     );
-    let mut db = s.db().clone();
+    let db = s.db();
     db.insert_image_within_limit(&photo, 500)
         .await
         .unwrap()
         .unwrap();
-    db.attach_photo_receipt(|_, _, _, _, _| {
-        Box::pin(async { Err(sqlx::Error::Protocol("receipt unavailable".into())) })
-    });
+    sqlx::query("ALTER TABLE camera_reel.photo_events ADD CONSTRAINT block_publication CHECK (false) NOT VALID").execute(s.db().pool()).await.unwrap();
     assert!(db.publish_ranking(photo.id).await.is_err());
     assert!(events_of(&s, &owner).await.is_empty());
-    db.attach_photo_receipt(|conn, id, event, address, created| {
-        Box::pin(async move {
-            let found: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM camera_reel.photo_events WHERE id=$1 AND photo_id=$2
-             AND user_address=$3 AND created_at=$4 AND kind='photo-taken')",
-            )
-            .bind(event)
-            .bind(id)
-            .bind(address)
-            .bind(created.and_utc())
-            .fetch_one(conn)
-            .await?;
-            assert!(found);
-            Ok(())
-        })
-    });
+    sqlx::query("ALTER TABLE camera_reel.photo_events DROP CONSTRAINT block_publication")
+        .execute(s.db().pool())
+        .await
+        .unwrap();
     db.publish_ranking_before(photo.id, Some(Instant::now() + Duration::from_secs(3)))
         .await
         .unwrap();
-    db.attach_photo_receipt(|_, _, _, _, _| panic!("duplicate receipt"));
     db.publish_ranking(photo.id).await.unwrap();
     assert_eq!(events_of(&s, &owner).await.len(), 1);
     s.done().await;
@@ -1113,9 +1080,18 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
         .execute(s.db().pool()).await.unwrap();
     let mut sweep = RankingSweep::new(Instant::now());
     sweep.after = Uuid::from_u128(start);
-    let progress = s
-        .state
-        .repair_ranking_publications(&mut sweep, false, Instant::now() + Duration::from_secs(3))
+    // However slow the database, only the broken rows fail: no time limit passes.
+    tokio::time::pause();
+    let clock = crate::shared::test_wait::hold_paused_clock();
+    let progress = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT
+        .scope(
+            (),
+            s.state.repair_ranking_publications(
+                &mut sweep,
+                false,
+                Instant::now() + Duration::from_secs(3),
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1142,11 +1118,19 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
             Uuid::from_u128(start + 101)
         ]
     );
-    let progress = s
-        .state
-        .repair_ranking_publications(&mut sweep, false, Instant::now() + Duration::from_secs(3))
+    let progress = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT
+        .scope(
+            (),
+            s.state.repair_ranking_publications(
+                &mut sweep,
+                false,
+                Instant::now() + Duration::from_secs(3),
+            ),
+        )
         .await
         .unwrap();
+    drop(clock);
+    tokio::time::resume();
     assert!(
         progress.published >= 1,
         "the next page is not starved by faulty rows"
@@ -3036,7 +3020,7 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     let place = Uuid::new_v4().to_string();
     let hidden = Uuid::new_v4().to_string();
     let pool = s.db().pool().clone();
-    // The world's catalogue row (`id = lower(world_name)`) is not one of its places.
+    // Clients store the id of the world's catalogue row (`lower(world_name)`) as a photo's place.
     let catalogue = world.clone();
     for (id, disabled) in [(&place, false), (&hidden, true), (&catalogue, false)] {
         sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', $2, $3)")
@@ -3089,12 +3073,22 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     assert_eq!(status, StatusCode::OK);
     let page = json_of(&resp);
     assert_eq!(
-        page["maxImages"], 1,
-        "neither the disabled place's photo nor one named by the catalogue row is in the world gallery"
+        page["maxImages"], 2,
+        "the world gallery has the photos of its enabled place and of its name, not the disabled place's"
     );
+    let mut urls: Vec<&str> = page["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|photo| photo["url"].as_str().unwrap())
+        .collect();
+    urls.sort();
     assert_eq!(
-        page["images"][0]["url"],
-        format!("{API_URL}/api/images/w1-{t}")
+        urls,
+        [
+            format!("{API_URL}/api/images/w1-{t}"),
+            format!("{API_URL}/api/images/w3-{t}")
+        ]
     );
     let batch = json!({ "placesIds": [world, hidden] })
         .to_string()
@@ -3109,9 +3103,58 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     .await;
     assert_eq!(
         json_of(&resp)["maxImages"],
-        2,
+        3,
         "a place id in the batch is taken as given"
     );
+
+    // The scene has no `world_scene_place` binding, so only the world's own state can hide it.
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(&world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (i, (case, mutation, undo)) in [
+        (
+            "disabled-catalogue",
+            "UPDATE explore.place SET disabled = true WHERE id = $1",
+            "UPDATE explore.place SET disabled = false WHERE id = $1",
+        ),
+        (
+            "disabled-by-moderation",
+            "INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'test')",
+            "DELETE FROM explore.place_moderation WHERE place_id = $1",
+        ),
+        (
+            "blocked",
+            "UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1",
+            "DELETE FROM worlds.worlds WHERE name = $1",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(mutation)
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Another spelling of the name each time, so the answer is not a cached one.
+        let respelled = format!("{}{}", world[..=i].to_uppercase(), &world[i + 1..]);
+        let (status, _, resp) = send(
+            s.app(),
+            "GET",
+            &format!("{PREFIX}/api/places/{respelled}/images"),
+            vec![],
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, json_of(&resp)),
+            (StatusCode::OK, json!({ "images": [], "maxImages": 0 })),
+            "{case}"
+        );
+        sqlx::query(undo).bind(&world).execute(&pool).await.unwrap();
+    }
     let (status, _, resp) = send(
         s.app(),
         "GET",
@@ -3252,10 +3295,10 @@ async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_sc
             let photo = image(&owner, &tag(), &tag(), true, &second.to_string());
             s.db().insert_image(&photo).await.unwrap();
             public_ids.push(photo.id.to_string());
-            s.db()
-                .insert_image(&image(&owner, &tag(), &tag(), true, &world))
-                .await
-                .unwrap();
+            // The place a client stores for a photo taken in a world: its name.
+            let photo = image(&owner, &tag(), &tag(), true, &world);
+            s.db().insert_image(&photo).await.unwrap();
+            public_ids.push(photo.id.to_string());
             // A disabled sibling must not hide the world's enabled scenes.
             let disabled = Uuid::new_v4();
             sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'disabled-scene', '[]', '{}', '0xaa', ARRAY['2,0'], 1)")
