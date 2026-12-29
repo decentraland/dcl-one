@@ -3,9 +3,11 @@
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { eventDestination, type EventDestination } from '@explorer-core/features/events/eventsApi'
 import { track } from '@explorer-core/lib/analytics'
+import { DECENTRALAND_DOMAINS } from '@explorer-core/lib/gateway'
+import { siteUrl } from '@hud-host'
 import { showToast } from '../../design'
 import type { ChatState, EngineSession, FriendsState, MapState, VoiceChatSession } from '../session/useEngineSession'
-import type { OpenExternalUrl } from '../gallery/reelActions'
+import { openExternal, type OpenExternalUrl } from '../gallery/reelActions'
 import { openPassport } from '../profile/Passport'
 import { banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, streamTarget, tipTarget } from './summary'
 
@@ -72,9 +74,32 @@ export function badgeTarget(n: AppNotification, selfAddress?: string | null): ((
   return () => void openPassport(selfAddress, 'badges', badge)
 }
 
+/** Use the current deployment's Marketplace routes. Sites redirects these to the Shop.
+ * Only the asset identity travels from a notice to the page we open. */
+function shopTarget(n: AppNotification, openExternalUrl?: OpenExternalUrl): (() => void) | undefined {
+  if (n.type !== 'bid_received' && n.type !== 'bid_accepted' && n.type !== 'item_sold') return
+  const link = n.metadata.link
+  if (typeof link !== 'string') return
+  const site = siteUrl('/')
+  let url: URL
+  try {
+    url = new URL(link, site)
+  } catch {
+    return
+  }
+  if (url.username || url.password || (url.origin !== new URL(site).origin && !DECENTRALAND_DOMAINS.some(domain => url.origin === `https://${domain}`))) return
+  if (n.type === 'bid_received') {
+    if (url.pathname !== '/marketplace/account' || url.searchParams.get('section') !== 'bids') return
+    return () => openExternal(siteUrl('/marketplace/account?section=bids'), openExternalUrl)
+  }
+  if (!/^\/marketplace\/contracts\/0x[0-9a-fA-F]{40}\/(items|tokens)\/\d+$/.test(url.pathname)) return
+  return () => openExternal(siteUrl(url.pathname), openExternalUrl)
+}
+
 /** The click of a notification, or undefined where its type leads nowhere (or what it needs is missing). */
 export function notificationTarget(n: AppNotification, ctx: NotificationClickContext): (() => void) | undefined {
   return (
+    shopTarget(n, ctx.openExternalUrl) ??
     friendshipTarget(n, ctx.friends) ??
     tipTarget(n) ??
     giftTarget(n) ??
