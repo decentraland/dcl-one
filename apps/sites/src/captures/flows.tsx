@@ -430,14 +430,11 @@ export const FLOWS: BuyFlow[] = [
   },
   {
     id: "shop/buy/ethereum-web2",
-    title: "An email account on a token for sale on Ethereum",
+    title: "An email account that can't send on Ethereum, on a token for sale there",
     answers: READS,
     effects: NOTHING,
     scenario: () => ({ session: "web2", entry: TOKEN_PAGE, offers: offering(ethereumOrder), catalog: ETHEREUM_TOKEN, mana: { 137: 100n * MANA }, declared: { marketplaceFeatures: true } }),
-    steps: [
-      TOKEN_OPEN,
-      { id: "guide", title: "Buy says what buying on Ethereum takes", act: BUY_NOW, shows: ["Some ETH on Ethereum, to pay the network fee (gas)"], within: DIALOG },
-    ],
+    steps: [{ id: "token", title: "The token page offers it no purchase, and no price it can't pay", shows: ["Nacho Hat #42", "Not for Sale"] }],
   },
 ];
 
