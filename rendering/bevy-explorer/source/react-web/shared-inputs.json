@@ -15213,7 +15213,7 @@
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.test.ts",
-      "sha256": "5ad5244a7b388911cb7a0b5afea35488320cda48077402782997b7526b949a80"
+      "sha256": "5f2138ec3a1dcb16341bfd104bb8885cd4d3c17bf55d3bf864c816734fe07b1f"
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.ts",
@@ -15221,7 +15221,7 @@
     },
     {
       "path": "library/explorer-core/features/chat/chatParse.ts",
-      "sha256": "fa145fec763af48e16b421b693e57b0be54dcd0eee2f381e9f55ef2994a76d0e"
+      "sha256": "2a1258fed2cc6de1d324c3e2354f3f8d95a53343736ba2f9edbaf72bc6578935"
     },
     {
       "path": "library/explorer-core/features/chat/lineIds.test.ts",
@@ -15325,7 +15325,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/goto.ts",
-      "sha256": "d5884a9ad07a15dfb1eed3ad675b357a9c01244f58f2ac4177063e60bd974b6c"
+      "sha256": "0bfc3af6b1ded587758fe10ee4f47e3d7ed7fcfa7854b0c75c5cda335dec0523"
     },
     {
       "path": "library/explorer-core/features/lobby/layout.ts",
@@ -15817,7 +15817,7 @@
     },
     {
       "path": "library/explorer-core/test/lobbyGoto.test.ts",
-      "sha256": "4ec5b2807dbb91a1107bbf61b107b1fb1c610f7e36fde6958b0e049393e5e6e2"
+      "sha256": "32be2613bda812d378a05d62612ec5646068b82e3063ecb6ccb376a33614a9cd"
     },
     {
       "path": "library/explorer-core/test/lobbyLayout.test.ts",
@@ -19401,7 +19401,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/chatText.test.ts",
-      "sha256": "23e9d1606174f80044818121afb38d39e3d69c29b3ed0225677c54708c64bd25"
+      "sha256": "1f7c06186b0f4c2120aa2edecd09ce302ca6d3aa72cde76ea8b1042d88ba5bab"
     },
     {
       "path": "library/ui/apps/hud/test/colorPicker.test.tsx",
@@ -24809,6 +24809,21 @@
     {
       "from": "library/explorer-core/features/friends/friendLocation.ts",
       "to": "library/explorer-core/features/map/mapApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/lobby/goto.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/lobby/goto.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/lobby/goto.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
       "kind": "test:runtime"
     },
     {
