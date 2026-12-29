@@ -668,9 +668,8 @@ pub async fn publish_cache_file(destination: &Path, data: &[u8]) -> std::io::Res
     let pid = std::process::id();
     let (path, file) = loop {
         let sequence = NEXT_CACHE_PART.fetch_add(1, Ordering::Relaxed);
-        let mut path = destination.as_os_str().to_owned();
-        path.push(format!(".part-{pid}-{sequence}"));
-        let path = PathBuf::from(path);
+        // without the destination's name, which may already be as long as a file name can be
+        let path = destination.with_file_name(format!(".part-{pid}-{sequence}"));
         match async_fs::OpenOptions::new()
             .write(true)
             .create_new(true)

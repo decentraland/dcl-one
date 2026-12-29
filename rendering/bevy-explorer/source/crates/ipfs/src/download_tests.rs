@@ -508,7 +508,7 @@ async fn cache_writer_skips_a_stale_staging_file() {
     // the names this process numbers next, past what other tests can take meanwhile
     let next = NEXT_CACHE_PART.load(Ordering::Relaxed);
     let stale: Vec<_> = (next..next + 64)
-        .map(|sequence| dir.join(format!("asset.part-{}-{sequence}", std::process::id())))
+        .map(|sequence| dir.join(format!(".part-{}-{sequence}", std::process::id())))
         .collect();
     for path in &stale {
         std::fs::write(path, b"other writer").unwrap();

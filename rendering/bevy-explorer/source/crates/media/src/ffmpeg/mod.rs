@@ -3,9 +3,8 @@ mod stream_processor;
 #[cfg(test)]
 mod test_output;
 mod util;
+mod video_cache;
 mod video_context;
-
-use std::path::Path;
 
 use bevy::log::debug;
 use common::structs::AudioDecoderError;
@@ -21,6 +20,7 @@ use crate::{
         audio_context::{AudioContext, AudioError},
         stream_processor::{AudioOutput, process_streams},
         util::InputWrapper,
+        video_cache::cached_video,
         video_context::{VideoContext, VideoError},
     },
 };
@@ -74,18 +74,9 @@ pub fn ffmpeg_worker(
         if disposed.strong_count() == 0 {
             return Ok(None);
         }
-        let local_folder = ipfas.cache_path().unwrap().join("video_downloads");
-        let local_path = local_folder.join(Path::new(urlencoding::encode(url).as_ref()));
-
-        if std::fs::File::open(&local_path).is_err() {
-            // A blocking download on the decoder thread; the shared builder makes async clients.
-            #[allow(clippy::disallowed_methods)]
-            let resp = reqwest::blocking::get(url)?;
-            let data = resp.bytes()?;
-            std::fs::create_dir_all(&local_folder)?;
-            std::fs::write(&local_path, data)?;
-        }
-        Ok(Some(local_path.to_string_lossy().to_string()))
+        let folder = ipfas.cache_path().unwrap().join("video_downloads");
+        let video = cached_video(&folder, url)?;
+        Ok(Some(video.to_string_lossy().into_owned()))
     };
 
     // source might be a content map file or a url
