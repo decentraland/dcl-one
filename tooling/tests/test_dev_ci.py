@@ -485,6 +485,21 @@ class FrontendSelectionTest(unittest.TestCase):
         self.assertEqual(dev.plan('pull_request', 'missing', head)[2:4], (True, True))
         self.assertTrue(self.selected(head, 'missing'))
 
+    def test_web_only_pr_does_not_inherit_a_backend_edit_from_the_merge_base(self):
+        workflow = '.github/workflows/development.yml'
+        self.write(workflow, (Path(__file__).parents[2] / workflow).read_text())
+        base = self.commit()
+        self.write('apps/sites/src/example.ts', 'changed')
+        pr_head = self.commit()
+        self.git('checkout', '-q', '--detach', base)
+        self.write(self.backend, 'updated in main')
+        tip = self.commit()
+        self.git('merge', '-q', '--no-edit', pr_head)
+        merge = self.git('rev-parse', 'HEAD')
+        self.assertEqual(dev.plan('pull_request', base, merge)[2:4], (True, True))
+        self.assertEqual(dev.plan('pull_request', tip, merge)[2:4], (True, False))
+        self.assertTrue(dev.web_plan('pull_request', base, merge, pr_head)['run-web-unit-tests'])
+
     def test_rust_sources_name_files_and_folders(self):
         self.write('services/catalyst/explore/src/posters.rs',
                    'include_bytes!(concat!(env!("DCL_ONE_ROOT"), "/apps/sites/public/assets/poster.webp"));\n'
