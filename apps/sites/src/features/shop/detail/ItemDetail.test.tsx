@@ -74,8 +74,8 @@ function manaOnEthereum(account: string) {
   onTestFinished(() => setShopChainReader(null));
 }
 
-function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; overrides?: CatalogAnswers; offers?: OfferScenario; itemId?: string; host?: ReturnType<typeof fixtureHost>; remoteFlags?: Record<string, boolean> | null; search?: string; state?: unknown } = {}) {
-  return render(
+function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; overrides?: CatalogAnswers; offers?: OfferScenario; itemId?: string; host?: ReturnType<typeof fixtureHost>; remoteFlags?: Record<string, boolean> | null; search?: string; state?: unknown; manaHeld?: boolean } = {}) {
+  const page = (
     <ShopHarness
       path="/shop/item/:contractAddress/:itemId"
       entry={{ pathname: `/shop/item/${COLLECTION}/${opts.itemId ?? ITEM_ID}`, search: opts.search ?? "", state: opts.state }}
@@ -87,8 +87,9 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
       remoteFlags={opts.remoteFlags}
     >
       <ItemDetailRoute />
-    </ShopHarness>,
+    </ShopHarness>
   );
+  return render(opts.manaHeld === undefined ? page : <ShopManaHeldContext.Provider value={opts.manaHeld}>{page}</ShopManaHeldContext.Provider>);
 }
 
 function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers; remoteFlags?: Record<string, boolean> | null; contract?: string } = {}) {
@@ -859,12 +860,13 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     /** The copies on resale can't be read while it's on. */
     let down = false;
     afterEach(() => void (down = false));
-    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = []) => {
+    const show = (chain: { chainId: number; network: string }, copies: boolean | "unread", session: SessionKind = "web3", read: Promise<void> = Promise.resolve(), sellers: readonly string[] = [catalogFixtures.RESELLER], orders: readonly (string | { owner: string; tokenId: string })[] = [], manaHeld?: boolean) => {
       onTestFinished(marketplaceOn());
       const row = { ...catalogFixtures.PRIMARY_WEARABLE, ...chain, available: 0 };
       const rows = [row, ...(copies ? sellers.map((seller, i) => ({ ...RESALE_WEARABLE, ...chain, seller, tokenId: String(42 + i), tradeId: `resale-${i}` })) : [])];
       itemPage({
         session,
+        manaHeld,
         host: session === "signedOut" ? fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) : undefined,
         overrides: {
           "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
@@ -953,6 +955,14 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
       // Nor the offer, so nothing is said of how it is made.
       expect(within(section).queryByTestId("cta-make-offer")).toBeNull();
       expect(within(section).queryByTestId("buttons-note")).toBeNull();
+    });
+
+    it("should show them on Ethereum to an email account that holds MANA on Polygon, as the item's card does", async () => {
+      show(ETHEREUM, true, "web2", undefined, undefined, undefined, true);
+      fireEvent.click(await within(await screen.findByTestId("detail-not-for-sale")).findByTestId("buy-resale"));
+      expect(await screen.findByRole("tab", { name: /Listings/, selected: true })).toBeInTheDocument();
+      // It makes no offer there.
+      expect(screen.queryByTestId("cta-make-offer")).toBeNull();
     });
 
     const [ME, OTHER] = [BOOK.buyer, catalogFixtures.RESELLER];
@@ -1482,6 +1492,30 @@ describe("the token route (one existing copy)", () => {
       ["an older order", sold(CHAIN.ETHEREUM, { price: { manaWei: (12n * 10n ** 18n) as ManaWei }, venues: { mana: BOOK.legacy }, call: { kind: "one", asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID) } as never })],
     ];
 
+    describe("whose sign-in here ended", () => {
+      const ended = (signIn?: () => void) => fixtureHost("web2", undefined, { signerAway: () => "managed", provider: () => null, onConnectWallet: vi.fn(), onSignIn: signIn });
+
+      it.each(ON_ETHEREUM)("shows the price of %s and Sign in, while email accounts buy on Ethereum", async (_, offers) => {
+        const signIn = vi.fn();
+        const view = visit(ETHEREUM, offers, { host: ended(signIn), remoteFlags: { "dapps-shop-ethereum-by-email": true } });
+        const panel = await screen.findByTestId("payment-panel");
+        expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
+        fireEvent.click(await within(panel).findByTestId("cta-sign-in"));
+        expect(signIn).toHaveBeenCalledOnce();
+        expect(within(panel).getByRole("alert")).toHaveTextContent(/^Sign in again to continue\.$/);
+        expect(view.container).not.toHaveTextContent(/wallet/i);
+      });
+
+      it.each(ON_ETHEREUM)("shows the price of %s alone while they don't: signing in wouldn't let it buy", async (_, offers) => {
+        visit(ETHEREUM, offers, { host: ended(vi.fn()) });
+        const panel = await screen.findByTestId("payment-panel");
+        expect(within(panel).getByTestId("item-price")).toHaveTextContent(/\d/);
+        await act(async () => {});
+        expect(screen.queryByTestId("cta-sign-in")).toBeNull();
+        expect(within(panel).queryByRole("alert")).toBeNull();
+      });
+    });
+
     it.each(ON_ETHEREUM)("still sells %s to an account whose wallet isn't in this browser", async (_, offers) => {
       visit(ETHEREUM, offers, { host: fixtureHost("web3", undefined, { web3Usable: false, signerAway: () => "web3", provider: () => null, onConnectWallet: vi.fn(), onSignIn: vi.fn() }) });
       const panel = await screen.findByTestId("payment-panel");
@@ -1666,6 +1700,7 @@ describe("the token route (one existing copy)", () => {
     expect(executor).toHaveBeenCalledOnce();
     act(() => signIn(fixtureHost("web3", other.address as EvmAddress, { provider: () => other })));
     await waitFor(() => expect(screen.getByTestId("cta-buy")).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByTestId("buy-waits")).toHaveTextContent("Another purchase from this page is still finishing. You can buy once it ends.");
     expect(screen.getByTestId("cta-buy")).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -1676,6 +1711,7 @@ describe("the token route (one existing copy)", () => {
     await waitFor(() => expect(screen.getByTestId("cta-buy")).not.toHaveAttribute("aria-disabled", "true"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(executor).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("buy-waits")).toBeNull();
     expect(other.sent).toEqual([]);
   });
 

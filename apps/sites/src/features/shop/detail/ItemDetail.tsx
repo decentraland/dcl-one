@@ -391,8 +391,9 @@ export default function ItemDetail() {
   const soldOnEthereum = onPage?.chainId != null && isEthereum(onPage.chainId);
   // One nobody knows how it signed in may be an email account: the wallet here is never asked about it.
   const mayBeEmail = wallet.session.kind === "web2" || wallet.signInUnknown;
-  // The MANA an email account holds is on Polygon: it opens nothing of a token or an item on Ethereum.
-  const marketplaceAccess = useMarketplaceAccess(mayBeEmail && soldOnEthereum && !buysOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum: buysOnEthereum });
+  // The MANA an email account holds is on Polygon: it buys no token on Ethereum. An item's page shows it what the item's
+  // card does (`useEthereumResaleAccess`), the copies on sale, each bought on its own page.
+  const marketplaceAccess = useMarketplaceAccess(isTokenRoute && mayBeEmail && soldOnEthereum && !buysOnEthereum ? "ethereumResales" : "resales", { sendsOnEthereum: buysOnEthereum });
   const marketplace = marketplaceAccess === "on";
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
@@ -562,6 +563,8 @@ export default function ItemDetail() {
   // no Buy (PaymentPanel); one nobody knows how it signed in is asked to sign in again.
   const priceOnly = mayBeEmail && isTokenRoute && marketplacePublic && soldOnEthereum && !buysOnEthereum && !!current.onSale && !unidentified && !reported;
   const priced = forSale || priceOnly;
+  // It would buy it here once it signs in again: an email account whose signer is gone, or one nobody knows how it signed in.
+  const signsInFirst = priceOnly && (wallet.signInUnknown || (sendsLater && onPage?.chainId === landChainId()));
   const queries: OfferQuery[] = useMemo(
     () => (asset && priced ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
     [asset, priced, listingRef],
@@ -1307,7 +1310,7 @@ export default function ItemDetail() {
                     walletAccount: wallet.walletAccount,
                     accountMismatch: wallet.accountMismatch,
                     signInUnknown: wallet.signInUnknown,
-                    signsInFirst: priceOnly && wallet.signInUnknown,
+                    signsInFirst,
                     onSignIn: wallet.host?.onSignIn,
                     onConnectWallet: wallet.host?.onConnectWallet,
                     onSwitchAccount: wallet.host?.onSwitchAccount,
