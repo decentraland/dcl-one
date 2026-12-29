@@ -15929,7 +15929,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "a0cb37cc27bb0d025da0d8470c90a6e0c335c339f337137d754400fbb6647887"
+      "sha256": "8ec87f94d0e1ef7a887068707674abd0ea533e4aad63074be20680882fba28fc"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
