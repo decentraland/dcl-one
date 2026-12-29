@@ -87,9 +87,10 @@ export type RentPageProps = {
 };
 
 type Phase =
-  | { kind: "select"; note?: string; refused?: string }
+  /** `account`: whose `note` it is, when it is about a transaction that account sent. */
+  | { kind: "select"; note?: string; refused?: string; account?: string }
   | { kind: "confirm" }
-  | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
+  | { kind: "renting"; account: string; stage: RentalTxStage; txHash: string | null }
   /**
    * `account`: who rented it, the only account it is shown to. `txUrl`: an email account's rent, whose transaction the
    * Ethereum store names by its link; `days`: the days it took, if known.
@@ -97,7 +98,7 @@ type Phase =
   | { kind: "done"; account: string; rental: RentalListing | null; txHash: string | null; txUrl?: string | null; days?: number | null }
   /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
   | { kind: "pending"; account: string; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
-  | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
+  | { kind: "outcome"; account: string; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
 
 /** What was sent and is still confirming, while the page keeps looking at it. */
 const RENTAL_STILL_PENDING = "Your rental was sent, and the network hasn't confirmed it yet. We'll keep checking here. You can also leave: it goes on either way.";
@@ -205,13 +206,13 @@ export default function RentPage(props: RentPageProps) {
       const { account, rented, txHash, clears } = pending;
       // Reported only now that it ended without confirming: a reverted one as such, a dropped one as it was sent, pending.
       if (end !== "confirmed") void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(txHash) : pending.error, chainId, account: accountKind });
-      if (end === "dropped") setPhase({ kind: "outcome", outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
-      else if (end === "reverted") setPhase({ kind: "outcome", outcome: REVERTED, txHash: rented ? txHash : null });
+      if (end === "dropped") setPhase({ kind: "outcome", account, outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
+      else if (end === "reverted") setPhase({ kind: "outcome", account, outcome: REVERTED, txHash: rented ? txHash : null });
       else if (rented) setPhase({ kind: "done", account, rental: rented, txHash });
       else {
         // The rental itself is the tenant's to confirm again: the LAND may have changed while the approval confirmed.
         taken.reload();
-        setPhase({ kind: "select", note: clears ? RENT_ALLOWANCE_CLEARED : RENT_APPROVAL_CONFIRMED });
+        setPhase({ kind: "select", account, note: clears ? RENT_ALLOWANCE_CLEARED : RENT_APPROVAL_CONFIRMED });
       }
     },
     props.timing?.watchMs,
@@ -248,8 +249,13 @@ export default function RentPage(props: RentPageProps) {
   const d = landData(result);
   const back = <BackLink to={tokenHref} />;
 
-  // Another account signed in after this one rented it sees the page, and any rent of its own the page opens, as on a reload.
-  const done = phase.kind === "done" && phase.account === wallet.account ? phase : null;
+  // What an account started (its rent on its way, how it ended, a note about it, the LAND rented) is shown to that account
+  // only: another signed in sees the page, and any rent of its own the page opens, as on a reload. The watch above keeps
+  // following the first one's transaction, which that account finds when it comes back, until the other picks a period or
+  // rents: that replaces the phase, and the first then finds the page as on a reload.
+  const shown: Phase = "account" in phase && phase.account !== undefined && phase.account !== wallet.account ? { kind: "select" } : phase;
+  const shownPending = shown.kind === "pending" ? shown : null;
+  const done = shown.kind === "done" ? shown : null;
   if (done) {
     const end = (done.rental && rentalEndDate(done.rental)) ?? new Date(now + (done.days ?? rental?.periods[periodIndex ?? 0]?.maxDays ?? 0) * DAY_MS);
     return (
@@ -337,7 +343,7 @@ export default function RentPage(props: RentPageProps) {
                     <Link to={tokenHref}>See its page</Link>
                   </p>
                   {/* What stopped the tenant's rental, such as the listing expiring, stays once the page reads it again. */}
-                  {phase.kind === "outcome" && phase.outcome.kind === "failed" ? <p>{phase.outcome.text}</p> : null}
+                  {shown.kind === "outcome" && shown.outcome.kind === "failed" ? <p>{shown.outcome.text}</p> : null}
                 </>
               ) : partOfEstate ? (
                 <p>It's not possible to rent a parcel that belongs to an Estate. Rent the Estate instead from its page.</p>
@@ -347,11 +353,11 @@ export default function RentPage(props: RentPageProps) {
                 </p>
               ) : unavailable ? (
                 <p>
-                  {phase.kind === "outcome" ? phase.outcome.text : unavailable} <Link to={tokenHref}>See its page</Link>
+                  {shown.kind === "outcome" ? shown.outcome.text : unavailable} <Link to={tokenHref}>See its page</Link>
                 </p>
               ) : rental ? (
                 <>
-                  <fieldset className="shop-land-periods" disabled={phase.kind === "renting" || phase.kind === "pending"}>
+                  <fieldset className="shop-land-periods" disabled={shown.kind === "renting" || shown.kind === "pending"}>
                     <legend>Select a rental period</legend>
                     {rental.periods.map((p, i) => (
                       <label key={`${p.minDays}-${p.maxDays}-${i}`} className="shop-land-period">
@@ -395,10 +401,10 @@ export default function RentPage(props: RentPageProps) {
                   <p className="shop-land-page__sub">Select a period to see the total.</p>
                 )}
                 {total !== null && payable === null ? <p role="status">This LAND can&apos;t be rented: its price is too large.</p> : null}
-                {phase.kind === "select" && phase.refused ? (
+                {shown.kind === "select" && shown.refused ? (
                   // In the box a wallet's refused rent shows its reason in.
                   <div className="shop-land-note shop-land-note--error" role="alert">
-                    <p>{phase.refused}</p>
+                    <p>{shown.refused}</p>
                   </div>
                 ) : null}
                 <div className="shop-land-actions">
@@ -469,15 +475,15 @@ export default function RentPage(props: RentPageProps) {
                   ) : manaOption && manaOption.state.kind !== "ready" && total !== null ? (
                     <p role="status">{manaOption.state.kind === "insufficientMana" ? "You don't have enough MANA to rent this LAND for that period." : optionStateText("mana", manaOption.state)}</p>
                   ) : null}
-                  {phase.kind === "select" && phase.note ? <p role="status">{phase.note}</p> : null}
-                  {phase.kind === "select" ? (
+                  {shown.kind === "select" && shown.note ? <p role="status">{shown.note}</p> : null}
+                  {shown.kind === "select" ? (
                     <div className="shop-land-actions">
                       <Button size="md" onClick={() => setPhase({ kind: "confirm" })} disabled={!canRent}>
                         Rent
                       </Button>
                     </div>
                   ) : null}
-                  {phase.kind === "confirm" && rental && periodIndex !== null && wallet.provider && wallet.signer ? (
+                  {shown.kind === "confirm" && rental && periodIndex !== null && wallet.provider && wallet.signer ? (
                     <ConfirmRent
                       name={result.nft.name}
                       rental={rental}
@@ -493,7 +499,7 @@ export default function RentPage(props: RentPageProps) {
                         const tenant = wallet.signer!;
                         const period = rental.periods[periodIndex]!;
                         let hash: string | null = null;
-                        setPhase({ kind: "renting", stage: "checking", txHash: null });
+                        setPhase({ kind: "renting", account: tenant, stage: "checking", txHash: null });
                         try {
                           const out = await acceptRentalListing({
                             provider,
@@ -510,7 +516,7 @@ export default function RentPage(props: RentPageProps) {
                             poll: props.timing?.poll,
                             wait: props.timing?.wait,
                             onSubmitted: (h) => (hash = h),
-                            onStage: (stage, h) => setPhase({ kind: "renting", stage, txHash: h ?? hash }),
+                            onStage: (stage, h) => setPhase({ kind: "renting", account: tenant, stage, txHash: h ?? hash }),
                           });
                           setPhase({ kind: "done", account: tenant, rental: out.rental, txHash: out.txHash });
                         } catch (e) {
@@ -523,7 +529,7 @@ export default function RentPage(props: RentPageProps) {
                           // A rental that confirmed while the index lags is not a failure, and one still confirming is
                           // reported once the watch below sees it end without confirming.
                           if (outcome.kind !== "indexing" && outcome.kind !== "pending") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: accountKind });
-                          if (outcome.kind !== "pending") return setPhase({ kind: "outcome", outcome, txHash: hash });
+                          if (outcome.kind !== "pending") return setPhase({ kind: "outcome", account: tenant, outcome, txHash: hash });
                           const { txHash, clears, allows } = outcome;
                           const { rentals } = landNetwork(chainId);
                           const look = () =>
@@ -537,39 +543,39 @@ export default function RentPage(props: RentPageProps) {
                       }}
                     />
                   ) : null}
-                  {phase.kind === "renting" ? (
+                  {shown.kind === "renting" ? (
                     <p role="status" aria-live="polite">
-                      {STAGE_TEXT[phase.stage]}
+                      {STAGE_TEXT[shown.stage]}
                     </p>
                   ) : null}
-                  {pending ? (
+                  {shownPending ? (
                     <div className="shop-land-note shop-land-note--warn" role="status">
                       <Spinner variant="light" size={24} label="Checking with the network" />
-                      <p>{(pending.rented ? RENTAL_STILL_PENDING : RENT_APPROVAL_STILL_PENDING) + (nonceKnown(pending.txHash) ? "" : RELOAD_IF_CANCELLED)}</p>
-                      <a href={txHref(chainId, pending.txHash)} target="_blank" rel="noreferrer">
+                      <p>{(shownPending.rented ? RENTAL_STILL_PENDING : RENT_APPROVAL_STILL_PENDING) + (nonceKnown(shownPending.txHash) ? "" : RELOAD_IF_CANCELLED)}</p>
+                      <a href={txHref(chainId, shownPending.txHash)} target="_blank" rel="noreferrer">
                         View transaction
                       </a>
                     </div>
                   ) : null}
-                  {phase.kind === "outcome" ? (
-                    <div className={`shop-land-note ${phase.outcome.kind === "failed" ? "shop-land-note--error" : "shop-land-note--warn"}`} role={phase.outcome.kind === "failed" ? "alert" : "status"}>
-                      <p>{phase.outcome.text}</p>
-                      {phase.txHash ? (
-                        <a href={txHref(chainId, phase.txHash)} target="_blank" rel="noreferrer">
+                  {shown.kind === "outcome" ? (
+                    <div className={`shop-land-note ${shown.outcome.kind === "failed" ? "shop-land-note--error" : "shop-land-note--warn"}`} role={shown.outcome.kind === "failed" ? "alert" : "status"}>
+                      <p>{shown.outcome.text}</p>
+                      {shown.txHash ? (
+                        <a href={txHref(chainId, shown.txHash)} target="_blank" rel="noreferrer">
                           View transaction
                         </a>
                       ) : null}
-                      {phase.outcome.kind === "declined" || (phase.outcome.kind === "failed" && phase.outcome.retry && !phase.txHash) ? (
+                      {shown.outcome.kind === "declined" || (shown.outcome.kind === "failed" && shown.outcome.retry && !shown.txHash) ? (
                         <Button size="sm" variant="secondary" onClick={() => setPhase({ kind: "select" })}>
                           Try again
                         </Button>
                       ) : null}
-                      {phase.outcome.kind === "failed" && !phase.outcome.retry ? (
+                      {shown.outcome.kind === "failed" && !shown.outcome.retry ? (
                         <Button size="sm" variant="secondary" onClick={() => setPhase({ kind: "select" })}>
                           Back to the periods
                         </Button>
                       ) : null}
-                      {phase.outcome.kind === "indexing" ? (
+                      {shown.outcome.kind === "indexing" ? (
                         <Button size="sm" variant="secondary" onClick={asset.reload}>
                           Refresh
                         </Button>
