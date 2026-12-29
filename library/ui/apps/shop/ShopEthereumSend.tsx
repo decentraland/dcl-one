@@ -328,17 +328,17 @@ function Steps({ steps }: { steps: readonly ShopEthereumSentStep[] }) {
   return (
     <ul className={dialog.box}>
       {steps.map((sent) => (
-        <li key={sent.step} className={`${dialog.benefit} ${styles.check}`} data-step={sent.step} data-state={sent.state}>
-          <span className={styles.checkInfo}>
-            <StepIcon state={sent.state} />
-            {stepLabel(sent)}
+        <li key={sent.step} className={dialog.benefit} data-step={sent.step} data-state={sent.state}>
+          <StepIcon state={sent.state} />
+          <span className={styles.stepText}>
+            <span>{stepLabel(sent)}</span>
+            {sent.fee !== undefined && sent.state !== 'sent' ? (
+              <span className={styles.stepCost}>
+                {/* What it cost, exactly: a figure rounded up would read above what was paid. */}
+                {sent.state === 'failed' ? 'fee spent' : 'fee paid'} · {formatEth(sent.fee, 'down', 18)} ETH
+              </span>
+            ) : null}
           </span>
-          {sent.fee !== undefined && sent.state !== 'sent' ? (
-            <span className={styles.stepCost}>
-              {/* What it cost, exactly: a figure rounded up would read above what was paid. */}
-              {sent.state === 'failed' ? 'fee spent' : 'fee paid'} · {formatEth(sent.fee, 'down', 18)} ETH
-            </span>
-          ) : null}
         </li>
       ))}
     </ul>

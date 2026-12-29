@@ -159,9 +159,23 @@
     color: var(--dcl-feedback-warning);
   }
 
+  /* A step's label and what it cost: on one line while both fit, the cost at the end; on a narrow screen the cost drops
+     under the label, lined up with it, and the label never shrinks below its longest word ("Authorization"). Its own
+     class: the funds check's rows (.check) keep theirs. */
+  .stepText {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: 2px var(--dcl-space-12);
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
   .stepCost {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     flex: none;
+    max-width: 100%;
     color: var(--dcl-text-secondary-on-brand);
   }
 
