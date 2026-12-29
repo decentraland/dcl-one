@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { custom, encodeFunctionData, erc20Abi, HttpRequestError, RpcRequestError, keccak256, parseGwei, parseTransaction, recoverMessageAddress, recoverTypedDataAddress, stringToHex, type Hex } from "viem";
 import { generatePrivateKey } from "viem/accounts";
+import { CALLS } from "./asked.mts";
 import { answer, keyFrom, testnetWallet, WalletRefusal, type TestnetWallet } from "./wallet.mts";
 
 // A fresh key per run that only ever signs here.
@@ -242,6 +243,33 @@ describe("testnetWallet", () => {
       assert.deepEqual([wallet.standIn.signed, wallet.bound, wallet.wanted.map((w) => w.why)], [[], [], ["not expected"]]);
     }
   });
+  it("signs or sends a payment with Credits only when its step takes the credit in it, once the site's answer is read", async () => {
+    const credit = (salt: Hex) => ({ salt, value: 1n, expires: 1n, signature: "0x12", most: 1n, cents: 10, items: [] });
+    const [mine, other] = [`0x${"0a".repeat(32)}`, `0x${"0b".repeat(32)}`] as const;
+    const pays = (salt: Hex) => encodeFunctionData({ abi: CALLS, functionName: "useCredits", args: [{
+      credits: [{ value: 1n, expiresAt: 1n, salt }], creditsSignatures: ["0x12"], externalCall: { target: `0x${"01".repeat(20)}`, selector: "0x00000000", data: "0x", expiresAt: 1n, salt }, customExternalCallSignature: "0x", maxUncreditedValue: 0n, maxCreditedValue: 1n,
+    }] });
+    const signs = (salt: Hex) => JSON.stringify({ ...JSON.parse(meta), types: { EIP712Domain: JSON.parse(meta).types.EIP712Domain, MetaTransaction: [{ name: "functionSignature", type: "bytes" }] }, message: { functionSignature: pays(salt) } });
+    for (const holds of [true, false]) {
+      const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, holds });
+      wallet.standIn = { signed: [], got: [] };
+      wallet.allows = ({ call, credits }) => {
+        if ((call!.args[0] as { credits: { salt: string }[] }).credits[0]!.salt !== credits![0]!.salt) throw new Error("another credit");
+      };
+      let read!: () => void;
+      wallet.credits = [new Promise((done) => (read = () => done(credit(mine))))];
+      const [refused, taken] = [other, mine].map((salt) => wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, signs(salt)] }));
+      const answers = Promise.allSettled([refused, taken]);
+      assert.deepEqual(wallet.standIn.signed, []);
+      read();
+      const [no, yes] = await answers;
+      assert.equal(no.status, "rejected");
+      assert.deepEqual([wallet.standIn.signed, wallet.wanted.map((w) => w.why)], [[(yes as PromiseFulfilledResult<unknown>).value], ["another credit", undefined]]);
+      await assert.rejects(wallet.request({ method: "eth_sendTransaction", params: [{ from: wallet.address, to: `0x${"01".repeat(20)}`, data: pays(other) }] }), WalletRefusal);
+      // One that holds says no to its own transactions before that.
+      assert.deepEqual([wallet.sent, wallet.wanted.at(-1)!.why], [[], holds ? undefined : "another credit"]);
+    }
+  });
   it("writes a request down before it decides anything, and one that it refuses as it is too", async () => {
     const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport, allowedTo: [], holds: true });
     const refused = [
@@ -348,6 +376,41 @@ describe("testnetWallet", () => {
     wallet.signsIn = true;
     await assert.rejects(wallet.request({ method: "personal_sign", params: [login, wallet.address] }), /asked to act for/);
     assert.match(wallet.wanted.at(-1)!.why!, /asked for what it never does/);
+  });
+  it("fails the step that asks its other account to connect or to change network, unless that one is signing in", async () => {
+    const wallet = testnetWallet({ key: KEY, transport: fakeRpc().transport });
+    await wallet.request({ method: "eth_requestAccounts" });
+    const other = `0x${"bb".repeat(20)}` as Hex;
+    const asks = [["eth_requestAccounts", []], ["wallet_requestPermissions", []], ["wallet_switchEthereumChain", [{ chainId: "0xaa36a7" }]]] as const;
+    Object.assign(wallet, { switchedTo: other, signsIn: true });
+    for (const [method, params] of asks) await wallet.request({ method, params: [...params] });
+    assert.deepEqual([wallet.wanted, wallet.chainId()], [[], 11155111]);
+    delete wallet.signsIn;
+    for (const [method, params] of asks) await assert.rejects(wallet.request({ method, params: [...params] }), { code: 4001 });
+    assert.deepEqual(wallet.wanted.map((x) => [x.asked.what, x.declined]), [["to connect its other account", true], ["to connect its other account", true], ["to change its network", true]]);
+  });
+  it("names no account while it is locked, signs and sends nothing, and still says its chain", async () => {
+    const rpc = fakeRpc();
+    const w = testnetWallet({ key: KEY, transport: rpc.transport });
+    await w.request({ method: "eth_requestAccounts" });
+    const asked: string[] = [];
+    w.onAsked = async (what) => void asked.push(what);
+    w.locked = true;
+    assert.deepEqual([await w.request({ method: "eth_accounts" }), await w.request({ method: "eth_chainId" })], [[], "0x13882"]);
+    // Whatever a page asks of it meanwhile fails the step.
+    for (const [method, params] of [["eth_requestAccounts", []], ["wallet_requestPermissions", []], ["wallet_switchEthereumChain", [{ chainId: "0xaa36a7" }]]] as const) {
+      await assert.rejects(w.request({ method, params: [...params] }), { code: 4001 });
+    }
+    assert.deepEqual([asked, w.wanted.map((x) => [x.declined, x.why])], [Array(3).fill("to be unlocked"), Array(3).fill([true, "the wallet was asked to be unlocked, which this step does not expect"])]);
+    assert.equal(w.chainId(), 80002);
+    const to = `0x${"ab".repeat(20)}`;
+    for (const [method, params] of [["personal_sign", [login, w.address]], ["eth_signTypedData_v4", [w.address, typed({ salt: 80002 })]], ["eth_sendTransaction", [{ from: w.address, to }]]] as const) {
+      await assert.rejects(w.request({ method, params: [...params] }), { code: 4100 });
+      assert.match(w.wanted.at(-1)!.why!, /while it is locked/);
+    }
+    assert.deepEqual([w.bound, w.sent, rpc.calls], [[], [], []]);
+    w.locked = false;
+    assert.deepEqual(await w.request({ method: "eth_accounts" }), [w.address]);
   });
   it("counts a transaction that the node never answered for, and none that was never sent", async () => {
     const silent = new HttpRequestError({ url: "https://rpc.example.com" });

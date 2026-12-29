@@ -8,6 +8,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
+import { sameAddress } from "@shop/model/address";
 import { CHAIN } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
 import { formatDate } from "@/features/shop/market/components/kit";
@@ -90,7 +91,8 @@ function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; bal
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" || fn === "globalMinters" ? (overrides.approved ?? true) : 0n) },
       [MANA_POLYGON]: {
         abi: [...ERC20_ABI, ...COLLECTION_V2_ABI.filter((f) => f.name === "getNonce")],
-        answer: (fn) => (fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
+        // Who made the offers can pay them; the rest is the signed-in account's.
+        answer: (fn, [owner]) => (fn !== "getNonce" && [BOOK.reseller, BOOK.creator].some((bidder) => sameAddress(bidder, String(owner))) ? 10n ** 24n : fn === "balanceOf" ? (typeof overrides.balance === "function" ? overrides.balance() : (overrides.balance ?? 10n ** 20n)) : fn === "allowance" ? (typeof overrides.allowance === "function" ? overrides.allowance() : (overrides.allowance ?? 0n)) : 0n),
       },
     },
   });
@@ -329,6 +331,17 @@ describe("My items", () => {
       return { ...m, asked, account, skips: () => asked().map((query) => query.get("skip")), address: () => m.router.state.location.search };
     };
 
+    /** Presses Try again and waits for the page to say that it is being read, with no error; what it returns lets the answer in. */
+    const readAgain = async (state: State) => {
+      let answer = () => {};
+      state.held = new Promise((resolve) => (answer = resolve));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("status", { name: "Loading your wearables…" });
+      expect(screen.queryByText("We couldn't load your wearables.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      return answer;
+    };
+
     it("opens the page picked, on its own and in the address; Back opens the one before at once", async () => {
       const m = open("/shop/my-items", { count: 110 });
       expect(await screen.findByText("wearable 0")).toBeInTheDocument();
@@ -463,7 +476,8 @@ describe("My items", () => {
       expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
       expect(m.address()).toBe("?page=2");
       state.down = false;
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      const answer = await readAgain(state);
+      answer();
       expect(await screen.findByText("wearable 48")).toBeInTheDocument();
     });
 
@@ -706,7 +720,9 @@ describe("My items", () => {
         expect(await screen.findByText("We couldn't load your wearables.", undefined, { timeout: 10_000 })).toBeInTheDocument();
         expect(screen.queryByText("Nothing matches these filters")).toBeNull();
         Object.assign(state, { count: 3, down: false, gone: ["0"] });
-        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        const answer = await readAgain(state);
+        expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+        answer();
         expect(await screen.findByText("wearable 2")).toBeInTheDocument();
       });
     });
@@ -825,7 +841,7 @@ describe("My items", () => {
       who: "web3",
       routes: [{ method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "no pass yet", source: "nft-indexer" } }) }, importable(0)],
     });
-    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables on this node right now: the NFT index is still catching up");
+    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables right now: our index is still catching up");
     expect(screen.queryByTestId("owned-empty")).toBeNull();
     // No count over an outage: "0 Items" would read as an empty backpack.
     expect(screen.getByTestId("browse-count")).not.toHaveTextContent("0 Items");
@@ -1085,6 +1101,18 @@ describe("Transfer", () => {
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
+  it("a wallet that locks before the transfer is told to unlock it, and is asked for nothing", async () => {
+    const wallet = fakeWallet();
+    chain();
+    mountShop({ path, who: "web3", wallet, routes: [nfts([owned(wallet.address)])] });
+    const review = await address(FRIEND);
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_accounts" ? Promise.resolve([]) : answer(request));
+    await confirm(review);
+    expect(await screen.findByText(/Your wallet did not allow this request\. Unlock it, reconnect this site and try again\./)).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
   it("names whose profile the address is, and tells an unclaimed name by the end of the address", async () => {
     const wallet = fakeWallet();
     chain();
@@ -1337,7 +1365,7 @@ describe("Place a bid: MANA only", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: SEND }));
     // The wallet is asked for each of the two on its own press.
     expect(dialog).toHaveAccessibleName("Complete your offer");
-    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. Nothing is charged now.");
+    expect(dialog).toHaveTextContent("First, authorize the Decentraland Marketplace on Polygon to use your MANA when a seller accepts your offer. No MANA is charged now.");
     expect(within(dialog).getByRole("link", { name: /^Decentraland Marketplace/ })).toHaveAttribute("href", `https://polygonscan.com/address/${MARKET}`);
     const upTo = within(dialog).getByText(/^Up to/);
     expect(upTo).toHaveTextContent(/Up to 2\.5 MANA\. You can change it anytime/);
@@ -1504,6 +1532,8 @@ describe("An offer on Ethereum over an earlier approval, which is cleared first"
     allowed = 0n;
     fireEvent.click(sign);
     expect(await screen.findByText("Your open offers or your MANA authorization changed, so the offer wasn't sent. Check the amounts and send the offer again.")).toBeInTheDocument();
+    // On a phone the sentence over the form goes, so that Send offer stays whole under the reason (send-offer.browser.build.test.ts).
+    expect(screen.getByText(/^Set your offer amount and expiration date for/).className).toMatch(/tried/);
     expect(screen.getByRole("dialog", { name: "Make an offer" })).toBeInTheDocument();
     expect([wallet.sent.length, wallet.signed.length]).toEqual([2, 0]);
   });
@@ -2307,7 +2337,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         await type("80");
         await waitFor(() => expect(send()).toBeEnabled());
         fireEvent.click(send());
-        expect(await screen.findByText(ENDED)).toHaveRole("alert");
+        expect((await screen.findByText(ENDED)).closest("[role=alert]")).toHaveAttribute("data-tone", "error");
         m.untouched();
       });
 

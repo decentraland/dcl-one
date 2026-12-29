@@ -166,6 +166,21 @@ describe.each([
     expect(within(screen.getByTestId("sort-select")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Newest"]);
   });
 
+  it("count an item whose copy is on sale as On Sale, with its price, for who sees resales", async () => {
+    onTestFinished(marketplaceOn());
+    const client = mount(path, `${entry}?status=on_sale&sort=price-asc`, page, "ok", {
+      "/v3/catalog/items": { data: [], total: 0 },
+      "/v2/catalog": { data: [ethereumRow("15", "Pumpkin Mouth", 60)], total: 1 },
+    });
+    const card = await screen.findByTestId("card");
+    expect(card).toHaveTextContent("Pumpkin Mouth");
+    expect(within(card).getByTestId("card-price")).toHaveTextContent("60");
+    expect(new Set(grid(client).map((u) => [u.searchParams.get("network"), u.searchParams.get("isOnSale"), u.searchParams.get("sortBy"), u.searchParams.get(scope)].join()))).toEqual(new Set([`MATIC,true,cheapest,${id}`, `ETHEREUM,true,cheapest,${id}`]));
+    // Every order stays: each network's list comes in it.
+    fireEvent.click(screen.getByRole("combobox", { name: "Sort by" }));
+    expect(within(screen.getByTestId("sort-select")).getAllByRole("option")).toHaveLength(4);
+  });
+
   it("no longer say Not for Sale of an item on Ethereum when reading them again fails", async () => {
     onTestFinished(marketplaceOn());
     const row = { data: [ethereumRow("16", "Nobody's Hat", null)], total: 1 };
@@ -219,8 +234,8 @@ describe.each([
     expect(screen.queryByRole("button", { name: "Advanced filters" })).toBeNull();
   });
 
-  it("keep one read of it for who doesn't", async () => {
-    const client = mount(path, `${entry}?status=not_for_sale`, page);
+  it.each(["not_for_sale", "on_sale"])("keep one read of it for who doesn't: %s", async (status) => {
+    const client = mount(path, `${entry}?status=${status}`, page);
     await screen.findAllByTestId("card");
     expect(grid(client).map((u) => [u.pathname, u.searchParams.get("network")])).toEqual([["/shop-api/v3/catalog/items", null]]);
   });

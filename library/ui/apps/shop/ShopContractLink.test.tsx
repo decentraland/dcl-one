@@ -13,6 +13,12 @@ describe('ShopContractLink', () => {
     expect(link).toHaveAttribute('data-testid', 'contract')
   })
 
+  it('should keep the last character of its name whole beside the mark', () => {
+    render(<ShopContractLink name="Hats 🎩" href="https://example.com/address/0xabc" testId="contract" />)
+    expect(screen.getByTestId('contract')).toHaveTextContent('Hats 🎩')
+    expect(screen.getByText('🎩')).toContainElement(screen.getByTestId('contract').querySelector('svg'))
+  })
+
   it('should name it without a link when the network has no explorer', () => {
     render(<ShopContractLink name="Decentraland Marketplace" href={null} testId="contract" />)
     expect(screen.queryByRole('link')).toBeNull()

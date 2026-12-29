@@ -378,7 +378,7 @@ describe("a cart whose Credits payment got no answer", () => {
     await press(checkAgain);
     await waitFor(() => expect(checkAgain()).toBeEnabled());
     expect(screen.getByText(CONFIRMING)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(demo.cart.getSnapshot().lines).toHaveLength(1);
     expect(sent(demo)).toEqual({ credits: 0, relayed: 0, signed: 0 });
   }, 20_000);
@@ -486,7 +486,7 @@ describe("a cart whose MANA payment was declined, open in two tabs", () => {
     const { first, second } = await declinedInBoth("down");
     await resume(second);
     await within(second.view.container).findByText(CONFIRMING);
-    await press(() => within(first.view.container).getByRole("button", { name: "Start over" }));
+    await press(() => within(first.view.container).getByRole("button", { name: "Dismiss" }));
     await within(first.view.container).findByText(CONFIRMING);
     expect(group(first.demo)).toEqual(group(second.demo));
   });

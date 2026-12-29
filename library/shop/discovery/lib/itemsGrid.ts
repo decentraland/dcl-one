@@ -7,7 +7,7 @@ import type { FilterParams, FilterStatus } from "./urlFilters";
 
 export type SortOption = { key: string; label: string; server: ShopSort };
 
-export const SORTS: SortOption[] = [
+export const SORTS: (SortOption & { server: ResaleSort | "name" })[] = [
   { key: "newest", label: "filterBar.sortNewest", server: "newest" },
   { key: "price-asc", label: "filterBar.sortCheapest", server: "cheapest" },
   { key: "price-desc", label: "filterBar.sortMostExpensive", server: "most_expensive" },

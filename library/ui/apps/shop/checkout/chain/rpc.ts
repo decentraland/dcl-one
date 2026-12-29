@@ -2,7 +2,7 @@ import type { ChainId } from "@shop/model/chain";
 import { createRpcReader as createReader, getDocumentShopChainReader, setDocumentShopChainReader, type ChainReader as WebChainReader } from "../../../../../web-core/shop-rpc";
 import { rpcUrl } from "./config";
 
-export { defaultSleep, RpcError, waitForReceipt, type TxReceipt, type WaitOptions } from "../../../../../web-core/shop-rpc";
+export { defaultSleep, minedThrough, RpcError, waitForReceipt, type TxReceipt, type WaitOptions } from "../../../../../web-core/shop-rpc";
 
 export type ChainReader = WebChainReader<ChainId>;
 

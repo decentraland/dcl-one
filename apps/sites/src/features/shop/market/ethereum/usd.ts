@@ -51,11 +51,20 @@ export const ethereumKeys = {
   balance: (account: string, chainId: number) => ["private", account.toLowerCase(), "shop", "eth-balance", chainId] as const,
 };
 
+/**
+ * ETH/USD for a network fee's USD figure, or null while it isn't known. Read again every minute while it is shown, so a
+ * dialog left open stops showing a rate once the feed's round is older than its heartbeat (`readEthUsdRate` answers null).
+ */
+export function useEthUsd(enabled: boolean): ShopUsdRate | null {
+  const eth = useQuery({ queryKey: ethereumKeys.ethUsdRate, queryFn: () => readEthUsdRate(), enabled, staleTime: RATE_STALE_MS, refetchInterval: RATE_STALE_MS, retry: false });
+  return eth.data ?? null;
+}
+
 /** MANA/USD and ETH/USD for a purchase's screens. */
 export function useEthereumUsd(enabled: boolean): ShopEthereumUsd {
   const mana = useQuery({ ...manaRateQueryOptions({ chainId: CHAIN.ETHEREUM }), enabled, staleTime: RATE_STALE_MS, retry: false });
-  const eth = useQuery({ queryKey: ethereumKeys.ethUsdRate, queryFn: () => readEthUsdRate(), enabled, staleTime: RATE_STALE_MS, retry: false });
-  return { mana: mana.data ?? null, eth: eth.data ?? null };
+  const eth = useEthUsd(enabled);
+  return { mana: mana.data ?? null, eth };
 }
 
 /** The account's ETH and its USD rate, as the purchase's checks read them (Account › Wallets' ETH card). */
