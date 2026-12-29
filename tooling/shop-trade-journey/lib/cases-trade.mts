@@ -997,24 +997,38 @@ const openReview = async (c: Context, x: Person, token: Token, s: StepTools) => 
   await x.page.getByTestId("shop-accept").or(x.page.getByTestId("shop-accept-confirm")).first().waitFor({ timeout: PAGE_MS });
 };
 const reviewSays = async (x: Person) => (await x.page.getByRole("dialog").first().innerText()).replace(/\s+/g, " ");
-/** Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has settled. */
+/**
+ * Types the amount, presses Accept offer and then Authorize, each when it can, and returns the dialog's words once it has
+ * settled. The Shop reads whether the buyer can pay while the form is open, and may put its notice in the form's place at any
+ * moment. It lets A accept before it knows, so A gives it a moment first, as a person would.
+ */
 const triesToAccept = async (x: Person, price: string, s: StepTools) => {
   const confirm = x.page.getByTestId("shop-accept-confirm");
   const amount = confirm.getByLabel("Enter the offer amount to confirm");
-  if (await amount.isVisible()) {
-    await amount.fill(price);
-    const accept = confirm.getByRole("button", { name: /^Accept offer$/, disabled: false });
-    await accept.waitFor({ timeout: PAGE_MS });
-    await s.shot("the offer, before accepting it");
-    await accept.click();
-    const authorize = x.page.getByRole("dialog").getByRole("button", { name: /^Authorize$/, disabled: false });
-    if (await authorize.waitFor({ timeout: 8000 }).then(() => true, () => false)) {
-      await s.shot("the permission, before giving it");
-      await authorize.click();
-      await x.page.waitForTimeout(6000);
-    }
-    await s.shot("what the Shop says");
+  const notice = x.page.getByTestId("shop-accept-blocked");
+  if (await notice.waitFor({ timeout: 5000 }).then(() => true, () => false)) return reviewSays(x);
+  /** Goes on to a control of the form, or says that the notice took its place. */
+  const goesTo = async (control: Locator): Promise<boolean> => {
+    await control.or(notice).first().waitFor({ timeout: PAGE_MS });
+    return !(await notice.isVisible());
+  };
+  /** Acts on the form. The notice may take its place meanwhile, and then what failed there says nothing. */
+  const does = async (act: () => Promise<void>): Promise<boolean> => {
+    const failed = await Promise.race([act().then(() => null, (e: Error) => e), notice.waitFor({ timeout: 2 * PAGE_MS }).then(() => null, () => null)]);
+    if (await notice.isVisible()) return false;
+    if (failed) throw failed;
+    return true;
+  };
+  const accept = confirm.getByRole("button", { name: /^Accept offer$/, disabled: false });
+  if (!(await goesTo(amount)) || !(await does(() => amount.fill(price, { timeout: PAGE_MS }))) || !(await goesTo(accept))) return reviewSays(x);
+  await s.shot("the offer, before accepting it");
+  if (!(await does(() => accept.click({ timeout: PAGE_MS })))) return reviewSays(x);
+  const authorize = x.page.getByRole("dialog").getByRole("button", { name: /^Authorize$/, disabled: false });
+  if ((await authorize.or(notice).first().waitFor({ timeout: 8000 }).then(() => true, () => false)) && !(await notice.isVisible())) {
+    await s.shot("the permission, before giving it");
+    if (await does(() => authorize.click({ timeout: PAGE_MS }))) await notice.waitFor({ timeout: 6000 }).catch(() => {});
   }
+  await s.shot("what the Shop says");
   return reviewSays(x);
 };
 const REFUSED = variants("UC-19", "An offer that can't be accepted", [

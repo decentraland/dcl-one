@@ -5,6 +5,19 @@ import { describe, expect, it } from "vitest";
 import { ShopApiError } from "../../api/client";
 import { ERROR_COPY, friendlyError } from "./errors";
 
+describe("a request the signer refuses because the sign-in changed", () => {
+  const moved = Object.assign(new Error("x"), { name: "WalletAccountChangedError" });
+  const refused = Object.assign(new Error("Unauthorized"), { code: 4100 });
+
+  it("tells a wallet's owner what to do with it", () => {
+    expect([moved, refused].map((e) => friendlyError(e, "It failed."))).toEqual([ERROR_COPY.otherAccount, ERROR_COPY.walletUnauthorized]);
+  });
+
+  it("says only that it failed to an email account, which has no wallet to unlock or to switch", () => {
+    expect([moved, refused].map((e) => friendlyError(e, "It failed.", { inApp: true }))).toEqual(["It failed.", "It failed."]);
+  });
+});
+
 describe("a refusal of a reported token or a flagged item", () => {
   it.each([
     ["../../../../services/catalyst/shop/src/reported.rs", [ERROR_COPY.reported, ERROR_COPY.reportedUnknown]],

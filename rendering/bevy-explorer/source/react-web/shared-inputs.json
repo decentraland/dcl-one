@@ -7267,14 +7267,6 @@
           "kind": "regular"
         },
         {
-          "name": "ShopBuyGuideDialog.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopBuyGuideDialog.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ShopBuyManaDialog.module.css",
           "kind": "regular"
         },
@@ -15945,7 +15937,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "e93b24fa990461dddf0b28fd72294a356fa40badbddb2d12325b61048c5fbd6b"
+      "sha256": "8ec87f94d0e1ef7a887068707674abd0ea533e4aad63074be20680882fba28fc"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -15953,7 +15945,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "a256f521f26bb5d8958c324cd7fe31b9ee8588f92e49fb2fb9a294c66bb1cdd5"
+      "sha256": "205fb5b5121e1f04a69acf8a05233f5bad500d63af5b67013144e60fc28463ac"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -20396,10 +20388,6 @@
       "sha256": "7e2d6360303b097b270841b662a0d90a73157ba95d1d07e208b5e61d400156a1"
     },
     {
-      "path": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "sha256": "e1bc09f7545e51a3c11d173eab4b6e744aed3086d652a82fa4ce3b56ba0692e4"
-    },
-    {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "sha256": "baf4ebe56294157d2735cc8bfb090e6217142f4381daeb38d94f0e806fa3b36c"
     },
@@ -20529,7 +20517,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumReview.tsx",
-      "sha256": "44bb8e5d07d91dd181fe1ad7c7a7ed25bf8fa2fc1928ed3912264dddcebce660"
+      "sha256": "fc3b8f3547a52ce1f7c64243ca1c737e2864f2cfed08bf2a0f8313cd454899f8"
     },
     {
       "path": "library/ui/apps/shop/ShopEthereumSend.tsx",
@@ -21033,7 +21021,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "40fbb640fd6760c05c6d4db03d05c4ddd66db745d5b6a30b7f4d16aec5a49f1d"
+      "sha256": "4fe9f392330c1d9ee42ea08079092493a273ebf6088713032a1de064728811b5"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -71103,81 +71091,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -77070,21 +76983,6 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/index.ts",
-      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
       "kind": "test:runtime"
     },
     {
@@ -103310,11 +103208,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
       "kind": "type"
     },
     {

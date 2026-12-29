@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 
 import '../../lib/tools/builtin';
 import { withSdk } from '../../hoc/withSdk';
@@ -7,7 +7,7 @@ import { useSelectedEntity } from '../../hooks/sdk/useSelectedEntity';
 import { getConfig } from '../../lib/logic/config';
 import { getEnabledEditorTools } from '../../lib/tools/registry';
 import { connectToolGrounds } from '../../lib/tools/ground';
-import { activateTool, deactivateTool, useActiveTool } from '../../lib/tools/active';
+import { activateTool, deactivateTool, getActiveTool, useActiveTool } from '../../lib/tools/active';
 import type { EditorTool } from '../../lib/tools/types';
 import { cx } from '../../lib/utils/cx';
 import { useAppSelector } from '../../redux/hooks';
@@ -25,8 +25,8 @@ type ButtonsProps = { variant: 'babylon' | 'bevy' };
 /**
  * One toolbar button per editor tool the creator may use. Pressing the active one leaves
  * it. Also leaves the tool on Esc, when the viewport changes, when the toolbar goes and
- * when the creator selects an entity (in the scene tree, say), so that entity's
- * inspector shows.
+ * when the creator selects an entity (in the scene tree, say) while the tool has the
+ * viewport, so that entity's inspector shows.
  */
 export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
   const tools = useMemo(availableTools, []);
@@ -46,12 +46,10 @@ export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
 
   // Starting a tool selects the scene root, so any other selection is the creator's.
   const selected = useSelectedEntity();
-  const activeRef = useRef(activeId);
-  activeRef.current = activeId;
   useEffect(() => {
-    if (activeRef.current && selected !== null && selected !== sdk.engine.RootEntity) {
-      deactivateTool();
-    }
+    const now = getActiveTool();
+    if (!now || selected === null || selected === sdk.engine.RootEntity) return;
+    if (!now.tool.arrange?.active(now.state)) deactivateTool();
   }, [selected, sdk.engine]);
 
   const toggle = useCallback(

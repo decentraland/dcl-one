@@ -349,7 +349,16 @@ function CartScreen() {
         <CartCrumbs onBack={goBack} />
         <div className="shop-cart__inner">
           <div className="shop-cart__notices">
-            {co.wallet.accountMismatch ? (
+            {co.wallet.accountMismatch && co.wallet.signInUnknown ? (
+              <Alert
+                tone="warning"
+                role="alert"
+                title={<span id={titleIds.account}>Sign in again to continue</span>}
+                actions={host?.onSignIn ? <Button size="sm" variant="secondary" onClick={() => host.onSignIn?.()}>Sign in</Button> : undefined}
+              >
+                You're signed in as {shortAddress(co.account ?? "")}, but we can't confirm your purchase with that account here.
+              </Alert>
+            ) : co.wallet.accountMismatch ? (
               <Alert
                 tone="warning"
                 role="alert"

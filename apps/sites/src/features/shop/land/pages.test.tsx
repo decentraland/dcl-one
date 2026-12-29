@@ -1120,11 +1120,28 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(tone(/cannot be shown right now/)).toBe("warning");
   });
 
-  it("tells a web2 owner that LAND transactions need a web3 wallet and disables them", async () => {
+  it("tells a web2 owner that managing LAND isn't available to it, with nothing of a wallet, and offers none of it", async () => {
     renderManage("web2", parcelResult());
-    expect(await screen.findByRole("note")).toHaveTextContent("need a web3 wallet");
-    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "warning");
+    expect(await screen.findByRole("note")).toHaveTextContent("Managing this parcel isn't available from this account right now.");
+    expect(screen.getByRole("note")).toHaveAttribute("data-tone", "info");
+    expect(within(screen.getByRole("note")).queryByRole("button")).toBeNull();
+    for (const heading of ["Rent", "Sell"]) expect(screen.queryByRole("heading", { name: heading })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Transfer" })).toBeNull();
+  });
+
+  it("asks one nobody knows how it signed in to sign in again while the wallet here isn't its own, with nothing of a wallet", async () => {
+    const signIn = vi.fn();
+    render(
+      <ShopHarness session="web3" account={OWNER} provider={fakeWallet({ account: TENANT, chainId: 137 })} host={{ web3Usable: false, onSignIn: signIn }} path={`/shop/token/${NET.land}/${parcelResult().nft.tokenId}/manage`} route={route}>
+        <ManageAsset client={stubClient({ "GET /shop-api/v1/nfts": nfts([parcelResult()]) })} loadTiles={tiles} timing={timing} />
+      </ShopHarness>,
+    );
+    const note = await screen.findByRole("note");
+    expect(note).toHaveTextContent(/^Sign in again to continue\.Sign in$/);
+    expect(document.body).not.toHaveTextContent(/wallet/i);
     expect(screen.getByRole("button", { name: "List for rent" })).toBeDisabled();
+    fireEvent.click(within(note).getByRole("button", { name: "Sign in" }));
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("lists the LAND for rent: approval check, form, confirmation, signed post", async () => {

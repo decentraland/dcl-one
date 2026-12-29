@@ -122,6 +122,10 @@ const UNKEPT = "This browser couldn't save this purchase's transaction. Once you
 const SPLIT_ITEM_HELD = "A purchase of this item with Credits and MANA is still confirming. Nothing was charged here.";
 const SPLITS_UNREADABLE = "This browser can't read your other purchases with Credits and MANA right now, so nothing was charged here.";
 const NO_WALLET_ACCOUNT = "Connect your wallet to pay with Credits and MANA.";
+/** While the wallet of such an account hasn't said which account it is on (`ShopWalletState.walletUnread`). */
+const CHECKING_ACCOUNT = "Checking your account…";
+/** What an account that is only guessed to be a wallet's is told instead of either (`ShopWalletState.signInUnknown`). */
+const SIGN_IN_AGAIN = "Sign in again to continue.";
 const OTHER_WALLET_ACCOUNT = "Your wallet is on another account than the one you're signed in with.";
 
 /** The exact grant's lock an approval took and hands to its sale: how to let it go, its name, and the terms it was for. */
@@ -398,7 +402,9 @@ export function useCombinedBuy({
     [provider],
   );
   const busy = phase.kind === "working";
-  const blocked = !provider || !wallet.account ? NO_WALLET_ACCOUNT : wallet.accountMismatch ? OTHER_WALLET_ACCOUNT : null;
+  const noWallet = wallet.signInUnknown ? SIGN_IN_AGAIN : NO_WALLET_ACCOUNT;
+  const otherWallet = wallet.signInUnknown ? SIGN_IN_AGAIN : OTHER_WALLET_ACCOUNT;
+  const blocked = !provider || !wallet.account ? noWallet : wallet.accountMismatch ? otherWallet : wallet.walletUnread ? CHECKING_ACCOUNT : null;
 
   /** The rail context of the confirmation `review`: the press's own signs only what it confirmed. */
   function context(review: ReviewToken): RailContext | null {
@@ -496,7 +502,7 @@ export function useCombinedBuy({
       if (accountChanges.current === asked) activeAccount.current ??= accounts?.[0]?.toLowerCase() || null;
     }
     if (activeAccount.current?.toLowerCase() !== ctx.buyer.toLowerCase()) {
-      setPhase({ kind: "error", message: activeAccount.current ? OTHER_WALLET_ACCOUNT : NO_WALLET_ACCOUNT });
+      setPhase({ kind: "error", message: activeAccount.current ? otherWallet : noWallet });
       return;
     }
     await proveCreditsOver(ctx.buyer);
@@ -768,7 +774,7 @@ export function useCombinedBuy({
             : isAuthorizationPending(e) || (stillPending && !dispatched)
               ? "Your MANA approval is still confirming, so nothing was bought. Try again in a moment."
               : isRejection(e) || isSignatureDeclined(e)
-                ? "You cancelled the request in your wallet. Nothing was charged."
+                ? "The request was cancelled. Nothing was charged."
                 : isRevertedTxError(e)
                   ? APPROVAL_REVERTED
                   : friendlyError(e, FALLBACK, { sale: true });

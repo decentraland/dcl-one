@@ -243,10 +243,10 @@ export const cantRent = (c: Context, x: Person, land: () => Token): Step => ({
   },
 });
 
-export const rentalsPermission = (c: Context, x: Person, on: boolean): Step => ({
-  name: `${x.name} ${on ? "lets" : "doesn't let"} the Rentals contract use its LAND`, part: "given",
+export const rentalsPermission = (c: Context, x: Person, on: boolean, of: typeof SEPOLIA_LAND | typeof SEPOLIA_ESTATES = SEPOLIA_LAND): Step => ({
+  name: `${x.name} ${on ? "lets" : "doesn't let"} the Rentals contract use its ${of === SEPOLIA_LAND ? "LAND" : "Estates"}`, part: "given",
   actor: "Chain",
-  run: () => startsWith(c, x, { what: "items", for: SEPOLIA_RENTALS, of: SEPOLIA_LAND }, on),
+  run: () => startsWith(c, x, { what: "items", for: SEPOLIA_RENTALS, of }, on),
 });
 /** The windows see that `x` lets the Rentals contract use its LAND: a run that sends nothing can't give that permission. */
 const seePermission = (c: Context, x: Person) => Promise.all(people(c).map((p) => seesApproval(p, SEPOLIA, { contract: SEPOLIA_LAND, owner: x.address, operator: SEPOLIA_RENTALS })));

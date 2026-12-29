@@ -1,6 +1,6 @@
 // The confirmation of a purchase an account pays on Ethereum from its own address: the item, its price, the network fee
 // (about, and the most it can be), each in USD beside it when a rate is given, and the transactions it sends.
-// Confirming here is what sends them: nothing else is asked after it. On the web modal with its title bar, in the
+// Confirming here is what sends them: nothing else asks after it. On the web modal with its title bar, in the
 // Buy MANA dialog's look.
 import { useState, type ReactNode, type RefObject } from 'react'
 import { Alert } from '../../components/Alert/Alert'
