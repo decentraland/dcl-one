@@ -2,10 +2,11 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { dispatchCancelLayer, registerCancelLayer } from '@explorer-core/lib/cancelLayers'
-import { CHAT_REACTIONS_SETTING } from '@explorer-core/features/chat/reactions'
+import { CHAT_REACTIONS_SETTING, MAX_MESSAGE_REACTIONS } from '@explorer-core/features/chat/reactions'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import type { Setting } from '@explorer-core/engine/protocol'
 import { Chat } from '../../features/chat/Chat'
+import { ToastHost, dismissToast } from '../../design'
 import { EMOJI_GROUPS, QUICK_REACTIONS } from '../../features/chat/emojiData'
 import { SessionProvider } from '../../features/session/SessionContext'
 import type { ChatState, EngineSession } from '../../features/session/useEngineSession'
@@ -219,6 +220,48 @@ describe('the reactions bar and a message\'s', () => {
     await userEvent.click(reactions())
     expect(screen.queryByRole('dialog', { name: 'React' })).not.toBeInTheDocument()
     expect(bar()).not.toBeInTheDocument()
+  })
+})
+
+describe('a message at its reaction limit', () => {
+  const LIMIT = 'This message has reached the reaction limit.'
+  const emoji = EMOJI_GROUPS.flatMap((g) => g.emojis.map((e) => e.emoji)).filter((e) => !QUICK_REACTIONS.includes(e))
+  const line = (held: string[]) => ({
+    sender: MOJITO,
+    message: 'hello',
+    channel: 'Nearby',
+    messageId: `${MOJITO}:1`,
+    id: 1,
+    ts: Date.now(),
+    reactions: held.map((e) => ({ emoji: e, from: [MOJITO] }))
+  })
+  const pickHeart = async (): Promise<void> => {
+    await userEvent.click(screen.getByRole('button', { name: 'React' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'React' })).getByRole('button', { name: HEART }))
+  }
+
+  afterEach(() => act(() => dismissToast('chat-reaction-limit')))
+
+  it('takes no new emoji and says why', async () => {
+    render(<ToastHost />)
+    const { chat } = renderChat({ messages: [line(emoji.slice(0, MAX_MESSAGE_REACTIONS))] })
+    await pickHeart()
+    expect(vi.mocked(chat.react)).not.toHaveBeenCalled()
+    expect(screen.getByText(LIMIT)).toBeInTheDocument()
+  })
+
+  it('still takes an emoji it already has', async () => {
+    render(<ToastHost />)
+    const { chat } = renderChat({ messages: [line([HEART, ...emoji.slice(1, MAX_MESSAGE_REACTIONS)])] })
+    await pickHeart()
+    expect(vi.mocked(chat.react)).toHaveBeenCalledWith(`${MOJITO}:1`, HEART, false, true)
+    expect(screen.queryByText(LIMIT)).not.toBeInTheDocument()
+  })
+
+  it('takes the last emoji below it', async () => {
+    const { chat } = renderChat({ messages: [line(emoji.slice(1, MAX_MESSAGE_REACTIONS))] })
+    await pickHeart()
+    expect(vi.mocked(chat.react)).toHaveBeenCalledTimes(1)
   })
 })
 

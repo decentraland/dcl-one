@@ -15237,7 +15237,7 @@
     },
     {
       "path": "library/explorer-core/features/chat/reactions.ts",
-      "sha256": "31f780cd451782248105a6517283ca7bdf1602f7816d66a8dfb13030f8126109"
+      "sha256": "d0607ec5bbe22f72835652a4898e0e1790652854994c31d38966ce2c161c59c6"
     },
     {
       "path": "library/explorer-core/features/chat/translation.ts",
@@ -17833,7 +17833,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "711e2ca37a8fd3b30294dabddcf3d4e15c8be45cc4c2afbec2ee9e59f18ac1d6"
+      "sha256": "c2181c2bb9ab8f3eb2617e24734535896359f4c7e05cb0c1163f40689a4fb1a2"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -18985,7 +18985,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "42c1f5fb6ca5c511f68c1a238a04758f11179f78b583e0f8d1a9a17db9863fa7"
+      "sha256": "e50b53c978c364d3b628afc644c8874ade5bd5c5d0d4f0f86677dfb2cc926712"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19605,7 +19605,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.test.tsx",
-      "sha256": "6af91e8fd265f7c714534fb93dbf63a92401a6b5954a22c90b9bcd7c01f3cff4"
+      "sha256": "5dcc4d3b7edb8c32cb8464c97c0d66f85644ceb1e11d974428945c6aa1ce1d2b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatGoto.test.tsx",
@@ -19629,7 +19629,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
-      "sha256": "e7468d2f9efffac16186b29aff1f17a83d84687dfdc838b064061c27a704fc61"
+      "sha256": "822f33ba50939b4f2d059a1dc5a8c74765b463ff5717fa760d0df80bb341d51f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatReactions.test.tsx",
@@ -51948,6 +51948,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/features/chat/reactions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/features/chat/reactions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/features/chat/reactions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/features/chat/translation.ts",
       "kind": "native:runtime"
     },
@@ -60734,6 +60749,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
       "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
       "kind": "test:runtime"
     },
     {

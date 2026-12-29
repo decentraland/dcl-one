@@ -7,7 +7,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
-import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
+import { Avatar, ControlButton, Translate, VerifiedBadge, showToast } from '../../design'
 import { EmojiPicker, useCloseEmojiPanelOnOutsidePress } from './EmojiPicker'
 import { CharRing } from './CharRing'
 import { EmojiButton } from './EmojiButton'
@@ -24,7 +24,7 @@ import { displaySender, isSystem, memberLabel, senderColor, shortAddr, splitName
 import { EMOJI_BY_CODE, EMOJI_BY_GLYPH, QUICK_REACTIONS, loadRecents, type Emoji } from './emojiData'
 import { MessageText } from './chatText'
 import { mentionsMe } from '@explorer-core/features/chat/chatParse'
-import { CHAT_REACTIONS_SETTING } from '@explorer-core/features/chat/reactions'
+import { CHAT_REACTIONS_SETTING, MAX_MESSAGE_REACTIONS } from '@explorer-core/features/chat/reactions'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { autoTranslates, clearAutoTranslate, getTranslation, hasTranslatableText, languageName, requestTranslation, showOriginal, type Translation } from '@explorer-core/features/chat/translation'
 import { track } from '@explorer-core/lib/analytics'
@@ -953,7 +953,8 @@ export function Chat({
   const openUrl = useCallback((url: string) => handlers.current.onOpenUrl?.(url), [])
   const hasOpenUrl = onOpenUrl != null
 
-  // Reactions: picking an emoji the local user already reacted with takes it back.
+  // Reactions: picking an emoji the local user already reacted with takes it back. A message at its
+  // limit takes no new emoji, and says so; joining one it has still works.
   const chatRef = useRef(chat)
   chatRef.current = chat
   const meAddress = me?.address
@@ -961,6 +962,10 @@ export function Chat({
     (line: ChatLine, emoji: string) => {
       const mine = meAddress?.toLowerCase()
       const users = line.reactions?.find((r) => r.emoji === emoji)?.from ?? []
+      if (users.length === 0 && (line.reactions?.length ?? 0) >= MAX_MESSAGE_REACTIONS) {
+        showToast('This message has reached the reaction limit.', { key: 'chat-reaction-limit' })
+        return
+      }
       const remove = mine != null && users.includes(mine)
       if (remove) chatRef.current.react(line.messageId, emoji, true)
       else chatRef.current.react(line.messageId, emoji, false, users.some((address) => address !== mine))

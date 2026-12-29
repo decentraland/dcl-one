@@ -68,6 +68,7 @@ import { clearPingMode, sendSoundEnabled, shouldPing } from '../chat/ping'
 import { resetTrustedLinks } from '../chat/chatLinkPrompts'
 import { useAskBeforeLeaving } from '../settings/askBeforeLeaving'
 import { setSettingsTab } from '../settings/settingsTab'
+import { MAX_MESSAGE_REACTIONS } from '@explorer-core/features/chat/reactions'
 import { risingIds, rowKeys } from '@explorer-core/features/chat/lineIds'
 import { communityChannel, communityIdOf } from '@explorer-core/engine/communityChannel'
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
@@ -1093,7 +1094,7 @@ export type ChatLine = ChatMessage & {
   reactions?: MessageReaction[]
 }
 
-/** `reactions` with one wallet's reaction added or removed. */
+/** `reactions` with one wallet's reaction added or removed. A new emoji past the message's limit is dropped. */
 export function applyReaction(reactions: MessageReaction[], reaction: Pick<ChatReaction, 'emoji' | 'from' | 'remove'>): MessageReaction[] {
   const from = reaction.from.toLowerCase()
   const i = reactions.findIndex((r) => r.emoji === reaction.emoji)
@@ -1102,7 +1103,7 @@ export function applyReaction(reactions: MessageReaction[], reaction: Pick<ChatR
     const rest = reactions[i].from.filter((f) => f !== from)
     return rest.length > 0 ? reactions.map((r, j) => (j === i ? { ...r, from: rest } : r)) : reactions.filter((_, j) => j !== i)
   }
-  if (i < 0) return [...reactions, { emoji: reaction.emoji, from: [from] }]
+  if (i < 0) return reactions.length < MAX_MESSAGE_REACTIONS ? [...reactions, { emoji: reaction.emoji, from: [from] }] : reactions
   if (reactions[i].from.includes(from)) return reactions
   return reactions.map((r, j) => (j === i ? { ...r, from: [...r.from, from] } : r))
 }
