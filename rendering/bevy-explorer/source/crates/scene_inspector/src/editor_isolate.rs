@@ -362,20 +362,24 @@ fn show_marked(
     }
 }
 
-/// Takes from an entity that lost its mark what `show_marked` added.
+/// Takes from an entity that lost its mark what `show_marked` added. A lamp gets back the layers it
+/// had, unless it has new ones already, from the parent it was moved to.
 fn hide_unmarked(
     mut commands: Commands,
     mut unmarked: RemovedComponents<Isolated>,
-    layers: Query<(&RenderLayers, Option<&LampLayers>), Without<Isolated>>,
+    layers: Query<(Option<&RenderLayers>, Option<&LampLayers>), Without<Isolated>>,
     mut meshes: Query<(&mut MeshTag, &mut Mesh3d), (With<SceneBoundMesh>, Without<Isolated>)>,
 ) {
     for entity in unmarked.read() {
         if let Ok((layers, lamp)) = layers.get(entity) {
-            let before = lamp.map_or_else(|| own_layers(layers), |lamp| lamp.0.clone());
-            commands
-                .entity(entity)
-                .try_insert(before)
-                .try_remove::<LampLayers>();
+            let mut entity = commands.entity(entity);
+            if let Some(layers) = layers {
+                let before = lamp
+                    .filter(|_| *layers == ISOLATED_RENDERLAYER)
+                    .map_or_else(|| own_layers(layers), |lamp| lamp.0.clone());
+                entity.try_insert(before);
+            }
+            entity.try_remove::<LampLayers>();
         }
         if let Ok((mut tag, mut mesh)) = meshes.get_mut(entity) {
             tag.0 &= !SCENE_MATERIAL_NO_BOUNDS_MESH_TAG;
@@ -647,6 +651,49 @@ mod tests {
         assert_eq!(layers(&app, node), RenderLayers::default());
         assert_eq!(layers(&app, filmed), filming);
         assert!(app.world().get::<LampLayers>(root).is_none());
+    }
+
+    #[test]
+    fn a_lamp_that_leaves_has_the_layers_of_where_it_went() {
+        let lamp = || LightEntity {
+            scene: Entity::PLACEHOLDER,
+            enabled: true,
+            shadows_enabled: true,
+            range: 10.0,
+        };
+        let mut app = app();
+        let two = RenderLayers::default().with(1);
+        let filming = RenderLayers::layer(20);
+        let world = app.world_mut();
+        let root = world.spawn_empty().id();
+        let group = world.spawn((Propagate(two.clone()), ChildOf(root))).id();
+        let [to_filmed, to_plain] =
+            std::array::from_fn(|_| world.spawn((lamp(), ChildOf(group))).id());
+        let own = world.spawn((lamp(), two.clone(), ChildOf(root))).id();
+        let filmed = world.spawn(Propagate(filming.clone())).id();
+        let plain = world.spawn_empty().id();
+        app.update();
+
+        mark(&mut app, root);
+        for lamp in [to_filmed, to_plain, own] {
+            assert_eq!(layers(&app, lamp), ISOLATED_RENDERLAYER);
+        }
+        for (lamp, parent) in [(to_filmed, filmed), (to_plain, plain), (own, plain)] {
+            app.world_mut().entity_mut(lamp).insert(ChildOf(parent));
+        }
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(layers(&app, to_filmed), filming);
+            assert_eq!(layers(&app, to_plain), RenderLayers::default());
+            assert_eq!(layers(&app, own), two);
+        }
+        unmark(&mut app, root);
+        assert_eq!(layers(&app, to_filmed), filming);
+        assert_eq!(layers(&app, to_plain), RenderLayers::default());
+        assert_eq!(layers(&app, own), two);
+        for lamp in [to_filmed, to_plain, own] {
+            assert!(app.world().get::<LampLayers>(lamp).is_none());
+        }
     }
 
     #[test]
