@@ -62,7 +62,7 @@ import { ListingNotShownError, matchListing, matchOrder, preparedPrice, samePrep
 import { patchManageCaches } from "../lib/manage-cache";
 import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
 import { usePreparedListing } from "../lib/usePreparedListing";
-import { RemoveEthereumListing, useRemovesOnEthereum } from "./RemoveEthereumListing";
+import { RemoveEthereumListing, useRemovesAfterSignIn, useRemovesOnEthereum } from "./RemoveEthereumListing";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
 class ListingGoneError extends Error {
@@ -527,7 +527,9 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
 
 function RemoveListingBody(props: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions; env?: EthereumPurchaseEnv }) {
   const { wait, env, keep: hold, ...rest } = props;
-  const { onEthereum, keep } = useEthereumScreen(useRemovesOnEthereum(props.token), hold);
+  const removes = useRemovesOnEthereum(props.token);
+  const signsIn = useRemovesAfterSignIn(props.token);
+  const { onEthereum, keep } = useEthereumScreen(removes || signsIn, hold);
   return onEthereum ? <RemoveEthereumListing {...rest} keep={keep} env={env} /> : <RemoveListing {...rest} keep={keep} wait={wait} />;
 }
 

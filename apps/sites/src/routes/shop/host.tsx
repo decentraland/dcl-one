@@ -15,7 +15,7 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { useAuth } from "@/data/lib/auth/index";
-import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, web3Usable, type EthereumOfferSign, type EthereumSend, type ResaleAuthority } from "@/data/lib/auth/shop-wallet";
+import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, signerAway, web3Usable, type EthereumOfferSign, type EthereumSend, type ResaleAuthority } from "@/data/lib/auth/shop-wallet";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import { openSignIn } from "@/features/components/auth/signin-store";
@@ -87,10 +87,12 @@ export function useSitesShopHost(): ShopWalletHost {
       // The login page sends an account that is signed in straight back. One whose in-app signer isn't here needs a new
       // sign-in to get it, so the one it has ends first.
       onSignIn: (opts) => (identity && walletKind === "managed" && !managedSignerFor(identity.signer) ? signInAfresh(opts) : signIn(opts)),
-      onConnectWallet: () => signIn(),
+      // The same for an account whose wallet isn't here: the one it connects is a new sign-in.
+      onConnectWallet: () => (identity && signerAway(identity) === "web3" ? signInAfresh() : signIn()),
       onSwitchAccount: () => signInAfresh(),
       resolving: !hydrated,
       web3Usable: typeof window === "undefined" || !identity ? true : web3Usable(identity),
+      signerAway: () => (typeof window === "undefined" || !identity ? null : signerAway(identity)),
     };
   }, [identity, disconnect, hydrated]);
 }

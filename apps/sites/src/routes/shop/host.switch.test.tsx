@@ -110,6 +110,31 @@ describe("signing in while an account is signed in", () => {
     expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/cart#checkout" }]]);
   });
 
+  it("ends the sign-in of an account whose wallet isn't here before it connects another", async () => {
+    signedInAs();
+    recordSignIn(ACCOUNT, "web3");
+    auth.disconnect.mockImplementationOnce(() => new Promise<void>((resolve) => (auth.finish = resolve)));
+    const host = open();
+    expect(host.signerAway?.()).toBe("web3");
+    act(() => host.onConnectWallet?.());
+    expect(auth.disconnect).toHaveBeenCalledOnce();
+    expect(auth.openSignIn).not.toHaveBeenCalled();
+    await act(async () => auth.finish!());
+    expect(auth.openSignIn.mock.calls).toEqual([[{ redirectTo: "/shop/my-store?tab=items" }]]);
+  });
+
+  it("connects a wallet over any other sign-in without ending it", () => {
+    open().onConnectWallet?.();
+    signedInAs();
+    // Nobody recorded how this one came in.
+    expect(open().signerAway?.()).toBeNull();
+    open().onConnectWallet?.();
+    recordSignIn(ACCOUNT, "managed");
+    open().onConnectWallet?.();
+    expect(auth.disconnect).not.toHaveBeenCalled();
+    expect(auth.openSignIn).toHaveBeenCalledTimes(3);
+  });
+
   it("leaves a sign-in alone while its signer is here, and a wallet's", async () => {
     signedInAs();
     recordSignIn(ACCOUNT, "web3");

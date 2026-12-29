@@ -72,9 +72,10 @@ import userIcon from "./landbranch-assets/user.svg";
 import { CancelEthereumOffer } from "../../market/components/CancelEthereumOffer";
 import { offerKey, tokenKey, useAcceptingOffer, useCancelledOffers } from "../../market/store/cancelledOffers";
 import { EnsureQueryClient } from "../../market/components/kit";
-import { useTradesOnEthereum } from "../../market/emailTrading";
+import { useTradesAfterSignIn, useTradesOnEthereum } from "../../market/emailTrading";
 import { useEthereumPay, useSendsOnEthereum } from "../lib/useEthereumPay";
 import { useEthereumByEmail } from "../../market/ethereum/capability";
+import { useSignerAway } from "../../market/signerAway";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
 import pinIcon from "./landbranch-assets/pin-land.svg";
@@ -1263,8 +1264,11 @@ function BidList({
   const actions = useLandActions();
   // An email account cancels its own from its address, in a dialog that says what it costs.
   const pays = useSendsOnEthereum({ chainId, contractAddress });
-  // And it accepts the ones it gets, once it may sell.
-  const trades = useTradesOnEthereum({ chainId, contractAddress });
+  // And it accepts the ones it gets, once it may sell. With its signer gone it still sees them, and so does an account whose
+  // wallet isn't here: the review says what to do first (market/signerAway.ts).
+  const tradesNow = useTradesOnEthereum({ chainId, contractAddress });
+  const tradesLater = useTradesAfterSignIn({ chainId, contractAddress });
+  const walletAway = useSignerAway() === "web3";
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const cancelled = useCancelledOffers();
   const accepting = useAcceptingOffer(tokenKey({ chainId, contractAddress, tokenId }));
@@ -1286,7 +1290,7 @@ function BidList({
           const cancels = !actions && pays && isBidder && !!bid.tradeId;
           const gone = cancels && cancelled.has(bid.tradeId!);
           // An acceptance on its way is followed on that page, whatever locks the others.
-          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? (trades && isSeller && !!bid.tradeId && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
+          const answer = isSeller && accepting === offerKey(bid) ? "View status" : !actions ? ((walletAway || ((tradesNow || tradesLater) && !!bid.tradeId)) && isSeller && !locked ? "Accept" : null) : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">
