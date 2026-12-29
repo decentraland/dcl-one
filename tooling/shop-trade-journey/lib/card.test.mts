@@ -42,8 +42,14 @@ describe("a card page", () => {
     const top = { parentFrame: () => null };
     const frames = { top, frame: { parentFrame: () => top }, window: { parentFrame: () => null } };
     let at = SHOP;
-    const page = { mainFrame: () => top, video: () => null, url: () => at, frames: () => [], goto: async (url: string) => void (at = url), getByRole: () => ({ first: () => ({ click: async () => {} }) }) };
-    const context = { route: async (m: Matcher, h: (typeof routes)[0][1]) => void routes.unshift([m, h]), on: (_: string, f: (typeof told)[0]) => void told.push(f) };
+    const inside: string[] = [];
+    const did = { clicks: 0, whenFound: () => {}, whenClicked: () => {} };
+    const back = { elementHandle: async () => (did.whenFound(), { click: async () => (did.clicks++, did.whenClicked()) }) };
+    const page = {
+      mainFrame: () => top, video: () => null, url: () => at, frames: () => [at, ...inside].map((url) => ({ url: () => url })),
+      goto: async (url: string) => void (at = url), getByRole: () => ({ first: () => back }),
+    };
+    const context = { route: async (m: Matcher, h: (typeof routes)[0][1]) => void routes.unshift([m, h]), on: (_: string, f: (typeof told)[0]) => void told.push(f), pages: () => [page] };
     const x = { page, context } as unknown as Person;
     await ordersPacks(x, SHOP);
     const request = (url: string, { from = "top", navigates = true, method = "GET", redirected = false } = {}) => ({
@@ -63,9 +69,10 @@ describe("a card page", () => {
       return did;
     };
     return {
-      x, asks,
+      x, asks, inside, did,
+      shows: (...urls: string[]) => ([at] = urls, inside.splice(0, inside.length, ...urls.slice(1)), pictured.get(x.page)!()),
       orders: (url: string, path = "/shop-api/v1/pack-orders") => asks(`${SHOP}${path}`, { navigates: false, method: "POST" }, { url }),
-      redirects: (url: string) => told.forEach((f) => f(request(url, { redirected: true }))),
+      redirects: (url: string, from = "top") => told.forEach((f) => f(request(url, { redirected: true, from }))),
       leaves: async (url: string) => ((at = url), leavesCardPage(x).then(() => "leaves", (e: Error) => e.message)),
     };
   }
@@ -73,7 +80,6 @@ describe("a card page", () => {
   it("opens only for the order that the site just gave", async () => {
     const { x, asks, orders, leaves } = await buying();
     assert.ok(untraced.has(x.page), "no trace is kept of it");
-    assert.deepEqual([pictured.get(x.page)!(`${SHOP}/shop`), pictured.get(x.page)!(TEST)], [true, false]);
     assert.equal(await orders(TEST), "is answered");
     assert.equal(await asks(TEST), "goes on");
     assert.equal(await leaves(TEST), "leaves");
@@ -103,11 +109,33 @@ describe("a card page", () => {
       }
     }
   });
-  it("is left alone after a redirect to another one", async () => {
-    const { orders, redirects, leaves } = await buying();
+  it("ends the visit once a redirect leads to another one, before, while and after its way back is looked for", async () => {
+    for (const when of ["before", "whenFound", "whenClicked"] as const) {
+      const { x, orders, redirects, leaves, did } = await buying();
+      await orders(TEST);
+      if (when === "before") redirects(LIVE);
+      else did[when] = () => redirects(LIVE);
+      assert.match(await leaves(TEST), STRAYED);
+      assert.equal(did.clicks, when === "whenClicked" ? 1 : 0, when);
+      if (when !== "before") assert.equal(x.page.url(), "about:blank");
+    }
+  });
+  it("stays the first that the site gave, whatever it gives later", async () => {
+    const { asks, orders, leaves } = await buying();
     await orders(TEST);
-    redirects(LIVE);
+    assert.equal(await orders(`${TEST}#another-ending`, "/shop-api/v1/pack-orders/ord_1/resume"), "is answered");
+    assert.equal(await leaves(TEST), "leaves");
+    assert.equal(await orders(`${TEST}4`, "/shop-api/v1/pack-orders/ord_1/resume"), "is cut");
+    assert.equal(await asks(`${TEST}4`), "is cut");
     assert.match(await leaves(TEST), STRAYED);
+  });
+  it("is in no picture, nor is the Shop with something of anyone else's in it", async () => {
+    const { orders, redirects, shows } = await buying();
+    await orders(TEST);
+    for (const urls of [[`${SHOP}/shop`], [`${SHOP}/shop`, "about:blank", "", `${SHOP}/preview`, "https://wearable-preview.decentraland.org/?item=1"]]) assert.equal(shows(...urls), true);
+    for (const urls of [[TEST], ["about:blank"], [`${SHOP}/shop`, LIVE], [`${SHOP}/shop`, "https://js.stripe.com/v3/form.html"], [`${SHOP}/shop`, "https://pay.example/"], ["https://wearable-preview.decentraland.org/"]]) assert.equal(shows(...urls), false);
+    redirects(LIVE, "frame");
+    assert.equal(shows(`${SHOP}/shop`), false);
   });
   it("isn't filmed", async () => {
     await assert.rejects(ordersPacks({ page: { video: () => ({}) } } as unknown as Person, SHOP), /can't be filmed/);

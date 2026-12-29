@@ -448,7 +448,7 @@ describe("Evidence", () => {
     let at = "https://shop.example/credits";
     const page = actors[0]!.page as unknown as { url: () => string; screenshot: () => Promise<Buffer> };
     page.url = () => at;
-    pictured.set(actors[0]!.page, (url) => url.startsWith("https://shop.example/"));
+    pictured.set(actors[0]!.page, () => at.startsWith("https://shop.example/"));
     const { planned } = evidence.run;
     for (const name of ["private one", "private two", "private three"]) planned.push({ name, part: "when" });
     evidence.run.planned.splice(0, planned.length - 3);

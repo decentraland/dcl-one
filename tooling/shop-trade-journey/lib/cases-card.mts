@@ -112,7 +112,7 @@ export const PACK_LATER: Variant = pack("g", "an order left halfway goes on from
     actor: "A",
     async run(s) {
       await c.a.page.getByTestId("resume-order").first().click();
-      await atCardPage(c.a, s, true);
+      await atCardPage(c.a, s);
     },
   },
   pays(c),
